@@ -2,7 +2,7 @@
  * MenuDropdown — a reusable dropdown menu with text label trigger
  *
  * Uses position:fixed so dropdowns escape overflow:auto/hidden ancestors.
- * Supports submenu panels that appear to the right on hover (Google Docs style).
+ * Supports nested submenu panels.
  */
 
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
@@ -22,7 +22,7 @@ export interface MenuItem {
   description?: string;
   /** Custom content to render instead of a simple menu item */
   customContent?: ReactNode;
-  /** Submenu content that appears to the right on hover */
+  /** Content for a nested submenu. */
   submenuContent?: (closeMenu: () => void) => ReactNode;
   submenuRole?: 'menu' | 'dialog';
 }
@@ -107,11 +107,20 @@ const shortcutStyle: CSSProperties = {
   color: 'var(--doc-text-muted)',
 };
 
+const VIEWPORT_MARGIN = 8;
+const SUBMENU_GAP = 2;
+const SUBMENU_TOP = -4;
+
 const submenuPanelStyle: CSSProperties = {
   position: 'absolute',
   left: '100%',
-  top: -4,
-  marginLeft: 2,
+  top: SUBMENU_TOP,
+  marginLeft: SUBMENU_GAP,
+  width: 'max-content',
+  maxWidth: `calc(100vw - ${2 * VIEWPORT_MARGIN}px)`,
+  maxHeight: `calc(100vh - ${2 * VIEWPORT_MARGIN}px)`,
+  boxSizing: 'border-box',
+  overflow: 'auto',
   backgroundColor: 'var(--doc-surface)',
   border: '1px solid var(--doc-border)',
   borderRadius: 6,
@@ -119,6 +128,10 @@ const submenuPanelStyle: CSSProperties = {
   padding: 8,
   zIndex: 1001,
 };
+
+function viewportOverflow(end: number, viewportSize: number) {
+  return Math.max(0, end - (viewportSize - VIEWPORT_MARGIN));
+}
 
 function focusMenuItem(menu: HTMLElement, key: string) {
   const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')).filter(
@@ -204,11 +217,32 @@ export function MenuDropdown({
   useLayoutEffect(() => {
     const panel = dropdownRef.current;
     if (!isOpen || !panel) return;
-    const overflow = panel.getBoundingClientRect().right - (window.innerWidth - 8);
+    const overflow = viewportOverflow(panel.getBoundingClientRect().right, window.innerWidth);
     if (overflow > 0) {
-      setDropdownPos((pos) => ({ ...pos, left: Math.max(8, pos.left - overflow) }));
+      setDropdownPos((pos) => ({ ...pos, left: Math.max(VIEWPORT_MARGIN, pos.left - overflow) }));
     }
   }, [isOpen, dropdownPos.left]);
+
+  useLayoutEffect(() => {
+    const panel = submenuRef.current;
+    const parent = panel?.parentElement;
+    if (!panel || !parent) return;
+    const anchor = parent.getBoundingClientRect();
+    const { width, height } = panel.getBoundingClientRect();
+    const opensLeft = viewportOverflow(anchor.right + SUBMENU_GAP + width, window.innerWidth) > 0;
+    const marginRight = Math.min(SUBMENU_GAP, anchor.left - width - VIEWPORT_MARGIN);
+    const top = anchor.top + SUBMENU_TOP;
+    const topShift = Math.max(
+      VIEWPORT_MARGIN - top,
+      -viewportOverflow(top + height, window.innerHeight)
+    );
+
+    panel.style.left = opensLeft ? 'auto' : '100%';
+    panel.style.right = opensLeft ? '100%' : 'auto';
+    panel.style.marginLeft = `${opensLeft ? 0 : SUBMENU_GAP}px`;
+    panel.style.marginRight = `${opensLeft ? marginRight : 0}px`;
+    panel.style.top = `${SUBMENU_TOP + topShift}px`;
+  }, [disabled, dropdownPos.left, dropdownPos.top, openSubmenuLabel]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -240,7 +274,8 @@ export function MenuDropdown({
       }
     }
 
-    function handleScroll() {
+    function handleScroll(event: Event) {
+      if (event.target === submenuRef.current) return;
       closeMenu();
     }
 
