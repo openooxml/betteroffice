@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
 import type { DocxCommandId } from '../commands/types';
 import type { DocxCommandEnvironment } from '../commands/evaluate';
 
@@ -113,6 +113,61 @@ describe('InsertMenu', () => {
       ordered: true,
     });
     expect(document.getElementById(trigger.getAttribute('aria-controls')!)).toBeNull();
+  });
+
+  test.each([
+    ['opens the Table submenu to the left at the viewport edge', 'rail', 740, 220, true],
+    ['keeps the Table submenu to the right when there is room', 'menubar', 80, 20, false],
+  ] as const)('%s', (_name, placement, left, top, opensLeft) => {
+    const { trigger } = mount(placement);
+    const { innerWidth, innerHeight } = window;
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 400, configurable: true });
+    trigger.getBoundingClientRect = () => new DOMRect(left, top, 60, 28);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.matches('[role="menu"][aria-label="Insert"]')) {
+          return new DOMRect(parseFloat(this.style.left), parseFloat(this.style.top), 200, 140);
+        }
+        if (this.firstElementChild?.getAttribute('aria-haspopup') === 'dialog') {
+          const menu = this.parentElement!.getBoundingClientRect();
+          return new DOMRect(menu.left, menu.top + 32, menu.width, 28);
+        }
+        if (this.matches('[role="dialog"][aria-label="Table"]')) {
+          const anchor = this.parentElement!.getBoundingClientRect();
+          const width = 140;
+          const x = this.style.right === '100%'
+            ? anchor.left - width - parseFloat(this.style.marginRight)
+            : anchor.right + parseFloat(this.style.marginLeft);
+          return new DOMRect(x, anchor.top + parseFloat(this.style.top), width, 160);
+        }
+        return originalRect.call(this);
+      }
+    );
+    try {
+      const menu = open(trigger);
+      const submenu = openSubmenu(menu, 'Table');
+      const menuRect = menu.getBoundingClientRect();
+      const submenuRect = submenu.getBoundingClientRect();
+      expect(menuRect.right).toBeLessThanOrEqual(window.innerWidth);
+      if (opensLeft) {
+        expect(submenu.style.right).toBe('100%');
+        expect(submenuRect.right).toBeLessThanOrEqual(menuRect.left);
+      } else {
+        expect(submenu.style.left).toBe('100%');
+        expect(submenu.style.top).toBe('-4px');
+        expect(submenuRect.left).toBeGreaterThanOrEqual(menuRect.right);
+      }
+      expect(submenuRect.left).toBeGreaterThanOrEqual(0);
+      expect(submenuRect.right).toBeLessThanOrEqual(window.innerWidth);
+      expect(submenuRect.top).toBeGreaterThanOrEqual(0);
+      expect(submenuRect.bottom).toBeLessThanOrEqual(window.innerHeight);
+    } finally {
+      bounds.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { value: innerWidth, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true });
+    }
   });
 
   test.each(['menubar', 'rail'] as const)(
