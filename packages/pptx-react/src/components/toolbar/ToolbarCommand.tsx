@@ -419,7 +419,8 @@ function useCommandOverflow<K extends PptxCommandId>(
 ): void {
   const store = usePptxCommands();
   const { t } = useTranslation();
-  const prompt = useContext(ToolbarOverflowContext)?.prompt;
+  const registry = useContext(ToolbarOverflowContext);
+  const prompt = registry ? (request: OverflowPrompt) => registry.prompt(element, request) : undefined;
   useOverflowSource(element, () => [commandOverflowEntry(store, t, id, args, { prompt })]);
 }
 

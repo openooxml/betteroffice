@@ -2799,8 +2799,10 @@ export function PptxEditorContent({
   useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,
     shortcuts, onShortcutIssue, unsupported: CLIPBOARD_IDS });
 
+  const showPresent = toolbar === undefined && !hiddenCommands.has('slideshow');
+  const hasToolbarContent = toolbar !== undefined || !readOnly || remotePeers.length > 0 || showPresent;
   const toolbarRegion =
-    !showToolbar || toolbar === null ? null : (
+    !showToolbar || toolbar === null || !hasToolbarContent ? null : (
       <div style={styles.toolbarShell}>
         <EditorChromeContext.Provider value>
           <HiddenToolbarCommandsContext.Provider value={hiddenCommands}>
@@ -2844,7 +2846,7 @@ export function PptxEditorContent({
             ) : null}
           </div>
         ) : null}
-        {toolbar === undefined && !hiddenCommands.has('slideshow') && <PresentButton />}
+        {showPresent && <PresentButton />}
       </div>
     );
 

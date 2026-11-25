@@ -201,6 +201,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [props.file]);
   const toolbarVisible = showToolbar !== false && toolbar !== null;
   const editorToolbar = toolbar !== undefined || !props.readOnly;
+  const showPresent = toolbar === undefined && chrome && !hiddenToolbarCommands.has('slideshow');
   const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, toolbarVisible, zoom);
   usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
   const callbacks = useRef(props);
@@ -323,13 +324,13 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
   return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
-    {toolbarVisible && (editorToolbar || chrome) && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
+    {toolbarVisible && (editorToolbar || showPresent) && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
         {editorToolbar && <div style={styles.toolbar}>{toolbar ?? (chrome ? <EditorToolbar mode="commands" /> : null)}</div>}
       </HiddenToolbarCommandsContext.Provider>
       {toolbar === undefined && !props.readOnly && reviewState?.proposals && !hiddenToolbarCommands.has('proposalsPanel') &&
         <ProposalsButton count={proposals.length} />}
-      {toolbar === undefined && chrome && !hiddenToolbarCommands.has('slideshow') && <PresentButton />}
+      {showPresent && <PresentButton />}
     </EditorChromeContext.Provider></div>}
     {!failure && (!props.file || !presentation || empty) && <div role="status" data-testid="pptx-worker-status" style={{ position: 'absolute' }}>
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')

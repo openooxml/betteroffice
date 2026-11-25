@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   OverflowMenu,
@@ -68,11 +68,17 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const itemsRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<OverflowMenuHandle>(null);
+  const focusedMenuItem = useRef<HTMLElement | null>(null);
+  const unitIds = useRef(new WeakMap<HTMLElement, number>());
+  const nextUnitId = useRef(0);
   const sources = useRef(new Set<OverflowSource>());
   const [sourceVersion, bumpSources] = useReducer((value: number) => value + 1, 0);
   const [, rerender] = useReducer((value: number) => value + 1, 0);
   const [focusMore, setFocusMore] = useState(false);
-  const [prompt, setPrompt] = useState<OverflowPrompt | null>(null);
+  const [prompt, setPrompt] = useState<{
+    owner: RefObject<HTMLElement | null>;
+    request: OverflowPrompt;
+  } | null>(null);
   const overflowing = useRef(false);
 
   const registry = useMemo<OverflowRegistry>(
@@ -89,7 +95,9 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
       changed() {
         if (overflowing.current) rerender();
       },
-      prompt: setPrompt,
+      prompt(owner, request) {
+        if (itemsRef.current?.contains(owner.current)) setPrompt({ owner, request });
+      },
       anchor: () => moreRef.current?.querySelector('button') ?? null,
     }),
     []
@@ -131,20 +139,39 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   }, [hidden.length, store]);
 
   const entries: OverflowMenuEntry[] = [];
-  hidden.forEach((unit, index) => {
+  for (const unit of hidden) {
     const unitEntries = sourcesIn(unit).flatMap(({ source }) => source.entries());
-    if (unitEntries.length === 0) return;
+    if (unitEntries.length === 0) continue;
+    let id = unitIds.current.get(unit);
+    if (id === undefined) {
+      id = nextUnitId.current++;
+      unitIds.current.set(unit, id);
+    }
     const heading = unit.getAttribute('role') === 'group' ? unit.getAttribute('aria-label') : null;
     entries.push({
       kind: 'group',
-      id: `unit-${index}`,
+      id: `unit-${id}`,
       label: heading ?? undefined,
       entries: unitEntries,
     });
-  });
+  }
   const menuEntries = entries.flatMap((entry, index) =>
-    index === 0 ? [entry] : [{ kind: 'separator' as const, id: `separator-${index}` }, entry]
+    index === 0 ? [entry] : [{ kind: 'separator' as const, id: `separator-${entry.id}` }, entry]
   );
+
+  useLayoutEffect(() => {
+    if (prompt && !itemsRef.current?.contains(prompt.owner.current)) {
+      setPrompt(null);
+      menuRef.current?.focus();
+    }
+    const focused = focusedMenuItem.current;
+    if (!focused || focused.isConnected) return;
+    focusedMenuItem.current = null;
+    if (registry.anchor()?.getAttribute('aria-expanded') !== 'true') return;
+    if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
+    menuRef.current?.close();
+    menuRef.current?.focus();
+  });
 
   return (
     <div
@@ -182,7 +209,16 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         </div>
       </ToolbarOverflowContext.Provider>
       {hidden.length > 0 && (
-        <span ref={moreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
+        <span
+          ref={moreRef}
+          style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}
+          onFocus={(event) => {
+            focusedMenuItem.current = event.target.closest('[role="menu"]') ? event.target : null;
+          }}
+          onBlur={(event) => {
+            if (event.relatedTarget && event.relatedTarget !== document.body) focusedMenuItem.current = null;
+          }}
+        >
           <OverflowMenu
             ref={menuRef}
             label={t('toolbar.more')}
@@ -198,7 +234,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
       )}
       {prompt && (
         <ToolbarPromptDialog
-          prompt={prompt}
+          prompt={prompt.request}
           onClose={() => {
             setPrompt(null);
             menuRef.current?.focus();

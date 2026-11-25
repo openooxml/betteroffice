@@ -25,7 +25,7 @@ export interface OverflowRegistry {
   /** A registered source now presents different entries. */
   changed(): void;
   /** Asks for a value in an accessible dialog, then returns focus to the menu button. */
-  prompt(request: OverflowPrompt): void;
+  prompt(owner: RefObject<HTMLElement | null>, request: OverflowPrompt): void;
   /** The "More" button, where popups of hidden controls open. */
   anchor(): HTMLElement | null;
 }
