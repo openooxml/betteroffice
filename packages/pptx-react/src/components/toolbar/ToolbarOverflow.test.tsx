@@ -20,7 +20,7 @@ import {
 import { createPptxCommandController } from '../../commands/createPptxCommandStore';
 import { testBinding } from '../../commands/testing';
 import { LocaleProvider } from '../../i18n';
-import { HiddenToolbarCommandsContext } from '../EditorToolbarContext';
+import { HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../EditorToolbarContext';
 import { loadMenuList } from '../../../../../shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
@@ -121,6 +121,20 @@ function mount(overrides: Parameters<typeof testBinding>[0] = {}) {
     </PptxCommandProvider>
   );
   return { harness, shared: () => shared, widget: () => widget };
+}
+
+function DefaultToolbar({ controller, hiddenToolbarCommands }: {
+  controller: ReturnType<typeof createPptxCommandController>;
+  hiddenToolbarCommands?: readonly PptxCommandId[];
+}) {
+  const hidden = useHiddenToolbarCommands(hiddenToolbarCommands);
+  return (
+    <PptxCommandProvider commands={controller.store}>
+      <HiddenToolbarCommandsContext.Provider value={hidden}>
+        <EditorToolbar mode="commands" />
+      </HiddenToolbarCommandsContext.Provider>
+    </PptxCommandProvider>
+  );
 }
 
 function more(): HTMLElement {
@@ -507,21 +521,99 @@ describe('PPTX toolbar overflow', () => {
 
   test('leaves hidden default controls out of the More menu', () => {
     railWidth = 1000;
+    const controller = createPptxCommandController();
+    controller.attach(testBinding().binding);
+    const view = render(<DefaultToolbar controller={controller} />);
+    resize(60);
+    const menu = openMenu();
+    const labels = () => items(menu).map((item) => item.dataset.label);
+    expect(labels()).toContain('Bold');
+    expect(labels()).toContain('Alignment');
+
+    view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['bold', 'alignment']} />);
+    expect(labels()).toContain('Italic');
+    expect(labels()).not.toContain('Bold');
+    expect(labels()).not.toContain('Alignment');
+  });
+
+  test.each([
+    ['Font size', 'Custom size…', 'Size in points', '30', 'fontSize'],
+    ['Text color', 'Custom color…', 'Hex color', '#aabbcc', 'textColor'],
+  ] as const)('dismisses the %s dialog when its toolbar command is hidden', async (name, custom, field, value, command) => {
+    railWidth = 40;
     const harness = testBinding();
     const controller = createPptxCommandController();
     controller.attach(harness.binding);
-    render(
-      <PptxCommandProvider commands={controller.store}>
-        <HiddenToolbarCommandsContext.Provider value={new Set(['bold', 'alignment'] as const)}>
-          <EditorToolbar mode="commands" />
-        </HiddenToolbarCommandsContext.Provider>
-      </PptxCommandProvider>
-    );
-    resize(60);
-    const labels = items(openMenu()).map((item) => item.dataset.label);
-    expect(labels).toContain('Italic');
-    expect(labels).not.toContain('Bold');
-    expect(labels).not.toContain('Alignment');
+    const view = render(<DefaultToolbar controller={controller} />);
+    const entry = items(openMenu()).find((item) => item.dataset.label === name)!;
+    act(() => entry.focus());
+    key(entry, 'ArrowRight');
+    const option = within(screen().getByRole('menu', { name })).getByRole('menuitem', { name: custom });
+    act(() => option.focus());
+    key(option, 'Enter');
+    const dialog = screen().getByRole('dialog', { name });
+    const input = within(dialog).getByLabelText(field);
+    fireEvent.change(input, { target: { value } });
+    expect(within(dialog).getByRole('button', { name: 'Apply' }).hasAttribute('disabled')).toBe(false);
+
+    view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['alignment']} />);
+    expect(screen().getByRole('dialog', { name })).toBe(dialog);
+    view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['alignment', command]} />);
+    expect(screen().queryByRole('dialog', { name })).toBeNull();
+    expect(dialog.isConnected).toBe(false);
+    expect(document.activeElement).toBe(more());
+    await settle();
+    expect(harness.calls).toEqual([]);
+  });
+
+  test('preserves More menu focus across group removal and restores it when the item is hidden', () => {
+    railWidth = 40;
+    const controller = createPptxCommandController();
+    controller.attach(testBinding().binding);
+    const view = render(<DefaultToolbar controller={controller} />);
+    const menu = openMenu();
+    const italic = items(menu).find((item) => item.dataset.label === 'Italic')!;
+    act(() => italic.focus());
+    expect(document.activeElement).toBe(italic);
+
+    view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['undo', 'redo']} />);
+    expect(items(menu).map((item) => item.dataset.label)).not.toContain('Undo');
+    expect(items(menu).find((item) => item.dataset.label === 'Italic')).toBe(italic);
+    expect(document.activeElement).toBe(italic);
+
+    view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['undo', 'redo', 'italic']} />);
+    expect(italic.isConnected).toBe(false);
+    expect(screen().queryByRole('menu', { name: 'More' })).toBeNull();
+    expect(document.activeElement).toBe(more());
+  });
+
+  test('stops observing each removed toolbar group before unmount', async () => {
+    railWidth = 2000;
+    const originalObserver = globalThis.ResizeObserver;
+    const observed = new Set<Element>();
+    globalThis.ResizeObserver = class {
+      observe(element: Element) { observed.add(element); }
+      unobserve(element: Element) { observed.delete(element); }
+      disconnect() { observed.clear(); }
+    } as unknown as typeof ResizeObserver;
+    try {
+      const controller = createPptxCommandController();
+      controller.attach(testBinding().binding);
+      const view = render(<DefaultToolbar controller={controller} />);
+      for (let count = 0; count < 2; count++) {
+        const history = view.getByRole('group', { name: 'History' });
+        await settle();
+        expect(observed.has(history)).toBe(true);
+        view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['undo', 'redo']} />);
+        await settle();
+        expect(history.isConnected).toBe(false);
+        expect(observed.has(history)).toBe(false);
+        view.rerender(<DefaultToolbar controller={controller} />);
+      }
+    } finally {
+      cleanup();
+      globalThis.ResizeObserver = originalObserver;
+    }
   });
 
   test('keeps toolbar groups with the same translated label distinct when filtering', () => {
