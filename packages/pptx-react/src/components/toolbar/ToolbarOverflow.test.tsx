@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -15,6 +15,7 @@ import {
   ToolbarGroup,
   ToolbarMenuItem,
   ToolbarOverflow,
+  type PptxCommandId,
 } from '../../index';
 import { createPptxCommandController } from '../../commands/createPptxCommandStore';
 import { testBinding } from '../../commands/testing';
@@ -521,5 +522,43 @@ describe('PPTX toolbar overflow', () => {
     expect(labels).toContain('Italic');
     expect(labels).not.toContain('Bold');
     expect(labels).not.toContain('Alignment');
+  });
+
+  test('keeps toolbar groups with the same translated label distinct when filtering', () => {
+    railWidth = 2000;
+    const controller = createPptxCommandController();
+    controller.attach(testBinding().binding);
+    const name = 'Presentation actions';
+    const i18n = { toolbar: { groups: { file: name, slides: name } } };
+    const toolbar = (hidden: readonly PptxCommandId[]) => (
+      <PptxCommandProvider commands={controller.store}>
+        <HiddenToolbarCommandsContext.Provider value={new Set(hidden)}>
+          <EditorToolbar mode="commands" i18n={i18n} />
+        </HiddenToolbarCommandsContext.Provider>
+      </PptxCommandProvider>
+    );
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const view = render(toolbar([]));
+      const groups = view.getAllByRole('group', { name });
+      expect(groups).toHaveLength(2);
+      const file = within(groups[0]!);
+      expect(file.getByRole('button', { name: 'Save' })).toBeDefined();
+      expect(file.getByRole('button', { name: 'Export PNG' })).toBeDefined();
+      const slides = groups[1]!;
+      const newSlide = within(slides).getByRole('button', { name: 'New slide' });
+
+      view.rerender(toolbar(['save', 'exportPng']));
+      const duplicateKeyWarnings = errors.mock.calls.filter(([message]) =>
+        /same key|duplicate key/i.test(String(message))
+      );
+      expect(duplicateKeyWarnings).toHaveLength(0);
+      expect(view.getByRole('group', { name })).toBe(slides);
+      expect(within(slides).getByRole('button', { name: 'New slide' })).toBe(newSlide);
+      expect(view.queryByRole('button', { name: 'Save' })).toBeNull();
+      expect(view.queryByRole('button', { name: 'Export PNG' })).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
