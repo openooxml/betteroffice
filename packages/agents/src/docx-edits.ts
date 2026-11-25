@@ -1,14 +1,8 @@
 import { engines } from '#agents-engines';
-import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphTarget, TableCellAnchor, TablePayload, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphInput, DocxParagraphTarget, TableCellAnchor, TablePayload, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import type { BlockContent, ParagraphContent, Run, TextFormatting, ParagraphFormatting } from '@betteroffice/docx/types/document';
 import { plainText } from './prototype';
 import { DocumentToolError, type TableCellPosition } from './types';
-
-/** A new paragraph of plain text. */
-export interface PlainParagraph {
-  text: string;
-  styleId?: string;
-}
 
 export interface TableCell {
   story: string;
@@ -380,24 +374,39 @@ function anchorRunFormat(draft: YrsSession, target: DocxParagraphTarget) {
   return { attrs, formatting, tableParagraph, tableRun, styles: source?.package.styles, markProperties: mark.properties };
 }
 
-function applyAnchorRunFormat(draft: YrsSession, created: readonly DocxParagraphTarget[], paragraphs: readonly PlainParagraph[], attrs: Record<string, unknown>, formatting: TextFormatting | undefined) {
-  created.forEach(({ story, paraId }, index) => {
-    const { text } = paragraphs[index];
-    if (!text) return;
-    draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{ text, formatting: formatting ?? {} }]);
-    const current = paragraphSegments(draft, { story, paraId }).content;
-    const cleared = Object.fromEntries(current.flatMap(segment => Object.keys(runAttributes(segment.attributes)).map(key => [key, null])));
-    formatParagraph(draft, { story, paraId }, { other: { ...cleared, ...attrs } });
-  });
+function paragraphText(paragraph: DocxParagraphInput): string {
+  return paragraph.runs ? paragraph.runs.map(run => run.text).join('') : paragraph.text;
 }
 
-function setInheritedRunFormat(draft: YrsSession, created: readonly DocxParagraphTarget[], paragraphs: readonly PlainParagraph[], inherited: readonly Record<string, unknown>[]) {
+function emptyParagraph({ styleId }: DocxParagraphInput): DocxParagraphInput {
+  return styleId === undefined ? { text: '' } : { text: '', styleId };
+}
+
+function writeParagraphsWithBase(
+  draft: YrsSession,
+  created: readonly DocxParagraphTarget[],
+  paragraphs: readonly DocxParagraphInput[],
+  baseFor: (index: number) => Record<string, unknown>,
+  sourceFormatting?: { formatting: TextFormatting | undefined },
+) {
   created.forEach(({ story, paraId }, index) => {
-    const { text } = paragraphs[index];
+    const paragraph = paragraphs[index];
+    const text = paragraphText(paragraph);
     if (!text) return;
-    const current = paragraphSegments(draft, { story, paraId }).content;
-    const cleared = Object.fromEntries(current.flatMap(segment => Object.keys(runAttributes(segment.attributes)).map(key => [key, null])));
-    formatParagraph(draft, { story, paraId }, { other: { ...cleared, ...inherited[index] } });
+    if (sourceFormatting) {
+      const overlaid = Boolean(paragraph.runs?.some(run => run.marks !== undefined));
+      draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{
+        text,
+        formatting: sourceFormatting.formatting ?? {},
+        ...(overlaid ? { marksKey: 'overlaid' } : {}),
+      }]);
+    }
+    const seed = text === ' ' ? 'x' : ' ';
+    draft.applyRawOps(story, [{ op: 'insert', index: draft.locateParagraph(story, paraId).end, text: seed, attrs: baseFor(index) }]);
+    const target = { kind: 'paragraph' as const, story, paraId };
+    hostEdit(draft, paragraph.runs
+      ? { op: 'replaceText', target, runs: paragraph.runs }
+      : { op: 'replaceText', target, text: paragraph.text });
   });
 }
 
@@ -461,14 +470,15 @@ function applyCopiedProperties(draft: YrsSession, story: string, created: readon
   });
 }
 
-export function insertParagraphsWithAnchorFormat(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly PlainParagraph[]): DocxParagraphTarget[] {
+export function insertParagraphsWithAnchorFormat(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[]): DocxParagraphTarget[] {
   const { attrs, formatting } = anchorRunFormat(draft, target);
-  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
-  if (attrs) applyAnchorRunFormat(draft, created, paragraphs, attrs, formatting);
+  if (!attrs) return hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: paragraphs.map(emptyParagraph) }).newParagraphs;
+  writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting });
   return created;
 }
 
-export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly PlainParagraph[], runFormat?: 'style' | 'anchor'): DocxParagraphTarget[] {
+export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[], runFormat?: 'style' | 'anchor'): DocxParagraphTarget[] {
   const anchor = anchorRunFormat(draft, target);
   const { markProperties } = anchor;
   const anchorStyle = typeof markProperties.pStyle === 'string' ? markProperties.pStyle : null;
@@ -479,20 +489,24 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
     const direct = directProperties(markProperties, inheritance.paragraphFormatting(anchorStyle, anchor.tableParagraph));
     const effective = paragraphs.map(({ styleId }) => styleId ?? anchorStyle);
     inherited = effective.map(style => inheritance.attributes(style, null, anchor.tableRun));
-    const seeded = paragraphs.map(({ text }, index) => effective[index] ? { text, styleId: effective[index] } : { text });
+    const seeded: DocxParagraphInput[] = effective.map(styleId => styleId ? { text: '', styleId } : { text: '' });
     created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'start', paragraphs: seeded }).newParagraphs;
     const current = new Map(draft.storySegments(target.story).flatMap((segment): Array<[string, Record<string, unknown>]> => segment.kind === 'pilcrow' ? [[segment.paraId, segment.properties]] : []));
     created.forEach((entry, index) => {
       applyDirectProperties(draft, entry, current.get(entry.paraId), direct, effective[index], markProperties);
     });
   } finally { inheritance.dispose(); }
-  if (runFormat === 'anchor' && anchor.attrs) applyAnchorRunFormat(draft, created, paragraphs, anchor.attrs, anchor.formatting);
-  else setInheritedRunFormat(draft, created, paragraphs, inherited);
+  if (runFormat === 'anchor' && anchor.attrs) {
+    const attrs = anchor.attrs;
+    writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting: anchor.formatting });
+  } else {
+    writeParagraphsWithBase(draft, created, paragraphs, index => inherited[index]);
+  }
   return created;
 }
 
 /** Inserts paragraphs after a list item with its list, level, style and paragraph formatting; text takes its last plain run's formatting. */
-export function continueList(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly PlainParagraph[]): DocxParagraphTarget[] {
+export function continueList(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[]): DocxParagraphTarget[] {
   const segments = draft.storySegments(target.story);
   const end = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === target.paraId);
   const anchor = segments[end] as Pilcrow;
@@ -521,15 +535,9 @@ export function continueList(draft: YrsSession, target: DocxParagraphTarget, par
   } finally { inheritance.dispose(); }
   const attrs = run ? runAttributes(run.attributes)
     : paragraphMarkAttrs(anchor.properties.defaultTextFormatting as TextFormatting | null | undefined);
-  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: paragraphs.map(({ text, styleId }) => ({ text: attrs ? '' : text, styleId })) }).newParagraphs;
+  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: attrs ? paragraphs.map(emptyParagraph) : paragraphs }).newParagraphs;
   applyCopiedProperties(draft, target.story, created, copiedProperties(anchor.properties, paragraphFormatting ?? anchor.properties._originalFormatting), LIST_PROPERTIES);
-  created.forEach(({ story, paraId }, index) => {
-    const { text } = paragraphs[index];
-    if (attrs && text) {
-      draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{ text, formatting: formatting ?? {} }]);
-      draft.applyRawOps(story, [{ op: 'insert', index: draft.locateParagraph(story, paraId).start, text, attrs }]);
-    }
-  });
+  if (attrs) writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting });
   return created;
 }
 

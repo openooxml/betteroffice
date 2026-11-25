@@ -1,5 +1,5 @@
 ---
-'@betteroffice/agents': patch
+'@betteroffice/agents': minor
 ---
 
-`docx_edit` `insert_paragraphs` accepts optional `runs` (text with `bold`, `italic` and `underline`) in place of `text`, so mixed formatting needs no follow-up `format_text` edits. It works with `runFormat` and `list: continue`; `text` is unchanged.
+`docx_edit` `insert_paragraphs` now accepts `runs` (`text` with optional `bold`, `italic`, `underline`) instead of `text` for mixed-format paragraphs in one edit, including with `runFormat` and `list: continue`. Opt-in per paragraph; `text` is unchanged.
