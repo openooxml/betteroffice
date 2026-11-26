@@ -165,7 +165,8 @@ function DefaultToolbarItems() {
     [['toolbar.groups.alignment', 'alignment']],
     [['toolbar.groups.shape', 'shapeFill', 'shapeStrokeColor', 'shapeStrokeWidth', 'shapeAdjustment', 'zOrder']],
   ];
-  const visible = sections.flatMap((section) => {
+  const visible: ReactNode[] = [];
+  for (const section of sections) {
     const groups = section.flatMap(([id, ...controls]) => {
       const items = controls.flatMap<ReactNode>((control) => {
         const command = typeof control === 'string' ? control : control[0];
@@ -174,16 +175,17 @@ function DefaultToolbarItems() {
       });
       return items.length ? [<ToolbarGroup key={id} label={t(id)}>{items}</ToolbarGroup>] : [];
     });
-    return groups.length ? [{ id: section[0][0], groups }] : [];
-  });
+    if (groups.length === 0) continue;
+    visible.push(
+      <Fragment key={section[0][0]}>
+        {visible.length > 0 && <ToolbarSeparator />}
+        {groups}
+      </Fragment>
+    );
+  }
   return (
     <>
-      {visible.map(({ id: sectionId, groups }, index) => (
-        <Fragment key={sectionId}>
-          {index > 0 && <ToolbarSeparator />}
-          {groups}
-        </Fragment>
-      ))}
+      {visible}
       <PptxPluginToolbar />
     </>
   );

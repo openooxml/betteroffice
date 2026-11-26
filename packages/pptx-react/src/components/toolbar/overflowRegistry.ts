@@ -1,21 +1,12 @@
 import { createContext, useContext, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
+import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
 
 /** A control's representation in the overflow menu. */
 export interface OverflowSource {
   element(): HTMLElement | null;
   entries(): readonly OverflowMenuEntry[];
-}
-
-/** A value an overflow action asks for in a dialog, such as a custom color. */
-export interface OverflowPrompt {
-  title: string;
-  label: string;
-  placeholder?: string;
-  initialValue?: string;
-  valid(value: string): boolean;
-  submit(value: string): void;
 }
 
 export interface OverflowRegistry {
@@ -25,7 +16,7 @@ export interface OverflowRegistry {
   /** A registered source now presents different entries. */
   changed(): void;
   /** Asks for a value in an accessible dialog, then returns focus to the menu button. */
-  prompt(owner: RefObject<HTMLElement | null>, request: OverflowPrompt): void;
+  prompt(owner: RefObject<HTMLElement | null>, request: MenuPromptRequest): void;
   /** The "More" button, where popups of hidden controls open. */
   anchor(): HTMLElement | null;
 }

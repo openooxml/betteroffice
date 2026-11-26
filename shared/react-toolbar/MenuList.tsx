@@ -50,6 +50,7 @@ export interface OverflowMenuColors {
 }
 
 export { DEFAULT_MENU_COLORS } from './menuColors';
+export { MenuPrompt } from './MenuPrompt';
 
 const ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 const VIEWPORT_MARGIN = 8;

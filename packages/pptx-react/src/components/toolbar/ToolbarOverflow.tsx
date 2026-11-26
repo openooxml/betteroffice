@@ -14,6 +14,8 @@ import {
   OverflowMenu,
   type OverflowMenuEntry,
 } from '../../../../../shared/react-toolbar/OverflowMenu';
+import { loadedMenuPrompt } from '../../../../../shared/react-toolbar/menuListLoader';
+import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
 import {
   inheritedToolbarTokens,
   toolbarButtonStyle,
@@ -32,11 +34,9 @@ import {
   ToolbarOverflowContext,
   useOverflowRegistry,
   useOverflowSource,
-  type OverflowPrompt,
   type OverflowRegistry,
   type OverflowSource,
 } from './overflowRegistry';
-import { ToolbarPromptDialog } from './ToolbarPromptDialog';
 
 function isInteractive(target: EventTarget | null): boolean {
   return (
@@ -79,7 +79,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const [focusMore, setFocusMore] = useState(false);
   const [prompt, setPrompt] = useState<{
     owner: RefObject<HTMLElement | null>;
-    request: OverflowPrompt;
+    request: MenuPromptRequest;
   } | null>(null);
   const overflowing = useRef(false);
 
@@ -177,6 +177,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
     if (active === document.body || !active?.isConnected) focusEditor();
   });
 
+  const Prompt = prompt && loadedMenuPrompt();
   return (
     <div
       className={className}
@@ -227,7 +228,14 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
           />
         </span>
       )}
-      {prompt && <ToolbarPromptDialog prompt={prompt.request} onClose={closePrompt} />}
+      {prompt && Prompt && (
+        <Prompt
+          prompt={prompt.request}
+          cancelLabel={t('commands.cancel')}
+          applyLabel={t('commands.apply')}
+          onClose={closePrompt}
+        />
+      )}
     </div>
   );
 }

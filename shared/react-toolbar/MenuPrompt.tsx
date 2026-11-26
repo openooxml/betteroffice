@@ -1,27 +1,37 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { useTranslation } from '../../i18n';
 import {
   toolbarButtonStyle,
   toolbarPrimaryButtonStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
-import type { OverflowPrompt } from './overflowRegistry';
+} from './theme';
+
+export interface MenuPromptRequest {
+  title: string;
+  label: string;
+  placeholder?: string;
+  initialValue?: string;
+  valid(value: string): boolean;
+  submit(value: string): void;
+}
 
 const FOCUSABLE = 'input, button:not([disabled])';
 
 const DIALOG_BUTTON = { height: 30, padding: '0 12px' } as const;
 
 /** A modal dialog asking for one value an overflow action needs. */
-export function ToolbarPromptDialog({
+export function MenuPrompt({
   prompt,
+  cancelLabel,
+  applyLabel,
   onClose,
 }: {
-  prompt: OverflowPrompt;
+  prompt: MenuPromptRequest;
+  cancelLabel: string;
+  applyLabel: string;
   onClose(): void;
 }) {
-  const { t } = useTranslation();
   const cancelFocus = useFocusRing<HTMLButtonElement>();
   const applyFocus = useFocusRing<HTMLButtonElement>();
   const [value, setValue] = useState(prompt.initialValue ?? '');
@@ -134,7 +144,7 @@ export function ToolbarPromptDialog({
               color: toolbarTheme.ink,
             }}
           >
-            {t('commands.cancel')}
+            {cancelLabel}
           </button>
           <button
             type="submit"
@@ -148,7 +158,7 @@ export function ToolbarPromptDialog({
               ...DIALOG_BUTTON,
             }}
           >
-            {t('commands.apply')}
+            {applyLabel}
           </button>
         </div>
       </form>
