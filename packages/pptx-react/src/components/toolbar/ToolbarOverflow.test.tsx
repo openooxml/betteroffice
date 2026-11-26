@@ -537,6 +537,38 @@ describe('PPTX toolbar overflow', () => {
     expect(labels()).not.toContain('Alignment');
   });
 
+  test.each(['Bold', 'Outside'] as const)(
+    'preserves keyboard focus when filtering removes visible Bold with focus on %s',
+    (focus) => {
+      railWidth = 1000;
+      const controller = createPptxCommandController();
+      controller.attach({
+        ...testBinding().binding,
+        focusEditor: () => screen().getByTestId('editor-input').focus(),
+      });
+      const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+        <>
+          <button type="button">Outside</button>
+          <textarea data-testid="editor-input" />
+          <DefaultToolbar controller={controller} hiddenToolbarCommands={hiddenToolbarCommands} />
+        </>
+      );
+      const view = render(ui());
+      const bold = screen().getByRole('button', { name: 'Bold' });
+      const outside = screen().getByRole('button', { name: 'Outside' });
+      expect(screen().queryByTestId('pptx-toolbar-more')).toBeNull();
+      act(() => bold.focus());
+      expect(document.activeElement).toBe(bold);
+      if (focus === 'Outside') act(() => outside.focus());
+
+      view.rerender(ui(['bold']));
+      expect(bold.isConnected).toBe(false);
+      expect(screen().queryByRole('button', { name: 'Bold' })).toBeNull();
+      expect(screen().queryByTestId('pptx-toolbar-more')).toBeNull();
+      expect(document.activeElement).toBe(focus === 'Outside' ? outside : screen().getByTestId('editor-input'));
+    }
+  );
+
   test.each([
     ['Font size', 'Custom size…', 'Size in points', '30', 'fontSize'],
     ['Text color', 'Custom color…', 'Hex color', '#aabbcc', 'textColor'],
