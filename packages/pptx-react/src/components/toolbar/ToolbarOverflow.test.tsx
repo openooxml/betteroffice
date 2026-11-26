@@ -531,6 +531,7 @@ describe('PPTX toolbar overflow', () => {
     expect(labels()).toContain('Alignment');
 
     view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['bold', 'alignment']} />);
+    expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
     expect(labels()).toContain('Italic');
     expect(labels()).not.toContain('Bold');
     expect(labels()).not.toContain('Alignment');
@@ -553,11 +554,13 @@ describe('PPTX toolbar overflow', () => {
     key(option, 'Enter');
     const dialog = screen().getByRole('dialog', { name });
     const input = within(dialog).getByLabelText(field);
+    expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value } });
     expect(within(dialog).getByRole('button', { name: 'Apply' }).hasAttribute('disabled')).toBe(false);
 
     view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['alignment']} />);
     expect(screen().getByRole('dialog', { name })).toBe(dialog);
+    expect(document.activeElement).toBe(input);
     view.rerender(<DefaultToolbar controller={controller} hiddenToolbarCommands={['alignment', command]} />);
     expect(screen().queryByRole('dialog', { name })).toBeNull();
     expect(dialog.isConnected).toBe(false);
@@ -585,6 +588,88 @@ describe('PPTX toolbar overflow', () => {
     expect(italic.isConnected).toBe(false);
     expect(screen().queryByRole('menu', { name: 'More' })).toBeNull();
     expect(document.activeElement).toBe(more());
+  });
+
+  test.each(['trigger', 'menu', 'dialog', 'a dialog that stays open', 'outside'] as const)(
+    'preserves keyboard focus when filtering removes More with focus on %s',
+    (focus) => {
+      railWidth = 50;
+      const harness = testBinding();
+      const controller = createPptxCommandController();
+      controller.attach({
+        ...harness.binding,
+        focusEditor: () => screen().getByTestId('editor-input').focus(),
+      });
+      const hidden: readonly PptxCommandId[] = [
+        'undo', 'redo', 'save', 'exportPng', 'insertSlide', 'zoom', 'tool', 'insertImage',
+        'fontFamily', 'fontSizeStep', 'bold', 'underline', 'strikethrough', 'textColor',
+        'alignment', 'shapeFill', 'shapeStrokeColor', 'shapeStrokeWidth', 'shapeAdjustment', 'zOrder',
+      ];
+      const ui = (hiddenToolbarCommands: readonly PptxCommandId[]) => (
+        <>
+          <button type="button">Outside</button>
+          <textarea data-testid="editor-input" />
+          <DefaultToolbar controller={controller} hiddenToolbarCommands={hiddenToolbarCommands} />
+        </>
+      );
+      const view = render(ui(hidden));
+      const trigger = more();
+      const outside = screen().getByRole('button', { name: 'Outside' });
+      const keepDialog = focus === 'a dialog that stays open';
+      let target = trigger;
+      if (focus === 'menu') {
+        target = within(openMenu('ArrowUp')).getByRole('menuitemcheckbox', { name: 'Italic' });
+      } else if (focus === 'dialog' || keepDialog) {
+        const size = within(openMenu()).getByRole('menuitem', { name: 'Font size' });
+        key(size, 'ArrowRight');
+        const custom = within(screen().getByRole('menu', { name: 'Font size' }))
+          .getByRole('menuitem', { name: 'Custom size…' });
+        act(() => custom.focus());
+        key(custom, 'Enter');
+        target = within(screen().getByRole('dialog', { name: 'Font size' }))
+          .getByLabelText('Size in points');
+      } else {
+        target = focus === 'outside' ? outside : trigger;
+        act(() => target.focus());
+      }
+      expect(document.activeElement).toBe(target);
+
+      view.rerender(ui([...hidden, keepDialog ? 'italic' : 'fontSize']));
+      expect(trigger.isConnected).toBe(false);
+      expect(screen().queryByTestId('pptx-toolbar-more')).toBeNull();
+      expect(screen().queryByRole('menu', { name: 'More' })).toBeNull();
+      if (keepDialog) {
+        expect(document.activeElement).toBe(target);
+        key(target, 'Escape');
+      }
+      expect(screen().queryByRole('dialog', { name: 'Font size' })).toBeNull();
+      expect(screen().getByRole('button', { name: keepDialog ? 'Font size' : 'Italic' })).toBeDefined();
+      expect(document.activeElement).toBe(focus === 'outside' ? outside : screen().getByTestId('editor-input'));
+    }
+  );
+
+  test.each(['Italic', 'Text color'])('keeps More open after hovering %s from a focused submenu', (label) => {
+    railWidth = 40;
+    const harness = testBinding();
+    const controller = createPptxCommandController();
+    controller.attach(harness.binding);
+    render(<DefaultToolbar controller={controller} />);
+    const menu = openMenu();
+    const size = within(menu).getByRole('menuitem', { name: 'Font size' });
+    act(() => size.focus());
+    key(size, 'ArrowRight');
+    const submenu = screen().getByRole('menu', { name: 'Font size' });
+    expect(submenu.contains(document.activeElement)).toBe(true);
+
+    const hovered = items(menu).find((item) => item.dataset.label === label)!;
+    fireEvent.mouseOver(hovered);
+    expect(screen().queryByRole('menu', { name: 'Font size' })).toBeNull();
+
+    harness.update({ canUndo: false });
+    act(() => controller.refresh());
+    expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(within(menu).getByRole('menuitem', { name: 'Undo' }).getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(hovered);
   });
 
   test('stops observing each removed toolbar group before unmount', async () => {

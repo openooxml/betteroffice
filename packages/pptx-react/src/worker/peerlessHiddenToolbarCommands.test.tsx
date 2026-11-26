@@ -1,10 +1,10 @@
 import { deck, open } from './peerlessTestHarness';
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import type { PptxCommandId } from '../commands/types';
 import { PptxEditor } from '../PptxEditor';
 
-const { render } = await import('@testing-library/react');
+const { render, waitFor } = await import('@testing-library/react');
 
 test('hiddenToolbarCommands leaves the listed controls out of the default toolbar', async () => {
   const value = await open({ hiddenToolbarCommands: [
@@ -63,7 +63,37 @@ test('the in-thread read-only toolbar shell disappears when Present is hidden', 
   expect(editor.firstElementChild).toBe(imageInput);
 });
 
-test('the worker read-only editor omits the toolbar shell when Present is hidden', async () => {
-  const { view, stage } = await open({ readOnly: true, hiddenToolbarCommands: ['slideshow'] });
-  expect(view.getByTestId('pptx-worker-editor').firstElementChild).toBe(stage.parentElement);
+test('the worker read-only editor refits the slide when Present is toggled without ResizeObserver', async () => {
+  const observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = undefined!;
+  try {
+    const file = await deck();
+    const ready = mock(() => {});
+    const ui = (hiddenToolbarCommands: readonly PptxCommandId[]) => (
+      <PptxEditor file={file} fonts={[]} defaultFonts={false} readOnly onReady={ready}
+        hiddenToolbarCommands={hiddenToolbarCommands} />
+    );
+    const view = render(ui(['slideshow']));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    const stage = view.getByRole('application');
+    const canvas = view.getByTestId('pptx-slide-canvas');
+    const editor = view.getByTestId('pptx-worker-editor');
+    expect(editor.firstElementChild).toBe(stage.parentElement);
+    expect(canvas.style.height).toBe('540px');
+
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 310 });
+    view.rerender(ui([]));
+    const present = view.getByTestId('pptx-present');
+    expect(editor.firstElementChild?.contains(present)).toBe(true);
+    await waitFor(() => expect(canvas.style.height).toBe('270px'));
+
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 580 });
+    view.rerender(ui(['slideshow']));
+    expect(present.isConnected).toBe(false);
+    expect(editor.firstElementChild).toBe(stage.parentElement);
+    await waitFor(() => expect(canvas.style.height).toBe('540px'));
+    expect(ready).toHaveBeenCalledTimes(1);
+  } finally {
+    globalThis.ResizeObserver = observer;
+  }
 });
