@@ -537,6 +537,39 @@ describe('PPTX toolbar overflow', () => {
     expect(labels()).not.toContain('Alignment');
   });
 
+  test('keeps a restored submenu closed while focus is outside More', () => {
+    railWidth = 40;
+    const controller = createPptxCommandController();
+    controller.attach(testBinding().binding);
+    const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+      <>
+        <button type="button">Outside</button>
+        <DefaultToolbar controller={controller} hiddenToolbarCommands={hiddenToolbarCommands} />
+      </>
+    );
+    const view = render(ui());
+    const menu = openMenu();
+    const alignment = within(menu).getByRole('menuitem', { name: 'Alignment' });
+    act(() => alignment.focus());
+    key(alignment, 'ArrowRight');
+    expect(screen().getByRole('menu', { name: 'Alignment' }).contains(document.activeElement)).toBe(true);
+    const outside = view.getByRole('button', { name: 'Outside' });
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
+
+    view.rerender(ui(['alignment']));
+    expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(alignment.isConnected).toBe(false);
+    expect(screen().queryByRole('menu', { name: 'Alignment' })).toBeNull();
+    expect(document.activeElement).toBe(outside);
+
+    view.rerender(ui());
+    expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(within(menu).getByRole('menuitem', { name: 'Alignment' })).toBeDefined();
+    expect(screen().queryByRole('menu', { name: 'Alignment' })).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
+
   test.each(['Bold', 'Outside'] as const)(
     'preserves keyboard focus when filtering removes visible Bold with focus on %s',
     (focus) => {
@@ -740,6 +773,11 @@ describe('PPTX toolbar overflow', () => {
     expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
     expect(within(menu).getByRole('menuitem', { name: 'Undo' }).getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(hovered);
+    if (label === 'Text color') {
+      const colors = screen().getByRole('menu', { name: 'Text color' });
+      key(hovered, 'ArrowRight');
+      expect(document.activeElement).toBe(items(colors)[0]);
+    }
   });
 
   test('stops observing each removed toolbar group before unmount', async () => {
