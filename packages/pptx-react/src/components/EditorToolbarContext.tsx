@@ -20,7 +20,7 @@ export const ToolbarModeContext = createContext<'legacy' | 'commands' | null>(nu
 /** Set by the editor around its toolbar region, whose locale and shortcuts it already owns. */
 export const EditorChromeContext = createContext(false);
 
-/** Built-in commands whose controls the default toolbar leaves out. */
+/** Built-in commands hidden from toolbar controls. */
 export const HiddenToolbarCommandsContext = createContext<ReadonlySet<PptxCommandId>>(new Set());
 
 export function useHiddenToolbarCommands(ids: readonly PptxCommandId[] | undefined): ReadonlySet<PptxCommandId> {

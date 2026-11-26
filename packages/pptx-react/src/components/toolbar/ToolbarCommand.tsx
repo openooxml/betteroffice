@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useContext, useId, useRef } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import type { ParagraphAlignment } from '@betteroffice/pptx';
 import type { TFunction, TranslationKey } from '@betteroffice/pptx-i18n';
@@ -23,6 +23,7 @@ import type {
   PptxZOrderMove,
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
+import { HiddenToolbarCommandsContext } from '../EditorToolbarContext';
 import { SHAPE_PRESETS, type PptxShapePreset } from '../toolbarTypes';
 import { ColorPicker } from '../ui/ColorPicker';
 import { EditableCombobox } from '../ui/EditableCombobox';
@@ -425,11 +426,29 @@ function useCommandOverflow<K extends PptxCommandId>(
   useOverflowSource(element, () => [commandOverflowEntry(store, t, id, args, { prompt })]);
 }
 
+function VisibleToolbarCommand({ id, children }: {
+  id: PptxCommandId | PptxPluginCommandId;
+  children: ReactNode;
+}) {
+  const hidden = useContext(HiddenToolbarCommandsContext);
+  return !isPluginCommandId(id) && hidden.has(id) ? null : children;
+}
+
 /**
  * A button bound to one command, showing its pressed and disabled state.
  * @experimental
  */
 export function ToolbarCommandButton<K extends PptxCommandId | PptxPluginCommandId>(
+  props: ToolbarCommandButtonProps<K>
+) {
+  return (
+    <VisibleToolbarCommand id={props.id}>
+      <CommandButton<K> {...props} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandButton<K extends PptxCommandId | PptxPluginCommandId>(
   props: ToolbarCommandButtonProps<K>
 ) {
   const { id, children, label, className, style } = props;
@@ -876,6 +895,14 @@ export function ToolbarCommandSelect<K extends PptxSelectCommandId>({
   id,
   className,
 }: ToolbarCommandSelectProps<K>) {
+  return (
+    <VisibleToolbarCommand id={id}>
+      <CommandSelect id={id} className={className} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandSelect({ id, className }: ToolbarCommandSelectProps<PptxSelectCommandId>) {
   let control: ReactNode = null;
   switch (id) {
     case 'fontFamily':
@@ -930,7 +957,7 @@ export function ToolbarCommandSelect<K extends PptxSelectCommandId>({
 }
 
 function ToolButton({ value }: { value: 'select' | 'textBox' }) {
-  return <ToolbarCommandButton id="tool" args={{ value }} />;
+  return <CommandButton id="tool" args={{ value }} />;
 }
 
 const COLOR_TEST_IDS: Record<ColorCommandId, string> = {
@@ -1022,8 +1049,8 @@ function ArrangeItem({
 function FontSizeSteps() {
   return (
     <>
-      <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'decrease' }} />
-      <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'increase' }} />
+      <CommandButton id="fontSizeStep" args={{ direction: 'decrease' }} />
+      <CommandButton id="fontSizeStep" args={{ direction: 'increase' }} />
     </>
   );
 }
@@ -1035,15 +1062,25 @@ function FontSizeSteps() {
 export function ToolbarCommand<K extends PptxCommandId | PptxPluginCommandId>(
   props: ToolbarCommandProps<K>
 ) {
+  return (
+    <VisibleToolbarCommand id={props.id}>
+      <CommandControl<K> {...props} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandControl<K extends PptxCommandId | PptxPluginCommandId>(
+  props: ToolbarCommandProps<K>
+) {
   const { id, className } = props;
   if (isPluginCommandId(id)) {
     const pluginId: PptxPluginCommandId = id;
-    return <ToolbarCommandButton id={pluginId} className={className} />;
+    return <CommandButton id={pluginId} className={className} />;
   }
   const args = (props as { args?: unknown }).args;
   if (args === undefined) {
     if (SELECT_IDS.has(id)) {
-      return <ToolbarCommandSelect id={id as PptxSelectCommandId} className={className} />;
+      return <CommandSelect id={id as PptxSelectCommandId} className={className} />;
     }
     switch (id) {
       case 'textColor':
@@ -1058,7 +1095,7 @@ export function ToolbarCommand<K extends PptxCommandId | PptxPluginCommandId>(
         break;
     }
   }
-  const Button = ToolbarCommandButton as ComponentType<{
+  const Button = CommandButton as ComponentType<{
     id: PptxCommandId;
     args?: unknown;
     className?: string;

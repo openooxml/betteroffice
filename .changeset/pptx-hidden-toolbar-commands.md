@@ -2,4 +2,4 @@
 "@betteroffice/pptx-react": minor
 ---
 
-The optional `hiddenToolbarCommands` prop on `PptxEditor` hides commands from the default toolbar and More menu while preserving shortcuts. Focus returns to the editor when filtering removes a focused control or removes More while it holds focus.
+`hiddenToolbarCommands` optionally hides built-in controls in toolbars and More, including host replacements, while preserving shortcuts. Removing a focused toolbar control returns focus to the editor, and removing a focused More menu item returns focus to the More button if available or to the editor.
