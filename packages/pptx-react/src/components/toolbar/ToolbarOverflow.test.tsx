@@ -593,7 +593,8 @@ describe('PPTX toolbar overflow', () => {
   test.each(['trigger', 'menu', 'dialog', 'a dialog that stays open', 'outside'] as const)(
     'preserves keyboard focus when filtering removes More with focus on %s',
     (focus) => {
-      railWidth = 50;
+      const keepDialog = focus === 'a dialog that stays open';
+      railWidth = keepDialog ? 80 : 50;
       const harness = testBinding();
       const controller = createPptxCommandController();
       controller.attach({
@@ -615,7 +616,6 @@ describe('PPTX toolbar overflow', () => {
       const view = render(ui(hidden));
       const trigger = more();
       const outside = screen().getByRole('button', { name: 'Outside' });
-      const keepDialog = focus === 'a dialog that stays open';
       let target = trigger;
       if (focus === 'menu') {
         target = within(openMenu('ArrowUp')).getByRole('menuitemcheckbox', { name: 'Italic' });
