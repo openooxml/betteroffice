@@ -219,8 +219,8 @@ test(`docx Tab and Shift+Tab leave Insert submenus and close the menu tree (${la
 });
 }
 
-async function placeInsertOnShortViewport(page: Page) {
-  await page.setViewportSize({ width: 360, height: 230 });
+async function placeInsertOnShortViewport(page: Page, width = 360) {
+  await page.setViewportSize({ width, height: 230 });
   const trigger = insertTrigger(page);
   await trigger.evaluate((element) => {
     Object.assign(element.style, { position: 'fixed', left: '150px', top: '38px' });
@@ -288,9 +288,60 @@ test('docx Insert keeps inline Break choices open while scrolling to the last ch
   await expect(menu).toBeHidden();
 });
 
-test('docx Insert restores visible focus when scrolling clips the Break flyout opener', async ({ page }) => {
+test('docx Insert keeps the Table flyout reachable across the scrollbar gutter', async ({ page }) => {
   await open(page, '&peerless=0');
-  await page.addStyleTag({ content: '[role="menu"][aria-label="Insert"] { height: 32px; }' });
+  const trigger = await placeInsertOnShortViewport(page, 900);
+  await page.addStyleTag({
+    content: `
+      [role="menu"][aria-label="Insert"] { height: 78px; }
+      [role="menu"][aria-label="Insert"]::-webkit-scrollbar { width: 12px; }
+    `,
+  });
+  await trigger.click();
+
+  const menu = page.getByRole('menu', { name: 'Insert' });
+  const table = menu.getByRole('menuitem', { name: 'Table', exact: true });
+  await table.hover();
+  const submenu = menu.getByRole('dialog', { name: 'Table' });
+  await expect(submenu).toBeVisible();
+  await expect(menu.locator(':focus')).toHaveCount(0);
+  const row = (await table.boundingBox())!;
+  const popup = (await menu.boundingBox())!;
+  const flyout = (await submenu.boundingBox())!;
+  const gutter = { x: popup.x + popup.width - 6, y: row.y + row.height / 2 };
+  expect(gutter.x).toBeGreaterThan(row.x + row.width);
+  expect(flyout.x).toBeGreaterThanOrEqual(popup.x + popup.width);
+
+  await page.mouse.move(gutter.x, gutter.y, { steps: 5 });
+  await expect(submenu).toBeVisible();
+  await page.mouse.move(flyout.x + 12, gutter.y, { steps: 5 });
+  const cell = submenu.getByRole('gridcell').first();
+  await cell.hover();
+  await expect(cell).toHaveAttribute('aria-selected', 'true');
+
+  await page.mouse.move(gutter.x, gutter.y);
+  await expect(submenu).toBeVisible();
+  const hitsScrollbar = await menu.evaluate(
+    (element, { x, y }) => document.elementFromPoint(x, y) === element,
+    gutter
+  );
+  expect(hitsScrollbar).toBe(true);
+  const scrollTop = await menu.evaluate((element) => element.scrollTop);
+  await page.mouse.wheel(0, 12);
+  await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop);
+  await expect(submenu).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(submenu).toBeHidden();
+});
+
+test('docx Insert restores focus when the Break opener exactly meets the scrollport edge', async ({ page }) => {
+  await open(page, '&peerless=0');
+  await page.addStyleTag({
+    content: `
+      [role="menu"][aria-label="Insert"] { height: 32px; }
+      [role="menu"][aria-label="Insert"] > div > button { height: 30px; }
+    `,
+  });
 
   const trigger = insertTrigger(page);
   await trigger.focus();
@@ -304,9 +355,16 @@ test('docx Insert restores visible focus when scrolling clips the Break flyout o
   const submenu = menu.getByRole('menu', { name: 'Break' });
   await expect(submenu).toHaveCSS('position', 'fixed');
   await expect(submenu.getByRole('menuitem').first()).toBeFocused();
-  await menu.evaluate((element) => {
-    element.scrollTop = 0;
+  const { openerTop, scrollportBottom, popupBottom } = await breakItem.evaluate((element) => {
+    const popup = element.closest<HTMLElement>('[role="menu"]')!;
+    const row = element.parentElement!;
+    const { top, bottom } = popup.getBoundingClientRect();
+    const scrollportBottom = top + popup.clientTop + popup.clientHeight;
+    popup.scrollTop += row.getBoundingClientRect().top - scrollportBottom;
+    return { openerTop: row.getBoundingClientRect().top, scrollportBottom, popupBottom: bottom };
   });
+  expect(openerTop).toBe(scrollportBottom);
+  expect(openerTop).toBeLessThan(popupBottom);
   await expect(breakItem).not.toBeInViewport();
   await expect(submenu).toBeHidden();
   await expect(menu).toBeVisible();

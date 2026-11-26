@@ -12,7 +12,12 @@ import { testBinding } from '../commands/testing';
 const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
 const { DocxCommandProvider, EditorToolbar } = await import('../index');
 
-afterEach(cleanup);
+let restoreMenuGeometry: (() => void) | undefined;
+
+afterEach(() => {
+  cleanup();
+  restoreMenuGeometry?.();
+});
 afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
@@ -52,6 +57,7 @@ function mount(placement: 'menubar' | 'rail', environment: Partial<DocxCommandEn
       : within(view.getByRole('toolbar')).getByRole('button', {
           name: 'Insert',
         });
+  mockMenuGeometry(trigger, new DOMRect(80, 20, 60, 28));
   return { controller, harness, view, trigger };
 }
 
@@ -87,9 +93,9 @@ function openSubmenu(menu: HTMLElement, label: string): HTMLElement {
   return document.getElementById(item.getAttribute('aria-controls')!)!;
 }
 
-function moveMouse(from: HTMLElement, to: HTMLElement) {
-  fireEvent.mouseOut(from, { relatedTarget: to });
-  fireEvent.mouseOver(to, { relatedTarget: from });
+function moveMouse(from: HTMLElement, to: HTMLElement, clientX = 0) {
+  fireEvent.mouseOut(from, { relatedTarget: to, clientX });
+  fireEvent.mouseOver(to, { relatedTarget: from, clientX });
 }
 
 function mockMenuGeometry(
@@ -99,6 +105,7 @@ function mockMenuGeometry(
   height = 400,
   scrollbarWidth = 0
 ) {
+  restoreMenuGeometry?.();
   const { innerWidth, innerHeight } = window;
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
   Object.defineProperty(window, 'innerHeight', { value: height, configurable: true });
@@ -117,6 +124,12 @@ function mockMenuGeometry(
         const scrollbar = maxHeight < contentHeight ? scrollbarWidth : 0;
         const menuWidth = parseFloat(style.width) || (expanded ? 238 : 200) + scrollbar;
         const menuHeight = Math.min(parseFloat(style.height) || contentHeight, maxHeight);
+        Object.defineProperties(this, {
+          clientLeft: { configurable: true, value: 1 },
+          clientTop: { configurable: true, value: 1 },
+          clientWidth: { configurable: true, value: menuWidth - scrollbar - 2 },
+          clientHeight: { configurable: true, value: Math.max(0, menuHeight - 2) },
+        });
         return new DOMRect(left, top, menuWidth, menuHeight);
       }
       const popup = this.firstElementChild?.getAttribute('aria-haspopup');
@@ -124,7 +137,7 @@ function mockMenuGeometry(
         const menu = this.parentElement!;
         const rect = menu.getBoundingClientRect();
         const rowTop = rect.top + (popup === 'dialog' ? 32 : 66) - menu.scrollTop;
-        return new DOMRect(rect.left, rowTop, rect.width, 28);
+        return new DOMRect(rect.left + menu.clientLeft, rowTop, menu.clientWidth, 28);
       }
       const isTable = this.matches('[role="dialog"][aria-label="Table"]');
       if (isTable || this.matches('[role="menu"][aria-label="Break"]')) {
@@ -144,11 +157,13 @@ function mockMenuGeometry(
       return originalRect.call(this);
     }
   );
-  return () => {
+  restoreMenuGeometry = () => {
     bounds.mockRestore();
     Object.defineProperty(window, 'innerWidth', { value: innerWidth, configurable: true });
     Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true });
+    restoreMenuGeometry = undefined;
   };
+  return restoreMenuGeometry;
 }
 
 describe('InsertMenu', () => {
@@ -184,28 +199,41 @@ describe('InsertMenu', () => {
   });
 
   test.each([
-    ['hovers into Table on the left at the viewport edge', 'rail', 740, 220, true],
-    ['hovers into Table on the right when there is room', 'menubar', 80, 20, false],
-  ] as const)('%s', (_name, placement, left, top, opensLeft) => {
-    const { trigger } = mount(placement);
-    const restore = mockMenuGeometry(trigger, new DOMRect(left, top, 60, 28));
+    ['hovers into Table on the left at the viewport edge', 'rail', 740, 220, 400, 0],
+    ['hovers into Table on the right across the scrollbar gutter', 'menubar', 80, 20, 190, 15],
+  ] as const)('%s', (_name, placement, left, top, height, scrollbarWidth) => {
+    const { trigger, view } = mount(placement);
+    const restore = mockMenuGeometry(
+      trigger, new DOMRect(left, top, 60, 28), 800, height, scrollbarWidth
+    );
     try {
-      const menu = open(trigger);
+      fireEvent.click(trigger);
+      const menu = view.getByRole('menu', { name: 'Insert' });
       const table = submenuTrigger(menu, 'Table');
       moveMouse(document.body, table);
       const submenu = within(menu).getByRole('dialog', { name: 'Table' });
       const row = table.parentElement!.getBoundingClientRect();
       const submenuRect = submenu.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
       const crossingY = row.top + row.height / 2;
-      const meetsRow = (opensLeft ? submenuRect.right === row.left : submenuRect.left === row.right)
-        && submenuRect.top <= crossingY && crossingY < submenuRect.bottom;
-      moveMouse(table, meetsRow ? submenu : document.body);
+      expect(submenuRect.top).toBeLessThanOrEqual(crossingY);
+      expect(submenuRect.bottom).toBeGreaterThan(crossingY);
+      if (scrollbarWidth) {
+        expect(submenuRect.left).toBe(menuRect.right);
+        expect(menuRect.right - row.right).toBe(scrollbarWidth + 1);
+        moveMouse(table, menu, menuRect.right - scrollbarWidth / 2);
+        expect(table.getAttribute('aria-expanded')).toBe('true');
+        moveMouse(menu, submenu);
+      } else {
+        expect(submenuRect.right).toBe(row.left);
+        moveMouse(table, submenu);
+      }
       expect(table.getAttribute('aria-expanded')).toBe('true');
       const cell = within(submenu).getAllByRole('gridcell')[0];
       moveMouse(submenu, cell);
       expect(cell.getAttribute('aria-selected')).toBe('true');
       expect(submenu.style.right).toBe('');
-      expect(menu.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
+      expect(menuRect.right).toBeLessThanOrEqual(window.innerWidth);
       expect(submenuRect.left).toBeGreaterThanOrEqual(0);
       expect(submenuRect.right).toBeLessThanOrEqual(window.innerWidth);
       expect(submenuRect.top).toBeGreaterThanOrEqual(0);
