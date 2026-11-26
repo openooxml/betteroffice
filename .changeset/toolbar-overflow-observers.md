@@ -4,4 +4,4 @@
 "@betteroffice/xlsx-react": patch
 ---
 
-Fixes memory retention when toolbar controls are repeatedly added and removed.
+Fixes memory retention when toolbar groups or submenu triggers are removed.

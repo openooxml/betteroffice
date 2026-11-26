@@ -13,7 +13,6 @@ import { createPortal } from 'react-dom';
 import {
   OverflowMenu,
   type OverflowMenuEntry,
-  type OverflowMenuHandle,
 } from '../../../../../shared/react-toolbar/OverflowMenu';
 import {
   inheritedToolbarTokens,
@@ -66,8 +65,12 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const { t } = useTranslation();
   const store = usePptxCommands();
   const itemsRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLSpanElement>(null);
-  const menuRef = useRef<OverflowMenuHandle>(null);
+  const moreRef = useRef<HTMLSpanElement | null>(null);
+  const restoreFocus = useRef(false);
+  const setMoreRef = useCallback((element: HTMLSpanElement | null) => {
+    restoreFocus.current = !element && Boolean(moreRef.current?.contains(document.activeElement));
+    moreRef.current = element;
+  }, []);
   const unitIds = useRef(new WeakMap<HTMLElement, number>());
   const nextUnitId = useRef(0);
   const sources = useRef(new Set<OverflowSource>());
@@ -127,8 +130,8 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   useLayoutEffect(() => {
     if (!focusMore || hidden.length === 0) return;
     setFocusMore(false);
-    menuRef.current?.focus();
-  }, [focusMore, hidden]);
+    registry.anchor()?.focus({ preventScroll: true });
+  }, [focusMore, hidden, registry]);
 
   overflowing.current = hidden.length > 0;
 
@@ -157,13 +160,20 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
     });
   }
 
+  const focusEditor = () => pptxCommandController(store)?.focusEditor();
   const closePrompt = () => {
     setPrompt(null);
-    menuRef.current?.focus();
+    const anchor = registry.anchor();
+    if (anchor) anchor.focus({ preventScroll: true });
+    else focusEditor();
   };
 
   useLayoutEffect(() => {
     if (prompt && !itemsRef.current?.contains(prompt.owner.current)) closePrompt();
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    const active = document.activeElement;
+    if (active === document.body || !active?.isConnected) focusEditor();
   });
 
   return (
@@ -202,9 +212,8 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         </div>
       </ToolbarOverflowContext.Provider>
       {hidden.length > 0 && (
-        <span ref={moreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
+        <span ref={setMoreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
           <OverflowMenu
-            ref={menuRef}
             label={t('toolbar.more')}
             trigger={<ToolbarIcon name="more" />}
             entries={menuEntries}
@@ -212,7 +221,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
             testId="pptx-toolbar-more"
             closeOnFocusRemoval
             onItemSelected={(modality) => {
-              if (modality === 'pointer') pptxCommandController(store)?.focusEditor();
+              if (modality === 'pointer') focusEditor();
             }}
           />
         </span>

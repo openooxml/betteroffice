@@ -2,4 +2,4 @@
 "@betteroffice/pptx-react": minor
 ---
 
-Use the optional `hiddenToolbarCommands` prop on `PptxEditor` to customize the default toolbar and More menu, including hiding `slideshow` and `proposalsPanel`. Keyboard shortcuts remain available for hidden controls.
+Use the optional `hiddenToolbarCommands` prop on `PptxEditor` to hide selected commands from the default toolbar and More menu, including `slideshow` and `proposalsPanel`. Available keyboard shortcuts still work.

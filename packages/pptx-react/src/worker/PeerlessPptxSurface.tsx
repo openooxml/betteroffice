@@ -54,7 +54,7 @@ import { usePptxPinchZoom } from '../usePptxPinchZoom';
 
 function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPresentation | null,
   chrome: PeerlessPresentation | null,
-  toolbar: unknown, showToolbar: boolean | undefined, zoom: number | 'fit') {
+  toolbar: unknown, showToolbarShell: boolean, zoom: number | 'fit') {
   const owner = useRef(run);
   owner.current = run;
   const generation = useRef(0);
@@ -90,7 +90,7 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     window.addEventListener('resize', resize);
     return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [stage, measure]);
-  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbar, measure]);
+  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure]);
   const previewFit = useCallback((frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null => {
     const token = measured.current?.run === run ? measured.current.token : run.getVisualSnapshot()?.fit;
     return token ? { ...token, scale: fitSlideScale(128, Number.MAX_VALUE, frame.displayList, 0) } : null;
@@ -202,7 +202,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const toolbarVisible = showToolbar !== false && toolbar !== null;
   const editorToolbar = toolbar !== undefined || !props.readOnly;
   const showPresent = toolbar === undefined && chrome && !hiddenToolbarCommands.has('slideshow');
-  const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, toolbarVisible, zoom);
+  const showToolbarShell = Boolean(toolbarVisible && (editorToolbar || showPresent));
+  const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, showToolbarShell, zoom);
   usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
   const callbacks = useRef(props);
   callbacks.current = props;
@@ -324,7 +325,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
   return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
-    {toolbarVisible && (editorToolbar || showPresent) && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
+    {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
         {editorToolbar && <div style={styles.toolbar}>{toolbar ?? (chrome ? <EditorToolbar mode="commands" /> : null)}</div>}
       </HiddenToolbarCommandsContext.Provider>

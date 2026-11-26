@@ -300,11 +300,19 @@ export function MenuList({
             aria-describedby={descriptionId}
             title={entry.description}
             ref={(element) => {
-              if (isSubmenu && element) submenuAnchors.current.set(entry.id, element);
+              if (!isSubmenu) return;
+              if (element) submenuAnchors.current.set(entry.id, element);
+              else submenuAnchors.current.delete(entry.id);
             }}
             onMouseDown={(event: ReactMouseEvent) => event.preventDefault()}
-            onMouseEnter={() => {
-              if (isSubmenu && !entry.disabled) openSubmenu(entry.id, 'none');
+            onMouseEnter={(event) => {
+              const next = isSubmenu && !entry.disabled ? entry.id : null;
+              const active = focusedElement.current;
+              if (submenu && submenu.id !== next && active && active === document.activeElement &&
+                active.closest('[role="menu"]') !== menuRef.current) {
+                event.currentTarget.focus({ preventScroll: true });
+              }
+              if (next !== null) openSubmenu(next, 'none');
               else if (submenu) setSubmenu(null);
               setHoveredEntry(entry.id);
             }}
