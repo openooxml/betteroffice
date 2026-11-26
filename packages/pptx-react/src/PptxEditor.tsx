@@ -201,7 +201,7 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
   /**
-   * Leaves these commands' controls out of the default toolbar and its overflow menu; shortcuts still run them.
+   * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
    * @experimental
    */
   hiddenToolbarCommands?: readonly PptxCommandId[];

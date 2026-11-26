@@ -2453,6 +2453,24 @@ describe('PptxEditor commands', () => {
     expect(view.getByTestId('pptx-present')).toBeDefined();
   }, 60_000);
 
+  it('hides built-in commands in a host replacement toolbar', async () => {
+    const { view } = await open({
+      toolbar: <EditorToolbar mode="commands" className="host-toolbar" />,
+      hiddenToolbarCommands: ['bold'],
+    });
+    const toolbar = view.getByTestId('pptx-editor-toolbar');
+    expect(toolbar.classList.contains('host-toolbar')).toBe(true);
+    expect(within(toolbar).queryByTestId('pptx-bold')).toBeNull();
+    expect(within(toolbar).getByTestId('pptx-italic')).toBeDefined();
+
+    const more = within(toolbar).queryByTestId('pptx-toolbar-more');
+    if (more) {
+      fireEvent.click(more);
+      const menu = await within(document.body).findByRole('menu', { name: 'More' });
+      expect(within(menu).queryByText('Bold')).toBeNull();
+    }
+  }, 60_000);
+
   it('drives an external toolbar and owns shortcuts pressed inside it', async () => {
     const { view, api, shape, story } = await open({ toolbar: null });
     await act(async () => {
