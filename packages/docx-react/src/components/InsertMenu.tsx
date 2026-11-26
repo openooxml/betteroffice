@@ -190,7 +190,6 @@ export function InsertMenu({
       <MenuDropdown
         label={label}
         trigger={label}
-        triggerClassName="h-7 text-sm gap-0.5 px-2"
         showChevron
         items={items}
       />

@@ -2,4 +2,4 @@
 '@betteroffice/docx-react': minor
 ---
 
-Adds `EditorToolbar.InsertMenu`, the menu bar's Insert menu as a part for custom formatting rails, with its `InsertMenuProps` type. The default toolbar and menu bar are unchanged.
+Adds the opt-in `EditorToolbar.InsertMenu` and its `InsertMenuProps` type for custom formatting rails. The Insert menu moves into More when space is tight, and its menus stay within the viewport in both the rail and menu bar.
