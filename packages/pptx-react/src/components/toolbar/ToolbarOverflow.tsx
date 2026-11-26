@@ -68,7 +68,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const moreRef = useRef<HTMLSpanElement | null>(null);
   const restoreFocus = useRef(false);
   const setMoreRef = useCallback((element: HTMLSpanElement | null) => {
-    restoreFocus.current = !element && Boolean(moreRef.current?.contains(document.activeElement));
+    restoreFocus.current ||= !element && Boolean(moreRef.current?.contains(document.activeElement));
     moreRef.current = element;
   }, []);
   const unitIds = useRef(new WeakMap<HTMLElement, number>());
@@ -89,6 +89,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         sources.current.add(source);
         bumpSources();
         return () => {
+          restoreFocus.current ||= Boolean(source.element()?.contains(document.activeElement));
           sources.current.delete(source);
           bumpSources();
         };

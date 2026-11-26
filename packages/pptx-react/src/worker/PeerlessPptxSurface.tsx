@@ -210,7 +210,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const api = useRef<PptxAsyncEditorApi | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const focus = useCallback(() => {
-    inputRef.current?.focus();
+    (inputRef.current ?? stage.current)?.focus();
   }, []);
   const navigate = useCallback(() => { stage.current?.focus(); }, []);
   const selection = usePeerlessTextSelection(presentation?.store ?? null, { canvas, presentation, focus });
@@ -228,7 +228,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       setReview((state) => ({ ...state, selectedId: null, diff: false }));
     }
   }, [proposals, review.selectedId]);
-  useEffect(() => { if (!review.diff) focus(); }, [review.diff, focus]);
+  useEffect(() => { if (!review.diff) inputRef.current?.focus(); }, [review.diff]);
   const exportPng = useCallback(async () => {
     if (!presentation) return;
     try {
