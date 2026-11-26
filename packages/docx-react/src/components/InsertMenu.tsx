@@ -21,7 +21,13 @@ interface BreakSubmenuItem {
 
 function BreakSubmenu({ items, closeMenu }: { items: BreakSubmenuItem[]; closeMenu: () => void }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 220 }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        minWidth: 'var(--docx-submenu-min-width, 220px)',
+      }}
+    >
       {items.map((item) => {
         const disabled = !item.onClick;
         return (
@@ -44,7 +50,8 @@ function BreakSubmenu({ items, closeMenu }: { items: BreakSubmenuItem[]; closeMe
               color: 'var(--doc-text)',
               width: '100%',
               textAlign: 'left',
-              whiteSpace: 'nowrap',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
               opacity: disabled ? 0.4 : 1,
             }}
             onMouseDown={(e) => e.preventDefault()}

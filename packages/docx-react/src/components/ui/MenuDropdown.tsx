@@ -173,6 +173,7 @@ function positionSubmenu(panel: HTMLElement, menu: HTMLElement) {
     panel.style.position = 'static';
     panel.style.width = 'auto';
     panel.style.maxHeight = 'none';
+    panel.style.setProperty('--docx-submenu-min-width', '0px');
   }
   return true;
 }
@@ -254,7 +255,7 @@ export function MenuDropdown({
     if (submenu && menu) {
       if (positionSubmenu(submenu, menu)) return;
       if (submenu.contains(document.activeElement)) {
-        submenu.parentElement?.querySelector('button')?.focus({ preventScroll: true });
+        triggerRef.current?.focus({ preventScroll: true });
       }
     }
     if (pendingFocus.current === 'submenu') pendingFocus.current = null;
@@ -460,6 +461,15 @@ export function MenuDropdown({
             zIndex: 10000,
           }}
           onMouseDown={(e) => e.preventDefault()}
+          onMouseLeave={() => {
+            const submenu = submenuRef.current;
+            if (
+              submenu?.style.position === 'static' &&
+              !submenu.parentElement?.contains(document.activeElement)
+            ) {
+              setOpenSubmenuLabel(null);
+            }
+          }}
           onKeyDown={handleMenuKeyDown}
         >
           {items.map((entry, i) => {
@@ -494,8 +504,13 @@ export function MenuDropdown({
                   setOpenSubmenuLabel(item.label);
                 }}
                 onMouseLeave={(event) => {
-                  if (isSubmenuOpen && !event.currentTarget.contains(document.activeElement))
+                  if (
+                    isSubmenuOpen &&
+                    submenuRef.current?.style.position !== 'static' &&
+                    !event.currentTarget.contains(document.activeElement)
+                  ) {
                     setOpenSubmenuLabel(null);
+                  }
                 }}
               >
                 <button
