@@ -2434,21 +2434,33 @@ mod tests {
             ("", "<w:rPr><w:b/><w:bCs/></w:rPr>", false),
         ];
         for (p_style, r_pr, live_bold_cs) in cases {
-            for edited_text in [false, true] {
+            for mode in ["unchanged", "aligned", "edited"] {
                 let doc = numbered_doc(&format!(
                     r#"<w:p><w:pPr>{p_style}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r>{r_pr}<w:t>Word</w:t></w:r></w:p>"#
                 ));
                 let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
-                if edited_text {
-                    doc.insert_text(
-                        &EditCtx::local("", ""),
-                        doc.paragraph_mark_position(&id).unwrap(),
-                        "!",
-                        FormatPolicy::Inherit,
-                    )
-                    .unwrap();
+                match mode {
+                    "unchanged" => {}
+                    "aligned" => {
+                        doc.replace_range(
+                            &EditCtx::local("", ""),
+                            StoryRange::new("body", 0, 4),
+                            "Word",
+                        )
+                        .unwrap();
+                    }
+                    "edited" => {
+                        doc.insert_text(
+                            &EditCtx::local("", ""),
+                            doc.paragraph_mark_position(&id).unwrap(),
+                            "!",
+                            FormatPolicy::Inherit,
+                        )
+                        .unwrap();
+                    }
+                    _ => unreachable!(),
                 }
-                let len = if edited_text { 5 } else { 4 };
+                let len = if mode == "edited" { 5 } else { 4 };
                 {
                     let mut txn = doc.yrs_doc().transact_mut();
                     let story = story_ref(&txn, "body").unwrap();
@@ -2459,9 +2471,20 @@ mod tests {
                         Attrs::from([(Arc::from("boldCs"), Any::Bool(live_bold_cs))]),
                     );
                 }
-                let refusal = set_style(&doc, &id, "Quote").unwrap_err();
-                assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
-                assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+                if mode == "unchanged" {
+                    set_style(&doc, &id, "Quote").unwrap();
+                    let runs = text_runs(&doc);
+                    let expected_bold = (!r_pr.is_empty()).then_some(Any::Bool(true));
+                    assert_eq!(runs.len(), 1);
+                    assert_eq!(runs[0].0, "Word");
+                    assert_eq!(runs[0].1.get("boldCs"), Some(&Any::Bool(live_bold_cs)));
+                    assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+                    assert_eq!(runs[0].1.get("bold"), expected_bold.as_ref());
+                } else {
+                    let refusal = set_style(&doc, &id, "Quote").unwrap_err();
+                    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+                    assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+                }
             }
         }
     }
