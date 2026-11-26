@@ -243,15 +243,16 @@ describe('InsertMenu', () => {
       await act(async () => {});
       expect(harness.calls).toEqual([]);
 
-      moveMouse(item, submenu);
-      const pageBreak = within(submenu).getByRole('menuitem', { name: 'Page break' });
-      moveMouse(submenu, pageBreak);
+      moveMouse(item, menu);
+      expect(item.getAttribute('aria-expanded')).toBe('true');
       menu.scrollTop = 110;
       fireEvent.scroll(menu);
       expect(item.getAttribute('aria-expanded')).toBe('true');
-      fireEvent.click(pageBreak);
+      const continuous = within(submenu).getByRole('menuitem', { name: 'Section break (continuous)' });
+      moveMouse(menu, continuous);
+      fireEvent.click(continuous);
       await act(async () => {});
-      expect(harness.calls.map(({ id }) => id)).toEqual(['insertPageBreak']);
+      expect(harness.calls.map(({ id }) => id)).toEqual(['insertSectionBreakContinuous']);
       expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
     } finally {
       restore();
@@ -270,13 +271,12 @@ describe('InsertMenu', () => {
     }
   });
 
-  test('returns focus to Break when an items update puts its row outside the menu', () => {
+  test('returns focus to Insert when an items update clips the Break opener', () => {
     const { controller, harness, trigger } = mount('rail');
     const restore = mockMenuGeometry(trigger, new DOMRect(80, 20, 60, 28));
     try {
       const menu = open(trigger);
       const submenu = openSubmenu(menu, 'Break');
-      const breakItem = submenuTrigger(menu, 'Break');
       expect(submenu.contains(document.activeElement)).toBe(true);
       menu.scrollTop = 110;
       act(() => {
@@ -284,9 +284,7 @@ describe('InsertMenu', () => {
         controller.refresh();
       });
       expect(submenu.isConnected).toBe(false);
-      expect(document.activeElement).toBe(breakItem);
-      fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
-      expect(document.activeElement).toBe(submenuTrigger(menu, 'Table'));
+      expect(document.activeElement).toBe(trigger);
     } finally {
       restore();
     }

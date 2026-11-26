@@ -219,15 +219,20 @@ test(`docx Tab and Shift+Tab leave Insert submenus and close the menu tree (${la
 });
 }
 
-test('docx Insert can be dismissed by clicking its trigger after hovering Break on a short viewport', async ({
-  page,
-}) => {
-  await open(page, '&peerless=0');
+async function placeInsertOnShortViewport(page: Page) {
   await page.setViewportSize({ width: 360, height: 230 });
   const trigger = insertTrigger(page);
   await trigger.evaluate((element) => {
     Object.assign(element.style, { position: 'fixed', left: '150px', top: '38px' });
   });
+  return trigger;
+}
+
+test('docx Insert can be dismissed by clicking its trigger after hovering Break on a short viewport', async ({
+  page,
+}) => {
+  await open(page, '&peerless=0');
+  const trigger = await placeInsertOnShortViewport(page);
 
   await trigger.click();
   const menu = page.getByRole('menu', { name: 'Insert' });
@@ -245,7 +250,66 @@ test('docx Insert can be dismissed by clicking its trigger after hovering Break 
     point
   );
   expect(hitsTrigger).toBe(true);
+  await page.mouse.move(point.x, point.y);
+  await expect(submenu).toBeHidden();
+  await expect(menu).toBeVisible();
   await page.mouse.click(point.x, point.y);
   await expect(menu).toBeHidden();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('docx Insert keeps inline Break choices open while scrolling to the last choice', async ({ page }) => {
+  await open(page, '&peerless=0');
+  await focusDocument(page);
+  const trigger = await placeInsertOnShortViewport(page);
+  await page.addStyleTag({
+    content: '[role="menu"][aria-label="Insert"]::-webkit-scrollbar { width: 12px; }',
+  });
+  await trigger.click();
+
+  const menu = page.getByRole('menu', { name: 'Insert' });
+  await menu.getByRole('menuitem', { name: 'Break', exact: true }).hover();
+  const submenu = menu.getByRole('menu', { name: 'Break' });
+  await expect(submenu).toHaveCSS('position', 'static');
+  await expect(menu.locator(':focus')).toHaveCount(0);
+  const lastChoice = submenu.getByRole('menuitem').last();
+  await expect(lastChoice).toHaveAccessibleName('Section break (continuous)');
+  await expect(lastChoice).not.toBeInViewport({ ratio: 1 });
+
+  const popup = (await menu.boundingBox())!;
+  await page.mouse.move(popup.x + popup.width - 4, popup.y + 3);
+  await expect(submenu).toBeVisible();
+  for (const panel of [menu, submenu]) {
+    expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  }
+  await page.mouse.wheel(0, 400);
+  await expect(lastChoice).toBeInViewport({ ratio: 1 });
+  await lastChoice.click();
+  await expect(menu).toBeHidden();
+});
+
+test('docx Insert restores visible focus when scrolling clips the Break flyout opener', async ({ page }) => {
+  await open(page, '&peerless=0');
+  await page.addStyleTag({ content: '[role="menu"][aria-label="Insert"] { height: 32px; }' });
+
+  const trigger = insertTrigger(page);
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: 'Insert' });
+  const breakItem = menu.getByRole('menuitem', { name: 'Break', exact: true });
+  await breakItem.focus();
+  await expect(breakItem).toBeInViewport();
+  await page.keyboard.press('ArrowRight');
+
+  const submenu = menu.getByRole('menu', { name: 'Break' });
+  await expect(submenu).toHaveCSS('position', 'fixed');
+  await expect(submenu.getByRole('menuitem').first()).toBeFocused();
+  await menu.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect(breakItem).not.toBeInViewport();
+  await expect(submenu).toBeHidden();
+  await expect(menu).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toBeInViewport({ ratio: 1 });
 });
