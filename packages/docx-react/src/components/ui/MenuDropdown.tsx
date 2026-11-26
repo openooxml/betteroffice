@@ -50,6 +50,7 @@ interface MenuDropdownProps {
   triggerClassName?: string;
   title?: string;
   description?: string;
+  hiddenToolbarUnits?: readonly HTMLElement[];
 }
 
 const triggerStyle: CSSProperties = {
@@ -209,6 +210,7 @@ export function MenuDropdown({
   triggerClassName,
   title,
   description,
+  hiddenToolbarUnits,
 }: MenuDropdownProps) {
   const menuId = useId();
   const [isOpen, setIsOpen] = useState(false);
@@ -219,12 +221,22 @@ export function MenuDropdown({
   const submenuRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<'Home' | 'End' | 'submenu' | null>(null);
 
-  const closeMenu = useCallback(() => {
-    if (dropdownRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+  const resetMenu = useCallback(() => {
     pendingFocus.current = null;
     setIsOpen(false);
     setOpenSubmenuLabel(null);
   }, []);
+
+  const closeMenu = useCallback(() => {
+    if (dropdownRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+    resetMenu();
+  }, [resetMenu]);
+
+  useLayoutEffect(() => {
+    if (isOpen && hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current))) {
+      resetMenu();
+    }
+  }, [hiddenToolbarUnits, isOpen, resetMenu]);
 
   const focusSubmenu = () => {
     submenuRef.current
@@ -448,6 +460,7 @@ export function MenuDropdown({
           role="menu"
           aria-label={label}
           data-docx-escape-layer="true"
+          data-toolbar-popup={hiddenToolbarUnits ? '' : undefined}
           style={{
             position: 'fixed',
             width: 'max-content',
@@ -527,7 +540,10 @@ export function MenuDropdown({
                   }
                   if (event.relatedTarget === dropdownRef.current) {
                     const { right } = event.currentTarget.getBoundingClientRect();
-                    if (event.clientX >= right && submenu.getBoundingClientRect().left >= right) {
+                    if (
+                      event.clientX >= Math.floor(right) &&
+                      submenu.getBoundingClientRect().left >= right
+                    ) {
                       return;
                     }
                   }

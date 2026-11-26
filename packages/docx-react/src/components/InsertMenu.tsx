@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useContext, useRef } from 'react';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/OverflowMenu';
 import { useDocxCommand, useDocxCommands } from '../commands/hooks';
 import type { DocxCommandId, DocxCommandState } from '../commands/types';
@@ -6,7 +6,7 @@ import { useTranslation } from '../i18n';
 import { cn } from '../lib/utils';
 import { hiddenInMenu, useCommandMenuItem, visible } from './commandMenuItem';
 import { commandOverflowEntry } from './toolbar/ToolbarCommand';
-import { useOverflowSource } from './toolbar/overflowRegistry';
+import { ToolbarHiddenUnitsContext, useOverflowSource } from './toolbar/overflowRegistry';
 import { MaterialSymbol } from './ui/MaterialSymbol';
 import { MenuDropdown } from './ui/MenuDropdown';
 import type { MenuEntry } from './ui/MenuDropdown';
@@ -111,6 +111,7 @@ export function InsertMenu({
   const { t } = useTranslation();
   const store = useDocxCommands();
   const wrapperRef = useRef<HTMLSpanElement>(null);
+  const hiddenToolbarUnits = useContext(ToolbarHiddenUnitsContext);
   const image = useCommandMenuItem('insertImage', 'image');
   const insertTable = useDocxCommand('insertTable');
   const pageBreak = useCommandMenuItem('insertPageBreak', 'page_break');
@@ -199,6 +200,7 @@ export function InsertMenu({
         trigger={label}
         showChevron
         items={items}
+        hiddenToolbarUnits={hiddenToolbarUnits}
       />
     </span>
   );
