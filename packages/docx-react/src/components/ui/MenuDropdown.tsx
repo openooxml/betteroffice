@@ -475,7 +475,7 @@ export function MenuDropdown({
             }
 
             const hasSubmenu = !!item.submenuContent;
-            const isSubmenuOpen = hasSubmenu && !item.disabled && openSubmenuLabel === item.label;
+            const isSubmenuOpen = hasSubmenu && openSubmenuLabel === item.label;
             const reason = item.disabled ? item.description : undefined;
             const reasonId = reason ? `${menuId}-${i}` : undefined;
             const submenuId = `${menuId}-submenu-${i}`;
