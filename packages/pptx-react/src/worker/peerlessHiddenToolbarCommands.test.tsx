@@ -78,6 +78,63 @@ test('the in-thread read-only toolbar shell disappears when Present is hidden', 
   expect(editor.firstElementChild).toBe(imageInput);
 });
 
+test.each([
+  ['worker', 'slideshow', 'pptx-present'],
+  ['worker', 'proposalsPanel', 'pptx-proposals-button'],
+  ['in-thread', 'slideshow', 'pptx-present'],
+  ['in-thread', 'proposalsPanel', 'pptx-proposals-button'],
+] as const)('the %s editor restores focus when filtering removes focused %s', async (engine, command, testId) => {
+  const [file, font] = await Promise.all([
+    deck(),
+    readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)),
+  ]);
+  const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
+  const ready = mock(() => {});
+  const readOnly = command === 'slideshow';
+  const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={engine === 'worker'}
+      readOnly={readOnly} onReady={ready} hiddenToolbarCommands={hiddenToolbarCommands} />
+  );
+  const view = render(ui());
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const button = await view.findByTestId(testId);
+  const stage = view.getByRole('application');
+  const expected = engine === 'worker' ? view.getByLabelText('Slide text') : stage;
+  if (readOnly) expect(view.queryByTestId('pptx-formatting-toolbar')).toBeNull();
+  act(() => button.focus());
+  expect(document.activeElement).toBe(button);
+
+  view.rerender(ui([command]));
+  expect(button.isConnected).toBe(false);
+  expect(view.queryByTestId(testId)).toBeNull();
+  expect(document.activeElement).toBe(expected);
+});
+
+test('closing the in-thread Proposals panel focuses the stage when its button is hidden', async () => {
+  const [file, font] = await Promise.all([
+    deck(),
+    readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)),
+  ]);
+  const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
+  const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={false}
+      hiddenToolbarCommands={hiddenToolbarCommands} />
+  );
+  const view = render(ui());
+  fireEvent.click(await view.findByTestId('pptx-proposals-button', {}, { timeout: 10_000 }));
+  const panel = await view.findByTestId('pptx-proposals-panel');
+  view.rerender(ui(['proposalsPanel']));
+  expect(view.queryByTestId('pptx-proposals-button')).toBeNull();
+  expect(view.getByTestId('pptx-proposals-panel')).toBe(panel);
+
+  const close = within(panel).getByRole('button', { name: 'Close' });
+  act(() => close.focus());
+  expect(document.activeElement).toBe(close);
+  await act(async () => { fireEvent.click(close); });
+  await waitFor(() => expect(view.queryByTestId('pptx-proposals-panel')).toBeNull());
+  expect(document.activeElement).toBe(view.getByRole('application'));
+});
+
 test('the worker stage receives focus when filtering removes More during proposal diff', async () => {
   const file = await deck();
   const ready = mock((_api: PptxAsyncEditorApi) => {});

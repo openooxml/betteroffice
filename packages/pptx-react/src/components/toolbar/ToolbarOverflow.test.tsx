@@ -571,6 +571,38 @@ describe('PPTX toolbar overflow', () => {
   );
 
   test.each([
+    ['Font family', 'fontFamily'],
+    ['Arrange', 'zOrder'],
+  ] as const)('restores editor focus when filtering removes the open %s dropdown', (name, command) => {
+    railWidth = 2000;
+    const controller = createPptxCommandController();
+    controller.attach({
+      ...testBinding().binding,
+      focusEditor: () => screen().getByTestId('editor-input').focus(),
+    });
+    const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+      <>
+        <textarea data-testid="editor-input" />
+        <DefaultToolbar controller={controller} hiddenToolbarCommands={hiddenToolbarCommands} />
+      </>
+    );
+    const view = render(ui());
+    const rail = view.getByTestId('pptx-formatting-toolbar');
+    expect(view.queryByTestId('pptx-toolbar-more')).toBeNull();
+    const trigger = view.getByRole('button', { name });
+    act(() => trigger.focus());
+    key(trigger, 'ArrowDown');
+    const popup = screen().getByRole('menu', { name });
+    expect(rail.contains(popup)).toBe(false);
+    expect(items(popup)).toContain(document.activeElement);
+
+    view.rerender(ui([command]));
+    expect(trigger.isConnected).toBe(false);
+    expect(popup.isConnected).toBe(false);
+    expect(document.activeElement).toBe(view.getByTestId('editor-input'));
+  });
+
+  test.each([
     ['Font size', 'Custom size…', 'Size in points', '30', 'fontSize'],
     ['Text color', 'Custom color…', 'Hex color', '#aabbcc', 'textColor'],
   ] as const)('dismisses the %s dialog when its toolbar command is hidden', async (name, custom, field, value, command) => {
@@ -623,10 +655,11 @@ describe('PPTX toolbar overflow', () => {
     expect(document.activeElement).toBe(more());
   });
 
-  test.each(['trigger', 'menu', 'dialog', 'a dialog that stays open', 'outside'] as const)(
+  test.each(['trigger', 'menu', 'dialog', 'a dialog that stays open', 'outside', 'outside with a dialog'] as const)(
     'preserves keyboard focus when filtering removes More with focus on %s',
     (focus) => {
       const keepDialog = focus === 'a dialog that stays open';
+      const outsideDialog = focus === 'outside with a dialog';
       railWidth = keepDialog ? 80 : 50;
       const harness = testBinding();
       const controller = createPptxCommandController();
@@ -652,7 +685,7 @@ describe('PPTX toolbar overflow', () => {
       let target = trigger;
       if (focus === 'menu') {
         target = within(openMenu('ArrowUp')).getByRole('menuitemcheckbox', { name: 'Italic' });
-      } else if (focus === 'dialog' || keepDialog) {
+      } else if (focus === 'dialog' || keepDialog || outsideDialog) {
         const size = within(openMenu()).getByRole('menuitem', { name: 'Font size' });
         key(size, 'ArrowRight');
         const custom = within(screen().getByRole('menu', { name: 'Font size' }))
@@ -666,6 +699,10 @@ describe('PPTX toolbar overflow', () => {
         act(() => target.focus());
       }
       expect(document.activeElement).toBe(target);
+      if (outsideDialog) {
+        act(() => outside.focus());
+        expect(document.activeElement).toBe(outside);
+      }
 
       view.rerender(ui([...hidden, keepDialog ? 'italic' : 'fontSize']));
       expect(trigger.isConnected).toBe(false);
@@ -677,7 +714,7 @@ describe('PPTX toolbar overflow', () => {
       }
       expect(screen().queryByRole('dialog', { name: 'Font size' })).toBeNull();
       expect(screen().getByRole('button', { name: keepDialog ? 'Font size' : 'Italic' })).toBeDefined();
-      expect(document.activeElement).toBe(focus === 'outside' ? outside : screen().getByTestId('editor-input'));
+      expect(document.activeElement).toBe(focus === 'outside' || outsideDialog ? outside : screen().getByTestId('editor-input'));
     }
   );
 
