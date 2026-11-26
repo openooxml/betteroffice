@@ -68,7 +68,6 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const itemsRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<OverflowMenuHandle>(null);
-  const focusedMenuItem = useRef<HTMLElement | null>(null);
   const unitIds = useRef(new WeakMap<HTMLElement, number>());
   const nextUnitId = useRef(0);
   const sources = useRef(new Set<OverflowSource>());
@@ -138,7 +137,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
     return store.subscribe(rerender);
   }, [hidden.length, store]);
 
-  const entries: OverflowMenuEntry[] = [];
+  const menuEntries: OverflowMenuEntry[] = [];
   for (const unit of hidden) {
     const unitEntries = sourcesIn(unit).flatMap(({ source }) => source.entries());
     if (unitEntries.length === 0) continue;
@@ -148,29 +147,23 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
       unitIds.current.set(unit, id);
     }
     const heading = unit.getAttribute('role') === 'group' ? unit.getAttribute('aria-label') : null;
-    entries.push({
+    const groupId = `unit-${id}`;
+    if (menuEntries.length) menuEntries.push({ kind: 'separator', id: `separator-${groupId}` });
+    menuEntries.push({
       kind: 'group',
-      id: `unit-${id}`,
+      id: groupId,
       label: heading ?? undefined,
       entries: unitEntries,
     });
   }
-  const menuEntries = entries.flatMap((entry, index) =>
-    index === 0 ? [entry] : [{ kind: 'separator' as const, id: `separator-${entry.id}` }, entry]
-  );
+
+  const closePrompt = () => {
+    setPrompt(null);
+    menuRef.current?.focus();
+  };
 
   useLayoutEffect(() => {
-    if (prompt && !itemsRef.current?.contains(prompt.owner.current)) {
-      setPrompt(null);
-      menuRef.current?.focus();
-    }
-    const focused = focusedMenuItem.current;
-    if (!focused || focused.isConnected) return;
-    focusedMenuItem.current = null;
-    if (registry.anchor()?.getAttribute('aria-expanded') !== 'true') return;
-    if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
-    menuRef.current?.close();
-    menuRef.current?.focus();
+    if (prompt && !itemsRef.current?.contains(prompt.owner.current)) closePrompt();
   });
 
   return (
@@ -209,16 +202,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         </div>
       </ToolbarOverflowContext.Provider>
       {hidden.length > 0 && (
-        <span
-          ref={moreRef}
-          style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}
-          onFocus={(event) => {
-            focusedMenuItem.current = event.target.closest('[role="menu"]') ? event.target : null;
-          }}
-          onBlur={(event) => {
-            if (event.relatedTarget && event.relatedTarget !== document.body) focusedMenuItem.current = null;
-          }}
-        >
+        <span ref={moreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
           <OverflowMenu
             ref={menuRef}
             label={t('toolbar.more')}
@@ -226,21 +210,14 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
             entries={menuEntries}
             triggerStyle={toolbarButtonStyle}
             testId="pptx-toolbar-more"
+            closeOnFocusRemoval
             onItemSelected={(modality) => {
               if (modality === 'pointer') pptxCommandController(store)?.focusEditor();
             }}
           />
         </span>
       )}
-      {prompt && (
-        <ToolbarPromptDialog
-          prompt={prompt.request}
-          onClose={() => {
-            setPrompt(null);
-            menuRef.current?.focus();
-          }}
-        />
-      )}
+      {prompt && <ToolbarPromptDialog prompt={prompt.request} onClose={closePrompt} />}
     </div>
   );
 }

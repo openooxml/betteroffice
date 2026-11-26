@@ -116,7 +116,8 @@ export interface MenuListProps {
   mode: MenuPlacement;
   colors: OverflowMenuColors;
   initialFocus: InitialFocus;
-  onClose(reason: 'escape' | 'tab' | 'parent'): void;
+  closeOnFocusRemoval?: boolean;
+  onClose(reason: 'escape' | 'tab' | 'parent' | 'removed'): void;
   onSelect(entry: Extract<OverflowMenuEntry, { kind: 'item' }>, modality: 'pointer' | 'keyboard'): void;
   registerMenu(element: HTMLElement): () => void;
   className?: string;
@@ -131,6 +132,7 @@ export function MenuList({
   mode,
   colors,
   initialFocus,
+  closeOnFocusRemoval,
   onClose,
   onSelect,
   registerMenu,
@@ -139,6 +141,7 @@ export function MenuList({
 }: MenuListProps) {
   const beside = mode === 'beside';
   const menuRef = useRef<HTMLDivElement>(null);
+  const focusedElement = useRef<Element | null>(null);
   const baseId = useId();
   const [placement, setPlacement] = useState<Placement | null>(null);
   const focused = useRef(false);
@@ -177,6 +180,14 @@ export function MenuList({
     else if (initialFocus === 'last') roving.focusLast();
     else if (initialFocus === 'menu') menuRef.current?.focus({ preventScroll: true });
   }, [initialFocus, placement, roving]);
+
+  useLayoutEffect(() => {
+    const element = focusedElement.current;
+    if (!closeOnFocusRemoval || !element || element.isConnected) return;
+    focusedElement.current = null;
+    const active = document.activeElement;
+    if (active === document.body || !active?.isConnected) onClose('removed');
+  }, [closeOnFocusRemoval, entries, onClose]);
 
   const openSubmenu = (entryId: string, focus: InitialFocus) =>
     setSubmenu({ id: entryId, focus });
@@ -397,6 +408,12 @@ export function MenuList({
       className={className}
       data-testid={testId}
       onKeyDown={handleKeyDown}
+      onFocus={closeOnFocusRemoval ? (event) => {
+        focusedElement.current = event.target.closest('[role="menu"]') ? event.target : null;
+      } : undefined}
+      onBlur={closeOnFocusRemoval ? (event) => {
+        if (event.relatedTarget && event.relatedTarget !== document.body) focusedElement.current = null;
+      } : undefined}
       onContextMenu={(event) => event.preventDefault()}
       style={{
         position: 'fixed',

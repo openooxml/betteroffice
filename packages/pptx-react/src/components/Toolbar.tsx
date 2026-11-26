@@ -7,7 +7,7 @@ import { PptxPluginToolbar } from '../plugins/PptxPluginToolbar';
 import type { PptxCommandId } from '../commands/types';
 import { EditorToolbarContext, HiddenToolbarCommandsContext, ToolbarModeContext } from './EditorToolbarContext';
 import { useLegacyToolbarStore } from './toolbar/legacyCommands';
-import { ShapeToolMenu, ToolbarCommand, ToolbarCommandButton } from './toolbar/ToolbarCommand';
+import { ShapeToolMenu, ToolbarCommand, ToolbarCommandButton, type ToolbarCommandProps } from './toolbar/ToolbarCommand';
 import { LegacyToolbarContent, ToolbarRail } from './toolbar/ToolbarOverflow';
 import type {
   FormattingAction,
@@ -128,10 +128,13 @@ export function rejectLegacyState(props: object, component: string): void {
   }
 }
 
-type DefaultControl = readonly [PptxCommandId, ReactNode];
+type DefaultCommandId = {
+  [K in PptxCommandId]: {} extends Omit<ToolbarCommandProps<K>, 'id'> ? K : never;
+}[PptxCommandId];
+type DefaultControl = DefaultCommandId | readonly [PptxCommandId, ReactNode];
 type DefaultGroup = readonly [
   id: Extract<TranslationKey, `toolbar.groups.${string}`>,
-  controls: readonly DefaultControl[],
+  ...controls: DefaultControl[],
 ];
 type DefaultSection = readonly [DefaultGroup, ...DefaultGroup[]];
 
@@ -140,62 +143,45 @@ function DefaultToolbarItems() {
   const { t } = useTranslation();
   const hidden = useContext(HiddenToolbarCommandsContext);
   const sections: readonly DefaultSection[] = [
-    [['toolbar.groups.history', [
-      ['undo', <ToolbarCommandButton key="undo" id="undo" />],
-      ['redo', <ToolbarCommandButton key="redo" id="redo" />],
-    ]]],
+    [['toolbar.groups.history', 'undo', 'redo']],
     [
-      ['toolbar.groups.file', [
-        ['save', <ToolbarCommandButton key="save" id="save" />],
-        ['exportPng', <ToolbarCommandButton key="exportPng" id="exportPng" />],
-      ]],
-      ['toolbar.groups.slides', [['insertSlide', <ToolbarCommand key="insertSlide" id="insertSlide" />]]],
+      ['toolbar.groups.file', 'save', 'exportPng'],
+      ['toolbar.groups.slides', 'insertSlide'],
     ],
-    [['toolbar.groups.zoom', [['zoom', <ToolbarCommand key="zoom" id="zoom" />]]]],
-    [['toolbar.groups.tools', [
+    [['toolbar.groups.zoom', 'zoom']],
+    [['toolbar.groups.tools',
       ['tool', <ToolbarCommandButton key="select" id="tool" args={{ value: 'select' }} />],
       ['tool', <ToolbarCommandButton key="textBox" id="tool" args={{ value: 'textBox' }} />],
-      ['insertImage', <ToolbarCommandButton key="insertImage" id="insertImage" />],
+      'insertImage',
       ['tool', <ShapeToolMenu key="shape" />],
-    ]]],
-    [['toolbar.groups.font', [
-      ['fontFamily', <ToolbarCommand key="fontFamily" id="fontFamily" />],
+    ]],
+    [['toolbar.groups.font',
+      'fontFamily',
       ['fontSizeStep', <ToolbarCommandButton key="decrease" id="fontSizeStep" args={{ direction: 'decrease' }} />],
-      ['fontSize', <ToolbarCommand key="fontSize" id="fontSize" />],
+      'fontSize',
       ['fontSizeStep', <ToolbarCommandButton key="increase" id="fontSizeStep" args={{ direction: 'increase' }} />],
-    ]]],
-    [['toolbar.groups.text', [
-      ['bold', <ToolbarCommandButton key="bold" id="bold" />],
-      ['italic', <ToolbarCommandButton key="italic" id="italic" />],
-      ['underline', <ToolbarCommandButton key="underline" id="underline" />],
-      ['strikethrough', <ToolbarCommandButton key="strikethrough" id="strikethrough" />],
-      ['textColor', <ToolbarCommand key="textColor" id="textColor" />],
-    ]]],
-    [['toolbar.groups.alignment', [['alignment', <ToolbarCommand key="alignment" id="alignment" />]]]],
-    [['toolbar.groups.shape', [
-      ['shapeFill', <ToolbarCommand key="shapeFill" id="shapeFill" />],
-      ['shapeStrokeColor', <ToolbarCommand key="shapeStrokeColor" id="shapeStrokeColor" />],
-      ['shapeStrokeWidth', <ToolbarCommand key="shapeStrokeWidth" id="shapeStrokeWidth" />],
-      ['shapeAdjustment', <ToolbarCommand key="shapeAdjustment" id="shapeAdjustment" />],
-      ['zOrder', <ToolbarCommand key="zOrder" id="zOrder" />],
-    ]]],
+    ]],
+    [['toolbar.groups.text', 'bold', 'italic', 'underline', 'strikethrough', 'textColor']],
+    [['toolbar.groups.alignment', 'alignment']],
+    [['toolbar.groups.shape', 'shapeFill', 'shapeStrokeColor', 'shapeStrokeWidth', 'shapeAdjustment', 'zOrder']],
   ];
-  const visible = sections
-    .map((groups) => ({
-      id: groups[0][0],
-      groups: groups
-        .map(([id, controls]) => [id, controls.filter(([command]) => !hidden.has(command))] as const)
-        .filter(([, controls]) => controls.length > 0),
-    }))
-    .filter(({ groups }) => groups.length > 0);
+  const visible = sections.flatMap((section) => {
+    const groups = section.flatMap(([id, ...controls]) => {
+      const items = controls.flatMap<ReactNode>((control) => {
+        const command = typeof control === 'string' ? control : control[0];
+        if (hidden.has(command)) return [];
+        return [typeof control === 'string' ? <ToolbarCommand key={control} id={control} /> : control[1]];
+      });
+      return items.length ? [<ToolbarGroup key={id} label={t(id)}>{items}</ToolbarGroup>] : [];
+    });
+    return groups.length ? [{ id: section[0][0], groups }] : [];
+  });
   return (
     <>
       {visible.map(({ id: sectionId, groups }, index) => (
         <Fragment key={sectionId}>
           {index > 0 && <ToolbarSeparator />}
-          {groups.map(([id, controls]) => (
-            <ToolbarGroup key={id} label={t(id)}>{controls.map(([, control]) => control)}</ToolbarGroup>
-          ))}
+          {groups}
         </Fragment>
       ))}
       <PptxPluginToolbar />
