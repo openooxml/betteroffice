@@ -1185,7 +1185,10 @@ fn run_signature(attrs: &BTreeMap<String, Any>) -> BTreeMap<String, Any> {
     }
     attrs
         .iter()
-        .filter(|(key, _)| !PROTECTED_ATTRS.contains(&key.as_str()))
+        .filter(|(key, _)| {
+            !PROTECTED_ATTRS.contains(&key.as_str())
+                && !matches!(key.as_str(), "boldCs" | "italicCs")
+        })
         .filter_map(|(key, value)| normalized(value).map(|value| (key.clone(), value)))
         .collect()
 }
@@ -1264,11 +1267,6 @@ fn edited_run_formatting<T: ReadTxn>(
         if !formats_run || chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let signature = run_signature(&chunk.attrs);
-        let mut matches = originals.iter().filter(|(attrs, _)| *attrs == signature);
-        let Some((_, direct)) = matches.next() else {
-            return Err(EDITED_NUMBERED_PARAGRAPH);
-        };
         let run_style = match chunk.attrs.get("runStyle") {
             Some(Any::Map(style)) => match style.get("styleId") {
                 Some(Any::String(style)) => Some(style.as_ref()),
@@ -1284,6 +1282,23 @@ fn edited_run_formatting<T: ReadTxn>(
         };
         let previous = inherited(previous_style);
         let next = inherited(Some(next_style));
+        let signature = run_signature(&chunk.attrs);
+        let cs_matches = |direct: &BTreeMap<String, Any>| {
+            ["boldCs", "italicCs"].into_iter().all(|key| {
+                let Some(current) = present(chunk.attrs.get(key)) else {
+                    return true;
+                };
+                present(direct.get(key))
+                    .or_else(|| present(previous.get(key)))
+                    .map_or(current == &Any::Bool(false), |expected| current == expected)
+            })
+        };
+        let mut matches = originals
+            .iter()
+            .filter(|(attrs, direct)| *attrs == signature && cs_matches(direct));
+        let Some((_, direct)) = matches.next() else {
+            return Err(EDITED_NUMBERED_PARAGRAPH);
+        };
         let keys = restyle_run_keys(keys, &previous, &next, true);
         for (_, candidate) in matches {
             if candidate == direct {

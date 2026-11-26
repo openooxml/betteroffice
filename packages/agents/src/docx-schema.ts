@@ -78,14 +78,19 @@ export const docxVersionSchema = z.number().int().nonnegative().describe('versio
 export const createDocxBatchSchema = (maxEdits = 32) => z.object({ version: docxVersionSchema, edits: z.array(docxEditSchema).min(1).max(editLimit(maxEdits)) }).strict();
 export const docxBatchSchema = createDocxBatchSchema();
 export type DocxAgentParagraphRun = z.infer<typeof insertParagraphRun>;
-export type DocxAgentPlainParagraph = { text: string; style?: string; runs?: never };
-export type DocxAgentRunsParagraph = { runs: DocxAgentParagraphRun[]; style?: string; text?: never };
+export type DocxAgentPlainParagraph = z.infer<typeof insertPlainParagraph> & { runs?: never };
+export type DocxAgentRunsParagraph = z.infer<typeof insertRunsParagraph> & { text?: never };
 export type DocxAgentInsertParagraph = DocxAgentPlainParagraph | DocxAgentRunsParagraph;
 type RawDocxAgentEdit = z.infer<typeof docxEditSchema>;
+type InsertParagraphsEdit = Extract<RawDocxAgentEdit, { op: 'insert_paragraphs' }>;
 export type DocxAgentEdit =
   | Exclude<RawDocxAgentEdit, { op: 'insert_paragraphs' }>
-  | (Omit<Extract<RawDocxAgentEdit, { op: 'insert_paragraphs' }>, 'paragraphs'> & { paragraphs: DocxAgentInsertParagraph[] });
-export type DocxAgentBatch = { version: z.infer<typeof docxVersionSchema>; edits: DocxAgentEdit[] };
+  | (Omit<InsertParagraphsEdit, 'paragraphs'> & { paragraphs: Array<z.infer<typeof insertPlainParagraph>> });
+export type DocxAgentBatch = Omit<z.infer<typeof docxBatchSchema>, 'edits'> & { edits: DocxAgentEdit[] };
+export type DocxAgentEditInput =
+  | Exclude<RawDocxAgentEdit, { op: 'insert_paragraphs' }>
+  | (Omit<InsertParagraphsEdit, 'paragraphs'> & { paragraphs: DocxAgentInsertParagraph[] });
+export type DocxAgentBatchInput = Omit<z.infer<typeof docxBatchSchema>, 'edits'> & { edits: DocxAgentEditInput[] };
 
 /** What one edit did: its target ref, the resolved style, the formatted or commented range, the new comment ID, new paragraph refs, or whether the table went with its last row. */
 export interface DocxEditOutcome {

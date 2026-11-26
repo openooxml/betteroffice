@@ -1,5 +1,5 @@
 import { engines } from '#agents-engines';
-import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphInput, DocxParagraphTarget, TableCellAnchor, TablePayload, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphInput, DocxParagraphTarget, DocxTextMarks, DocxTextRun, TableCellAnchor, TablePayload, YrsRawOp, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import type { BlockContent, ParagraphContent, Run, TextFormatting, ParagraphFormatting } from '@betteroffice/docx/types/document';
 import { plainText } from './prototype';
 import { DocumentToolError, type TableCellPosition } from './types';
@@ -111,7 +111,9 @@ export function resolveStyle(styles: readonly ParagraphStyle[], wanted: string):
 
 export function lineText(text: string) {
   plainText(text);
-  if (/[\t\r\n\u000b\u000c￼]/.test(text)) throw new DocumentToolError('INVALID_ARGUMENT', 'Paragraph and cell text is one line of plain text: no tabs, line breaks or object placeholders.');
+  if (/[\t\r\n\u000b\u000c\ufffc\ufffe\uffff]/.test(text)) {
+    throw new DocumentToolError('INVALID_ARGUMENT', 'Paragraph and cell text is one line of plain text: no tabs, line breaks, object placeholders or noncharacters.');
+  }
 }
 
 export function commentBody(author: string, text: string) {
@@ -374,6 +376,141 @@ function anchorRunFormat(draft: YrsSession, target: DocxParagraphTarget) {
   return { attrs, formatting, tableParagraph, tableRun, styles: source?.package.styles, markProperties: mark.properties };
 }
 
+const BOOLEAN_MARKS = new Set([
+  'bold', 'italic', 'superscript', 'subscript', 'allCaps', 'smallCaps',
+  'emboss', 'imprint', 'textShadow', 'textOutline', 'hidden', 'rtl',
+]);
+
+function stripNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripNulls);
+  if (value !== null && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === null || entry === undefined) continue;
+      clean[key] = stripNulls(entry);
+    }
+    return clean;
+  }
+  return value;
+}
+
+function cleanRunAttrs(attributes: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (PROTECTED.has(key) || value === null || value === undefined) continue;
+    if (key === 'highlight' && typeof value === 'object' && 'color' in value && typeof (value as { color?: unknown }).color === 'string') {
+      clean.highlight = (value as { color: string }).color;
+      continue;
+    }
+    clean[key] = stripNulls(value);
+  }
+  return clean;
+}
+
+function marksKeyForAttrs(attrs: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined || PROTECTED.has(key) || key === 'comment' || key === 'footnoteRef') continue;
+    let serialized: string;
+    if (BOOLEAN_MARKS.has(key)) {
+      if (value !== true) return undefined;
+      serialized = `${key}:{}`;
+    } else if (key === 'boldCs' || key === 'italicCs') {
+      if (typeof value !== 'boolean') return undefined;
+      serialized = `${key}:${JSON.stringify({ value })}`;
+    } else if (key === 'highlight') {
+      if (typeof value !== 'string') return undefined;
+      serialized = `highlight:${JSON.stringify({ color: value })}`;
+    } else if (key === 'directionScopes') {
+      serialized = `directionScopes:${JSON.stringify({ scopes: value })}`;
+    } else {
+      serialized = `${key}:${JSON.stringify(value)}`;
+    }
+    if (serialized.includes('|')) return undefined;
+    parts.push(serialized);
+  }
+  parts.sort();
+  return parts.join('|');
+}
+
+function overlayRunAttrs(
+  base: Record<string, unknown>,
+  marks: DocxTextMarks | undefined,
+  inherited?: Record<string, unknown>,
+  defaultFormatting?: TextFormatting | null,
+): Record<string, unknown> {
+  const attrs = cleanRunAttrs(base);
+  if (!marks) return attrs;
+  const needsOffCs = (key: 'boldCs' | 'italicCs') => inherited?.[key] === true || defaultFormatting?.[key] === true;
+  if (marks.bold === true) {
+    attrs.bold = true;
+    attrs.boldCs = true;
+  } else if (marks.bold === false) {
+    delete attrs.bold;
+    if (needsOffCs('boldCs')) attrs.boldCs = false;
+    else delete attrs.boldCs;
+  }
+  if (marks.italic === true) {
+    attrs.italic = true;
+    attrs.italicCs = true;
+  } else if (marks.italic === false) {
+    delete attrs.italic;
+    if (needsOffCs('italicCs')) attrs.italicCs = false;
+    else delete attrs.italicCs;
+  }
+  if (marks.underline === true) {
+    attrs.underline = { style: 'single' };
+  } else if (marks.underline === false || marks.underline === 'none') {
+    delete attrs.underline;
+  } else if (typeof marks.underline === 'string') {
+    attrs.underline = { style: marks.underline };
+  }
+  return attrs;
+}
+
+function overlayRunFormatting(
+  base: TextFormatting | undefined,
+  marks: DocxTextMarks | undefined,
+  inherited?: Record<string, unknown>,
+  defaultFormatting?: TextFormatting | null,
+): TextFormatting {
+  const formatting: TextFormatting = base ? structuredClone(base) : {};
+  if (!marks) return formatting;
+  const inheritedCs = (key: 'boldCs' | 'italicCs') => inherited?.[key] === true || defaultFormatting?.[key] === true;
+  if (marks.bold === true) {
+    if (inherited?.bold === true) delete formatting.bold;
+    else formatting.bold = true;
+    if (inherited?.boldCs === true) delete formatting.boldCs;
+    else formatting.boldCs = true;
+  } else if (marks.bold === false) {
+    if (inherited?.bold === true) formatting.bold = false;
+    else delete formatting.bold;
+    if (inheritedCs('boldCs')) formatting.boldCs = false;
+    else delete formatting.boldCs;
+  }
+  if (marks.italic === true) {
+    if (inherited?.italic === true) delete formatting.italic;
+    else formatting.italic = true;
+    if (inherited?.italicCs === true) delete formatting.italicCs;
+    else formatting.italicCs = true;
+  } else if (marks.italic === false) {
+    if (inherited?.italic === true) formatting.italic = false;
+    else delete formatting.italic;
+    if (inheritedCs('italicCs')) formatting.italicCs = false;
+    else delete formatting.italicCs;
+  }
+  if (marks.underline === true) {
+    if ((inherited?.underline as { style?: string } | undefined)?.style === 'single') delete formatting.underline;
+    else formatting.underline = { style: 'single' };
+  } else if (marks.underline === false || marks.underline === 'none') {
+    if (inherited?.underline) formatting.underline = { style: 'none' };
+    else delete formatting.underline;
+  } else if (typeof marks.underline === 'string') {
+    formatting.underline = { style: marks.underline as NonNullable<TextFormatting['underline']>['style'] };
+  }
+  return formatting;
+}
+
 function paragraphText(paragraph: DocxParagraphInput): string {
   return paragraph.runs ? paragraph.runs.map(run => run.text).join('') : paragraph.text;
 }
@@ -382,31 +519,86 @@ function emptyParagraph({ styleId }: DocxParagraphInput): DocxParagraphInput {
   return styleId === undefined ? { text: '' } : { text: '', styleId };
 }
 
-function writeParagraphsWithBase(
+function applyAnchorRunFormat(draft: YrsSession, created: readonly DocxParagraphTarget[], paragraphs: readonly DocxParagraphInput[], attrs: Record<string, unknown>, formatting: TextFormatting | undefined) {
+  created.forEach(({ story, paraId }, index) => {
+    const text = paragraphText(paragraphs[index]);
+    if (!text) return;
+    draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{ text, formatting: formatting ?? {} }]);
+    const current = paragraphSegments(draft, { story, paraId }).content;
+    const cleared = Object.fromEntries(current.flatMap(segment => Object.keys(runAttributes(segment.attributes)).map(key => [key, null])));
+    formatParagraph(draft, { story, paraId }, { other: { ...cleared, ...attrs } });
+  });
+}
+
+function setInheritedRunFormat(draft: YrsSession, created: readonly DocxParagraphTarget[], paragraphs: readonly DocxParagraphInput[], inherited: readonly Record<string, unknown>[]) {
+  created.forEach(({ story, paraId }, index) => {
+    if (!paragraphText(paragraphs[index])) return;
+    const current = paragraphSegments(draft, { story, paraId }).content;
+    const cleared = Object.fromEntries(current.flatMap(segment => Object.keys(runAttributes(segment.attributes)).map(key => [key, null])));
+    formatParagraph(draft, { story, paraId }, { other: { ...cleared, ...inherited[index] } });
+  });
+}
+
+function applyRunCsMarks(draft: YrsSession, created: readonly DocxParagraphTarget[], paragraphs: readonly DocxParagraphInput[]) {
+  created.forEach(({ story, paraId }, index) => {
+    const runs = paragraphs[index].runs;
+    if (!runs?.some(run => run.marks?.bold !== undefined || run.marks?.italic !== undefined)) return;
+    let offset = draft.locateParagraph(story, paraId).end - paragraphText(paragraphs[index]).length;
+    const ops: YrsRawOp[] = [];
+    for (const run of runs) {
+      const len = run.text.length;
+      if (len > 0 && (run.marks?.bold !== undefined || run.marks?.italic !== undefined)) {
+        ops.push({
+          op: 'format',
+          index: offset,
+          len,
+          attrs: {
+            ...(run.marks.bold !== undefined && { boldCs: run.marks.bold }),
+            ...(run.marks.italic !== undefined && { italicCs: run.marks.italic }),
+          },
+        });
+      }
+      offset += len;
+    }
+    if (ops.length) draft.applyRawOps(story, ops);
+  });
+}
+
+function writeRunsWithBase(
   draft: YrsSession,
   created: readonly DocxParagraphTarget[],
   paragraphs: readonly DocxParagraphInput[],
   baseFor: (index: number) => Record<string, unknown>,
-  sourceFormatting?: { formatting: TextFormatting | undefined },
+  inheritedFor: (index: number) => Record<string, unknown>,
+  sourceFor?: (index: number) => { formatting: TextFormatting | undefined; sameStyle: boolean; defaultFormatting?: TextFormatting | null },
 ) {
   created.forEach(({ story, paraId }, index) => {
     const paragraph = paragraphs[index];
-    const text = paragraphText(paragraph);
-    if (!text) return;
-    if (sourceFormatting) {
-      const overlaid = Boolean(paragraph.runs?.some(run => run.marks !== undefined));
-      draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{
-        text,
-        formatting: sourceFormatting.formatting ?? {},
-        ...(overlaid ? { marksKey: 'overlaid' } : {}),
-      }]);
+    const runs: readonly DocxTextRun[] = paragraph.runs ?? (paragraph.text ? [{ text: paragraph.text }] : []);
+    const nonEmpty = runs.filter(run => run.text.length > 0);
+    if (!nonEmpty.length) return;
+    const base = baseFor(index);
+    const inherited = inheritedFor(index);
+    const source = sourceFor?.(index);
+    const ops: YrsRawOp[] = [];
+    const boundaries: Array<{ text: string; formatting: TextFormatting; marksKey?: string }> = [];
+    let offset = draft.locateParagraph(story, paraId).end;
+    for (const run of nonEmpty) {
+      const attrs = overlayRunAttrs(base, run.marks, inherited, source?.defaultFormatting);
+      ops.push({ op: 'insert', index: offset, text: run.text, attrs });
+      offset += run.text.length;
+      if (source) {
+        const formatting = overlayRunFormatting(source.formatting, run.marks, inherited, source.defaultFormatting);
+        const marksKey = source.sameStyle ? marksKeyForAttrs(attrs) : undefined;
+        boundaries.push({
+          text: run.text,
+          formatting,
+          ...(marksKey !== undefined ? { marksKey } : {}),
+        });
+      }
     }
-    const seed = text === ' ' ? 'x' : ' ';
-    draft.applyRawOps(story, [{ op: 'insert', index: draft.locateParagraph(story, paraId).end, text: seed, attrs: baseFor(index) }]);
-    const target = { kind: 'paragraph' as const, story, paraId };
-    hostEdit(draft, paragraph.runs
-      ? { op: 'replaceText', target, runs: paragraph.runs }
-      : { op: 'replaceText', target, text: paragraph.text });
+    if (source) draft.setParagraphAttr(paraId, '_originalRunBoundaries', boundaries);
+    draft.applyRawOps(story, ops);
   });
 }
 
@@ -470,11 +662,32 @@ function applyCopiedProperties(draft: YrsSession, story: string, created: readon
   });
 }
 
+export function insertParagraphsAfter(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[]): DocxParagraphTarget[] {
+  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+  applyRunCsMarks(draft, created, paragraphs);
+  return created;
+}
+
 export function insertParagraphsWithAnchorFormat(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[]): DocxParagraphTarget[] {
-  const { attrs, formatting } = anchorRunFormat(draft, target);
-  if (!attrs) return hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+  const anchor = anchorRunFormat(draft, target);
+  if (!anchor.attrs) return insertParagraphsAfter(draft, target, paragraphs);
+  if (paragraphs.every(paragraph => !paragraph.runs)) {
+    const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+    applyAnchorRunFormat(draft, created, paragraphs, anchor.attrs, anchor.formatting);
+    return created;
+  }
+  const anchorStyle = typeof anchor.markProperties.pStyle === 'string' ? anchor.markProperties.pStyle : null;
+  const defaultStyle = anchor.styles?.styles?.find(style => style.type === 'paragraph' && style.default)?.styleId ?? null;
+  const inheritance = draft.runInheritance(anchor.styles);
+  let inherited: Record<string, unknown>[];
+  try {
+    inherited = paragraphs.map(({ styleId }) => inheritance.attributes(styleId ?? null, null, anchor.tableRun));
+  } finally { inheritance.dispose(); }
   const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: paragraphs.map(emptyParagraph) }).newParagraphs;
-  writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting });
+  writeRunsWithBase(draft, created, paragraphs, () => anchor.attrs!, index => inherited[index], index => ({
+    formatting: anchor.formatting,
+    sameStyle: (paragraphs[index].styleId ?? defaultStyle) === (anchorStyle ?? defaultStyle),
+  }));
   return created;
 }
 
@@ -482,25 +695,41 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
   const anchor = anchorRunFormat(draft, target);
   const { markProperties } = anchor;
   const anchorStyle = typeof markProperties.pStyle === 'string' ? markProperties.pStyle : null;
+  const defaultStyle = anchor.styles?.styles?.find(style => style.type === 'paragraph' && style.default)?.styleId ?? null;
+  const effective = paragraphs.map(({ styleId }) => styleId ?? anchorStyle);
+  const plainOnly = paragraphs.every(paragraph => !paragraph.runs);
   const inheritance = draft.runInheritance(anchor.styles);
   let created: DocxParagraphTarget[] = [];
   let inherited: Record<string, unknown>[] = [];
   try {
     const direct = directProperties(markProperties, inheritance.paragraphFormatting(anchorStyle, anchor.tableParagraph));
-    const effective = paragraphs.map(({ styleId }) => styleId ?? anchorStyle);
     inherited = effective.map(style => inheritance.attributes(style, null, anchor.tableRun));
-    const seeded: DocxParagraphInput[] = effective.map(styleId => styleId ? { text: '', styleId } : { text: '' });
+    const seeded: DocxParagraphInput[] = plainOnly
+      ? paragraphs.map((paragraph, index) => effective[index] ? { text: paragraph.text!, styleId: effective[index] } : { text: paragraph.text! })
+      : effective.map(styleId => styleId ? { text: '', styleId } : { text: '' });
     created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'start', paragraphs: seeded }).newParagraphs;
     const current = new Map(draft.storySegments(target.story).flatMap((segment): Array<[string, Record<string, unknown>]> => segment.kind === 'pilcrow' ? [[segment.paraId, segment.properties]] : []));
     created.forEach((entry, index) => {
       applyDirectProperties(draft, entry, current.get(entry.paraId), direct, effective[index], markProperties);
     });
   } finally { inheritance.dispose(); }
-  if (runFormat === 'anchor' && anchor.attrs) {
+  const defaultFormatting = markProperties.defaultTextFormatting as TextFormatting | null | undefined;
+  if (plainOnly) {
+    if (runFormat === 'anchor' && anchor.attrs) applyAnchorRunFormat(draft, created, paragraphs, anchor.attrs, anchor.formatting);
+    else setInheritedRunFormat(draft, created, paragraphs, inherited);
+  } else if (runFormat === 'anchor' && anchor.attrs) {
     const attrs = anchor.attrs;
-    writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting: anchor.formatting });
+    writeRunsWithBase(draft, created, paragraphs, () => attrs, index => inherited[index], index => ({
+      formatting: anchor.formatting,
+      sameStyle: (effective[index] ?? defaultStyle) === (anchorStyle ?? defaultStyle),
+      defaultFormatting: effective[index] === anchorStyle ? defaultFormatting : undefined,
+    }));
   } else {
-    writeParagraphsWithBase(draft, created, paragraphs, index => inherited[index]);
+    writeRunsWithBase(draft, created, paragraphs, index => inherited[index], index => inherited[index], index => ({
+      formatting: undefined,
+      sameStyle: true,
+      defaultFormatting: effective[index] === anchorStyle ? defaultFormatting : undefined,
+    }));
   }
   return created;
 }
@@ -525,19 +754,53 @@ export function continueList(draft: YrsSession, target: DocxParagraphTarget, par
   }
   const source = draft.materializeDocx();
   const inheritance = draft.runInheritance(source?.package.styles);
+  const anchorStyle = typeof anchor.properties.pStyle === 'string' ? anchor.properties.pStyle : null;
   let formatting: TextFormatting | undefined;
   let paragraphFormatting: ParagraphFormatting | undefined;
+  let inherited: Record<string, unknown> = {};
   try {
     const selected = source ? openingRun(draft, target, source, inheritance, runOffset) : undefined;
     paragraphFormatting = selected?.paragraphFormatting;
     formatting = run ? selected?.run?.formatting
       : (paragraphFormatting ?? (anchor.properties._originalFormatting as ParagraphFormatting | undefined))?.runProperties;
+    const runStyle = (run ? (run.attributes.runStyle as { styleId?: string } | undefined)?.styleId : formatting?.styleId) ?? null;
+    inherited = inheritance.attributes(anchorStyle, runStyle, selected?.tableRun);
   } finally { inheritance.dispose(); }
-  const attrs = run ? runAttributes(run.attributes)
-    : paragraphMarkAttrs(anchor.properties.defaultTextFormatting as TextFormatting | null | undefined);
+  const defaultFormatting = anchor.properties.defaultTextFormatting as TextFormatting | null | undefined;
+  const attrs = run ? runAttributes(run.attributes) : paragraphMarkAttrs(defaultFormatting);
+  const plainOnly = paragraphs.every(paragraph => !paragraph.runs);
   const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: attrs ? paragraphs.map(emptyParagraph) : paragraphs }).newParagraphs;
   applyCopiedProperties(draft, target.story, created, copiedProperties(anchor.properties, paragraphFormatting ?? anchor.properties._originalFormatting), LIST_PROPERTIES);
-  if (attrs) writeParagraphsWithBase(draft, created, paragraphs, () => attrs, { formatting });
+  if (attrs) {
+    if (plainOnly) {
+      created.forEach(({ story, paraId }, index) => {
+        const text = paragraphs[index].text!;
+        if (!text) return;
+        const clean = cleanRunAttrs(attrs);
+        const marksKey = marksKeyForAttrs(clean);
+        draft.setParagraphAttr(paraId, '_originalRunBoundaries', [{
+          text,
+          formatting: formatting ?? {},
+          ...(marksKey !== undefined ? { marksKey } : {}),
+        }]);
+        draft.applyRawOps(story, [{ op: 'insert', index: draft.locateParagraph(story, paraId).end, text, attrs: clean }]);
+      });
+    } else {
+      const baseAttrs = cleanRunAttrs(attrs);
+      for (const key of ['boldCs', 'italicCs'] as const) {
+        if (baseAttrs[key] === undefined && (formatting?.[key] !== undefined || inherited[key] === true)) {
+          baseAttrs[key] = formatting?.[key] ?? inherited[key];
+        }
+      }
+      writeRunsWithBase(draft, created, paragraphs, () => baseAttrs, () => inherited, () => ({
+        formatting,
+        sameStyle: true,
+        defaultFormatting,
+      }));
+    }
+  } else {
+    applyRunCsMarks(draft, created, paragraphs);
+  }
   return created;
 }
 
