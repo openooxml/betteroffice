@@ -443,14 +443,14 @@ export function ToolbarCommandButton<K extends PptxCommandId | PptxPluginCommand
 ) {
   return (
     <VisibleToolbarCommand id={props.id}>
-      <CommandButton<K> {...props} />
+      <CommandButton<K> props={props} />
     </VisibleToolbarCommand>
   );
 }
 
-function CommandButton<K extends PptxCommandId | PptxPluginCommandId>(
-  props: ToolbarCommandButtonProps<K>
-) {
+function CommandButton<K extends PptxCommandId | PptxPluginCommandId>({ props }: {
+  props: ToolbarCommandButtonProps<K>;
+}) {
   const { id, children, label, className, style } = props;
   const store = usePptxCommands();
   const args = (props as { args?: unknown }).args;
@@ -957,7 +957,7 @@ function CommandSelect({ id, className }: ToolbarCommandSelectProps<PptxSelectCo
 }
 
 function ToolButton({ value }: { value: 'select' | 'textBox' }) {
-  return <CommandButton id="tool" args={{ value }} />;
+  return <CommandButton props={{ id: 'tool', args: { value } }} />;
 }
 
 const COLOR_TEST_IDS: Record<ColorCommandId, string> = {
@@ -1049,8 +1049,8 @@ function ArrangeItem({
 function FontSizeSteps() {
   return (
     <>
-      <CommandButton id="fontSizeStep" args={{ direction: 'decrease' }} />
-      <CommandButton id="fontSizeStep" args={{ direction: 'increase' }} />
+      <CommandButton props={{ id: 'fontSizeStep', args: { direction: 'decrease' } }} />
+      <CommandButton props={{ id: 'fontSizeStep', args: { direction: 'increase' } }} />
     </>
   );
 }
@@ -1064,18 +1064,18 @@ export function ToolbarCommand<K extends PptxCommandId | PptxPluginCommandId>(
 ) {
   return (
     <VisibleToolbarCommand id={props.id}>
-      <CommandControl<K> {...props} />
+      <CommandControl<K> props={props} />
     </VisibleToolbarCommand>
   );
 }
 
-function CommandControl<K extends PptxCommandId | PptxPluginCommandId>(
-  props: ToolbarCommandProps<K>
-) {
+function CommandControl<K extends PptxCommandId | PptxPluginCommandId>({ props }: {
+  props: ToolbarCommandProps<K>;
+}) {
   const { id, className } = props;
   if (isPluginCommandId(id)) {
     const pluginId: PptxPluginCommandId = id;
-    return <CommandButton id={pluginId} className={className} />;
+    return <CommandButton props={{ id: pluginId, className }} />;
   }
   const args = (props as { args?: unknown }).args;
   if (args === undefined) {
@@ -1096,11 +1096,9 @@ function CommandControl<K extends PptxCommandId | PptxPluginCommandId>(
     }
   }
   const Button = CommandButton as ComponentType<{
-    id: PptxCommandId;
-    args?: unknown;
-    className?: string;
+    props: { id: PptxCommandId; args?: unknown; className?: string };
   }>;
-  return <Button id={id} args={args} className={className} />;
+  return <Button props={{ id, args, className }} />;
 }
 
 function ShapePresetIcon({ geometry }: { geometry: PptxShapePreset }) {
