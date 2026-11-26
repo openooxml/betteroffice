@@ -70,7 +70,7 @@ test('yrsAttrsToMarksKey ignores non-formatting attrs and declines non-round-tri
   expect(yrsAttrsToMarksKey({ deletion: { revisionId: 1 } })).toBeUndefined();
 });
 
-test('docxTextMarkAttrKeys covers complex-script keys for bold and italic', () => {
+test('docxTextMarkAttrKeys mirrors Rust mark_attr_keys across all marks', () => {
   expect([...docxTextMarkAttrKeys(undefined)]).toEqual([]);
   expect([...docxTextMarkAttrKeys({ bold: true })].sort()).toEqual(['bold', 'boldCs']);
   expect([...docxTextMarkAttrKeys({ bold: false, italic: false })].sort()).toEqual([
@@ -80,7 +80,25 @@ test('docxTextMarkAttrKeys covers complex-script keys for bold and italic', () =
     'italicCs',
   ]);
   expect([...docxTextMarkAttrKeys({ underline: true, color: 'C00000' })].sort()).toEqual([
+    'color',
     'textColor',
     'underline',
+  ]);
+  expect([...docxTextMarkAttrKeys({ strike: true, highlight: 'yellow' })].sort()).toEqual([
+    'doubleStrike',
+    'highlight',
+    'strike',
+  ]);
+  expect([...docxTextMarkAttrKeys({ verticalAlign: 'superscript' })].sort()).toEqual([
+    'subscript',
+    'superscript',
+    'vertAlign',
+  ]);
+  expect([...docxTextMarkAttrKeys({ fontSizePt: 12, fontFamily: 'Georgia' })].sort()).toEqual([
+    'fontFamily',
+    'fontSize',
+    'fontSizeCs',
+    'rFonts',
+    'sz',
   ]);
 });

@@ -704,3 +704,137 @@ test('U+2028 and U+2029 are rejected atomically across every insert_paragraphs p
   expect(doc.list().version).toBe(version);
   expect(await documentXml(await doc.export())).toBe(baseline);
 });
+
+test('list continue skips tracked insertions for both live and exported formatting', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const numPpr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:hanging="360"/>';
+  const trackedItem = (content: string) => {
+    id++;
+    const hex = id.toString(16).toUpperCase().padStart(8, '0');
+    return `<w:p w14:paraId="${hex}" w14:textId="7${hex.slice(1)}"><w:pPr>${numPpr}</w:pPr>${content}</w:p>`;
+  };
+  const body = trackedItem(
+    '<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Plain </w:t></w:r>'
+    + '<w:ins w:id="1" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:t>added</w:t></w:r></w:ins>',
+  )
+    + trackedItem(
+      '<w:ins w:id="2" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:t>Only tracked</w:t></w:r></w:ins>',
+    )
+    + p('', 'Tail');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr>)/, `<w:body>${body}`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+
+  const first = await insert(doc, 'Plain added', {
+    after: 'x',
+    list: 'continue',
+    paragraphs: [{ text: 'Plain next' }, { runs: [{ text: 'Lead ', bold: true }, { text: 'rest' }] }],
+  });
+  const second = await insert(doc, 'Only tracked', {
+    after: 'x',
+    list: 'continue',
+    paragraphs: [{ text: 'Fallback plain' }, { runs: [{ text: 'Marked ', bold: true }, { text: 'tail' }] }],
+  });
+
+  const liveMarks = (ref: string) => {
+    const read = doc.read(ref);
+    return read.runs.map(run => ({
+      text: read.text.slice(run.start, run.end),
+      bold: Boolean(run.formatting.bold),
+      italic: Boolean(run.formatting.italic),
+      underline: Boolean(run.formatting.underline),
+    }));
+  };
+  const expected = [
+    [first.results[0].refs![0]!, 'Plain next', [{ text: 'Plain next', bold: false, italic: true, underline: false }]],
+    [first.results[0].refs![1]!, 'Lead rest', [
+      { text: 'Lead ', bold: true, italic: true, underline: false },
+      { text: 'rest', bold: false, italic: true, underline: false },
+    ]],
+    [second.results[0].refs![0]!, 'Fallback plain', [{ text: 'Fallback plain', bold: false, italic: false, underline: false }]],
+    [second.results[0].refs![1]!, 'Marked tail', [
+      { text: 'Marked ', bold: true, italic: false, underline: false },
+      { text: 'tail', bold: false, italic: false, underline: false },
+    ]],
+  ] as const;
+
+  const savedXml = await roundTrip(doc);
+  for (const [ref, text, want] of expected) {
+    expect(liveMarks(ref)).toEqual([...want]);
+    const paragraph = blocks(savedXml).find(entry => textOf(entry) === text)!;
+    expect(paragraph).toContain('<w:numId w:val="1"/>');
+    expect(marks(paragraph)).toEqual([...want]);
+  }
+});
+
+test('runFormat anchor retains proofing language and font slots across paragraph style changes', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const stylesXml = await zip.file('word/styles.xml')!.async('string');
+  zip.file('word/styles.xml', stylesXml.replace(
+    '</w:styles>',
+    '<w:style w:type="paragraph" w:styleId="Centered"><w:name w:val="Centered"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style></w:styles>',
+  ));
+  const anchorRpr = '<w:rFonts w:cs="Arial"/><w:lang w:val="en-GB" w:eastAsia="en-GB"/>';
+  const body = p('', 'Lang anchor', anchorRpr) + p('', 'Tail');
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr>)/, `<w:body>${body}`));
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+  const boundariesOf = (doc: DocxAgentDocument, fullText: string) => {
+    const paraId = doc.session.paragraphs('body').find(entry => entry.text === fullText)!.paraId;
+    const pilcrow = doc.session.storySegments('body').find(segment => segment.kind === 'pilcrow' && segment.paraId === paraId);
+    if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
+    return pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string; exact?: boolean }>;
+  };
+
+  for (const placement of [{ after: 'x' }, { before: 'x' }] as const) {
+    const doc = await open(bytes);
+    const receipt = await insert(doc, 'Lang anchor', {
+      ...placement,
+      runFormat: 'anchor',
+      paragraphs: [
+        { text: 'Plain heading', style: 'Heading1' },
+        { runs: [{ text: 'Slanted ', italic: true }, { text: 'heading' }], style: 'Heading1' },
+        { text: 'Centered copy', style: 'Centered' },
+      ],
+    });
+    const [plainRef, runsRef, centeredRef] = receipt.results[0].refs as string[];
+    expect(doc.read(plainRef).style).toBe('Heading1');
+    expect(doc.read(plainRef).runs[0]?.formatting.bold).toBeUndefined();
+    expect(doc.read(runsRef).runs.map(run => ({
+      text: doc.read(runsRef).text.slice(run.start, run.end),
+      bold: Boolean(run.formatting.bold),
+      italic: Boolean(run.formatting.italic),
+    }))).toEqual([
+      { text: 'Slanted ', bold: false, italic: true },
+      { text: 'heading', bold: false, italic: false },
+    ]);
+    expect(doc.read(centeredRef).style).toBe('Centered');
+    expect(boundariesOf(doc, 'Plain heading')[0]?.exact).toBe(false);
+    expect(boundariesOf(doc, 'Slanted heading').every(boundary => boundary.exact === false)).toBe(true);
+    expect(boundariesOf(doc, 'Centered copy')[0]?.exact).toBeUndefined();
+    expect(boundariesOf(doc, 'Centered copy')[0]?.marksKey).toBeDefined();
+
+    const savedXml = await roundTrip(doc);
+    for (const text of ['Plain heading', 'Slanted heading']) {
+      const paragraph = blocks(savedXml).find(entry => textOf(entry) === text)!;
+      expect(paragraph).toContain('<w:pStyle w:val="Heading1"/>');
+      const rPrs = runsOf(paragraph);
+      expect(rPrs.length).toBeGreaterThan(0);
+      for (const rPr of rPrs) {
+        expect(rPr).toContain('<w:b w:val="0"/>');
+        expect(rPr).toContain('<w:sz w:val="22"/>');
+        expect(rPr).toContain('<w:rFonts w:cs="Arial"/>');
+        expect(rPr).toMatch(/<w:lang\b[^>]*w:val="en-GB"/);
+        expect(rPr).toMatch(/<w:lang\b[^>]*w:eastAsia="en-GB"/);
+      }
+    }
+    const centered = blocks(savedXml).find(entry => textOf(entry) === 'Centered copy')!;
+    expect(centered).toContain('<w:pStyle w:val="Centered"/>');
+    const centeredRpr = runsOf(centered)[0] ?? '';
+    expect(centeredRpr).not.toContain('<w:b w:val="0"/>');
+    expect(centeredRpr).toContain('<w:rFonts w:cs="Arial"/>');
+    expect(centeredRpr).toMatch(/<w:lang\b[^>]*w:val="en-GB"/);
+    expect(centeredRpr).toMatch(/<w:lang\b[^>]*w:eastAsia="en-GB"/);
+  }
+});

@@ -2294,8 +2294,10 @@ mod tests {
     use super::*;
     use crate::{
         EditFailureCode, EditHistory, EditOperation, EditRequest, EditSource, EditStep,
-        FormatPolicy, ParagraphTarget, SegmentContent, UndoSession, seed_from_docx,
+        EditTextView, FormatPolicy, OnUnsupported, ParagraphInput, ParagraphTarget, SearchScope,
+        SegmentContent, TargetEdge, TextRun, TextTarget, UndoSession, seed_from_docx,
     };
+    use serde_json::{Map as JsonMap, Value as JsonValue};
     use yrs::Transact;
 
     fn numbered_doc(body: &str) -> EditingDoc {
@@ -2305,6 +2307,8 @@ mod tests {
             r#"<w:style w:type="paragraph" w:styleId="HeadingCs"><w:name w:val="Heading Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#,
             r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:rPr><w:i/></w:rPr></w:style>"#,
             r#"<w:style w:type="paragraph" w:styleId="QuoteCs"><w:name w:val="Quote Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Small"><w:name w:val="Small"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Large"><w:name w:val="Large"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="32"/></w:rPr></w:style>"#,
             "</w:styles>",
         );
         let numbering = concat!(
@@ -2358,27 +2362,137 @@ mod tests {
         doc
     }
 
-    fn set_style(
+    fn apply_step(
         doc: &EditingDoc,
-        para_id: &str,
-        style_id: &str,
+        operation: EditOperation,
     ) -> Result<crate::EditApplication, crate::EditRefusal> {
         doc.apply_edits(
             &EditRequest {
                 expect_version: doc.version(),
                 source: EditSource::Agent,
                 history: EditHistory::None,
-                steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
-                    target: ParagraphTarget {
-                        story: "body".to_owned(),
-                        para_id: para_id.to_owned(),
-                    },
-                    style_id: style_id.to_owned(),
-                })],
+                steps: vec![EditStep::new(operation)],
             },
             &UndoSession::new(),
         )
         .unwrap()
+    }
+
+    fn set_style(
+        doc: &EditingDoc,
+        para_id: &str,
+        style_id: &str,
+    ) -> Result<crate::EditApplication, crate::EditRefusal> {
+        apply_step(
+            doc,
+            EditOperation::SetParagraphStyle {
+                target: ParagraphTarget {
+                    story: "body".to_owned(),
+                    para_id: para_id.to_owned(),
+                },
+                style_id: style_id.to_owned(),
+            },
+        )
+    }
+
+    fn paragraph_runs(doc: &EditingDoc, para_id: &str) -> Vec<(String, BTreeMap<String, Any>)> {
+        let mut current = Vec::new();
+        for segment in doc.story_segments("body").unwrap() {
+            match segment.content {
+                SegmentContent::Text(text) => current.push((text, segment.attributes)),
+                SegmentContent::Pilcrow(props) if props.para_id == para_id => return current,
+                SegmentContent::Pilcrow(_) => current.clear(),
+                SegmentContent::OtherEmbed { .. } => {}
+            }
+        }
+        panic!("paragraph {para_id} not found");
+    }
+
+    fn insert_authored_numbered_quote(style: &str, with_cs: bool) -> (EditingDoc, String) {
+        let doc = numbered_doc(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#
+        ));
+        let seed_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        apply_step(
+            &doc,
+            EditOperation::InsertParagraphs {
+                target: ParagraphTarget {
+                    story: "body".to_owned(),
+                    para_id: seed_id,
+                },
+                at: TargetEdge::End,
+                paragraphs: vec![ParagraphInput {
+                    text: String::new(),
+                    runs: Some(vec![
+                        TextRun {
+                            text: "Keep ".to_owned(),
+                            marks: Some(JsonMap::from_iter([(
+                                "italic".to_owned(),
+                                JsonValue::Bool(true),
+                            )])),
+                        },
+                        TextRun {
+                            text: "follow".to_owned(),
+                            marks: None,
+                        },
+                    ]),
+                    style_id: Some(style.to_owned()),
+                }],
+            },
+        )
+        .unwrap();
+        let id = doc.paragraphs("body").unwrap()[1].para_id.clone();
+        doc.set_paragraph_attr(
+            &id,
+            "numPr",
+            Any::from_json(r#"{"ilvl":0,"numId":2}"#).unwrap(),
+        )
+        .unwrap();
+        let original = serde_json::json!({
+            "styleId": style,
+            "numPr": { "ilvl": 0, "numId": 2 },
+        })
+        .to_string();
+        doc.set_paragraph_attr(
+            &id,
+            "_originalFormatting",
+            Any::from_json(&original).unwrap(),
+        )
+        .unwrap();
+        let follow_key = if with_cs {
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            let mut txn = doc.yrs_doc().transact_mut();
+            let story = story_ref(&txn, "body").unwrap();
+            story.format(
+                &mut txn,
+                end - 6,
+                6,
+                Attrs::from([(Arc::from("italicCs"), Any::Bool(true))]),
+            );
+            r#"italic:{}|italicCs:{"value":true}"#
+        } else {
+            "italic:{}"
+        };
+        let boundaries = serde_json::json!([
+            {
+                "text": "Keep ",
+                "formatting": { "italic": true, "italicCs": true },
+                "marksKey": r#"italic:{}|italicCs:{"value":true}"#,
+            },
+            {
+                "text": "follow",
+                "formatting": {},
+                "marksKey": follow_key,
+            },
+        ])
+        .to_string();
+        doc.set_paragraph_attr(
+            &id,
+            "_originalRunBoundaries",
+            Any::from_json(&boundaries).unwrap(),
+        )
+        .unwrap();
+        (doc, id)
     }
 
     fn text_runs(doc: &EditingDoc) -> Vec<(String, BTreeMap<String, Any>)> {
@@ -2492,40 +2606,9 @@ mod tests {
     #[test]
     fn aligned_run_boundaries_preserve_explicit_override_matching_old_style_on_restyle() {
         for (style, with_cs) in [("Quote", false), ("QuoteCs", true)] {
-            let doc = numbered_doc(&format!(
-                r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#
-            ));
-            let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
-            {
-                let mut txn = doc.yrs_doc().transact_mut();
-                let story = story_ref(&txn, "body").unwrap();
-                story.remove_range(&mut txn, 0, 4);
-                story.insert_with_attributes(
-                    &mut txn,
-                    0,
-                    "Keep ",
-                    Attrs::from([
-                        (Arc::from("italic"), Any::Bool(true)),
-                        (Arc::from("italicCs"), Any::Bool(true)),
-                    ]),
-                );
-                let mut follow_attrs = Attrs::from([(Arc::from("italic"), Any::Bool(true))]);
-                if with_cs {
-                    follow_attrs.insert(Arc::from("italicCs"), Any::Bool(true));
-                }
-                story.insert_with_attributes(&mut txn, 5, "follow", follow_attrs);
-                let (_, pilcrow) = crate::pilcrows(&story, &txn).pop().unwrap();
-                pilcrow.insert(
-                    &mut txn,
-                    "_originalRunBoundaries",
-                    Any::from_json(
-                        r#"[{"text":"Keep ","formatting":{"italic":true,"italicCs":true}},{"text":"follow","formatting":{}}]"#,
-                    )
-                    .unwrap(),
-                );
-            }
+            let (doc, id) = insert_authored_numbered_quote(style, with_cs);
             set_style(&doc, &id, "Normal").unwrap();
-            let runs = text_runs(&doc);
+            let runs = paragraph_runs(&doc, &id);
             assert_eq!(runs.len(), 2, "style {style}");
             assert_eq!(runs[0].0, "Keep ");
             assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
@@ -2534,5 +2617,193 @@ mod tests {
             assert_eq!(runs[1].1.get("italic"), None);
             assert_eq!(runs[1].1.get("italicCs"), None);
         }
+    }
+
+    #[test]
+    fn restyle_refuses_equal_text_replacement_with_ambiguous_direct_runs() {
+        let seeded = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Small"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r></w:p>"#,
+        ));
+        let seeded_id = seeded.paragraphs("body").unwrap()[0].para_id.clone();
+        seeded
+            .replace_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 2), "AB")
+            .unwrap();
+        let refusal = set_style(&seeded, &seeded_id, "Large").unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+
+        let (authored, authored_id) = insert_authored_numbered_quote("QuoteCs", true);
+        let end = authored.paragraph_mark_position(&authored_id).unwrap().index;
+        authored
+            .replace_range(
+                &EditCtx::local("", ""),
+                StoryRange::new("body", end - 11, end),
+                "Keep follow",
+            )
+            .unwrap();
+        let refusal = set_style(&authored, &authored_id, "Normal").unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+    }
+
+    #[test]
+    fn restyle_refuses_cleared_complex_script_mark_on_inserted_numbered_paragraph() {
+        let (doc, id) = insert_authored_numbered_quote("Quote", false);
+        apply_step(
+            &doc,
+            EditOperation::FormatText {
+                target: TextTarget::Search {
+                    text: "Keep ".to_owned(),
+                    within: SearchScope::Paragraph(ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id: id.clone(),
+                    }),
+                    view: EditTextView::Accepted,
+                },
+                set: None,
+                clear: Some(serde_json::json!(["italic"])),
+                on_unsupported: OnUnsupported::Refuse,
+            },
+        )
+        .unwrap();
+        let cleared = paragraph_runs(&doc, &id);
+        assert_eq!(cleared[0].1.get("italic"), Some(&Any::Bool(true)));
+        assert_eq!(cleared[0].1.get("italicCs"), None);
+        let refusal = set_style(&doc, &id, "Normal").unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+
+        for edited in [false, true] {
+            let doc = numbered_doc(
+                r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#,
+            );
+            let seed_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            apply_step(
+                &doc,
+                EditOperation::InsertParagraphs {
+                    target: ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id: seed_id,
+                    },
+                    at: TargetEdge::End,
+                    paragraphs: vec![ParagraphInput {
+                        text: String::new(),
+                        runs: Some(vec![TextRun {
+                            text: "Bold".to_owned(),
+                            marks: Some(JsonMap::from_iter([(
+                                "bold".to_owned(),
+                                JsonValue::Bool(true),
+                            )])),
+                        }]),
+                        style_id: Some("Normal".to_owned()),
+                    }],
+                },
+            )
+            .unwrap();
+            let id = doc.paragraphs("body").unwrap()[1].para_id.clone();
+            doc.set_paragraph_attr(
+                &id,
+                "numPr",
+                Any::from_json(r#"{"ilvl":0,"numId":2}"#).unwrap(),
+            )
+            .unwrap();
+            doc.set_paragraph_attr(
+                &id,
+                "_originalFormatting",
+                Any::from_json(r#"{"styleId":"Normal","numPr":{"ilvl":0,"numId":2}}"#).unwrap(),
+            )
+            .unwrap();
+            let boundaries = serde_json::json!([{
+                "text": "Bold",
+                "formatting": { "bold": true, "boldCs": true },
+                "marksKey": r#"bold:{}|boldCs:{"value":true}"#,
+            }])
+            .to_string();
+            doc.set_paragraph_attr(
+                &id,
+                "_originalRunBoundaries",
+                Any::from_json(&boundaries).unwrap(),
+            )
+            .unwrap();
+            if edited {
+                doc.insert_text(
+                    &EditCtx::local("", ""),
+                    doc.paragraph_mark_position(&id).unwrap(),
+                    "!",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            let len = if edited { 5 } else { 4 };
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.format(
+                    &mut txn,
+                    end - len,
+                    len,
+                    Attrs::from([(Arc::from("boldCs"), Any::Null)]),
+                );
+            }
+            let refusal = set_style(&doc, &id, "Quote").unwrap_err();
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+        }
+    }
+
+    #[test]
+    fn format_text_omits_cs_when_non_cs_mark_is_unchanged_so_restyle_succeeds() {
+        let doc = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r><w:r><w:t xml:space="preserve"> plain</w:t></w:r></w:p>"#,
+        ));
+        let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            doc.paragraph_mark_position(&id).unwrap(),
+            "!",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        for (text, bold) in [("Bold", true), ("plain", false)] {
+            apply_step(
+                &doc,
+                EditOperation::FormatText {
+                    target: TextTarget::Search {
+                        text: text.to_owned(),
+                        within: SearchScope::Paragraph(ParagraphTarget {
+                            story: "body".to_owned(),
+                            para_id: id.clone(),
+                        }),
+                        view: EditTextView::Accepted,
+                    },
+                    set: Some(JsonMap::from_iter([(
+                        "bold".to_owned(),
+                        JsonValue::Bool(bold),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::Refuse,
+                },
+            )
+            .unwrap();
+        }
+        assert!(
+            paragraph_runs(&doc, &id)
+                .iter()
+                .all(|(_, attrs)| !attrs.contains_key("boldCs"))
+        );
+        set_style(&doc, &id, "Quote").unwrap();
+        let runs = paragraph_runs(&doc, &id);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0, "Bold");
+        assert_eq!(runs[0].1.get("bold"), Some(&Any::Bool(true)));
+        assert_eq!(runs[0].1.get("boldCs"), None);
+        assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].0, " plain!");
+        assert_eq!(runs[1].1.get("bold"), None);
+        assert_eq!(runs[1].1.get("boldCs"), None);
+        assert_eq!(runs[1].1.get("italic"), Some(&Any::Bool(true)));
     }
 }
