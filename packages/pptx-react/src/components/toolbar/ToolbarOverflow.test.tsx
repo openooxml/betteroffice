@@ -566,7 +566,7 @@ describe('PPTX toolbar overflow', () => {
     view.rerender(ui());
     expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
     expect(within(menu).getByRole('menuitem', { name: 'Alignment' })).toBeDefined();
-    expect(screen().queryByRole('menu', { name: 'Alignment' })).toBeNull();
+    expect(screen().queryByRole('menu', { name: 'Alignment' }) === null).toBe(true);
     expect(document.activeElement).toBe(outside);
   });
 
@@ -776,7 +776,7 @@ describe('PPTX toolbar overflow', () => {
     if (label === 'Text color') {
       const colors = screen().getByRole('menu', { name: 'Text color' });
       key(hovered, 'ArrowRight');
-      expect(document.activeElement).toBe(items(colors)[0]);
+      expect(document.activeElement === items(colors)[0]).toBe(true);
     }
   });
 
