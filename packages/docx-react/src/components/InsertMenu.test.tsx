@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
+import type { ReactNode } from 'react';
 import type { DocxCommandId } from '../commands/types';
 import type { DocxCommandEnvironment } from '../commands/evaluate';
 
@@ -10,7 +11,7 @@ import { createDocxCommandController } from '../commands/createDocxCommandStore'
 import { testBinding } from '../commands/testing';
 
 const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
-const { DocxCommandProvider, EditorToolbar } = await import('../index');
+const { DocxCommandProvider, EditorToolbar, ToolbarGroup } = await import('../index');
 
 let restoreMenuGeometry: (() => void) | undefined;
 
@@ -32,7 +33,11 @@ const ALL_SUPPORTED = new Set<DocxCommandId>([
   'watermark',
 ]);
 
-function mount(placement: 'menubar' | 'rail', environment: Partial<DocxCommandEnvironment> = {}) {
+function mount(
+  placement: 'menubar' | 'rail',
+  environment: Partial<DocxCommandEnvironment> = {},
+  railChildren: ReactNode = <EditorToolbar.InsertMenu />
+) {
   const harness = testBinding(environment);
   const controller = createDocxCommandController();
   controller.attach(harness.binding);
@@ -44,9 +49,7 @@ function mount(placement: 'menubar' | 'rail', environment: Partial<DocxCommandEn
             <EditorToolbar.MenuBar />
           </EditorToolbar.TitleBar>
         ) : (
-          <EditorToolbar.Toolbar>
-            <EditorToolbar.InsertMenu />
-          </EditorToolbar.Toolbar>
+          <EditorToolbar.Toolbar>{railChildren}</EditorToolbar.Toolbar>
         )}
       </EditorToolbar>
     </DocxCommandProvider>
@@ -346,6 +349,72 @@ describe('InsertMenu', () => {
     expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
     expect(view.queryByRole('dialog', { name: 'Table' })).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  test('keeps Insert open during keyboard navigation in a scrolling rail', () => {
+    const { trigger, view } = mount(
+      'rail',
+      { supportedCommands: ALL_SUPPORTED },
+      <ToolbarGroup label="Actions">
+        <EditorToolbar.InsertMenu />
+        <button type="button">Share</button>
+      </ToolbarGroup>
+    );
+    const toolbar = view.getByRole('toolbar');
+    const row = toolbar.querySelector<HTMLElement>('[data-toolbar-items]')!;
+    toolbar.getBoundingClientRect = row.getBoundingClientRect = () => new DOMRect(0, 0, 120, 28);
+    view.getByRole('group', { name: 'Actions' }).getBoundingClientRect = () =>
+      new DOMRect(0, 0, 200, 28);
+    mockMenuGeometry(trigger, new DOMRect(20, 20, 60, 28));
+    fireEvent.resize(window);
+    expect(row.style.overflowX).toBe('auto');
+
+    const menu = open(trigger);
+    const image = submenuTrigger(menu, 'Image');
+    const table = submenuTrigger(menu, 'Table');
+    table.getBoundingClientRect = () => new DOMRect(20, 80, 200, 28);
+    expect(document.activeElement).toBe(image);
+    expect(row.scrollLeft).toBe(0);
+    fireEvent.keyDown(image, { key: 'ArrowDown' });
+    if (row.scrollLeft !== 0) fireEvent.scroll(row);
+    expect(menu.isConnected).toBe(true);
+    expect(document.activeElement).toBe(table);
+    expect(row.scrollLeft).toBe(0);
+  });
+
+  test('dismisses pointer-open Insert when a container resize moves it into More', () => {
+    let notifyResize!: () => void;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        notifyResize = () => callback([], this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    try {
+      const { trigger, view } = mount('rail');
+      const toolbar = view.getByRole('toolbar');
+      const unit = toolbar.querySelector<HTMLElement>('[data-toolbar-items] > *')!;
+      let width = 400;
+      toolbar.getBoundingClientRect = () => new DOMRect(0, 0, width, 28);
+      unit.getBoundingClientRect = () => new DOMRect(0, 0, 80, 28);
+
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      width = 40;
+      act(notifyResize);
+      expect(unit.getAttribute('aria-hidden')).toBe('true');
+      expect(view.queryByRole('button', { name: 'More actions' })).not.toBeNull();
+      width = 400;
+      act(notifyResize);
+      expect(unit.getAttribute('aria-hidden')).toBeNull();
+      expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 
   test('keeps Table closed after disabling and re-enabling its command', () => {
