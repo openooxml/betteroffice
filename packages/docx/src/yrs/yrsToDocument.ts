@@ -1683,7 +1683,8 @@ function buildParagraphContent(
   return content;
 }
 
-function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
+/** @internal */
+export function marksKeyToYrsAttrs(marksKey: string | undefined): Record<string, unknown> | null {
   if (!marksKey) return {};
   const attrs: Attrs = {};
   // Mark attribute JSON does not normally contain `|`; if a custom string
@@ -1700,6 +1701,7 @@ function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
     }
     if (name === 'comment' || name === 'footnoteRef') continue;
     if (BOOLEAN_MARKS.has(name)) attrs[name] = true;
+    else if (name === 'snapToGrid') attrs.snapToGrid = false;
     else if (name === 'boldCs' || name === 'italicCs') attrs[name] = value.value;
     else if (name === 'highlight') attrs.highlight = value.color;
     else if (name === 'rPrChange') attrs.rPrChange = value.changes;
@@ -1714,6 +1716,57 @@ function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
     } else attrs[name] = dropNulls(value);
   }
   return attrs;
+}
+
+/**
+ * Encodes live Yrs run attributes into the `marksKey` accepted by {@link marksKeyToYrsAttrs},
+ * returning `undefined` when any attribute cannot round-trip verbatim.
+ * @internal
+ */
+export function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(attrs)) {
+    if (
+      value === null ||
+      value === undefined ||
+      NON_FORMATTING_ATTRS.has(key) ||
+      key === 'comment' ||
+      key === 'footnoteRef'
+    ) {
+      continue;
+    }
+    if (!key || key.includes(':') || key === 'insertion' || key === 'deletion') {
+      return undefined;
+    }
+    let serialized: string;
+    if (BOOLEAN_MARKS.has(key)) {
+      if (value !== true) return undefined;
+      serialized = `${key}:{}`;
+    } else if (key === 'snapToGrid') {
+      if (value !== false) return undefined;
+      serialized = 'snapToGrid:{}';
+    } else if (key === 'boldCs' || key === 'italicCs') {
+      if (typeof value !== 'boolean') return undefined;
+      serialized = `${key}:${stableStringify({ value })}`;
+    } else if (key === 'highlight') {
+      if (typeof value !== 'string') return undefined;
+      serialized = `highlight:${stableStringify({ color: value })}`;
+    } else if (key === 'rPrChange') {
+      serialized = `rPrChange:${stableStringify({ changes: value })}`;
+    } else if (key === 'directionScopes') {
+      serialized = `directionScopes:${stableStringify({ scopes: value })}`;
+    } else {
+      const encoded = stableStringify(value);
+      if (encoded === undefined || stableStringify(dropNulls(value)) !== encoded) {
+        return undefined;
+      }
+      serialized = `${key}:${encoded}`;
+    }
+    if (serialized.includes('|')) return undefined;
+    parts.push(serialized);
+  }
+  parts.sort();
+  return parts.join('|');
 }
 
 /** Rebuilds the note number marks a run held; they occupy no story unit. */

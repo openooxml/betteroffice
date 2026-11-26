@@ -191,6 +191,8 @@ export {
   normalizeSeedError,
 } from './documentToYrs';
 export { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
+/** @internal */
+export { marksKeyToYrsAttrs, yrsAttrsToMarksKey } from './yrsToDocument';
 export * from './paragraphIdentity';
 export {
   proposalRevisionPreview,

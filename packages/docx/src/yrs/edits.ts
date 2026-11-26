@@ -112,6 +112,32 @@ export interface DocxTextMarks {
 /** A mark name of {@link DocxTextMarks}. */
 export type DocxTextMarkName = keyof DocxTextMarks;
 
+const DOCX_TEXT_MARK_ATTR_KEYS: Record<DocxTextMarkName, readonly string[]> = {
+  bold: ['bold', 'boldCs'],
+  italic: ['italic', 'italicCs'],
+  underline: ['underline'],
+  strike: ['strike'],
+  verticalAlign: ['superscript', 'subscript'],
+  color: ['textColor'],
+  highlight: ['highlight'],
+  fontSizePt: ['fontSize'],
+  fontFamily: ['fontFamily'],
+};
+
+/**
+ * The Yrs run attribute keys owned by the defined marks in `marks`.
+ * @internal
+ */
+export function docxTextMarkAttrKeys(marks: DocxTextMarks | undefined): ReadonlySet<string> {
+  const keys = new Set<string>();
+  if (!marks) return keys;
+  for (const key of Object.keys(marks) as DocxTextMarkName[]) {
+    if (marks[key] === undefined) continue;
+    for (const attr of DOCX_TEXT_MARK_ATTR_KEYS[key] ?? []) keys.add(attr);
+  }
+  return keys;
+}
+
 /** One run of inserted text. */
 export interface DocxTextRun {
   /** Non-empty; no paragraph or line breaks. */

@@ -1227,6 +1227,118 @@ fn rebased_run_attr(
     rebase_style_attr(effective, previous, next, direct)
 }
 
+fn cs_matches(
+    attrs: &BTreeMap<String, Any>,
+    direct: &BTreeMap<String, Any>,
+    previous: &BTreeMap<String, Any>,
+) -> bool {
+    ["boldCs", "italicCs"].into_iter().all(|key| {
+        let Some(current) = present(attrs.get(key)) else {
+            return true;
+        };
+        present(direct.get(key)).or_else(|| present(previous.get(key))) == Some(current)
+    })
+}
+
+fn aligned_run_formatting<T: ReadTxn>(
+    chunks: &[Chunk],
+    boundaries: Option<&Any>,
+    source: &crate::seed::SourceMetadata,
+    story: &str,
+    previous_style: Option<&str>,
+    node_start: u32,
+    pilcrow: u32,
+    txn: &T,
+) -> Option<Vec<DirectRunFormatting>> {
+    let Any::Array(boundaries) = boundaries? else {
+        return None;
+    };
+    let mut expected_text = String::new();
+    let mut entries = Vec::new();
+    let mut offset = node_start;
+    for boundary in boundaries.iter() {
+        let Any::Map(boundary) = boundary else {
+            return None;
+        };
+        let Any::String(text) = boundary.get("storyText").or_else(|| boundary.get("text"))? else {
+            return None;
+        };
+        let start = offset;
+        expected_text.push_str(text);
+        offset += text.encode_utf16().count() as u32;
+        if start == offset {
+            continue;
+        }
+        let formats_run = boundary.get("formatsRun") != Some(&Any::Bool(false));
+        let formatting = boundary.get("formatting");
+        let signature = if formats_run {
+            let seeded: BTreeMap<_, _> = source
+                .seeded_run_attrs(story, previous_style, formatting)
+                .ok()?
+                .into_iter()
+                .collect();
+            Some(run_signature(&seeded))
+        } else {
+            None
+        };
+        entries.push((
+            DirectRunFormatting {
+                start,
+                end: offset,
+                attrs: formatting.map(direct_run_attrs).unwrap_or_default(),
+            },
+            signature,
+        ));
+    }
+    let mut live = String::new();
+    for chunk in chunks {
+        if chunk.start < node_start || chunk.start >= pilcrow {
+            continue;
+        }
+        match &chunk.kind {
+            ChunkKind::Text(text) => live.push_str(text),
+            _ => live.push('\u{fffc}'),
+        }
+    }
+    if expected_text != live {
+        return None;
+    }
+    let mut inherited_cache: HashMap<Option<&str>, BTreeMap<String, Any>> = HashMap::new();
+    for chunk in chunks {
+        let formats_run = matches!(chunk.kind, ChunkKind::Text(_)) || is_note_reference(chunk, txn);
+        if !formats_run || chunk.start < node_start || chunk.end() > pilcrow {
+            continue;
+        }
+        let run_style = match chunk.attrs.get("runStyle") {
+            Some(Any::Map(style)) => match style.get("styleId") {
+                Some(Any::String(style)) => Some(style.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let previous = inherited_cache.entry(run_style).or_insert_with(|| {
+            crate::seed::payload(source.patch_inheritance(story, previous_style, run_style).1)
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        });
+        let signature = run_signature(&chunk.attrs);
+        let first = entries.partition_point(|(run, _)| run.end <= chunk.start);
+        let last = entries.partition_point(|(run, _)| run.start < chunk.end());
+        if first == last {
+            return None;
+        }
+        for (run, expected_sig) in &entries[first..last] {
+            if expected_sig.as_ref() != Some(&signature)
+                || !cs_matches(&chunk.attrs, &run.attrs, previous)
+            {
+                return None;
+            }
+        }
+    }
+    Some(entries.into_iter().map(|(run, _)| run).collect())
+}
+
 fn edited_run_formatting<T: ReadTxn>(
     chunks: &[Chunk],
     boundaries: Option<&Any>,
@@ -1283,19 +1395,9 @@ fn edited_run_formatting<T: ReadTxn>(
         let previous = inherited(previous_style);
         let next = inherited(Some(next_style));
         let signature = run_signature(&chunk.attrs);
-        let cs_matches = |direct: &BTreeMap<String, Any>| {
-            ["boldCs", "italicCs"].into_iter().all(|key| {
-                let Some(current) = present(chunk.attrs.get(key)) else {
-                    return true;
-                };
-                present(direct.get(key))
-                    .or_else(|| present(previous.get(key)))
-                    .map_or(current == &Any::Bool(false), |expected| current == expected)
-            })
-        };
-        let mut matches = originals
-            .iter()
-            .filter(|(attrs, direct)| *attrs == signature && cs_matches(direct));
+        let mut matches = originals.iter().filter(|(attrs, direct)| {
+            *attrs == signature && cs_matches(&chunk.attrs, direct, &previous)
+        });
         let Some((_, direct)) = matches.next() else {
             return Err(EDITED_NUMBERED_PARAGRAPH);
         };
@@ -1668,15 +1770,25 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         _ => None,
     };
     let direct_runs = if direct_numbering {
+        let boundaries = properties.get("_originalRunBoundaries").or(retained.as_ref());
         Some(
             if source.paragraph_content_unchanged(txn, story, story_id, node_start, pilcrow) {
                 original_run_formatting(chunks, properties, retained.as_ref(), node_start, pilcrow)?
+            } else if let Some(runs) = aligned_run_formatting(
+                chunks,
+                boundaries,
+                source,
+                story_id,
+                previous_style,
+                node_start,
+                pilcrow,
+                txn,
+            ) {
+                runs
             } else {
                 edited_run_formatting(
                     chunks,
-                    properties
-                        .get("_originalRunBoundaries")
-                        .or(retained.as_ref()),
+                    boundaries,
                     source,
                     story_id,
                     previous_style,
@@ -2172,5 +2284,226 @@ fn number_prop<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> Option<f64> {
         Some(Out::Any(Any::Number(value))) => Some(value),
         Some(Out::Any(Any::BigInt(value))) => Some(value as f64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EditFailureCode, EditHistory, EditOperation, EditRequest, EditSource, EditStep,
+        FormatPolicy, ParagraphTarget, SegmentContent, UndoSession, seed_from_docx,
+    };
+    use yrs::Transact;
+
+    fn numbered_doc(body: &str) -> EditingDoc {
+        let styles = concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="HeadingCs"><w:name w:val="Heading Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:rPr><w:i/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="QuoteCs"><w:name w:val="Quote Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>"#,
+            "</w:styles>",
+        );
+        let numbering = concat!(
+            r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+            r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#,
+            "</w:numbering>",
+        );
+        let bytes = ooxml_opc::rezip_parts(&[
+            (
+                "[Content_Types].xml".to_owned(),
+                concat!(
+                    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+                    r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+                    r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+                    r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+                    r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
+                    "</Types>",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            (
+                "_rels/.rels".to_owned(),
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+            ),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                concat!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                    r#"<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+                    r#"<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
+                    "</Relationships>",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            ("word/styles.xml".to_owned(), styles.as_bytes().to_vec()),
+            ("word/numbering.xml".to_owned(), numbering.as_bytes().to_vec()),
+            (
+                "word/document.xml".to_owned(),
+                format!(
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+                )
+                .into_bytes(),
+            ),
+        ])
+        .unwrap();
+        let doc = EditingDoc::new(9401);
+        seed_from_docx(&doc, &bytes).unwrap();
+        doc
+    }
+
+    fn set_style(
+        doc: &EditingDoc,
+        para_id: &str,
+        style_id: &str,
+    ) -> Result<crate::EditApplication, crate::EditRefusal> {
+        doc.apply_edits(
+            &EditRequest {
+                expect_version: doc.version(),
+                source: EditSource::Agent,
+                history: EditHistory::None,
+                steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
+                    target: ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id: para_id.to_owned(),
+                    },
+                    style_id: style_id.to_owned(),
+                })],
+            },
+            &UndoSession::new(),
+        )
+        .unwrap()
+    }
+
+    fn text_runs(doc: &EditingDoc) -> Vec<(String, BTreeMap<String, Any>)> {
+        doc.story_segments("body")
+            .unwrap()
+            .into_iter()
+            .filter_map(|segment| match segment.content {
+                SegmentContent::Text(text) => Some((text, segment.attributes)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_edited_seeded_numbered_paragraph_with_complex_script_bold_still_restyles() {
+        let doc = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="HeadingCs"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Style</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>Direct</w:t></w:r></w:p>"#,
+        ));
+        assert!(text_runs(&doc).iter().all(|(_, attrs)| !attrs.contains_key("boldCs")));
+        let paragraphs = doc.paragraphs("body").unwrap();
+        for paragraph in &paragraphs {
+            doc.insert_text(
+                &EditCtx::local("", ""),
+                doc.paragraph_mark_position(&paragraph.para_id).unwrap(),
+                "!",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+        }
+        set_style(&doc, &paragraphs[0].para_id, "Normal").unwrap();
+        set_style(&doc, &paragraphs[1].para_id, "Quote").unwrap();
+        let runs = text_runs(&doc);
+        assert_eq!(runs[0].0, "Style!");
+        assert_eq!(runs[0].1.get("bold"), None);
+        assert_eq!(runs[0].1.get("boldCs"), None);
+        assert_eq!(runs[1].0, "Direct!");
+        assert_eq!(runs[1].1.get("bold"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].1.get("boldCs"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].1.get("italic"), Some(&Any::Bool(true)));
+    }
+
+    #[test]
+    fn restyle_refuses_live_complex_script_mutation_or_clear_on_numbered_paragraph() {
+        let cases = [
+            ("", "", true),
+            ("", "", false),
+            (r#"<w:pStyle w:val="HeadingCs"/>"#, "", false),
+            ("", "<w:rPr><w:b/><w:bCs/></w:rPr>", false),
+        ];
+        for (p_style, r_pr, live_bold_cs) in cases {
+            for edited_text in [false, true] {
+                let doc = numbered_doc(&format!(
+                    r#"<w:p><w:pPr>{p_style}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r>{r_pr}<w:t>Word</w:t></w:r></w:p>"#
+                ));
+                let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+                if edited_text {
+                    doc.insert_text(
+                        &EditCtx::local("", ""),
+                        doc.paragraph_mark_position(&id).unwrap(),
+                        "!",
+                        FormatPolicy::Inherit,
+                    )
+                    .unwrap();
+                }
+                let len = if edited_text { 5 } else { 4 };
+                {
+                    let mut txn = doc.yrs_doc().transact_mut();
+                    let story = story_ref(&txn, "body").unwrap();
+                    story.format(
+                        &mut txn,
+                        0,
+                        len,
+                        Attrs::from([(Arc::from("boldCs"), Any::Bool(live_bold_cs))]),
+                    );
+                }
+                let refusal = set_style(&doc, &id, "Quote").unwrap_err();
+                assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+                assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+            }
+        }
+    }
+
+    #[test]
+    fn aligned_run_boundaries_preserve_explicit_override_matching_old_style_on_restyle() {
+        for (style, with_cs) in [("Quote", false), ("QuoteCs", true)] {
+            let doc = numbered_doc(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#
+            ));
+            let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.remove_range(&mut txn, 0, 4);
+                story.insert_with_attributes(
+                    &mut txn,
+                    0,
+                    "Keep ",
+                    Attrs::from([
+                        (Arc::from("italic"), Any::Bool(true)),
+                        (Arc::from("italicCs"), Any::Bool(true)),
+                    ]),
+                );
+                let mut follow_attrs = Attrs::from([(Arc::from("italic"), Any::Bool(true))]);
+                if with_cs {
+                    follow_attrs.insert(Arc::from("italicCs"), Any::Bool(true));
+                }
+                story.insert_with_attributes(&mut txn, 5, "follow", follow_attrs);
+                let (_, pilcrow) = crate::pilcrows(&story, &txn).pop().unwrap();
+                pilcrow.insert(
+                    &mut txn,
+                    "_originalRunBoundaries",
+                    Any::from_json(
+                        r#"[{"text":"Keep ","formatting":{"italic":true,"italicCs":true}},{"text":"follow","formatting":{}}]"#,
+                    )
+                    .unwrap(),
+                );
+            }
+            set_style(&doc, &id, "Normal").unwrap();
+            let runs = text_runs(&doc);
+            assert_eq!(runs.len(), 2, "style {style}");
+            assert_eq!(runs[0].0, "Keep ");
+            assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+            assert_eq!(runs[0].1.get("italicCs"), Some(&Any::Bool(true)));
+            assert_eq!(runs[1].0, "follow");
+            assert_eq!(runs[1].1.get("italic"), None);
+            assert_eq!(runs[1].1.get("italicCs"), None);
+        }
     }
 }
