@@ -154,6 +154,7 @@ function positionSubmenu(panel: HTMLElement, menu: HTMLElement) {
   if (panel.style.position === 'static') return true;
   const anchor = panel.parentElement!.getBoundingClientRect();
   const menuBounds = menu.getBoundingClientRect();
+  if (anchor.height === 0 && menuBounds.height === 0) return true;
   const scrollportTop = menuBounds.top + menu.clientTop;
   const rowTop = Math.max(anchor.top, scrollportTop);
   if (rowTop >= Math.min(anchor.bottom, scrollportTop + menu.clientHeight)) return false;
