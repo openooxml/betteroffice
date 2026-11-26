@@ -154,18 +154,19 @@ function positionSubmenu(panel: HTMLElement, menu: HTMLElement) {
   if (panel.style.position === 'static') return true;
   const anchor = panel.parentElement!.getBoundingClientRect();
   const menuBounds = menu.getBoundingClientRect();
-  const rowTop = Math.max(anchor.top, menuBounds.top);
-  if (rowTop > Math.min(anchor.bottom, menuBounds.bottom)) return false;
+  const scrollportTop = menuBounds.top + menu.clientTop;
+  const rowTop = Math.max(anchor.top, scrollportTop);
+  if (rowTop >= Math.min(anchor.bottom, scrollportTop + menu.clientHeight)) return false;
 
   const { width, height } = panel.getBoundingClientRect();
   const viewportRight = window.innerWidth - VIEWPORT_MARGIN;
   const viewportBottom = window.innerHeight - VIEWPORT_MARGIN;
-  const fitsRight = anchor.right + width <= viewportRight;
+  const fitsRight = menuBounds.right + width <= viewportRight;
   const fitsLeft = anchor.left - width >= VIEWPORT_MARGIN;
 
   if (fitsRight || fitsLeft) {
     const top = Math.min(rowTop + SUBMENU_TOP, viewportBottom - height);
-    panel.style.left = `${fitsRight ? anchor.right : anchor.left - width}px`;
+    panel.style.left = `${fitsRight ? menuBounds.right : anchor.left - width}px`;
     panel.style.top = `${Math.max(VIEWPORT_MARGIN, top)}px`;
   } else {
     menu.style.width = `${menuBounds.width}px`;
@@ -462,10 +463,20 @@ export function MenuDropdown({
           }}
           onMouseDown={(e) => e.preventDefault()}
           onMouseLeave={() => {
+            const row = submenuRef.current?.parentElement;
+            if (row && !row.contains(document.activeElement)) setOpenSubmenuLabel(null);
+          }}
+          onMouseOut={(event) => {
+            if (event.target !== event.currentTarget) return;
             const submenu = submenuRef.current;
+            const row = submenu?.parentElement;
             if (
-              submenu?.style.position === 'static' &&
-              !submenu.parentElement?.contains(document.activeElement)
+              submenu?.style.position === 'fixed' &&
+              row &&
+              event.relatedTarget instanceof Node &&
+              event.currentTarget.contains(event.relatedTarget) &&
+              !row.contains(event.relatedTarget) &&
+              !row.contains(document.activeElement)
             ) {
               setOpenSubmenuLabel(null);
             }
@@ -504,13 +515,22 @@ export function MenuDropdown({
                   setOpenSubmenuLabel(item.label);
                 }}
                 onMouseLeave={(event) => {
+                  const submenu = submenuRef.current;
                   if (
-                    isSubmenuOpen &&
-                    submenuRef.current?.style.position !== 'static' &&
-                    !event.currentTarget.contains(document.activeElement)
+                    !isSubmenuOpen ||
+                    !submenu ||
+                    submenu.style.position === 'static' ||
+                    event.currentTarget.contains(document.activeElement)
                   ) {
-                    setOpenSubmenuLabel(null);
+                    return;
                   }
+                  if (event.relatedTarget === dropdownRef.current) {
+                    const { right } = event.currentTarget.getBoundingClientRect();
+                    if (event.clientX >= right && submenu.getBoundingClientRect().left >= right) {
+                      return;
+                    }
+                  }
+                  setOpenSubmenuLabel(null);
                 }}
               >
                 <button

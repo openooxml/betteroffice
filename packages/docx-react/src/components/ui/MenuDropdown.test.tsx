@@ -59,6 +59,12 @@ function mount() {
   );
   const trigger = view.getByRole('menuitem', { name: 'Insert' });
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const menu = view.getByRole('menu', { name: 'Insert' });
+  menu.getBoundingClientRect = () => new DOMRect(0, 0, 200, 160);
+  Object.defineProperty(menu, 'clientHeight', { value: 160 });
+  Array.from(menu.children).forEach((row, index) => {
+    row.getBoundingClientRect = () => new DOMRect(0, index * 30, 200, 30);
+  });
   return { ...view, trigger, activated: () => activated };
 }
 
