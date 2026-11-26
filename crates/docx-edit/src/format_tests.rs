@@ -1071,10 +1071,16 @@ fn text_marks_overlay_and_clear_cover_complex_script_bold_and_italic() {
         overlay(json!({"underline": true})),
         vec![(
             "underline".to_owned(),
-            Any::Map(Arc::new(HashMap::from([("style".to_owned(), Any::from("single"))]))),
+            Any::Map(Arc::new(HashMap::from([(
+                "style".to_owned(),
+                Any::from("single")
+            )]))),
         )]
     );
     let (clear, names) = parse_clear_marks(&json!(["bold", "italic"])).unwrap();
-    assert_eq!(clear, ClearMarks::Keys(vec!["bold", "boldCs", "italic", "italicCs"]));
+    assert_eq!(
+        clear,
+        ClearMarks::Keys(vec!["bold", "boldCs", "italic", "italicCs"])
+    );
     assert_eq!(names, vec!["bold".to_owned(), "italic".to_owned()]);
 }

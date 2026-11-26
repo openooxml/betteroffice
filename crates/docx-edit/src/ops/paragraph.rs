@@ -1770,7 +1770,9 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         _ => None,
     };
     let direct_runs = if direct_numbering {
-        let boundaries = properties.get("_originalRunBoundaries").or(retained.as_ref());
+        let boundaries = properties
+            .get("_originalRunBoundaries")
+            .or(retained.as_ref());
         Some(
             if source.paragraph_content_unchanged(txn, story, story_id, node_start, pilcrow) {
                 original_run_formatting(chunks, properties, retained.as_ref(), node_start, pilcrow)?
@@ -2396,7 +2398,11 @@ mod tests {
             r#"<w:p><w:pPr><w:pStyle w:val="HeadingCs"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Style</w:t></w:r></w:p>"#,
             r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>Direct</w:t></w:r></w:p>"#,
         ));
-        assert!(text_runs(&doc).iter().all(|(_, attrs)| !attrs.contains_key("boldCs")));
+        assert!(
+            text_runs(&doc)
+                .iter()
+                .all(|(_, attrs)| !attrs.contains_key("boldCs"))
+        );
         let paragraphs = doc.paragraphs("body").unwrap();
         for paragraph in &paragraphs {
             doc.insert_text(
