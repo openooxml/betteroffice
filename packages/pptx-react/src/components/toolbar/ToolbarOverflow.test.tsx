@@ -594,7 +594,7 @@ describe('PPTX toolbar overflow', () => {
     key(trigger, 'ArrowDown');
     const popup = screen().getByRole('menu', { name });
     expect(rail.contains(popup)).toBe(false);
-    expect(items(popup)).toContain(document.activeElement);
+    expect(items(popup)).toContain(document.activeElement as HTMLElement);
 
     view.rerender(ui([command]));
     expect(trigger.isConnected).toBe(false);
