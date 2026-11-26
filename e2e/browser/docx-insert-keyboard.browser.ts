@@ -288,71 +288,67 @@ test('docx Insert keeps inline Break choices open while scrolling to the last ch
   await expect(menu).toBeHidden();
 });
 
-test.describe(() => {
-  test.use({
-    launchOptions: { executablePath: process.env.CHROME || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] },
+test('docx Insert keeps the Table flyout reachable across the scrollbar gutter', async ({ page }) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setScrollbarsHidden', { hidden: false });
+  await open(page, '&peerless=0');
+  const trigger = await placeInsertOnShortViewport(page, 900);
+  await page.addStyleTag({
+    content: `
+      [role="menu"][aria-label="Insert"] {
+        height: 78px !important;
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+      }
+      [role="menu"][aria-label="Insert"]::-webkit-scrollbar { width: 12px; }
+    `,
   });
+  await trigger.click();
 
-  test('docx Insert keeps the Table flyout reachable across the scrollbar gutter', async ({ page }) => {
-    await open(page, '&peerless=0');
-    const trigger = await placeInsertOnShortViewport(page, 900);
-    await page.addStyleTag({
-      content: `
-        [role="menu"][aria-label="Insert"] {
-          height: 78px !important;
-          scrollbar-width: auto;
-          scrollbar-color: auto;
-        }
-        [role="menu"][aria-label="Insert"]::-webkit-scrollbar { width: 12px; }
-      `,
-    });
-    await trigger.click();
-
-    const menu = page.getByRole('menu', { name: 'Insert' });
-    const table = menu.getByRole('menuitem', { name: 'Table', exact: true });
-    await table.hover();
-    const submenu = menu.getByRole('dialog', { name: 'Table' });
-    await expect(submenu).toBeVisible();
-    await expect(menu.locator(':focus')).toHaveCount(0);
-    const { scrollbarWidth, scrollHeight, clientHeight } = await menu.evaluate((element) => {
-      const { borderLeftWidth, borderRightWidth } = getComputedStyle(element);
-      const borderWidth = parseFloat(borderLeftWidth) + parseFloat(borderRightWidth);
-      return {
-        scrollbarWidth: element.offsetWidth - element.clientWidth - borderWidth,
-        scrollHeight: element.scrollHeight,
-        clientHeight: element.clientHeight,
-      };
-    });
-    expect(scrollHeight).toBeGreaterThan(clientHeight);
-    expect(scrollbarWidth).toBe(12);
-    const row = (await table.boundingBox())!;
-    const popup = (await menu.boundingBox())!;
-    const flyout = (await submenu.boundingBox())!;
-    const gutter = { x: popup.x + popup.width - 6, y: row.y + row.height / 2 };
-    expect(gutter.x).toBeGreaterThan(row.x + row.width);
-    expect(flyout.x).toBeGreaterThanOrEqual(popup.x + popup.width);
-
-    await page.mouse.move(gutter.x, gutter.y, { steps: 5 });
-    await expect(submenu).toBeVisible();
-    await page.mouse.move(flyout.x + 12, gutter.y, { steps: 5 });
-    const cell = submenu.getByRole('gridcell').first();
-    await cell.hover();
-    await expect(cell).toHaveAttribute('aria-selected', 'true');
-
-    await page.mouse.move(gutter.x, gutter.y);
-    await expect(submenu).toBeVisible();
-    const hitsScrollbar = await menu.evaluate(
-      (element, { x, y }) => document.elementFromPoint(x, y) === element,
-      gutter
-    );
-    expect(hitsScrollbar).toBe(true);
-    const scrollTop = await menu.evaluate((element) => element.scrollTop);
-    await page.mouse.wheel(0, 12);
-    await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop);
-    await expect(submenu).toBeVisible();
-    await page.mouse.move(0, 0);
-    await expect(submenu).toBeHidden();
+  const menu = page.getByRole('menu', { name: 'Insert' });
+  const table = menu.getByRole('menuitem', { name: 'Table', exact: true });
+  await table.hover();
+  const submenu = menu.getByRole('dialog', { name: 'Table' });
+  await expect(submenu).toBeVisible();
+  await expect(menu.locator(':focus')).toHaveCount(0);
+  const { scrollbarWidth, scrollHeight, clientHeight } = await menu.evaluate((element) => {
+    const { borderLeftWidth, borderRightWidth } = getComputedStyle(element);
+    const borderWidth = parseFloat(borderLeftWidth) + parseFloat(borderRightWidth);
+    return {
+      scrollbarWidth: element.offsetWidth - element.clientWidth - borderWidth,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+    };
   });
+  expect(scrollHeight).toBeGreaterThan(clientHeight);
+  expect(scrollbarWidth).toBe(12);
+  const row = (await table.boundingBox())!;
+  const popup = (await menu.boundingBox())!;
+  const flyout = (await submenu.boundingBox())!;
+  const gutter = { x: popup.x + popup.width - 6, y: row.y + row.height / 2 };
+  expect(gutter.x).toBeGreaterThan(row.x + row.width);
+  expect(flyout.x).toBeGreaterThanOrEqual(popup.x + popup.width);
+
+  await page.mouse.move(gutter.x, gutter.y, { steps: 5 });
+  await expect(submenu).toBeVisible();
+  await page.mouse.move(flyout.x + 12, gutter.y, { steps: 5 });
+  const cell = submenu.getByRole('gridcell').first();
+  await cell.hover();
+  await expect(cell).toHaveAttribute('aria-selected', 'true');
+
+  await page.mouse.move(gutter.x, gutter.y);
+  await expect(submenu).toBeVisible();
+  const hitsScrollbar = await menu.evaluate(
+    (element, { x, y }) => document.elementFromPoint(x, y) === element,
+    gutter
+  );
+  expect(hitsScrollbar).toBe(true);
+  const scrollTop = await menu.evaluate((element) => element.scrollTop);
+  await page.mouse.wheel(0, 12);
+  await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop);
+  await expect(submenu).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(submenu).toBeHidden();
 });
 
 test('docx Insert restores focus when the Break opener exactly meets the scrollport edge', async ({ page }) => {
