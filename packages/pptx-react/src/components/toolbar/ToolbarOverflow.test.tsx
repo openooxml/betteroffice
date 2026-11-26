@@ -539,7 +539,7 @@ describe('PPTX toolbar overflow', () => {
 
   test.each(['Bold', 'Outside'] as const)(
     'preserves keyboard focus when filtering removes visible Bold with focus on %s',
-    (focus) => {
+    async (focus) => {
       railWidth = 1000;
       const controller = createPptxCommandController();
       controller.attach({
@@ -554,18 +554,19 @@ describe('PPTX toolbar overflow', () => {
         </>
       );
       const view = render(ui());
-      const bold = screen().getByRole('button', { name: 'Bold' });
-      const outside = screen().getByRole('button', { name: 'Outside' });
+      const bold = view.getByTestId('pptx-bold');
+      const outside = view.getByRole('button', { name: 'Outside' });
+      const target = focus === 'Outside' ? outside : bold;
+      const expected = focus === 'Outside' ? outside : view.getByTestId('editor-input');
       expect(screen().queryByTestId('pptx-toolbar-more')).toBeNull();
-      act(() => bold.focus());
-      expect(document.activeElement).toBe(bold);
-      if (focus === 'Outside') act(() => outside.focus());
+      await act(async () => { target.focus(); });
+      expect(document.activeElement).toBe(target);
 
       view.rerender(ui(['bold']));
       expect(bold.isConnected).toBe(false);
       expect(screen().queryByRole('button', { name: 'Bold' })).toBeNull();
       expect(screen().queryByTestId('pptx-toolbar-more')).toBeNull();
-      expect(document.activeElement).toBe(focus === 'Outside' ? outside : screen().getByTestId('editor-input'));
+      expect(document.activeElement).toBe(expected);
     }
   );
 
