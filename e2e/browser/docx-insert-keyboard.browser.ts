@@ -218,3 +218,34 @@ test(`docx Tab and Shift+Tab leave Insert submenus and close the menu tree (${la
   }
 });
 }
+
+test('docx Insert can be dismissed by clicking its trigger after hovering Break on a short viewport', async ({
+  page,
+}) => {
+  await open(page, '&peerless=0');
+  await page.setViewportSize({ width: 360, height: 230 });
+  const trigger = insertTrigger(page);
+  await trigger.evaluate((element) => {
+    Object.assign(element.style, { position: 'fixed', left: '150px', top: '38px' });
+  });
+
+  await trigger.click();
+  const menu = page.getByRole('menu', { name: 'Insert' });
+  const breakItem = menu.getByRole('menuitem', { name: 'Break', exact: true });
+  await breakItem.hover();
+  const submenu = menu.getByRole('menu', { name: 'Break' });
+  await expect(submenu).toBeVisible();
+  const row = (await breakItem.boundingBox())!;
+  expect((await submenu.boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height);
+
+  const box = (await trigger.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const hitsTrigger = await trigger.evaluate(
+    (element, { x, y }) => element.contains(document.elementFromPoint(x, y)),
+    point
+  );
+  expect(hitsTrigger).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(menu).toBeHidden();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+});

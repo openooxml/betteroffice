@@ -2,4 +2,4 @@
 '@betteroffice/docx-react': minor
 ---
 
-Adds the opt-in `EditorToolbar.InsertMenu` and its `InsertMenuProps` type for custom formatting rails. The Insert menu moves into More when space is tight, and its menus stay within the viewport in both the rail and menu bar.
+Adds opt-in `EditorToolbar.InsertMenu` and its `InsertMenuProps` type for custom formatting rails, with Insert actions available in More when space is tight. Table and Break choices stay reachable near viewport edges in the rail and menu bar.
