@@ -175,12 +175,21 @@ export function MenuList({
   }, [anchor, mode, entries]);
 
   useLayoutEffect(() => {
-    if (!placement || focused.current) return;
+    if (!placement) return;
+    if (initialFocus === 'none') {
+      focused.current = false;
+      return;
+    }
+    if (focused.current) return;
     focused.current = true;
     if (initialFocus === 'first') roving.focusFirst();
     else if (initialFocus === 'last') roving.focusLast();
     else if (initialFocus === 'menu') menuRef.current?.focus({ preventScroll: true });
   }, [initialFocus, placement, roving]);
+
+  useLayoutEffect(() => {
+    if (submenu && !submenuAnchors.current.has(submenu.id)) setSubmenu(null);
+  }, [entries, submenu]);
 
   useLayoutEffect(() => {
     const element = focusedElement.current;
