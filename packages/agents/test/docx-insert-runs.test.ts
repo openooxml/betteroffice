@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
+import { marksKeyToYrsAttrs } from '@betteroffice/docx/yrs';
 import {
   openDocx,
   type DocxAgentBatch,
@@ -7,7 +8,6 @@ import {
   type DocxAgentDocument,
   type DocxAgentEdit,
   type DocxAgentEditInput,
-  type DocxAgentPlainParagraph,
 } from '../src';
 import { continueList, insertParagraphsBefore, insertParagraphsWithAnchorFormat } from '../src/docx-edits';
 import { editFixture } from './fixture';
@@ -239,7 +239,7 @@ test('split surrogate pair across adjacent runs is rejected without changing the
 test('DocxAgentEdit keeps insert_paragraphs paragraphs[i].text as string while DocxAgentEditInput accepts runs', async () => {
   const doc = await open();
   const tail = item(doc, 'Tail').ref;
-  const plainParagraph: DocxAgentPlainParagraph = { text: 'Plain line' };
+  const plainParagraph: Extract<DocxAgentEdit, { op: 'insert_paragraphs' }>['paragraphs'][number] = { text: 'Plain line' };
   const plainEdit: DocxAgentEdit = {
     op: 'insert_paragraphs',
     after: tail,
@@ -510,12 +510,12 @@ test('explicit bold and italic apply to complex-script variants live and after r
   for (const tag of ['b', 'bCs', 'i', 'iCs']) expect(on(explicitOn, tag)).toBe(true);
 });
 
-test('custom-base insertions commit in one insertParagraphs step without replaceText or sentinel marksKey', async () => {
+test('custom-base insertions commit in one insertParagraphs step with round-trippable marksKey', async () => {
   type InsertFn = (doc: DocxAgentDocument, target: { story: string; paraId: string }, paragraphs: Parameters<typeof continueList>[2]) => Array<{ story: string; paraId: string }>;
-  const cases: Array<{ anchor: string; run: InsertFn; checksBoundaries: boolean }> = [
-    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsBefore(doc.session, target, paragraphs), checksBoundaries: false },
-    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsWithAnchorFormat(doc.session, target, paragraphs), checksBoundaries: true },
-    { anchor: 'Bullet item', run: (doc, target, paragraphs) => continueList(doc.session, target, paragraphs), checksBoundaries: true },
+  const cases: Array<{ anchor: string; run: InsertFn }> = [
+    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsBefore(doc.session, target, paragraphs) },
+    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsWithAnchorFormat(doc.session, target, paragraphs) },
+    { anchor: 'Bullet item', run: (doc, target, paragraphs) => continueList(doc.session, target, paragraphs) },
   ];
   const batches: ReadonlyArray<Parameters<typeof continueList>[2]> = [
     [{ text: 'First plain' }, { text: 'Second plain' }],
@@ -530,18 +530,177 @@ test('custom-base insertions commit in one insertParagraphs step without replace
         const created = entry.run(doc, { story: 'body', paraId }, paragraphs);
         expect(spy).toHaveBeenCalledTimes(1);
         expect(spy.mock.calls[0]![0].steps.map(step => step.op)).toEqual(['insertParagraphs']);
-        if (entry.checksBoundaries && 'runs' in paragraphs[0] && paragraphs[0].runs) {
-          const pilcrow = doc.session.storySegments('body').find(segment => segment.kind === 'pilcrow' && segment.paraId === created[0]!.paraId);
-          if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
-          const boundaries = pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string }>;
-          expect(boundaries.map(boundary => boundary.text)).toEqual(['First ', 'plain']);
-          for (const boundary of boundaries) {
-            expect(boundary.marksKey).toBeDefined();
-            expect(boundary.marksKey).not.toBe('overlaid');
-            expect(boundary.marksKey).toContain(':');
-          }
+        const segments = doc.session.storySegments('body');
+        const end = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === created[0]!.paraId);
+        const pilcrow = segments[end];
+        if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
+        let start = end;
+        while (start > 0 && segments[start - 1]!.kind !== 'pilcrow') start--;
+        const liveRuns = segments.slice(start, end).filter(segment => segment.kind === 'text');
+        const boundaries = pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string }>;
+        expect(boundaries.map(boundary => boundary.text)).toEqual(
+          'runs' in paragraphs[0]! && paragraphs[0].runs ? ['First ', 'plain'] : ['First plain'],
+        );
+        let offset = 0;
+        for (const boundary of boundaries) {
+          expect(boundary.marksKey).toBeDefined();
+          expect(boundary.marksKey).not.toBe('overlaid');
+          const decoded = marksKeyToYrsAttrs(boundary.marksKey);
+          expect(decoded).not.toBeNull();
+          let cursor = 0;
+          const live = liveRuns.find(segment => {
+            const len = segment.text.length;
+            const hit = cursor <= offset && offset < cursor + len;
+            cursor += len;
+            return hit;
+          })!;
+          expect(decoded).toEqual(live.attributes);
+          offset += boundary.text.length;
         }
       } finally { spy.mockRestore(); }
     }
   }
+});
+
+test('anchor runFormat preserves explicit bold:false over a copied character style after save and reopen', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const stylesXml = await zip.file('word/styles.xml')!.async('string');
+  zip.file('word/styles.xml', stylesXml.replace(
+    '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>',
+    '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>',
+  ));
+  const body = p('', 'Strong anchor', '<w:rStyle w:val="Strong"/>') + p('', 'Tail');
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr>)/, `<w:body>${body}`));
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+  interface LiveRun { text?: string; bold?: boolean; boldCs?: boolean }
+  const liveBold = (target: DocxAgentDocument, fullText: string) => {
+    const block = (target.session.yrsBlocksForStory('body') as Array<{ kind: string; runs?: LiveRun[] }>)
+      .find(entry => entry.kind === 'paragraph' && (entry.runs ?? []).map(run => run.text ?? '').join('') === fullText)!;
+    return (block.runs ?? []).map(run => ({ text: run.text ?? '', bold: Boolean(run.bold), boldCs: Boolean(run.boldCs) }));
+  };
+
+  for (const placement of [{ after: 'x' }, { before: 'x' }] as const) {
+    const doc = await open(bytes);
+    await insert(doc, 'Strong anchor', {
+      ...placement,
+      runFormat: 'anchor',
+      paragraphs: [{ runs: [{ text: 'Keep ' }, { text: 'plain', bold: false }] }],
+    });
+    expect(liveBold(doc, 'Keep plain')).toEqual([
+      { text: 'Keep ', bold: true, boldCs: true },
+      { text: 'plain', bold: false, boldCs: false },
+    ]);
+
+    const reopened = await open(await doc.export());
+    const read = reopened.read(item(reopened, 'Keep plain').ref);
+    expect(read.runs.map(run => ({ text: read.text.slice(run.start, run.end), bold: Boolean(run.formatting.bold) }))).toEqual([
+      { text: 'Keep ', bold: true },
+      { text: 'plain', bold: false },
+    ]);
+    const saved = blocks(await documentXml(await reopened.export())).find(paragraph => textOf(paragraph) === 'Keep plain')!;
+    const savedRuns = (saved.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [])
+      .map(run => ({ text: textOf(run), rPr: run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)?.[0] ?? '' }));
+    const plainRpr = savedRuns.find(run => run.text === 'plain')!.rPr;
+    expect(plainRpr).toContain('<w:rStyle w:val="Strong"/>');
+    expect(plainRpr).toContain('<w:b w:val="0"/>');
+    expect(plainRpr).toContain('<w:bCs w:val="0"/>');
+  }
+});
+
+test('continued directly-numbered Quote item preserves explicit italic beside omitted marks through restyle and reopen', async () => {
+  const zip = await JSZip.loadAsync(await numberedStyleFixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const quoteItem = p('<w:pStyle w:val="Quote"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>', 'Quote item');
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', `${quoteItem}<w:sectPr>`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  const receipt = await insert(doc, 'Quote item', {
+    after: 'x',
+    list: 'continue',
+    paragraphs: [{ runs: [{ text: 'Keep ', italic: true }, { text: 'follow' }] }],
+  });
+  const created = receipt.results[0].refs![0]!;
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_paragraph_style', paragraph: created, style: 'Normal' }] });
+
+  const readItalic = (target: DocxAgentDocument, ref: string) => {
+    const read = target.read(ref);
+    return read.runs.map(run => ({ text: read.text.slice(run.start, run.end), italic: Boolean(run.formatting.italic) }));
+  };
+  const expected = [{ text: 'Keep ', italic: true }, { text: 'follow', italic: false }];
+  expect(doc.read(created).style).toBe('Normal');
+  expect(readItalic(doc, created)).toEqual(expected);
+
+  const reopened = await open(await doc.export());
+  const reopenedItem = item(reopened, 'Keep follow');
+  expect(reopenedItem.style).toBe('Normal');
+  expect(reopenedItem.list).toEqual({ level: 0 });
+  expect(readItalic(reopened, reopenedItem.ref)).toEqual(expected);
+  const saved = blocks(await documentXml(await reopened.export())).find(paragraph => textOf(paragraph) === 'Keep follow')!;
+  expect(saved).toContain('<w:pStyle w:val="Normal"/>');
+  expect(marks(saved)).toEqual([
+    { text: 'Keep ', bold: false, italic: true, underline: false },
+    { text: 'follow', bold: false, italic: false, underline: false },
+  ]);
+});
+
+test('continuing an empty directly-numbered item with formatted runs records provenance for immediate restyle', async () => {
+  const zip = await JSZip.loadAsync(await numberedStyleFixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  id++;
+  const hex = id.toString(16).toUpperCase().padStart(8, '0');
+  const emptyItem = `<w:p w14:paraId="${hex}" w14:textId="7${hex.slice(1)}"><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr></w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', `${emptyItem}<w:sectPr>`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  const emptyRef = doc.list({ limit: 100 }).items.find(entry => entry.list?.level === 0 && entry.text === '')!.ref;
+  const receipt = await doc.edit({
+    version: doc.list().version,
+    edits: [{
+      op: 'insert_paragraphs',
+      after: emptyRef,
+      list: 'continue',
+      paragraphs: [{ runs: [{ text: 'Bold ', bold: true }, { text: 'plain' }] }],
+    }],
+  });
+  const created = receipt.results[0].refs![0]!;
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_paragraph_style', paragraph: created, style: 'Quote' }] });
+  expect(doc.read(created).style).toBe('Quote');
+  expect(item(doc, 'Bold plain').list).toEqual({ level: 0 });
+
+  const reopened = await open(await doc.export());
+  const reopenedRead = reopened.read(item(reopened, 'Bold plain').ref);
+  expect(reopenedRead.style).toBe('Quote');
+  expect(reopenedRead.runs.map(run => ({
+    text: reopenedRead.text.slice(run.start, run.end),
+    bold: Boolean(run.formatting.bold),
+    italic: Boolean(run.formatting.italic),
+  }))).toEqual([
+    { text: 'Bold ', bold: true, italic: true },
+    { text: 'plain', bold: false, italic: true },
+  ]);
+});
+
+test('U+2028 and U+2029 are rejected atomically across every insert_paragraphs placement', async () => {
+  const doc = await open();
+  const version = doc.list().version;
+  const baseline = await documentXml(await doc.export());
+  for (const sep of ['\u2028', '\u2029']) {
+    const runs = [{ runs: [{ text: 'Ok ', bold: true }, { text: `bad${sep}line` }] }];
+    const plain = [{ text: `bad${sep}line` }];
+    const attempts: Array<[string, Omit<Edit, 'op'>]> = [
+      ['Tail', { after: 'x', paragraphs: runs }],
+      ['Accent anchor', { after: 'x', runFormat: 'anchor', paragraphs: runs }],
+      ['Accent anchor', { after: 'x', runFormat: 'anchor', paragraphs: plain }],
+      ['Accent anchor', { before: 'x', paragraphs: runs }],
+      ['Accent anchor', { before: 'x', paragraphs: plain }],
+      ['Accent anchor', { before: 'x', runFormat: 'anchor', paragraphs: runs }],
+      ['Bullet item', { after: 'x', list: 'continue', paragraphs: runs }],
+      ['Bullet item', { after: 'x', list: 'continue', paragraphs: plain }],
+    ];
+    for (const [anchor, edit] of attempts) {
+      expect(await code(insert(doc, anchor, edit))).toBe('INVALID_STEP');
+    }
+  }
+  expect(doc.list().version).toBe(version);
+  expect(await documentXml(await doc.export())).toBe(baseline);
 });
