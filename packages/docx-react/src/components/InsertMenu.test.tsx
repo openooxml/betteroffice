@@ -92,7 +92,13 @@ function moveMouse(from: HTMLElement, to: HTMLElement) {
   fireEvent.mouseOver(to, { relatedTarget: from });
 }
 
-function mockMenuGeometry(trigger: HTMLElement, triggerBounds: DOMRect, width = 800, height = 400) {
+function mockMenuGeometry(
+  trigger: HTMLElement,
+  triggerBounds: DOMRect,
+  width = 800,
+  height = 400,
+  scrollbarWidth = 0
+) {
   const { innerWidth, innerHeight } = window;
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
   Object.defineProperty(window, 'innerHeight', { value: height, configurable: true });
@@ -105,7 +111,13 @@ function mockMenuGeometry(trigger: HTMLElement, triggerBounds: DOMRect, width = 
       const top = parseFloat(style.top) || 0;
       const maxHeight = style.maxHeight.endsWith('px') ? parseFloat(style.maxHeight) : Infinity;
       if (this.matches('[role="menu"][aria-label="Insert"]')) {
-        return new DOMRect(left, top, 200, Math.min(140, maxHeight));
+        const inlineSubmenu = this.querySelector<HTMLElement>('[aria-label="Break"]');
+        const expanded = inlineSubmenu?.style.position === 'static';
+        const contentHeight = expanded ? 272 : 140;
+        const scrollbar = maxHeight < contentHeight ? scrollbarWidth : 0;
+        const menuWidth = parseFloat(style.width) || (expanded ? 238 : 200) + scrollbar;
+        const menuHeight = Math.min(parseFloat(style.height) || contentHeight, maxHeight);
+        return new DOMRect(left, top, menuWidth, menuHeight);
       }
       const popup = this.firstElementChild?.getAttribute('aria-haspopup');
       if (popup === 'dialog' || popup === 'menu') {
@@ -120,6 +132,9 @@ function mockMenuGeometry(trigger: HTMLElement, triggerBounds: DOMRect, width = 
         const panelHeight = Math.min(isTable ? 160 : 132, maxHeight);
         if (style.position === 'fixed') return new DOMRect(left, top, panelWidth, panelHeight);
         const anchor = this.parentElement!.getBoundingClientRect();
+        if (style.position === 'static') {
+          return new DOMRect(anchor.left, anchor.bottom, anchor.width, panelHeight);
+        }
         const opensLeft = style.right === '100%' && style.left === 'auto';
         const x = opensLeft
           ? anchor.left - panelWidth - parseFloat(style.marginRight)
@@ -201,27 +216,29 @@ describe('InsertMenu', () => {
   });
 
   test.each([
-    ['below', 400, 90],
-    ['above', 230, 20],
-  ] as const)('keeps Break choices clear of the trigger when opening %s', async (side, height, top) => {
+    ['below', 20],
+    ['above', 182],
+  ] as const)('keeps Break inline when the Insert menu opens %s its trigger', async (side, top) => {
     const { harness, trigger, view } = mount('rail');
-    const restore = mockMenuGeometry(trigger, new DOMRect(150, top, 60, 28), 360, height);
+    const triggerBounds = new DOMRect(150, top, 60, 28);
+    const restore = mockMenuGeometry(trigger, triggerBounds, 360, 230);
     try {
       const menu = open(trigger);
+      const menuBounds = menu.getBoundingClientRect();
       const item = submenuTrigger(menu, 'Break');
       moveMouse(document.body, item);
       const submenu = within(menu).getByRole('menu', { name: 'Break' });
       const row = item.parentElement!.getBoundingClientRect();
       const rect = submenu.getBoundingClientRect();
-      if (side === 'below') expect(rect.top).toBe(row.bottom);
-      else expect(rect.bottom).toBe(row.top);
-      const crossingX = row.left + row.width / 2;
-      expect(rect.left).toBeLessThanOrEqual(crossingX);
-      expect(rect.right).toBeGreaterThan(crossingX);
-      expect(rect.left).toBeGreaterThanOrEqual(0);
-      expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
-      expect(rect.top).toBeGreaterThanOrEqual(0);
-      expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
+      const { left, right, top: menuTop, bottom } = menu.getBoundingClientRect();
+      expect([left, right, menuTop, bottom]).toEqual([
+        menuBounds.left, menuBounds.right, menuBounds.top, menuBounds.bottom,
+      ]);
+      expect(rect.top).toBe(row.bottom);
+      expect(rect.left).toBe(row.left);
+      expect(rect.right).toBe(row.right);
+      if (side === 'below') expect(menuBounds.top).toBeGreaterThan(triggerBounds.bottom);
+      else expect(menuBounds.bottom).toBeLessThan(triggerBounds.top);
       fireEvent.click(item);
       await act(async () => {});
       expect(harness.calls).toEqual([]);
@@ -229,11 +246,47 @@ describe('InsertMenu', () => {
       moveMouse(item, submenu);
       const pageBreak = within(submenu).getByRole('menuitem', { name: 'Page break' });
       moveMouse(submenu, pageBreak);
+      menu.scrollTop = 110;
+      fireEvent.scroll(menu);
       expect(item.getAttribute('aria-expanded')).toBe('true');
       fireEvent.click(pageBreak);
       await act(async () => {});
       expect(harness.calls.map(({ id }) => id)).toEqual(['insertPageBreak']);
       expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  test('keeps the Insert menu inside the right margin when a scrollbar widens it', () => {
+    const { trigger } = mount('rail');
+    const restore = mockMenuGeometry(trigger, new DOMRect(740, 118, 60, 28), 800, 240, 15);
+    try {
+      const rect = open(trigger).getBoundingClientRect();
+      expect(rect.width).toBe(215);
+      expect(rect.right).toBe(792);
+    } finally {
+      restore();
+    }
+  });
+
+  test('returns focus to Break when an items update puts its row outside the menu', () => {
+    const { controller, harness, trigger } = mount('rail');
+    const restore = mockMenuGeometry(trigger, new DOMRect(80, 20, 60, 28));
+    try {
+      const menu = open(trigger);
+      const submenu = openSubmenu(menu, 'Break');
+      const breakItem = submenuTrigger(menu, 'Break');
+      expect(submenu.contains(document.activeElement)).toBe(true);
+      menu.scrollTop = 110;
+      act(() => {
+        harness.update({ mode: 'suggesting' });
+        controller.refresh();
+      });
+      expect(submenu.isConnected).toBe(false);
+      expect(document.activeElement).toBe(breakItem);
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(submenuTrigger(menu, 'Table'));
     } finally {
       restore();
     }
