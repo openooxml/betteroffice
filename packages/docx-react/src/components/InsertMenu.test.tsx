@@ -52,7 +52,7 @@ function mount(placement: 'menubar' | 'rail', environment: Partial<DocxCommandEn
       : within(view.getByRole('toolbar')).getByRole('button', {
           name: 'Insert',
         });
-  return { harness, view, trigger };
+  return { controller, harness, view, trigger };
 }
 
 function open(trigger: HTMLElement): HTMLElement {
@@ -74,13 +74,66 @@ function items(menu: HTMLElement) {
     }));
 }
 
-function openSubmenu(menu: HTMLElement, label: string): HTMLElement {
-  const item = within(menu).getByRole('menuitem', {
+function submenuTrigger(menu: HTMLElement, label: string): HTMLElement {
+  return within(menu).getByRole('menuitem', {
     name: new RegExp(`^${label}`),
   });
+}
+
+function openSubmenu(menu: HTMLElement, label: string): HTMLElement {
+  const item = submenuTrigger(menu, label);
   act(() => item.focus());
   fireEvent.keyDown(item, { key: 'ArrowRight' });
   return document.getElementById(item.getAttribute('aria-controls')!)!;
+}
+
+function moveMouse(from: HTMLElement, to: HTMLElement) {
+  fireEvent.mouseOut(from, { relatedTarget: to });
+  fireEvent.mouseOver(to, { relatedTarget: from });
+}
+
+function mockMenuGeometry(trigger: HTMLElement, triggerBounds: DOMRect, width = 800, height = 400) {
+  const { innerWidth, innerHeight } = window;
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+  Object.defineProperty(window, 'innerHeight', { value: height, configurable: true });
+  trigger.getBoundingClientRect = () => triggerBounds;
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const { style } = this;
+      const left = parseFloat(style.left) || 0;
+      const top = parseFloat(style.top) || 0;
+      const maxHeight = style.maxHeight.endsWith('px') ? parseFloat(style.maxHeight) : Infinity;
+      if (this.matches('[role="menu"][aria-label="Insert"]')) {
+        return new DOMRect(left, top, 200, Math.min(140, maxHeight));
+      }
+      const popup = this.firstElementChild?.getAttribute('aria-haspopup');
+      if (popup === 'dialog' || popup === 'menu') {
+        const menu = this.parentElement!;
+        const rect = menu.getBoundingClientRect();
+        const rowTop = rect.top + (popup === 'dialog' ? 32 : 66) - menu.scrollTop;
+        return new DOMRect(rect.left, rowTop, rect.width, 28);
+      }
+      const isTable = this.matches('[role="dialog"][aria-label="Table"]');
+      if (isTable || this.matches('[role="menu"][aria-label="Break"]')) {
+        const panelWidth = isTable ? 140 : 238;
+        const panelHeight = Math.min(isTable ? 160 : 132, maxHeight);
+        if (style.position === 'fixed') return new DOMRect(left, top, panelWidth, panelHeight);
+        const anchor = this.parentElement!.getBoundingClientRect();
+        const opensLeft = style.right === '100%' && style.left === 'auto';
+        const x = opensLeft
+          ? anchor.left - panelWidth - parseFloat(style.marginRight)
+          : anchor.right + parseFloat(style.marginLeft);
+        return new DOMRect(x, anchor.top + top, panelWidth, panelHeight);
+      }
+      return originalRect.call(this);
+    }
+  );
+  return () => {
+    bounds.mockRestore();
+    Object.defineProperty(window, 'innerWidth', { value: innerWidth, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true });
+  };
 }
 
 describe('InsertMenu', () => {
@@ -116,58 +169,133 @@ describe('InsertMenu', () => {
   });
 
   test.each([
-    ['opens the Table submenu to the left at the viewport edge', 'rail', 740, 220, true],
-    ['keeps the Table submenu to the right when there is room', 'menubar', 80, 20, false],
+    ['hovers into Table on the left at the viewport edge', 'rail', 740, 220, true],
+    ['hovers into Table on the right when there is room', 'menubar', 80, 20, false],
   ] as const)('%s', (_name, placement, left, top, opensLeft) => {
     const { trigger } = mount(placement);
-    const { innerWidth, innerHeight } = window;
-    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
-    Object.defineProperty(window, 'innerHeight', { value: 400, configurable: true });
-    trigger.getBoundingClientRect = () => new DOMRect(left, top, 60, 28);
-    const originalRect = HTMLElement.prototype.getBoundingClientRect;
-    const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
-      function (this: HTMLElement) {
-        if (this.matches('[role="menu"][aria-label="Insert"]')) {
-          return new DOMRect(parseFloat(this.style.left), parseFloat(this.style.top), 200, 140);
-        }
-        if (this.firstElementChild?.getAttribute('aria-haspopup') === 'dialog') {
-          const menu = this.parentElement!.getBoundingClientRect();
-          return new DOMRect(menu.left, menu.top + 32, menu.width, 28);
-        }
-        if (this.matches('[role="dialog"][aria-label="Table"]')) {
-          const anchor = this.parentElement!.getBoundingClientRect();
-          const width = 140;
-          const x = this.style.right === '100%'
-            ? anchor.left - width - parseFloat(this.style.marginRight)
-            : anchor.right + parseFloat(this.style.marginLeft);
-          return new DOMRect(x, anchor.top + parseFloat(this.style.top), width, 160);
-        }
-        return originalRect.call(this);
-      }
-    );
+    const restore = mockMenuGeometry(trigger, new DOMRect(left, top, 60, 28));
     try {
       const menu = open(trigger);
-      const submenu = openSubmenu(menu, 'Table');
-      const menuRect = menu.getBoundingClientRect();
+      const table = submenuTrigger(menu, 'Table');
+      moveMouse(document.body, table);
+      const submenu = within(menu).getByRole('dialog', { name: 'Table' });
+      const row = table.parentElement!.getBoundingClientRect();
       const submenuRect = submenu.getBoundingClientRect();
-      expect(menuRect.right).toBeLessThanOrEqual(window.innerWidth);
-      if (opensLeft) {
-        expect(submenu.style.right).toBe('100%');
-        expect(submenuRect.right).toBeLessThanOrEqual(menuRect.left);
-      } else {
-        expect(submenu.style.left).toBe('100%');
-        expect(submenu.style.top).toBe('-4px');
-        expect(submenuRect.left).toBeGreaterThanOrEqual(menuRect.right);
-      }
+      const crossingY = row.top + row.height / 2;
+      const meetsRow = (opensLeft ? submenuRect.right === row.left : submenuRect.left === row.right)
+        && submenuRect.top <= crossingY && crossingY < submenuRect.bottom;
+      moveMouse(table, meetsRow ? submenu : document.body);
+      expect(table.getAttribute('aria-expanded')).toBe('true');
+      const cell = within(submenu).getAllByRole('gridcell')[0];
+      moveMouse(submenu, cell);
+      expect(cell.getAttribute('aria-selected')).toBe('true');
+      expect(submenu.style.right).toBe('');
+      expect(menu.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
       expect(submenuRect.left).toBeGreaterThanOrEqual(0);
       expect(submenuRect.right).toBeLessThanOrEqual(window.innerWidth);
       expect(submenuRect.top).toBeGreaterThanOrEqual(0);
       expect(submenuRect.bottom).toBeLessThanOrEqual(window.innerHeight);
     } finally {
-      bounds.mockRestore();
-      Object.defineProperty(window, 'innerWidth', { value: innerWidth, configurable: true });
-      Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true });
+      restore();
     }
+  });
+
+  test.each([
+    ['below', 400, 90],
+    ['above', 230, 20],
+  ] as const)('keeps Break choices clear of the trigger when opening %s', async (side, height, top) => {
+    const { harness, trigger, view } = mount('rail');
+    const restore = mockMenuGeometry(trigger, new DOMRect(150, top, 60, 28), 360, height);
+    try {
+      const menu = open(trigger);
+      const item = submenuTrigger(menu, 'Break');
+      moveMouse(document.body, item);
+      const submenu = within(menu).getByRole('menu', { name: 'Break' });
+      const row = item.parentElement!.getBoundingClientRect();
+      const rect = submenu.getBoundingClientRect();
+      if (side === 'below') expect(rect.top).toBe(row.bottom);
+      else expect(rect.bottom).toBe(row.top);
+      const crossingX = row.left + row.width / 2;
+      expect(rect.left).toBeLessThanOrEqual(crossingX);
+      expect(rect.right).toBeGreaterThan(crossingX);
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
+      fireEvent.click(item);
+      await act(async () => {});
+      expect(harness.calls).toEqual([]);
+
+      moveMouse(item, submenu);
+      const pageBreak = within(submenu).getByRole('menuitem', { name: 'Page break' });
+      moveMouse(submenu, pageBreak);
+      expect(item.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(pageBreak);
+      await act(async () => {});
+      expect(harness.calls.map(({ id }) => id)).toEqual(['insertPageBreak']);
+      expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  test('flips and bounds the Insert menu above a bottom toolbar', () => {
+    const { trigger } = mount('rail');
+    const restore = mockMenuGeometry(trigger, new DOMRect(80, 118, 60, 28), 800, 240);
+    try {
+      const menu = open(trigger);
+      const rect = menu.getBoundingClientRect();
+      expect(rect.top).toBe(8);
+      expect(rect.bottom).toBe(116);
+      expect(menu.style.overflow).toBe('auto');
+      const submenu = openSubmenu(menu, 'Break');
+      const submenuTop = submenu.getBoundingClientRect().top;
+      menu.scrollTop = 24;
+      fireEvent.scroll(menu);
+      expect(menu.isConnected).toBe(true);
+      expect(submenu.isConnected).toBe(true);
+      expect(submenu.getBoundingClientRect().top).toBe(submenuTop - 24);
+    } finally {
+      restore();
+    }
+  });
+
+  test('dismisses open Insert menus on viewport resize', () => {
+    const { trigger, view } = mount('menubar');
+    openSubmenu(open(trigger), 'Table');
+    fireEvent.resize(window);
+    expect(view.queryByRole('menu', { name: 'Insert' })).toBeNull();
+    expect(view.queryByRole('dialog', { name: 'Table' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  test('keeps Table closed after disabling and re-enabling its command', () => {
+    const { controller, harness, trigger, view } = mount('rail');
+    const menu = open(trigger);
+    openSubmenu(menu, 'Table');
+    act(() => {
+      harness.update({ mode: 'suggesting' });
+      controller.refresh();
+    });
+    expect(view.queryByRole('dialog', { name: 'Table' })).toBeNull();
+    act(() => {
+      harness.update({ mode: 'editing' });
+      controller.refresh();
+    });
+    expect(submenuTrigger(menu, 'Table').getAttribute('aria-expanded')).toBe('false');
+    expect(view.queryByRole('dialog', { name: 'Table' })).toBeNull();
+    expect(openSubmenu(menu, 'Table').isConnected).toBe(true);
+  });
+
+  test('keeps Insert open while scrolling its submenu', () => {
+    const { trigger } = mount('rail');
+    const menu = open(trigger);
+    const submenu = openSubmenu(menu, 'Break');
+    fireEvent.scroll(submenu);
+    expect(menu.isConnected).toBe(true);
+    expect(submenu.isConnected).toBe(true);
+    fireEvent.scroll(window);
+    expect(menu.isConnected).toBe(false);
   });
 
   test.each(['menubar', 'rail'] as const)(
