@@ -134,3 +134,59 @@ test('list continuation encoded without authored boundaries recovers its source 
     expectFonts(await xml.async('string'), THEMED);
   } finally { session.destroy(); }
 });
+
+test('list continuation with marked runs keeps authored theme font slots on every run', async () => {
+  const doc = await open(paragraph('Before middle after', THEMED, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'));
+  await doc.edit({
+    version: doc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: doc.list().items[0]!.ref, list: 'continue', paragraphs: [{ runs: [{ text: 'A', bold: true }, { text: 'b' }] }] }],
+  });
+  const insertedPara = doc.session.paragraphs('body').find(entry => entry.text === 'Ab')!;
+  const pilcrow = doc.session.storySegments('body').find(segment => segment.kind === 'pilcrow' && segment.paraId === insertedPara.paraId);
+  if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
+  const boundaries = pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string }>;
+  expect(boundaries.map(boundary => boundary.text)).toEqual(['A', 'b']);
+  expect(boundaries.every(boundary => typeof boundary.marksKey === 'string' && boundary.marksKey !== 'overlaid' && boundary.marksKey.includes(':'))).toBe(true);
+
+  const xml = await xmlOf(doc);
+  expectFonts(xml, THEMED);
+  const inserted = (xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const runs = inserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(runs).toHaveLength(2);
+  expect(runs[0]).toContain('<w:b/>');
+  expect(runs[1]).not.toContain('<w:b/>');
+  runs.forEach(entry => expect(fonts(entry)).toEqual([fonts(THEMED)[0]]));
+});
+
+test('anchor format and partial-font list continuation with marked runs keep authored font slots and language', async () => {
+  const themedDoc = await open(paragraph('Before middle after', THEMED));
+  await themedDoc.edit({
+    version: themedDoc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: themedDoc.list().items[0]!.ref, runFormat: 'anchor', paragraphs: [{ runs: [{ text: 'A', bold: true }, { text: 'b' }] }] }],
+  });
+  const themedXml = await xmlOf(themedDoc);
+  expectFonts(themedXml, THEMED);
+  const themedInserted = (themedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const themedRuns = themedInserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(themedRuns).toHaveLength(2);
+  expect(themedRuns[0]).toContain('<w:b/>');
+  expect(themedRuns[1]).not.toContain('<w:b/>');
+  themedRuns.forEach(entry => expect(fonts(entry)).toEqual([fonts(THEMED)[0]]));
+
+  const partialDoc = await open(paragraph('Before middle after', PARTIAL, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'), PARTIAL_DEFAULTS);
+  await partialDoc.edit({
+    version: partialDoc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: partialDoc.list().items[0]!.ref, list: 'continue', paragraphs: [{ runs: [{ text: 'A', italic: true }, { text: 'b' }] }] }],
+  });
+  const partialXml = await xmlOf(partialDoc);
+  expectFonts(partialXml, PARTIAL);
+  const partialInserted = (partialXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const partialRuns = partialInserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(partialRuns).toHaveLength(2);
+  expect(partialRuns[0]).toContain('<w:i/>');
+  expect(partialRuns[1]).not.toContain('<w:i/>');
+  partialRuns.forEach(entry => {
+    expect(fonts(entry)).toEqual([fonts(PARTIAL)[0]]);
+    expect(entry).toContain('<w:lang w:eastAsia="en-GB"/>');
+  });
+});

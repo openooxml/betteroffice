@@ -1,11 +1,19 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
-import { openDocx, type DocxAgentDocument, type DocxAgentEdit, type DocxAgentPlainParagraph } from '../src';
+import {
+  openDocx,
+  type DocxAgentBatch,
+  type DocxAgentBatchInput,
+  type DocxAgentDocument,
+  type DocxAgentEdit,
+  type DocxAgentEditInput,
+  type DocxAgentPlainParagraph,
+} from '../src';
+import { continueList, insertParagraphsBefore, insertParagraphsWithAnchorFormat } from '../src/docx-edits';
 import { editFixture } from './fixture';
 
 const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const numbering = `<w:numbering xmlns:w="${w}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
-const HEADING = '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>';
 
 let id = 0x3000;
 const p = (pPr: string, text: string, rPr = '') => {
@@ -21,7 +29,6 @@ async function fixture(): Promise<Uint8Array> {
   const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
   zip.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="numbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>'));
   zip.file('word/numbering.xml', numbering);
-  zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', `${HEADING}</w:styles>`));
   const body = p('<w:pStyle w:val="Heading1"/>', 'Heading')
     + p('', 'Accent anchor', '<w:i/><w:color w:val="C00000"/>')
     + p('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:hanging="360"/>', 'Bullet item')
@@ -41,7 +48,7 @@ async function open(bytes?: Uint8Array) {
 }
 afterEach(() => { opened.splice(0).forEach(doc => doc.close()); });
 
-type Edit = Extract<DocxAgentEdit, { op: 'insert_paragraphs' }>;
+type Edit = Extract<DocxAgentEditInput, { op: 'insert_paragraphs' }>;
 const item = (doc: DocxAgentDocument, text: string) => doc.list({ limit: 100 }).items.find(entry => entry.text === text)!;
 async function insert(doc: DocxAgentDocument, anchor: string, edit: Omit<Edit, 'op'>) {
   const where = edit.before !== undefined ? { before: item(doc, anchor).ref } : { after: item(doc, anchor).ref };
@@ -106,22 +113,24 @@ test('runs put bold, italic, both and underline on the right characters after sa
 });
 
 test('one unmarked run saves exactly like text in every placement', async () => {
-  const cases: Array<[string, Omit<Edit, 'op' | 'paragraphs'>]> = [
-    ['Tail', { after: 'x' }],
-    ['Heading', { after: 'x' }],
-    ['Accent anchor', { before: 'x' }],
-    ['Accent anchor', { after: 'x', runFormat: 'anchor' }],
-    ['Accent anchor', { before: 'x', runFormat: 'anchor' }],
-    ['Bullet item', { after: 'x', list: 'continue' }],
+  const cases: Array<[string, Omit<Edit, 'op' | 'paragraphs'>, (paragraph: string) => void]> = [
+    ['Tail', { after: 'x' }, paragraph => { expect(paragraph).toContain('<w:pStyle w:val="Normal"/>'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: false, underline: false }]); }],
+    ['Heading', { after: 'x' }, paragraph => { expect(paragraph).toContain('<w:pStyle w:val="Normal"/>'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: false, underline: false }]); }],
+    ['Accent anchor', { before: 'x' }, paragraph => { expect(paragraph).not.toContain('C00000'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: false, underline: false }]); }],
+    ['Accent anchor', { after: 'x', runFormat: 'anchor' }, paragraph => { expect(paragraph).toContain('<w:color w:val="C00000"/>'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: true, underline: false }]); }],
+    ['Accent anchor', { before: 'x', runFormat: 'anchor' }, paragraph => { expect(paragraph).toContain('<w:color w:val="C00000"/>'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: true, underline: false }]); }],
+    ['Bullet item', { after: 'x', list: 'continue' }, paragraph => { expect(paragraph).toContain('<w:numId w:val="1"/>'); expect(marks(paragraph)).toEqual([{ text: 'Same words', bold: false, italic: false, underline: false }]); }],
   ];
   const bytes = await fixture();
   const withoutIds = (xml: string) => xml.replace(/ w14:(?:paraId|textId)="[^"]*"/g, '');
-  for (const [anchor, edit] of cases) {
+  for (const [anchor, edit, verify] of cases) {
     const withText = await open(bytes);
     const withRuns = await open(bytes);
     await insert(withText, anchor, { ...edit, paragraphs: [{ text: 'Same words' }, { text: '' }] });
     await insert(withRuns, anchor, { ...edit, paragraphs: [{ runs: [{ text: 'Same words' }] }, { runs: [{ text: '' }] }] });
-    expect(withoutIds(await documentXml(await withRuns.export()))).toBe(withoutIds(await documentXml(await withText.export())));
+    const runsXml = await documentXml(await withRuns.export());
+    expect(withoutIds(runsXml)).toBe(withoutIds(await documentXml(await withText.export())));
+    verify(blocks(runsXml).find(paragraph => textOf(paragraph) === 'Same words')!);
   }
 });
 
@@ -165,10 +174,40 @@ test('list continue joins the list and keeps the run marks', async () => {
 
 test('run marks sit on top of the paragraph style', async () => {
   const doc = await open();
-  await insert(doc, 'Tail', { after: 'x', paragraphs: [{ style: 'Heading1', runs: [{ text: 'Styled ' }, { text: 'slanted', italic: true }] }] });
-  const saved = blocks(await roundTrip(doc)).find(paragraph => textOf(paragraph) === 'Styled slanted')!;
+  const receipt = await insert(doc, 'Tail', {
+    after: 'x',
+    paragraphs: [{ style: 'Heading1', runs: [{ text: 'Styled ' }, { text: 'slanted', italic: true }, { text: ' plain', bold: false }] }],
+  });
+  const ref = receipt.results[0].refs![0]!;
+  const effectiveRuns = (target: DocxAgentDocument, targetRef: string) => {
+    const read = target.read(targetRef);
+    return read.runs.map(run => ({
+      text: read.text.slice(run.start, run.end),
+      bold: Boolean(run.formatting.bold),
+      italic: Boolean(run.formatting.italic),
+    }));
+  };
+  const expectedEffective = [
+    { text: 'Styled ', bold: true, italic: false },
+    { text: 'slanted', bold: true, italic: true },
+    { text: ' plain', bold: false, italic: false },
+  ];
+  expect(effectiveRuns(doc, ref)).toEqual(expectedEffective);
+
+  const exported = await doc.export();
+  const reopened = await open(exported);
+  const reopenedItem = item(reopened, 'Styled slanted plain');
+  expect(reopenedItem.style).toBe('Heading1');
+  expect(effectiveRuns(reopened, reopenedItem.ref)).toEqual(expectedEffective);
+
+  const saved = blocks(await documentXml(await reopened.export())).find(paragraph => textOf(paragraph) === 'Styled slanted plain')!;
   expect(saved).toContain('<w:pStyle w:val="Heading1"/>');
-  expect(marks(saved).map(({ text, italic }) => ({ text, italic }))).toEqual([{ text: 'Styled ', italic: false }, { text: 'slanted', italic: true }]);
+  const savedRuns = (saved.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [])
+    .map(run => ({ text: textOf(run), rPr: run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)?.[0] ?? '' }));
+  expect(savedRuns.find(run => run.text === 'Styled ')!.rPr).not.toMatch(/<w:b w:val="0"\/>|<w:i(?:\s|\/>)/);
+  expect(on(savedRuns.find(run => run.text === 'slanted')!.rPr, 'i')).toBe(true);
+  expect(savedRuns.find(run => run.text === 'slanted')!.rPr).not.toContain('<w:b w:val="0"/>');
+  expect(savedRuns.find(run => run.text === ' plain')!.rPr).toContain('<w:b w:val="0"/>');
 });
 
 test('split surrogate pair across adjacent runs is rejected without changing the document', async () => {
@@ -197,7 +236,7 @@ test('split surrogate pair across adjacent runs is rejected without changing the
   ]);
 });
 
-test('text-only insert_paragraphs type-checks, narrows text to string, and behaves as before', async () => {
+test('DocxAgentEdit keeps insert_paragraphs paragraphs[i].text as string while DocxAgentEditInput accepts runs', async () => {
   const doc = await open();
   const tail = item(doc, 'Tail').ref;
   const plainParagraph: DocxAgentPlainParagraph = { text: 'Plain line' };
@@ -206,23 +245,30 @@ test('text-only insert_paragraphs type-checks, narrows text to string, and behav
     after: tail,
     paragraphs: [plainParagraph, { text: 'Styled line', style: 'Heading1' }],
   };
-  const readFirst = (edit: DocxAgentEdit): string => {
+  const readFirstPlain = (edit: DocxAgentEdit): string => {
     if (edit.op !== 'insert_paragraphs') return '';
-    const first = edit.paragraphs[0];
-    return first.runs ? first.runs.map(run => run.text).join('') : first.text;
+    const text: string = edit.paragraphs[0].text;
+    return text;
   };
-  expect(readFirst(plainEdit)).toBe('Plain line');
+  expect(readFirstPlain(plainEdit)).toBe('Plain line');
+
+  const runsBatch: DocxAgentBatchInput = {
+    version: doc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: tail, paragraphs: [{ runs: [{ text: 'Mixed', bold: true }] }] }],
+  };
+  void runsBatch;
 
   const checkXor = () => {
     // @ts-expect-error text and runs are mutually exclusive
-    const both: DocxAgentEdit = { op: 'insert_paragraphs', after: tail, paragraphs: [{ text: 'Both', runs: [{ text: 'Both' }] }] };
+    const both: DocxAgentEditInput = { op: 'insert_paragraphs', after: tail, paragraphs: [{ text: 'Both', runs: [{ text: 'Both' }] }] };
     // @ts-expect-error paragraph requires text or runs
-    const neither: DocxAgentEdit = { op: 'insert_paragraphs', after: tail, paragraphs: [{ style: 'Heading1' }] };
+    const neither: DocxAgentEditInput = { op: 'insert_paragraphs', after: tail, paragraphs: [{ style: 'Heading1' }] };
     return [both, neither];
   };
   void checkXor;
 
-  const receipt = await doc.edit({ version: doc.list().version, edits: [plainEdit] });
+  const batch: DocxAgentBatch = { version: doc.list().version, edits: [plainEdit] };
+  const receipt = await doc.edit(batch);
   const refs = receipt.results[0].refs as string[];
   expect(refs.map(ref => doc.read(ref).text)).toEqual(['Plain line', 'Styled line']);
   expect(doc.read(refs[1]).style).toBe('Heading1');
@@ -351,4 +397,151 @@ test('runs inserted before a paragraph after a table format only the new paragra
   expect(marks(blocks(saved).find(paragraph => textOf(paragraph) === 'Cell text')!)).toEqual([
     { text: 'Cell text', bold: false, italic: false, underline: false },
   ]);
+});
+
+test('noncharacters U+FFFE and U+FFFF in runs or text are rejected before staging', async () => {
+  const doc = await open();
+  const version = doc.list().version;
+  const baseline = await documentXml(await doc.export());
+  expect(await code(insert(doc, 'Tail', { after: 'x', paragraphs: [{ runs: [{ text: 'Bad\uFFFE' }] }] }))).toBe('INVALID_ARGUMENT');
+  expect(await code(insert(doc, 'Tail', { after: 'x', paragraphs: [{ runs: [{ text: 'Ok ', bold: true }, { text: 'bad\uFFFF' }] }] }))).toBe('INVALID_ARGUMENT');
+  expect(await code(insert(doc, 'Tail', { before: 'x', paragraphs: [{ runs: [{ text: '\uFFFE', italic: true }] }] }))).toBe('INVALID_ARGUMENT');
+  expect(await code(insert(doc, 'Tail', { after: 'x', paragraphs: [{ text: 'Plain\uFFFF' }] }))).toBe('INVALID_ARGUMENT');
+  expect(doc.list().version).toBe(version);
+  expect(await documentXml(await doc.export())).toBe(baseline);
+});
+
+test('continued directly-numbered list item with formatted runs can be restyled immediately', async () => {
+  const doc = await open(await numberedStyleFixture());
+  const receipt = await insert(doc, 'Direct numbered', {
+    after: 'x',
+    list: 'continue',
+    paragraphs: [{ runs: [{ text: 'Term: ', bold: true }, { text: 'plain, ' }, { text: 'slanted', italic: true }, { text: ' lined', underline: true }] }],
+  });
+  const created = receipt.results[0].refs![0]!;
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_paragraph_style', paragraph: created, style: 'Quote' }] });
+  expect(doc.read(created).style).toBe('Quote');
+  expect(item(doc, 'Term: plain, slanted lined').list).toEqual({ level: 1 });
+
+  const xml = await roundTrip(doc);
+  const saved = blocks(xml).find(paragraph => textOf(paragraph) === 'Term: plain, slanted lined')!;
+  expect(saved).toContain('<w:pStyle w:val="Quote"/>');
+  expect(saved).toContain('<w:ilvl w:val="1"/>');
+  expect(saved).toContain('<w:numId w:val="2"/>');
+  expect(marks(saved).map(({ text, bold, underline }) => ({ text, bold, underline }))).toEqual([
+    { text: 'Term: ', bold: true, underline: false },
+    { text: 'plain, ', bold: false, underline: false },
+    { text: 'slanted', bold: false, underline: false },
+    { text: ' lined', bold: false, underline: true },
+  ]);
+
+  const reopened = await open(await doc.export());
+  const reopenedRead = reopened.read(item(reopened, 'Term: plain, slanted lined').ref);
+  expect(reopenedRead.style).toBe('Quote');
+  expect(reopenedRead.runs.every(run => run.formatting.italic === true)).toBe(true);
+});
+
+test('explicit bold and italic apply to complex-script variants live and after reopen while omitted marks keep inherited', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const headingCs = '<w:style w:type="paragraph" w:styleId="HeadingCs"><w:name w:val="Heading Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr></w:style>';
+  zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', `${headingCs}</w:styles>`));
+  const csMarks = '<w:b/><w:bCs/><w:i/><w:iCs/>';
+  const body = p('<w:pStyle w:val="HeadingCs"/>', 'عنوان')
+    + p('', 'عربي غامق', `${csMarks}<w:color w:val="C00000"/>`)
+    + p(`<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr>${csMarks}</w:rPr>`, 'بند', csMarks)
+    + p('', 'نص عادي');
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr>)/, `<w:body>${body}`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+
+  interface LiveRun { text?: string; bold?: boolean; boldCs?: boolean; italic?: boolean; italicCs?: boolean }
+  const liveRuns = (target: DocxAgentDocument, fullText: string) => {
+    const block = (target.session.yrsBlocksForStory('body') as Array<{ kind: string; runs?: LiveRun[] }>)
+      .find(entry => entry.kind === 'paragraph' && (entry.runs ?? []).map(run => run.text ?? '').join('') === fullText)!;
+    return (block.runs ?? []).map(run => ({
+      text: run.text ?? '',
+      bold: Boolean(run.bold),
+      boldCs: Boolean(run.boldCs),
+      italic: Boolean(run.italic),
+      italicCs: Boolean(run.italicCs),
+    }));
+  };
+  const savedRuns = (savedXml: string, fullText: string) => {
+    const paragraph = blocks(savedXml).find(entry => textOf(entry) === fullText)!;
+    return (paragraph.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [])
+      .map(run => ({ text: textOf(run), rPr: run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)?.[0] ?? '' }));
+  };
+
+  await insert(doc, 'عربي غامق', { after: 'x', runFormat: 'anchor', paragraphs: [{ runs: [{ text: 'أبقى1 ' }, { text: 'عادي1', bold: false, italic: false }] }] });
+  await insert(doc, 'بند', { after: 'x', list: 'continue', paragraphs: [{ runs: [{ text: 'أبقى2 ' }, { text: 'عادي2', bold: false, italic: false }] }] });
+  await insert(doc, 'عنوان', { before: 'x', paragraphs: [{ runs: [{ text: 'أبقى3 ' }, { text: 'عادي3', bold: false, italic: false }] }] });
+  await insert(doc, 'نص عادي', { after: 'x', paragraphs: [{ style: 'HeadingCs', runs: [{ text: 'أبقى4 ' }, { text: 'عادي4', bold: false, italic: false }] }] });
+  await insert(doc, 'نص عادي', { after: 'x', paragraphs: [{ runs: [{ text: 'غامق', bold: true, italic: true }] }] });
+
+  for (const [keep, clear] of [['أبقى1 ', 'عادي1'], ['أبقى2 ', 'عادي2'], ['أبقى3 ', 'عادي3'], ['أبقى4 ', 'عادي4']] as const) {
+    expect(liveRuns(doc, `${keep}${clear}`)).toEqual([
+      { text: keep, bold: true, boldCs: true, italic: true, italicCs: true },
+      { text: clear, bold: false, boldCs: false, italic: false, italicCs: false },
+    ]);
+  }
+  expect(liveRuns(doc, 'غامق')).toEqual([{ text: 'غامق', bold: true, boldCs: true, italic: true, italicCs: true }]);
+
+  const reopenedXml = await roundTrip(doc);
+  for (const [keep, clear, styled] of [
+    ['أبقى1 ', 'عادي1', false],
+    ['أبقى2 ', 'عادي2', false],
+    ['أبقى3 ', 'عادي3', true],
+    ['أبقى4 ', 'عادي4', true],
+  ] as const) {
+    const runs = savedRuns(reopenedXml, `${keep}${clear}`);
+    const kept = runs.find(run => run.text === keep)!.rPr;
+    const cleared = runs.find(run => run.text === clear)!.rPr;
+    if (styled) {
+      expect(kept).not.toMatch(/<w:(?:b|bCs|i|iCs) w:val="0"\/>/);
+      for (const tag of ['b', 'bCs', 'i', 'iCs']) expect(cleared).toContain(`<w:${tag} w:val="0"/>`);
+    } else {
+      for (const tag of ['b', 'bCs', 'i', 'iCs']) {
+        expect(on(kept, tag)).toBe(true);
+        expect(on(cleared, tag)).toBe(false);
+      }
+    }
+  }
+  const explicitOn = savedRuns(reopenedXml, 'غامق')[0]!.rPr;
+  for (const tag of ['b', 'bCs', 'i', 'iCs']) expect(on(explicitOn, tag)).toBe(true);
+});
+
+test('custom-base insertions commit in one insertParagraphs step without replaceText or sentinel marksKey', async () => {
+  type InsertFn = (doc: DocxAgentDocument, target: { story: string; paraId: string }, paragraphs: Parameters<typeof continueList>[2]) => Array<{ story: string; paraId: string }>;
+  const cases: Array<{ anchor: string; run: InsertFn; checksBoundaries: boolean }> = [
+    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsBefore(doc.session, target, paragraphs), checksBoundaries: false },
+    { anchor: 'Accent anchor', run: (doc, target, paragraphs) => insertParagraphsWithAnchorFormat(doc.session, target, paragraphs), checksBoundaries: true },
+    { anchor: 'Bullet item', run: (doc, target, paragraphs) => continueList(doc.session, target, paragraphs), checksBoundaries: true },
+  ];
+  const batches: ReadonlyArray<Parameters<typeof continueList>[2]> = [
+    [{ text: 'First plain' }, { text: 'Second plain' }],
+    [{ runs: [{ text: 'First ', marks: { bold: true } }, { text: 'plain' }] }, { runs: [{ text: 'Second', marks: { italic: true } }] }],
+  ];
+  for (const entry of cases) {
+    for (const paragraphs of batches) {
+      const doc = await open();
+      const paraId = doc.session.paragraphs('body').find(paragraph => paragraph.text === entry.anchor)!.paraId;
+      const spy = spyOn(doc.session, 'applyEdits');
+      try {
+        const created = entry.run(doc, { story: 'body', paraId }, paragraphs);
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0]![0].steps.map(step => step.op)).toEqual(['insertParagraphs']);
+        if (entry.checksBoundaries && 'runs' in paragraphs[0] && paragraphs[0].runs) {
+          const pilcrow = doc.session.storySegments('body').find(segment => segment.kind === 'pilcrow' && segment.paraId === created[0]!.paraId);
+          if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
+          const boundaries = pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string }>;
+          expect(boundaries.map(boundary => boundary.text)).toEqual(['First ', 'plain']);
+          for (const boundary of boundaries) {
+            expect(boundary.marksKey).toBeDefined();
+            expect(boundary.marksKey).not.toBe('overlaid');
+            expect(boundary.marksKey).toContain(':');
+          }
+        }
+      } finally { spy.mockRestore(); }
+    }
+  }
 });
