@@ -33,6 +33,7 @@ import { EditorToolbar } from './components/EditorToolbar';
 import { PresentButton } from './components/PresentButton';
 import { ProposalsButton } from './components/ProposalsButton';
 import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from './components/EditorToolbarContext';
+import { useToolbarButtonRef } from './components/useToolbarButtonRef';
 import type {
   PptxEditorTool,
   PptxShapePreset,
@@ -552,7 +553,9 @@ export function PptxEditorContent({
   }, []);
   const [proposals, setProposals, proposalsRef] = useSyncedState<Proposal[]>([]);
   const [proposalsOpen, setProposalsOpen, proposalsOpenRef] = useSyncedState(false);
-  const proposalButtonRef = useRef<HTMLButtonElement>(null);
+  const focusEditor = () => stageRef.current?.focus();
+  const [, setPresentButtonRef] = useToolbarButtonRef(focusEditor);
+  const [proposalButtonRef, setProposalButtonRef] = useToolbarButtonRef(focusEditor);
   const canvasReview = useProposalCanvas(
     backend ? null : handleRef.current,
     readOnly || backend ? [] : proposals,
@@ -2773,7 +2776,7 @@ export function PptxEditorContent({
       acceptProposal,
       rejectProposal,
       reportError,
-      focusEditor: () => stageRef.current?.focus(),
+      focusEditor,
     },
     stamp: [
       model,
@@ -2812,7 +2815,7 @@ export function PptxEditorContent({
               <>
                 <EditorToolbar mode="commands" style={styles.toolbar} />
                 {proposalsAvailable && !hiddenCommands.has('proposalsPanel') && (
-                  <ProposalsButton buttonRef={proposalButtonRef} count={proposals.length} />
+                  <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />
                 )}
               </>
             ) : null}
@@ -2846,7 +2849,7 @@ export function PptxEditorContent({
             ) : null}
           </div>
         ) : null}
-        {showPresent && <PresentButton />}
+        {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
       </div>
     );
 
@@ -3135,7 +3138,7 @@ export function PptxEditorContent({
             visualDisabledReason={backend ? t('worker.disabled') : undefined}
             resolveImage={resolveSlideImage}
             onNavigate={navigateProposalTarget}
-            onClose={() => proposalButtonRef.current?.focus()} />
+            onClose={() => (proposalButtonRef.current ?? stageRef.current)?.focus()} />
         )}
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (

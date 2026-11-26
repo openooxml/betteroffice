@@ -11,6 +11,7 @@ export interface OverflowSource {
 
 export interface OverflowRegistry {
   register(source: OverflowSource): () => void;
+  rememberFocus(element: HTMLElement | null): void;
   /** Whether the menu currently holds hidden controls. */
   overflowing(): boolean;
   /** A registered source now presents different entries. */

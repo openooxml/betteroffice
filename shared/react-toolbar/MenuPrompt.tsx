@@ -23,14 +23,16 @@ const DIALOG_BUTTON = { height: 30, padding: '0 12px' } as const;
 /** A modal dialog asking for one value an overflow action needs. */
 export function MenuPrompt({
   prompt,
+  isOwnerMounted,
   cancelLabel,
   applyLabel,
   onClose,
 }: {
   prompt: MenuPromptRequest;
+  isOwnerMounted(): boolean;
   cancelLabel: string;
   applyLabel: string;
-  onClose(): void;
+  onClose(restore: boolean): void;
 }) {
   const cancelFocus = useFocusRing<HTMLButtonElement>();
   const applyFocus = useFocusRing<HTMLButtonElement>();
@@ -47,11 +49,15 @@ export function MenuPrompt({
     inputRef.current?.select();
   }, []);
 
+  useLayoutEffect(() => {
+    if (!isOwnerMounted()) onClose(Boolean(dialogRef.current?.contains(document.activeElement)));
+  });
+
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      onClose(true);
       return;
     }
     if (event.key !== 'Tab') return;
@@ -82,7 +88,7 @@ export function MenuPrompt({
         background: 'rgba(32, 33, 36, 0.32)',
       }}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) onClose(true);
       }}
     >
       <form
@@ -94,7 +100,7 @@ export function MenuPrompt({
         onSubmit={(event) => {
           event.preventDefault();
           if (!valid) return;
-          onClose();
+          onClose(true);
           prompt.submit(trimmed);
         }}
         style={{
@@ -135,7 +141,7 @@ export function MenuPrompt({
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onClose(true)}
             {...cancelFocus.focusProps}
             style={{
               ...toolbarButtonStyle({ focusRing: cancelFocus.focusRing }),

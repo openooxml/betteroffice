@@ -15,6 +15,7 @@ import { EditorToolbar } from '../components/EditorToolbar';
 import { PresentButton } from '../components/PresentButton';
 import { ProposalsButton } from '../components/ProposalsButton';
 import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../components/EditorToolbarContext';
+import { useToolbarButtonRef } from '../components/useToolbarButtonRef';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
@@ -212,6 +213,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const focus = useCallback(() => {
     (inputRef.current ?? stage.current)?.focus();
   }, []);
+  const [, setPresentButtonRef] = useToolbarButtonRef(focus);
+  const [, setProposalButtonRef] = useToolbarButtonRef(focus);
   const navigate = useCallback(() => { stage.current?.focus(); }, []);
   const selection = usePeerlessTextSelection(presentation?.store ?? null, { canvas, presentation, focus });
   const insertion = usePeerlessInsertion(presentation, canvas, focus);
@@ -330,8 +333,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         {editorToolbar && <div style={styles.toolbar}>{toolbar ?? (chrome ? <EditorToolbar mode="commands" /> : null)}</div>}
       </HiddenToolbarCommandsContext.Provider>
       {toolbar === undefined && !props.readOnly && reviewState?.proposals && !hiddenToolbarCommands.has('proposalsPanel') &&
-        <ProposalsButton count={proposals.length} />}
-      {showPresent && <PresentButton />}
+        <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />}
+      {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
     </EditorChromeContext.Provider></div>}
     {!failure && (!props.file || !presentation || empty) && <div role="status" data-testid="pptx-worker-status" style={{ position: 'absolute' }}>
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')

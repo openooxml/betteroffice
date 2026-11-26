@@ -67,10 +67,13 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const itemsRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement | null>(null);
   const restoreFocus = useRef(false);
-  const setMoreRef = useCallback((element: HTMLSpanElement | null) => {
-    restoreFocus.current ||= !element && Boolean(moreRef.current?.contains(document.activeElement));
-    moreRef.current = element;
+  const rememberFocus = useCallback((element: HTMLElement | null) => {
+    restoreFocus.current ||= Boolean(element?.contains(document.activeElement));
   }, []);
+  const setMoreRef = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) rememberFocus(moreRef.current);
+    moreRef.current = element;
+  }, [rememberFocus]);
   const unitIds = useRef(new WeakMap<HTMLElement, number>());
   const nextUnitId = useRef(0);
   const sources = useRef(new Set<OverflowSource>());
@@ -89,11 +92,12 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         sources.current.add(source);
         bumpSources();
         return () => {
-          restoreFocus.current ||= Boolean(source.element()?.contains(document.activeElement));
+          rememberFocus(source.element());
           sources.current.delete(source);
           bumpSources();
         };
       },
+      rememberFocus,
       overflowing: () => overflowing.current,
       changed() {
         if (overflowing.current) rerender();
@@ -103,7 +107,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
       },
       anchor: () => moreRef.current?.querySelector('button') ?? null,
     }),
-    []
+    [rememberFocus]
   );
 
   const sourcesIn = useCallback((unit: HTMLElement) => {
@@ -162,15 +166,15 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   }
 
   const focusEditor = () => pptxCommandController(store)?.focusEditor();
-  const closePrompt = () => {
+  const closePrompt = (restore: boolean) => {
     setPrompt(null);
+    if (!restore) return;
     const anchor = registry.anchor();
     if (anchor) anchor.focus({ preventScroll: true });
     else focusEditor();
   };
 
   useLayoutEffect(() => {
-    if (prompt && !itemsRef.current?.contains(prompt.owner.current)) closePrompt();
     if (!restoreFocus.current) return;
     restoreFocus.current = false;
     const active = document.activeElement;
@@ -231,6 +235,7 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
       {prompt && Prompt && (
         <Prompt
           prompt={prompt.request}
+          isOwnerMounted={() => Boolean(itemsRef.current?.contains(prompt.owner.current))}
           cancelLabel={t('commands.cancel')}
           applyLabel={t('commands.apply')}
           onClose={closePrompt}
