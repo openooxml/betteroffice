@@ -815,6 +815,24 @@ pub fn merge_paragraph_formatting(
                     &source.hanging_indent_chars,
                 ),
             );
+            cross_unit(
+                (
+                    &mut result.indent_first_line,
+                    &mut result.indent_first_line_chars,
+                ),
+                (&source.indent_first_line, &source.indent_first_line_chars),
+            );
+            if source.indent_first_line.is_none() && source.indent_first_line_chars == Some(0.0) {
+                result.hanging_indent = None;
+            }
+            cross_unit(
+                (&mut result.indent_left, &mut result.indent_left_chars),
+                (&source.indent_left, &source.indent_left_chars),
+            );
+            cross_unit(
+                (&mut result.indent_right, &mut result.indent_right_chars),
+                (&source.indent_right, &source.indent_right_chars),
+            );
             if let Some(source) = &source.borders {
                 result.borders = Some(merge_borders(target.borders.as_ref(), source));
             }
@@ -1570,6 +1588,19 @@ fn overlay_indent_kind(
     }
 }
 
+/// Reconciles a twips length with its character-unit twin after `source` overlays
+/// the inherited pair.
+fn cross_unit(
+    (length, chars): (&mut Option<f64>, &mut Option<f64>),
+    (source_length, source_chars): (&Option<f64>, &Option<f64>),
+) {
+    match (source_length, source_chars) {
+        (None, Some(value)) if *value == 0.0 => *length = Some(0.0),
+        (Some(_), None) => *chars = None,
+        _ => {}
+    }
+}
+
 fn overlay<T: Clone>(target: &mut Option<T>, source: &Option<T>) {
     if source.is_some() {
         target.clone_from(source);
@@ -1806,6 +1837,32 @@ mod tests {
             let parsed = parse_run_properties(Some(&xml), None).unwrap();
             assert_eq!(parsed.ligatures.as_deref(), Some(expected), "{value}");
         }
+    }
+
+    #[test]
+    fn a_layer_writing_one_indent_unit_replaces_the_inherited_pair() {
+        let props = |xml: &str| {
+            let style = root(xml);
+            parse_paragraph_properties(style.child("w", "pPr"), None).unwrap()
+        };
+        let normal = props(
+            r#"<w:style><w:pPr><w:ind w:firstLineChars="200" w:firstLine="200"/></w:pPr></w:style>"#,
+        );
+        let heading = props(r#"<w:style><w:pPr><w:ind w:firstLineChars="0"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&normal), Some(&heading)).unwrap();
+        assert_eq!(merged.indent_first_line, Some(0.0));
+        assert_eq!(merged.indent_first_line_chars, Some(0.0));
+
+        let twips = props(r#"<w:style><w:pPr><w:ind w:firstLine="480"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&normal), Some(&twips)).unwrap();
+        assert_eq!(merged.indent_first_line, Some(480.0));
+        assert_eq!(merged.indent_first_line_chars, None);
+
+        let left =
+            props(r#"<w:style><w:pPr><w:ind w:left="420" w:leftChars="200"/></w:pPr></w:style>"#);
+        let flush = props(r#"<w:style><w:pPr><w:ind w:leftChars="0"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&left), Some(&flush)).unwrap();
+        assert_eq!(merged.indent_left, Some(0.0));
     }
 
     #[test]
