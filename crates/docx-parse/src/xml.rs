@@ -412,7 +412,12 @@ impl<'a> ParseBudget<'a> {
 
     /// Check the shared story/container depth before descending.
     pub fn check_nesting_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
-        if depth > self.limits.max_nesting_depth.min(crate::nesting::MAX_NESTING_CEILING) {
+        if depth
+            > self
+                .limits
+                .max_nesting_depth
+                .min(crate::nesting::MAX_NESTING_CEILING)
+        {
             return Err(ParseError::ResourceLimit {
                 kind: "nestingDepth",
                 part: part.to_owned(),
@@ -422,7 +427,10 @@ impl<'a> ParseBudget<'a> {
     }
 
     pub(crate) fn check_inline_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
-        let limit = self.limits.max_nesting_depth.min(crate::nesting::MAX_NESTING_CEILING)
+        let limit = self
+            .limits
+            .max_nesting_depth
+            .min(crate::nesting::MAX_NESTING_CEILING)
             + crate::nesting::MAX_INLINE_WRAPPERS;
         if depth > limit {
             return Err(crate::nesting::limit("nestingDepth", part));

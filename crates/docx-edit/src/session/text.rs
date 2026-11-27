@@ -101,7 +101,9 @@ impl EditSessionCore {
             {
                 self.resident_text_edit.replace(None);
                 return match text {
-                    Some(text) => self.insert_text(story, start_para, start_offset, &text, None, None),
+                    Some(text) => {
+                        self.insert_text(story, start_para, start_offset, &text, None, None)
+                    }
                     None => self.delete_range(
                         story,
                         start_para,

@@ -3065,7 +3065,8 @@ pub fn find_docx_content_controls_json(
     query: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::find_docx_content_controls_json(bytes, query, options).map_err(JsValue::from)
+    crate::session::free::find_docx_content_controls_json(bytes, query, options)
+        .map_err(JsValue::from)
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
@@ -3082,7 +3083,8 @@ pub fn render_docx_markdown_with_pages_json(
     content: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_with_pages_json(content, options).map_err(JsValue::from)
+    crate::session::free::render_docx_markdown_with_pages_json(content, options)
+        .map_err(JsValue::from)
 }
 
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when

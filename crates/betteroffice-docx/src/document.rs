@@ -18,7 +18,8 @@ use docx_edit::structured::{
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
-    SegmentContent, SpliceAnchor, StoryRange, StorySegment, seed_from_docx_with_generation_and_limits,
+    SegmentContent, SpliceAnchor, StoryRange, StorySegment,
+    seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
 use docx_parse::block::BlockContent;
@@ -143,18 +144,21 @@ impl Document {
         let _ = options;
         #[cfg(feature = "fonts")]
         let font_manager = FontManager::new(&options.font_source, options.font_loading)?;
-        let (parsed, original_parts, nesting_depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-            bytes,
-            S9ParseOptions {
-                source_ordinals: true,
-                ..S9ParseOptions::default()
-            },
-            limits,
-        )?;
+        let (parsed, original_parts, nesting_depth) =
+            docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+                bytes,
+                S9ParseOptions {
+                    source_ordinals: true,
+                    ..S9ParseOptions::default()
+                },
+                limits,
+            )?;
         docx_parse::nesting::with_nesting_stack(nesting_depth, || {
             let mut document = parsed.document;
-            let authored_ids =
-                address_repeated_paragraphs(&mut document.package.document.content, &original_parts);
+            let authored_ids = address_repeated_paragraphs(
+                &mut document.package.document.content,
+                &original_parts,
+            );
             let model = model_from_package(
                 document.package,
                 document.template_variables.unwrap_or_default(),
@@ -203,7 +207,9 @@ impl Document {
     /// paragraph's ID then save with the fresh IDs they read with.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
         self.dirty = Dirty::ModelChanged;
-        self.nesting_depth = self.nesting_depth.max(docx_parse::nesting::MAX_NESTING_CEILING);
+        self.nesting_depth = self
+            .nesting_depth
+            .max(docx_parse::nesting::MAX_NESTING_CEILING);
         self.authored_ids.clear();
         &mut self.model
     }
@@ -359,7 +365,8 @@ impl Document {
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
             let edited_id = paragraph.para_id.clone();
-            let (receipt, edited) = edit_plain_paragraph(paragraph, label, text, client_id, context)?;
+            let (receipt, edited) =
+                edit_plain_paragraph(paragraph, label, text, client_id, context)?;
             let replacement = paragraph.clone();
             replace_section_paragraphs(&mut self.model.body, locator, &replacement);
             if self.dirty == Dirty::Clean {
@@ -367,9 +374,9 @@ impl Document {
             }
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
-            let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
-                (Some(baseline), Some(ordinal)) => {
-                    baseline
+            let mirrored =
+                match (&mut self.session_baseline, replacement.source_ordinal) {
+                    (Some(baseline), Some(ordinal)) => baseline
                         .replace_text(locator, &edited)
                         .then(|| SessionEdit {
                             para_id: edited_id,
@@ -377,10 +384,9 @@ impl Document {
                             text: text.to_owned(),
                             expected: edited,
                             context: context.clone(),
-                        })
-                }
-                _ => None,
-            };
+                        }),
+                    _ => None,
+                };
             match mirrored {
                 Some(edit) => self.session_edits.push(edit),
                 None => self.session_baseline = None,
@@ -506,11 +512,14 @@ impl Document {
             config.font_chains = chains.clone();
             let widths = crate::font::measurement_widths(&input)?;
             docx_layout::with_measure_font_store(&mut fonts.store, || {
-                let has_floats = input
-                    .measured
-                    .iter()
-                    .zip(&widths)
-                    .any(|(measured, (width, _))| has_floating_zones(&measured.block, *width, &config));
+                let has_floats =
+                    input
+                        .measured
+                        .iter()
+                        .zip(&widths)
+                        .any(|(measured, (width, _))| {
+                            has_floating_zones(&measured.block, *width, &config)
+                        });
                 if has_floats {
                     return;
                 }
@@ -684,7 +693,12 @@ impl Document {
         let session = EditingDoc::new(1);
         #[cfg(test)]
         session_save_tests::count_session_seed();
-        let seeded = seed_from_docx_with_generation_and_limits(&session, &self.source, &self.seed[..32], &self.parse_limits);
+        let seeded = seed_from_docx_with_generation_and_limits(
+            &session,
+            &self.source,
+            &self.seed[..32],
+            &self.parse_limits,
+        );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
         if seeded.is_err() {
@@ -1278,8 +1292,9 @@ fn edit_plain_paragraph(
         .unwrap_or("left");
     let editor = EditingDoc::new(client_id);
     match paragraph.para_id.as_deref() {
-        Some(para_id) => editor
-            .create_story_with_paragraph_id("body", para_id, &current, style, alignment)?,
+        Some(para_id) => {
+            editor.create_story_with_paragraph_id("body", para_id, &current, style, alignment)?
+        }
         None => editor.create_story("body", &current, style, alignment)?,
     };
     let receipt = editor.replace_range(

@@ -766,7 +766,9 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, options, |content| markdown_snapshot(content, options))
+    with_exported_docx(bytes, options, |content| {
+        markdown_snapshot(content, options)
+    })
 }
 
 pub(crate) fn markdown_snapshot(
@@ -775,7 +777,9 @@ pub(crate) fn markdown_snapshot(
 ) -> Result<MarkdownContent, ExportError> {
     Ok(render_docx_markdown(
         &content?,
-        &MarkdownOptions { max_bytes: options.max_bytes },
+        &MarkdownOptions {
+            max_bytes: options.max_bytes,
+        },
     )?)
 }
 

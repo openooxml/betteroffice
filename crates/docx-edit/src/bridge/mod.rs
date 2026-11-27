@@ -1671,7 +1671,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_pm_start + 1 + u64::from(pm_offset),
                     env,
                     story_id,
-                )? else {
+                )?
+                else {
                     return Err(BridgeError::UnsupportedEmbed {
                         story: story_id.to_owned(),
                         index: story_index,
@@ -1822,7 +1823,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     &values,
                     Some(paragraph_pm_start + 1 + u64::from(pm_offset)),
                     env,
-                )? else {
+                )?
+                else {
                     return Err(BridgeError::UnsupportedEmbed {
                         story: story_id.to_owned(),
                         index: story_index,
@@ -2019,7 +2021,9 @@ fn opaque_text_box(
     let Some(Any::String(source)) = values.get("textBoxJson") else {
         return Ok(None);
     };
-    let source = env.media.tokenized_json(source, env.shape_styles.package_depth);
+    let source = env
+        .media
+        .tokenized_json(source, env.shape_styles.package_depth);
     let Some(value) = drawing_payload(&source, env.shape_styles.package_depth)? else {
         return Ok(None);
     };
@@ -2186,15 +2190,13 @@ impl FieldCodeParagraph {
                 RawRunKind::Field {
                     source: Some(source),
                     ..
-                } => {
-                    docx_parse::json::reparse_scanned_model::<Value>(
-                        source,
-                        env.shape_styles.package_depth,
-                    )
-                    .ok()
-                    .and_then(|source| code_field(&source))
-                    .is_some_and(|source| fields.any(|field| *field == source))
-                }
+                } => docx_parse::json::reparse_scanned_model::<Value>(
+                    source,
+                    env.shape_styles.package_depth,
+                )
+                .ok()
+                .and_then(|source| code_field(&source))
+                .is_some_and(|source| fields.any(|field| *field == source)),
                 _ => false,
             })
     }
@@ -3125,7 +3127,9 @@ fn lower_shape_block<T: ReadTxn>(
     let values = shared_values(shape, txn);
     let value = match values.get("shapeJson") {
         Some(Any::String(source)) => {
-            let source = env.media.tokenized_json(source, env.shape_styles.package_depth);
+            let source = env
+                .media
+                .tokenized_json(source, env.shape_styles.package_depth);
             drawing_payload(&source, env.shape_styles.package_depth)?
         }
         _ => None,

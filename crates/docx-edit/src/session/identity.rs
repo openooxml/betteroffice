@@ -197,10 +197,10 @@ impl EditSessionCore {
     ) -> EngineResult<String> {
         self.on_stack(|| {
             let mut provenance_net = 0;
-            let plan = self
-                .engine
-                .doc()
-                .paragraph_save_plan_with_local_provenance(use_local_provenance, &mut provenance_net);
+            let plan = self.engine.doc().paragraph_save_plan_with_local_provenance(
+                use_local_provenance,
+                &mut provenance_net,
+            );
             let mut wire = json!({
                 "assignments": plan
                     .assignments

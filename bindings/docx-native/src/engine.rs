@@ -92,8 +92,13 @@ pub fn font_preflight(env: Env, bytes: Uint8Array) -> napi::Result<String> {
         &bytes,
         |error| throw_message(&env, error.to_string()),
         |error| match error {
-            ParseError::ResourceLimit { kind: "nestingDepth", .. } => map_parse_error(env, error),
-            ParseError::ResourceLimit { .. } => throw_message(&env, PreflightError::Limit.to_string()),
+            ParseError::ResourceLimit {
+                kind: "nestingDepth",
+                ..
+            } => map_parse_error(env, error),
+            ParseError::ResourceLimit { .. } => {
+                throw_message(&env, PreflightError::Limit.to_string())
+            }
             _ => throw_message(&env, PreflightError::Xml.to_string()),
         },
     )
@@ -414,7 +419,13 @@ fn throw_nesting_depth(env: &Env, message: String) -> Error {
 
 fn map_parse_error(env: Env, error: docx_parse::ParseError) -> Error {
     let message = error.to_string();
-    if matches!(error, docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. }) {
+    if matches!(
+        error,
+        docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            ..
+        }
+    ) {
         throw_nesting_depth(&env, message)
     } else {
         throw_message(&env, message)

@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 
 #[allow(dead_code)]
 mod source {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../docx-parse/tests/deep_nesting.rs"));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docx-parse/tests/deep_nesting.rs"
+    ));
 }
 
 fn session() -> EditSessionCore {
@@ -51,7 +54,9 @@ fn shape_text(session: &EditSessionCore, text: &str, replacement: Option<&str>) 
                             "key": "shapeJson",
                             "value": shape.to_string(),
                         }]);
-                        session.apply_raw_ops(&story, &operations.to_string()).unwrap();
+                        session
+                            .apply_raw_ops(&story, &operations.to_string())
+                            .unwrap();
                     }
                     return true;
                 }
@@ -180,14 +185,21 @@ fn refusal_keeps_the_session_usable() {
     for shape in source::SHAPES {
         let session = session();
         let error = session
-            .open_docx(&source::package(shape, MAX_NESTING_DEPTH + 1), true, None, None)
+            .open_docx(
+                &source::package(shape, MAX_NESTING_DEPTH + 1),
+                true,
+                None,
+                None,
+            )
             .unwrap_err();
         assert_eq!(error.kind, EngineErrorKind::Message);
         assert_eq!(
             error.message,
             "resource limit nestingDepth exceeded in word/document.xml",
         );
-        session.open_docx(&source::package(shape, 1), true, None, None).unwrap();
+        session
+            .open_docx(&source::package(shape, 1), true, None, None)
+            .unwrap();
         assert!(paragraph(&session, "Hello").is_some() || shape_text(&session, "Hello", None));
     }
 }
@@ -216,9 +228,13 @@ fn caller_layout_request_keeps_serde_recursion_limit() {
         "[".repeat(200),
         "]".repeat(200),
     );
-    let expected = serde_json::from_str::<Value>(&input).unwrap_err().to_string();
+    let expected = serde_json::from_str::<Value>(&input)
+        .unwrap_err()
+        .to_string();
     assert!(expected.starts_with("recursion limit exceeded"));
-    let error = session.layout_document_with_regions_json(&input).unwrap_err();
+    let error = session
+        .layout_document_with_regions_json(&input)
+        .unwrap_err();
     assert_eq!(error.message, format!("parse: {expected}"));
 }
 

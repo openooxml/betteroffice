@@ -599,7 +599,11 @@ pub(crate) fn parse(bytes: &[u8], nodes: &mut usize) -> Result<Node, PreflightEr
 }
 
 #[inline(never)]
-pub(crate) fn parse_with_depth(bytes: &[u8], nodes: &mut usize, max_depth: usize) -> Result<Node, PreflightError> {
+pub(crate) fn parse_with_depth(
+    bytes: &[u8],
+    nodes: &mut usize,
+    max_depth: usize,
+) -> Result<Node, PreflightError> {
     std::str::from_utf8(bytes).map_err(|_| PreflightError::Xml)?;
     let mut reader = Reader::from_reader(bytes);
     reader.config_mut().expand_empty_elements = true;

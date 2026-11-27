@@ -15,8 +15,10 @@ impl EditSessionCore {
     /// to the returned version. Reads only: nothing is committed, minted or published.
     pub fn export_structured_json(&self, options: &str) -> EngineResult<String> {
         self.on_stack(|| {
-            let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-            outcome_json(&self.engine.doc().export_structured(&options)).map_err(EngineError::message)
+            let options: ExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
+            outcome_json(&self.engine.doc().export_structured(&options))
+                .map_err(EngineError::message)
         })
     }
 
@@ -24,7 +26,8 @@ impl EditSessionCore {
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
         self.on_stack(|| {
-            let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
+            let options: ExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
             outcome_json(&self.engine.doc().export_markdown(&options)).map_err(EngineError::message)
         })
     }

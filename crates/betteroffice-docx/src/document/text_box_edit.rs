@@ -33,7 +33,8 @@ impl Document {
                 let edited = (|| {
                     let mut paragraph: Paragraph = serde::Deserialize::deserialize(&*value)
                         .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
-                    let (receipt, _) = edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
+                    let (receipt, _) =
+                        edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
                     *value = serde_json::to_value(paragraph)
                         .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
                     Ok(receipt)
@@ -53,7 +54,8 @@ impl Document {
             let mut start = 0;
             for section in sections {
                 let end = start + section.content.len();
-                let content = body.get(start..end)
+                let content = body
+                    .get(start..end)
                     .ok_or_else(|| Error::UnsupportedParagraphEdit(id.to_owned()))?;
                 section.content.clone_from_slice(content);
                 start = end;
@@ -81,30 +83,33 @@ fn visit_shapes(content: &mut [BlockContent], visit: &mut impl FnMut(&mut Shape)
     });
 }
 
-fn visit_box_paragraphs(
-    shape: &mut Shape,
-    id: &str,
-    visit: &mut impl FnMut(&mut Value, bool),
-) {
+fn visit_box_paragraphs(shape: &mut Shape, id: &str, visit: &mut impl FnMut(&mut Value, bool)) {
     for child in shape.children.iter_mut().flatten() {
         visit_box_paragraphs(child, id, visit);
     }
     let Some(body) = &mut shape.text_body else {
         return;
     };
-    let mut pending: Vec<_> = body.content.iter_mut().map(|value| (value, false)).collect();
+    let mut pending: Vec<_> = body
+        .content
+        .iter_mut()
+        .map(|value| (value, false))
+        .collect();
     while let Some((value, locked)) = pending.pop() {
         if value["type"] == "paragraph" && value["paraId"] == id {
             visit(value, locked);
             continue;
         }
-        let locked = locked || matches!(
-            value.pointer("/properties/lock").and_then(Value::as_str),
-            Some("contentLocked" | "sdtContentLocked")
-        );
+        let locked = locked
+            || matches!(
+                value.pointer("/properties/lock").and_then(Value::as_str),
+                Some("contentLocked" | "sdtContentLocked")
+            );
         match value {
             Value::Array(values) => pending.extend(values.iter_mut().map(|value| (value, locked))),
-            Value::Object(values) => pending.extend(values.values_mut().map(|value| (value, locked))),
+            Value::Object(values) => {
+                pending.extend(values.values_mut().map(|value| (value, locked)))
+            }
             _ => {}
         }
     }

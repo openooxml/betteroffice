@@ -28,9 +28,9 @@
 //! Safe DOCX parsing and serialization.
 
 #[doc(hidden)]
-pub mod nesting;
-#[doc(hidden)]
 pub mod json;
+#[doc(hidden)]
+pub mod nesting;
 
 pub mod block;
 pub mod borders;

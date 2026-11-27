@@ -286,11 +286,7 @@ impl EditSessionCore {
     }
 
     #[cfg(all(test, feature = "wasm"))]
-    pub(crate) fn open_preview(
-        &self,
-        bytes: &[u8],
-        blocks: usize,
-    ) -> EngineResult<Option<String>> {
+    pub(crate) fn open_preview(&self, bytes: &[u8], blocks: usize) -> EngineResult<Option<String>> {
         self.open_preview_source(bytes, blocks, None)
     }
 
@@ -303,7 +299,9 @@ impl EditSessionCore {
         // A preview holds a cut of the document and must never be saved, so
         // it only opens into a session with nothing to save.
         if self.docx_source.borrow().is_some() || !self.story_ids().is_empty() {
-            return Err(EngineError::message("a preview opens only into an empty session"));
+            return Err(EngineError::message(
+                "a preview opens only into an empty session",
+            ));
         }
         let Some((envelope, media, budget_stopped, document_path, connectors, depth)) =
             crate::seed::parse_docx_preview(bytes.into(), blocks, paragraph_budget)?

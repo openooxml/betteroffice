@@ -101,11 +101,13 @@ pub(crate) fn scan_xml_nesting(
     let combined_cap = limits.max_nesting_depth.min(MAX_NESTING_CEILING);
     let element_cap = limits.max_xml_depth.min(MAX_XML_DEPTH);
     loop {
-        let event = reader.read_event().map_err(|error| ParseError::MalformedXml {
-            part: part.to_owned(),
-            offset: reader.buffer_position(),
-            message: error.to_string(),
-        })?;
+        let event = reader
+            .read_event()
+            .map_err(|error| ParseError::MalformedXml {
+                part: part.to_owned(),
+                offset: reader.buffer_position(),
+                message: error.to_string(),
+            })?;
         let empty = matches!(event, Event::Empty(_));
         match event {
             Event::Start(start) | Event::Empty(start) => {
@@ -122,19 +124,37 @@ pub(crate) fn scan_xml_nesting(
                     };
                     let word = attribute
                         .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
-                        .is_ok_and(|uri| matches!(uri.as_ref(),
-                            crate::xml::namespaces::W | "http://purl.oclc.org/ooxml/wordprocessingml/main"));
+                        .is_ok_and(|uri| {
+                            matches!(
+                                uri.as_ref(),
+                                crate::xml::namespaces::W
+                                    | "http://purl.oclc.org/ooxml/wordprocessingml/main"
+                            )
+                        });
                     let previous = namespaces.insert(prefix.to_vec(), word);
                     history.push((prefix.to_vec(), previous));
                 }
                 let name = start.name();
-                let (prefix, local) = name.as_ref().iter().position(|byte| *byte == b':')
+                let (prefix, local) = name
+                    .as_ref()
+                    .iter()
+                    .position(|byte| *byte == b':')
                     .map_or((&b""[..], name.as_ref()), |colon| {
                         (&name.as_ref()[..colon], &name.as_ref()[colon + 1..])
                     });
                 let word = namespaces.get(prefix).copied().unwrap_or(prefix == b"w");
-                if elements == 0 && story_root && (!word || !matches!(local,
-                    b"document" | b"hdr" | b"ftr" | b"footnotes" | b"endnotes" | b"comments"))
+                if elements == 0
+                    && story_root
+                    && (!word
+                        || !matches!(
+                            local,
+                            b"document"
+                                | b"hdr"
+                                | b"ftr"
+                                | b"footnotes"
+                                | b"endnotes"
+                                | b"comments"
+                        ))
                 {
                     return Ok((0, 0));
                 }
@@ -154,8 +174,12 @@ pub(crate) fn scan_xml_nesting(
                         }
                         b"tbl" => frame.combined += 1,
                         b"sdt" if !frame.paragraph => frame.combined += 1,
-                        b"hyperlink" | b"dir" | b"bdo" | b"smartTag" | b"customXml" | b"fldSimple" | b"sdt"
-                            if frame.paragraph => frame.inline += 1,
+                        b"hyperlink" | b"dir" | b"bdo" | b"smartTag" | b"customXml"
+                        | b"fldSimple" | b"sdt"
+                            if frame.paragraph =>
+                        {
+                            frame.inline += 1
+                        }
                         _ => {}
                     }
                 }
@@ -165,7 +189,9 @@ pub(crate) fn scan_xml_nesting(
                 if depth >= element_cap {
                     return Err(limit("xmlDepth", part));
                 }
-                deepest = deepest.max(frame.combined + frame.inline).max((depth + 1) / 9);
+                deepest = deepest
+                    .max(frame.combined + frame.inline)
+                    .max((depth + 1) / 9);
                 if empty {
                     restore_namespaces(&mut namespaces, &mut history, scope);
                 } else {
@@ -204,8 +230,12 @@ pub(crate) fn scan_package(
 ) -> Result<usize, ParseError> {
     let mut depth = 0;
     for (path, xml) in parts {
-        let looks_like_xml = xml.strip_prefix(b"\xef\xbb\xbf").unwrap_or(xml)
-            .iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<');
+        let looks_like_xml = xml
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(xml)
+            .iter()
+            .find(|byte| !byte.is_ascii_whitespace())
+            == Some(&b'<');
         if looks_like_xml {
             depth = depth.max(scan_story_nesting(xml, path, limits)?.0);
         }
@@ -221,7 +251,10 @@ mod tests {
     fn derived_caps() {
         assert_eq!(MAX_NESTING_CEILING, 2 * MAX_NESTING_DEPTH);
         assert_eq!(MAX_INLINE_WRAPPERS, MAX_NESTING_DEPTH / 4);
-        assert_eq!(MAX_XML_DEPTH, 9 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32);
+        assert_eq!(
+            MAX_XML_DEPTH,
+            9 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32
+        );
         assert_eq!(ParseLimits::default().max_nesting_depth, MAX_NESTING_DEPTH);
         assert_eq!(ParseLimits::default().max_xml_depth, MAX_XML_DEPTH);
     }
@@ -239,7 +272,13 @@ mod tests {
             if depth == MAX_INLINE_WRAPPERS {
                 assert_eq!(result.unwrap(), (depth, 4 + depth * 2));
             } else {
-                assert!(matches!(result, Err(ParseError::ResourceLimit { kind: "nestingDepth", .. })));
+                assert!(matches!(
+                    result,
+                    Err(ParseError::ResourceLimit {
+                        kind: "nestingDepth",
+                        ..
+                    })
+                ));
             }
         }
     }
@@ -256,7 +295,10 @@ mod tests {
                 "</w:sdtContent></w:sdt>".repeat(MAX_NESTING_DEPTH),
             );
             let scanned = scan_story_nesting(xml.as_bytes(), "document", &ParseLimits::default());
-            assert_eq!(scanned.unwrap(), (MAX_NESTING_DEPTH, 2 + 4 * MAX_NESTING_DEPTH + 3 * siblings));
+            assert_eq!(
+                scanned.unwrap(),
+                (MAX_NESTING_DEPTH, 2 + 4 * MAX_NESTING_DEPTH + 3 * siblings)
+            );
         }
     }
 }

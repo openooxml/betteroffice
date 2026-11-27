@@ -442,8 +442,7 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
         let resolved_headers: BTreeSet<_> = rels
             .iter()
             .filter(|rel| {
-                matches!(rel.kind.as_str(), "header" | "footer")
-                    && loaded.contains(&rel.target)
+                matches!(rel.kind.as_str(), "header" | "footer") && loaded.contains(&rel.target)
             })
             .map(|rel| rel.id.clone())
             .collect();
@@ -546,7 +545,13 @@ pub fn font_preflight(bytes: &[u8]) -> Result<String, JsValue> {
         bytes,
         |error| JsValue::from_str(&error.to_string()),
         |error| {
-            if matches!(error, docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. }) {
+            if matches!(
+                error,
+                docx_parse::ParseError::ResourceLimit {
+                    kind: "nestingDepth",
+                    ..
+                }
+            ) {
                 let value = js_sys::Error::new(&error.to_string());
                 let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
                 value.into()

@@ -8284,8 +8284,12 @@ pub(crate) fn source_index(
     digest: Option<String>,
 ) -> Result<SourceIndex, String> {
     let digest = digest.unwrap_or_else(|| package_digest(&bytes));
-    let (envelope, parts, _, depth) = parse_docx_package_with_depth(bytes.clone(), digest.clone(), &docx_parse::ParseLimits::default())
-        .map_err(|error| error.to_string())?;
+    let (envelope, parts, _, depth) = parse_docx_package_with_depth(
+        bytes.clone(),
+        digest.clone(),
+        &docx_parse::ParseLimits::default(),
+    )
+    .map_err(|error| error.to_string())?;
     docx_parse::nesting::with_nesting_stack(depth, || {
         let ids = PackageIds::scan(&parts);
         let parts = SourceParts::new(parts);
@@ -8346,7 +8350,12 @@ pub fn seed_from_docx_with_generation(
     bytes: &[u8],
     generation: &str,
 ) -> Result<(), String> {
-    seed_from_docx_with_generation_and_limits(document, bytes, generation, &docx_parse::ParseLimits::default())
+    seed_from_docx_with_generation_and_limits(
+        document,
+        bytes,
+        generation,
+        &docx_parse::ParseLimits::default(),
+    )
 }
 
 #[doc(hidden)]
@@ -8437,8 +8446,7 @@ pub(crate) fn parse_docx_preview(
     )>,
     docx_parse::ParseError,
 > {
-    let (parts, media) =
-        docx_parse::media_table_parts_bytes(&bytes)?;
+    let (parts, media) = docx_parse::media_table_parts_bytes(&bytes)?;
     let limits = docx_parse::ParseLimits::default();
     let (envelope, depth) = docx_parse::s9::parse_docx_preview_with_connectors_and_depth(
         &parts,
@@ -8584,8 +8592,9 @@ fn seed_stories_with_limits(
 ) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
-    let (envelope, parts, media, depth) = parse_docx_package_with_depth(bytes.clone(), digest.clone(), limits)
-        .map_err(|error| error.to_string())?;
+    let (envelope, parts, media, depth) =
+        parse_docx_package_with_depth(bytes.clone(), digest.clone(), limits)
+            .map_err(|error| error.to_string())?;
     docx_parse::nesting::with_nesting_stack(depth, || {
         seed_parsed_docx(
             document,

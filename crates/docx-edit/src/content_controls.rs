@@ -1590,7 +1590,9 @@ pub fn find_docx_content_controls(
     Resolved::new(options)?;
     let (envelope, parts, depth) =
         crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
-    docx_parse::nesting::with_nesting_stack(depth, || snapshot(envelope, &parts, options, Some(query)))
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        snapshot(envelope, &parts, options, Some(query))
+    })
 }
 
 /// Lists the content controls of a parsed package, reading its current content. `parts` are the

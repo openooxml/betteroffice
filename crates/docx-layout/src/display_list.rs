@@ -1611,7 +1611,11 @@ impl<'de> Deserialize<'de> for BuildInput {
             .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
             .transpose()
             .map_err(serde::de::Error::custom)?;
-        Ok(Self::from_wire(wire, headers_footers, headers_footers_content))
+        Ok(Self::from_wire(
+            wire,
+            headers_footers,
+            headers_footers_content,
+        ))
     }
 }
 
@@ -8465,7 +8469,8 @@ fn emit_line<'a>(
                     baseline - layout_height
                 };
                 if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) = serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
+                    && let Some(shape_block) =
+                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
                 {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {

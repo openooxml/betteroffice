@@ -18,7 +18,11 @@ pub(crate) fn depths() -> impl Iterator<Item = usize> {
 pub(crate) fn package(shape: &str, depth: usize) -> Vec<u8> {
     let mut body = "<w:p><w:r><w:t>Hello</w:t></w:r></w:p>".to_owned();
     for level in (0..depth).rev() {
-        let wrapper = if shape == "mix" { SHAPES[level % 3] } else { shape };
+        let wrapper = if shape == "mix" {
+            SHAPES[level % 3]
+        } else {
+            shape
+        };
         body = match wrapper {
             "sdt" => format!(
                 concat!(
@@ -55,8 +59,7 @@ pub(crate) fn package(shape: &str, depth: usize) -> Vec<u8> {
             "<w:document {}><w:body><w:p><w:r><w:t>Top</w:t></w:r></w:p>",
             "{}<w:sectPr/></w:body></w:document>",
         ),
-        NS,
-        body,
+        NS, body,
     );
     let types = concat!(
         r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,

@@ -82,7 +82,10 @@ fn decode_block(value: serde_json::Value) -> serde_json::Result<BlockContent> {
                         .and_then(Value::as_array_mut)
                         .map(std::mem::take)
                         .unwrap_or_default();
-                    pending.push(Pending::Control(serde_json::from_value(value)?, children.len()));
+                    pending.push(Pending::Control(
+                        serde_json::from_value(value)?,
+                        children.len(),
+                    ));
                     pending.extend(children.into_iter().rev().map(Pending::Block));
                     continue;
                 }
@@ -97,7 +100,8 @@ fn decode_block(value: serde_json::Value) -> serde_json::Result<BlockContent> {
                     let mut lengths = Vec::new();
                     let mut children = Vec::new();
                     for cell in cells {
-                        if let Some(content) = cell.get_mut("content").and_then(Value::as_array_mut) {
+                        if let Some(content) = cell.get_mut("content").and_then(Value::as_array_mut)
+                        {
                             lengths.push(content.len());
                             children.append(content);
                         }

@@ -105,7 +105,8 @@ impl EditSessionCore {
                 .install_peer_bootstrap(bootstrap, self.host.entropy())
                 .map_err(EngineError::from)?;
             self.docx_source.replace(Some(retained.source));
-            self.parse_limits.replace(docx_parse::ParseLimits::default());
+            self.parse_limits
+                .replace(docx_parse::ParseLimits::default());
             self.paragraph_styles.replace(None);
             self.docx_digest.replace(Some(retained.digest));
             self.awaiting_comment_baseline.set(true);

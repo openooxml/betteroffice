@@ -224,8 +224,7 @@ pub fn parse_docx_s9_wire_parts_with_depth(
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, usize), ParseError> {
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
     let (envelope, depth) = parse_s9_package(&parts, data, options, limits, None, None)?;
-    let envelope = envelope
-        .expect("a whole body is never refused");
+    let envelope = envelope.expect("a whole body is never refused");
     Ok((envelope, parts, depth))
 }
 
@@ -260,8 +259,7 @@ pub fn parse_docx_s9_wire_with_media_and_depth(
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, MediaTable, usize), ParseError> {
     let (parts, table) = media_table_parts_bytes(&data)?;
     let (envelope, depth) = parse_s9_package(&parts, &data, options, limits, None, Some(&table))?;
-    let envelope = envelope
-        .expect("a whole body is never refused");
+    let envelope = envelope.expect("a whole body is never refused");
     Ok((envelope, parts, table, depth))
 }
 
@@ -431,8 +429,15 @@ pub fn parse_docx_preview_with_connectors(
     limits: &ParseLimits,
     paragraph_budget: Option<usize>,
 ) -> Result<Option<PreviewWithConnectors>, ParseError> {
-    parse_docx_preview_with_connectors_and_depth(parts, table, blocks, options, limits, paragraph_budget)
-        .map(|(preview, _)| preview)
+    parse_docx_preview_with_connectors_and_depth(
+        parts,
+        table,
+        blocks,
+        options,
+        limits,
+        paragraph_budget,
+    )
+    .map(|(preview, _)| preview)
 }
 
 #[doc(hidden)]
@@ -539,8 +544,15 @@ fn parse_s9_package_impl(
     let depth = crate::nesting::scan_package(parts, limits)?;
     crate::nesting::with_nesting_stack(depth, || {
         parse_s9_package_inner(
-            parts, data, options, limits, body_blocks, media_table, prefix_preview,
-            paragraph_budget, capture_connectors,
+            parts,
+            data,
+            options,
+            limits,
+            body_blocks,
+            media_table,
+            prefix_preview,
+            paragraph_budget,
+            capture_connectors,
         )
     })
     .map(|preview| (preview, depth))
