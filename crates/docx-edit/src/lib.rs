@@ -61,7 +61,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use yrs::types::text::YChange;
-use yrs::types::{Attrs, Delta};
+use yrs::types::{Attrs, Delta, Event, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -656,6 +656,15 @@ struct StoryRevisions {
     /// Text inserted without revision marks leaves the story's paragraphs,
     /// their properties and its tracked changes as they were.
     marked: HashMap<Arc<str>, u64>,
+    replacement: Option<(String, StoryTextChange)>,
+}
+
+/// Classification of the Yrs text event for an indexed replacement.
+#[derive(Clone, Copy)]
+struct StoryTextChange {
+    inserted_or_removed: bool,
+    removed: bool,
+    plain_insertion: bool,
 }
 
 /// Inserts plain text into a story's own text and nothing else: no deletion,
@@ -679,55 +688,73 @@ fn inserts_plain_text(txn: &yrs::TransactionMut, event: &yrs::types::Event) -> b
 }
 
 impl StoryRevisions {
-    fn stamp(&mut self, txn: &yrs::TransactionMut, events: &yrs::types::Events) {
+    fn stamp(&mut self, txn: &yrs::TransactionMut, events: &yrs::types::Events, stories: bool) {
+        let replacement = if stories { self.replacement.take() } else { None };
+        let text_change = |event: &yrs::types::Event| {
+            let (story, change) = replacement.as_ref()?;
+            let path = event.path();
+            (matches!(event, Event::Text(_)) && path.len() == 1
+                && matches!(path.front(), Some(PathSegment::Key(key)) if key.as_ref() == story.as_str()))
+                .then_some(*change)
+        };
         self.current += 1;
         if events.iter().any(|event| matches!(event, yrs::types::Event::Map(event)
             if event.keys(txn).keys().any(|key| matches!(key.as_ref(), "sectPr" | "_sectionProperties" | "sectionBreakType")))) {
             self.sections += 1;
         }
-        if events.iter().any(|event| match event {
-            yrs::types::Event::Text(event) => event
-                .delta(txn)
-                .iter()
-                .any(|delta| !matches!(delta, Delta::Retain(_, _))),
-            yrs::types::Event::Map(event) => {
-                event.path().is_empty()
-                    || event.keys(txn).keys().any(|key| {
-                        matches!(
-                            key.as_ref(),
-                            KIND_KEY
-                                | PARA_ID
-                                | "tblPr"
-                                | "grid"
-                                | "rows"
-                                | "cells"
-                                | "story"
-                                | "tcPr"
-                                | "rowspan"
-                                | "colspan"
-                                | "content"
-                        )
-                    })
+        if events.iter().any(|event| {
+            if let Some(change) = text_change(event) {
+                return change.inserted_or_removed;
             }
-            _ => true,
+            match event {
+                Event::Text(event) => event
+                    .delta(txn)
+                    .iter()
+                    .any(|delta| !matches!(delta, Delta::Retain(_, _))),
+                Event::Map(event) => {
+                    event.path().is_empty()
+                        || event.keys(txn).keys().any(|key| {
+                            matches!(
+                                key.as_ref(),
+                                KIND_KEY
+                                    | PARA_ID
+                                    | "tblPr"
+                                    | "grid"
+                                    | "rows"
+                                    | "cells"
+                                    | "story"
+                                    | "tcPr"
+                                    | "rowspan"
+                                    | "colspan"
+                                    | "content"
+                            )
+                        })
+                }
+                _ => true,
+            }
         }) {
             self.geometry += 1;
         }
-        if events.iter().any(|event| match event {
-            yrs::types::Event::Text(event) => event.delta(txn).iter().any(|delta| match delta {
-                Delta::Inserted(Out::Any(Any::String(_)), _) | Delta::Retain(_, _) => false,
-                Delta::Inserted(_, _) | Delta::Deleted(_) => true,
-            }),
-            yrs::types::Event::Map(event) => {
-                event.path().is_empty()
-                    || event.keys(txn).keys().any(|key| {
-                        matches!(
-                            key.as_ref(),
-                            KIND_KEY | "tblPr" | "grid" | "rows" | "cells" | "story"
-                        )
-                    })
+        if events.iter().any(|event| {
+            if let Some(change) = text_change(event) {
+                return change.removed;
             }
-            _ => true,
+            match event {
+                Event::Text(event) => event.delta(txn).iter().any(|delta| match delta {
+                    Delta::Inserted(Out::Any(Any::String(_)), _) | Delta::Retain(_, _) => false,
+                    Delta::Inserted(_, _) | Delta::Deleted(_) => true,
+                }),
+                Event::Map(event) => {
+                    event.path().is_empty()
+                        || event.keys(txn).keys().any(|key| {
+                            matches!(
+                                key.as_ref(),
+                                KIND_KEY | "tblPr" | "grid" | "rows" | "cells" | "story"
+                            )
+                        })
+                }
+                _ => true,
+            }
         }) {
             self.structure += 1;
         }
@@ -735,7 +762,10 @@ impl StoryRevisions {
             match event.path().front() {
                 Some(yrs::types::PathSegment::Key(story)) => {
                     self.stamped.insert(Arc::clone(story), self.current);
-                    if !inserts_plain_text(txn, event) {
+                    if !text_change(event).map_or_else(
+                        || inserts_plain_text(txn, event),
+                        |change| change.plain_insertion,
+                    ) {
                         self.marked.insert(Arc::clone(story), self.current);
                     }
                 }
@@ -754,6 +784,12 @@ impl StoryRevisions {
 }
 
 impl<T> EpochCache<T> {
+    fn advance(&mut self, before: u64, after: u64) {
+        if self.epoch == before {
+            self.epoch = after;
+        }
+    }
+
     fn get(&self, story_id: &str, epoch: u64) -> Option<Arc<T>> {
         if self.epoch != epoch {
             return None;
@@ -819,6 +855,15 @@ impl Drop for CommitHook {
     }
 }
 
+#[derive(Default)]
+struct WorkCounts {
+    whole_story_reads: AtomicU64,
+    paragraph_reads: AtomicU64,
+    story_index_builds: AtomicU64,
+    provenance_captures: AtomicU64,
+    provenance_story_scans: AtomicU64,
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
@@ -841,6 +886,7 @@ pub struct EditingDoc {
     metadata: Mutex<Option<Arc<seed::SourceMetadata>>>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
+    work_counts: WorkCounts,
     save_story_states: Arc<Mutex<identity::StoryStateCache>>,
     provenance: Arc<Mutex<provenance::Provenance>>,
     /// A save seed state prime in progress; see [`EditingDoc::prime_save_seed_states_slice`].
@@ -905,6 +951,8 @@ impl EditingDoc {
         doc.get_or_insert_map(identity::SESSION);
         let epoch = Arc::new(AtomicU64::new(0));
         let observed = Arc::clone(&epoch);
+        let story_revisions = Arc::new(Mutex::new(StoryRevisions::default()));
+        let revisions = Arc::clone(&story_revisions);
         let keeps_deleted = Arc::new(AtomicBool::new(keeps_deleted));
         let keeping = Arc::clone(&keeps_deleted);
         let commit_hooks = Rc::new(RefCell::new(CommitHooks::default()));
@@ -914,6 +962,7 @@ impl EditingDoc {
         // registration order, then collects last, where yrs would.
         let update_sub = doc
             .observe_after_transaction(move |txn| {
+                revisions.lock().unwrap().replacement = None;
                 if !txn.delete_set().is_empty() || txn.after_state() != txn.before_state() {
                     observed.fetch_add(1, Ordering::Relaxed);
                 }
@@ -926,14 +975,13 @@ impl EditingDoc {
                 }
             })
             .expect("a fresh doc accepts an update observer");
-        let story_revisions = Arc::new(Mutex::new(StoryRevisions::default()));
         let save_story_states = Arc::new(Mutex::new(identity::StoryStateCache::default()));
         let stamped = Arc::clone(&story_revisions);
         let cached = Arc::clone(&save_story_states);
         let story_revision_sub = doc
             .get_or_insert_map(STORIES)
             .observe_deep(move |txn, events| {
-                stamped.lock().unwrap().stamp(txn, events);
+                stamped.lock().unwrap().stamp(txn, events, true);
                 identity::StoryStateCache::evict_root_changes(&cached, txn, events);
             });
         let stamped = Arc::clone(&story_revisions);
@@ -941,7 +989,7 @@ impl EditingDoc {
         let removed_story_sub =
             doc.get_or_insert_map(REMOVED_STORIES)
                 .observe_deep(move |txn, events| {
-                    stamped.lock().unwrap().stamp(txn, events);
+                    stamped.lock().unwrap().stamp(txn, events, false);
                     identity::StoryStateCache::evict_root_changes(&cached, txn, events);
                 });
         let seen = identity::SeenCell::default();
@@ -961,6 +1009,7 @@ impl EditingDoc {
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
+            work_counts: WorkCounts::default(),
             save_story_states,
             provenance: Arc::default(),
             prime_progress: Mutex::new(None),
@@ -1131,7 +1180,9 @@ impl EditingDoc {
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     pub(crate) fn segment_index(&self, story_id: &str) -> EditResult<Arc<SegmentIndex>> {
         let epoch = self.committed_epoch();
-        if let Some(index) = self.segment_indexes.lock().unwrap().get(story_id, epoch) {
+        if let Some(index) = self.segment_indexes.lock().unwrap().get(story_id, epoch)
+            && !index.geometry_stale
+        {
             return Ok(index);
         }
         self.build_story_indexes(story_id)
@@ -1157,12 +1208,22 @@ impl EditingDoc {
         story_id: &str,
     ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
         let txn = self.doc.transact();
+        self.build_story_indexes_in(story_id, &txn)
+    }
+
+    fn build_story_indexes_in(
+        &self,
+        story_id: &str,
+        txn: &impl ReadTxn,
+    ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
         // Commits bump the epoch while they hold the store's write lock, so this read txn pins it
         // to the snapshot being indexed.
         let epoch = self.committed_epoch();
-        let story = story_ref(&txn, story_id)?;
-        let (segments, paragraphs) = build_indexes(&story, &txn);
-        drop(txn);
+        let story = story_ref(txn, story_id)?;
+        self.work_counts
+            .story_index_builds
+            .fetch_add(1, Ordering::Relaxed);
+        let (segments, paragraphs) = build_indexes(&story, txn);
         let segments = Arc::new(segments);
         let paragraphs = Arc::new(paragraphs);
         self.segment_indexes
@@ -1174,6 +1235,22 @@ impl EditingDoc {
             .unwrap()
             .insert(story_id, epoch, Arc::clone(&paragraphs));
         Ok((segments, paragraphs))
+    }
+
+    fn formatted_story_indexes_in(
+        &self,
+        story_id: &str,
+        txn: &impl ReadTxn,
+    ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
+        let epoch = self.committed_epoch();
+        let segments = self.segment_indexes.lock().unwrap().get(story_id, epoch);
+        let paragraphs = self.paragraph_indexes.lock().unwrap().get(story_id, epoch);
+        match (segments, paragraphs) {
+            (Some(segments), Some(paragraphs)) if segments.formatted_segment_units().is_some() => {
+                Ok((segments, paragraphs))
+            }
+            _ => self.build_story_indexes_in(story_id, txn),
+        }
     }
 
     pub(crate) fn advance_indexes_after_text_insert(
@@ -1232,7 +1309,9 @@ impl EditingDoc {
             }
         }
         let mut indexes = self.segment_indexes.lock().unwrap();
-        if let Some(mut segments) = indexes.take(story_id, before) {
+        if let Some(mut segments) = indexes.take(story_id, before)
+            && !segments.geometry_stale
+        {
             let segments_mut = Arc::make_mut(&mut segments);
             let shifted = match attrs {
                 Some(attrs) => {
@@ -1304,11 +1383,39 @@ impl EditingDoc {
         }
         let mut indexes = self.segment_indexes.lock().unwrap();
         if let Some(mut segments) = indexes.take(story_id, before) {
-            if Arc::make_mut(&mut segments).shift_for_text_delete(start, end) {
+                if !segments.geometry_stale
+                    && Arc::make_mut(&mut segments).shift_for_text_delete(start, end)
+                {
                 indexes.insert(story_id, after, segments);
             }
         }
         self.advance_table_membership(before, after);
+    }
+
+    fn advance_indexes_after_replacement(
+        &self,
+        story_id: &str,
+        before: u64,
+        after: u64,
+        replacement: ops::text::IndexedReplacement,
+    ) {
+        if before.checked_add(1) != Some(after) {
+            return;
+        }
+        let mut paragraph_cache = self.paragraph_indexes.lock().unwrap();
+        let mut segment_cache = self.segment_indexes.lock().unwrap();
+        let (Some(mut paragraphs), Some(mut segments)) = (
+            paragraph_cache.take(story_id, before),
+            segment_cache.take(story_id, before),
+        ) else {
+            return;
+        };
+        if replacement.advance(Arc::make_mut(&mut paragraphs), Arc::make_mut(&mut segments)) {
+            paragraph_cache.advance(before, after);
+            segment_cache.advance(before, after);
+            paragraph_cache.insert(story_id, after, paragraphs);
+            segment_cache.insert(story_id, after, segments);
+        }
     }
 
     fn advance_table_membership(&self, before: u64, after: u64) {
@@ -2097,9 +2204,47 @@ impl EditingDoc {
         txn: &T,
         story_id: &str,
     ) -> EditResult<Vec<StorySegment>> {
+        self.work_counts
+            .whole_story_reads
+            .fetch_add(1, Ordering::Relaxed);
         self.story_segment_cursor_in(txn, story_id)?
             .next_chunk(txn, usize::MAX)
             .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))
+    }
+
+    pub fn paragraph_segments(
+        &self,
+        story_id: &str,
+        para_id: &str,
+    ) -> EditResult<Option<Vec<StorySegment>>> {
+        self.work_counts
+            .paragraph_reads
+            .fetch_add(1, Ordering::Relaxed);
+        let txn = self.doc.transact();
+        let (segments, paragraphs) = match self.formatted_story_indexes_in(story_id, &txn) {
+            Ok(indexes) => indexes,
+            Err(EditError::CellHasNoStory(_)) => {
+                return empty_cells::EmptyCell::new(story_id)
+                    .doc()
+                    .paragraph_segments(story_id, para_id);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(slot) = paragraphs.para_slot(para_id) else {
+            return Ok(None);
+        };
+        let units = segments
+            .formatted_segment_units()
+            .expect("formatted index built");
+        Ok(Some(
+            units[slot as usize]
+                .iter()
+                .map(|(insert, attrs)| StorySegment {
+                    content: segment_content(insert.clone(), &txn),
+                    attributes: ordered_attrs(attrs.as_deref()),
+                })
+                .collect(),
+        ))
     }
 
     /// [`Self::story_segments_in`], read a chunk at a time from the story's diff.

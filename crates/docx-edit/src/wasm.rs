@@ -2830,6 +2830,16 @@ impl EditSession {
         self.core.story_segments(story).map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
+        self.core.paragraph_segments(story, para_id).map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn work_counts(&self) -> String {
+        self.core.work_counts()
+    }
+
     /// `story_segments` split after each pilcrow into units, as one hex digest
     /// per unit: `["digest", …]`. Equal digests mean equal segments.
     pub fn story_segment_unit_digests(&self, story: &str) -> Result<String, JsValue> {
