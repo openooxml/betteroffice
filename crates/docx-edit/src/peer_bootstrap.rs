@@ -32,7 +32,6 @@ pub enum PeerMetadataError {
     Truncated,
     InvalidLength,
     Json(String),
-    NestingDepth,
     InvalidMetadata(String),
     SourceMismatch,
     Package(String),
@@ -54,7 +53,9 @@ impl fmt::Display for PeerMetadataError {
             Self::ShapeMismatch => f.write_str("peer metadata shape fingerprint mismatch"),
             Self::Truncated => f.write_str("truncated peer metadata"),
             Self::InvalidLength => f.write_str("invalid peer metadata section length"),
-            Self::NestingDepth => f.write_str("resource limit nestingDepth exceeded in peer metadata"),
+            Self::Json(error) if docx_parse::nesting::nesting_depth_part(error).is_some() => {
+                f.write_str(error)
+            }
             Self::Json(error) => write!(f, "invalid peer metadata JSON: {error}"),
             Self::InvalidMetadata(error) => write!(f, "invalid peer metadata: {error}"),
             Self::SourceMismatch => f.write_str("peer metadata retained source mismatch"),
@@ -78,7 +79,9 @@ impl PeerMetadataError {
             Self::Truncated => "truncated",
             Self::InvalidLength => "invalid-length",
             Self::Json(_) => "invalid-json",
-            Self::NestingDepth => "nestingDepth",
+            Self::Json(error) if docx_parse::nesting::nesting_depth_part(error).is_some() => {
+                "nestingDepth"
+            }
             Self::InvalidMetadata(_) => "invalid-metadata",
             Self::SourceMismatch => "source-mismatch",
             Self::Package(_) => "invalid-package",
@@ -389,12 +392,7 @@ fn sections(bytes: &[u8]) -> Result<(&[u8], &[u8]), PeerMetadataError> {
 }
 
 fn json_error(error: docx_parse::ParseError) -> PeerMetadataError {
-    match error {
-        docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. } => {
-            PeerMetadataError::NestingDepth
-        }
-        error => PeerMetadataError::Json(error.to_string()),
-    }
+    PeerMetadataError::Json(error.to_string())
 }
 
 pub(crate) fn metadata_depth(bytes: &[u8]) -> Result<usize, PeerMetadataError> {

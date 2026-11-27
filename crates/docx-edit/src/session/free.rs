@@ -12,9 +12,6 @@ pub fn snapshot_json<T: Serialize>(
     let outcome = match outcome {
         Ok(content) => Ok(json!({ "content": content })),
         Err(crate::structured::ExportError::Refused(failure)) => Err(json!({ "failure": failure })),
-        Err(crate::structured::ExportError::NestingDepth { part }) => {
-            return Err(docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", part }.into());
-        }
         Err(crate::structured::ExportError::Parse(message)) => {
             return Err(EngineError::message(message));
         }

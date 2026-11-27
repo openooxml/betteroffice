@@ -201,23 +201,13 @@ impl EditSessionCore {
         generation: Option<&str>,
         digest: Option<&str>,
     ) -> EngineResult<String> {
-        self.open_docx_with_limits(source, seed_stories, generation, digest, &docx_parse::ParseLimits::default())
-    }
-
-    fn open_docx_with_limits(
-        &self,
-        source: PackageBytes,
-        seed_stories: bool,
-        generation: Option<&str>,
-        digest: Option<&str>,
-        limits: &docx_parse::ParseLimits,
-    ) -> EngineResult<String> {
+        let limits = docx_parse::ParseLimits::default();
         let digest = match digest {
             Some(digest) => checked_package_digest(digest).map_err(EngineError::message)?,
             None => crate::seed::package_digest(&source),
         };
         let (envelope, parts, media, depth) =
-            crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), limits)?;
+            crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), &limits)?;
         let depth = depth.max(self.engine.depth.get());
         self.engine.depth.set(depth);
         self.on_stack(|| {
@@ -276,7 +266,7 @@ impl EditSessionCore {
             };
             let json = serde_json::to_string(&host).map_err(EngineError::message)?;
             self.docx_source.replace(Some(source));
-            self.parse_limits.replace(limits.clone());
+            self.parse_limits.replace(limits);
             self.paragraph_styles.replace(None);
             self.docx_digest.replace(Some(digest));
             self.engine.set_partial_document(false);
@@ -384,33 +374,5 @@ impl EditSessionCore {
             blocks as usize,
             paragraph_budget.map(|value| value as usize),
         )
-    }
-}
-
-#[cfg(test)]
-mod nesting_tests {
-    use crate as docx_edit;
-
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/deep_nesting_session.rs"));
-
-    #[test]
-    fn raised_limit_opens_at_128_and_refuses_at_129() {
-        let limits = docx_parse::ParseLimits {
-            max_nesting_depth: 128,
-            ..docx_parse::ParseLimits::default()
-        };
-        for shape in source::SHAPES {
-            let open = |session: &EditSessionCore, bytes: &[u8]| {
-                session.open_docx_with_limits(bytes.into(), true, None, None, &limits).unwrap();
-            };
-            open_edit_save(shape, 128, open);
-            let session = session();
-            let source = source::package(shape, 129);
-            let error = session
-                .open_docx_with_limits(source.into(), true, None, None, &limits)
-                .unwrap_err();
-            assert_eq!(error.kind, EngineErrorKind::ResourceLimit { kind: "nestingDepth" });
-            open(&session, &source::package(shape, 1));
-        }
     }
 }

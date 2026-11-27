@@ -315,7 +315,6 @@ where
 pub enum BridgeError {
     /// The story or a comment anchor could not be read.
     Edit(EditError),
-    NestedPayload(String),
     /// The document counts in code points rather than UTF-16 units, so every
     /// offset in the block output would be wrong.
     WrongOffsetKind,
@@ -336,8 +335,12 @@ pub enum BridgeError {
 impl fmt::Display for BridgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Edit(EditError::InvalidUpdate(message))
+                if docx_parse::nesting::nesting_depth_part(message).is_some() =>
+            {
+                f.write_str(message)
+            }
             Self::Edit(error) => error.fmt(f),
-            Self::NestedPayload(message) => f.write_str(message),
             Self::WrongOffsetKind => write!(f, "render bridge requires OffsetKind::Utf16"),
             Self::UnterminatedStory(story) => {
                 write!(f, "story {story:?} does not end in a pilcrow embed")
@@ -1997,7 +2000,7 @@ fn decode_payload(json: &str, part: &str) -> Result<Option<Value>, BridgeError> 
     match docx_parse::json::decode(json, part) {
         Ok(value) => Ok(Some(value)),
         Err(error @ docx_parse::ParseError::ResourceLimit { .. }) => {
-            Err(BridgeError::NestedPayload(error.to_string()))
+            Err(BridgeError::Edit(EditError::InvalidUpdate(error.to_string())))
         }
         Err(_) => Ok(None),
     }

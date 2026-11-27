@@ -1,4 +1,5 @@
 from io import BytesIO
+from os import environ
 from queue import SimpleQueue
 from threading import Thread
 from zipfile import ZipFile
@@ -47,24 +48,24 @@ def _nested(shape: str, depth: int) -> bytes:
 
 @pytest.mark.parametrize("shape", ["sdt", "tbl", "txbx", "mix"])
 def test_deep_nesting_on_a_default_thread(shape, layout_input):
+    bound = int(environ.get("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH", "64"))
     failures = SimpleQueue()
 
     def check():
         try:
-            for limits, depth in [(None, 65), ({"max_nesting_depth": 128}, 129)]:
-                with pytest.raises(ParseError) as error:
-                    Document.open(_nested(shape, depth), limits=limits)
-                assert error.value.code == "nestingDepth"
-                assert "Top" in Document.open(_nested(shape, 1), limits=limits).text
+            with pytest.raises(ParseError) as error:
+                Document.open(_nested(shape, bound + 1))
+            assert error.value.code == "nestingDepth"
+            assert "resource limit nestingDepth exceeded in word/document.xml" in str(error.value)
+            assert "Top" in Document.open(_nested(shape, 1)).text
 
-            limits = {"max_nesting_depth": 128}
-            document = Document.open(_nested(shape, 128), limits=limits)
+            document = Document.open(_nested(shape, bound))
             assert document.layout(layout_input).pages > 0
             document.render_png({"page": 0})
             document.replace_text("10000001", "Edited Top")
             document.replace_text("10000002", "Edited Hello")
             saved = document.save()
-            reopened = Document.open(saved, limits=limits)
+            reopened = Document.open(saved)
             assert reopened.paragraph("10000001").text == "Edited Top"
             with ZipFile(BytesIO(saved)) as package:
                 assert b">Edited Hello</w:t>" in package.read("word/document.xml")

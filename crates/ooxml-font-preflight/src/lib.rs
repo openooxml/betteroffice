@@ -53,8 +53,6 @@ pub enum PreflightError {
     Xml,
     #[cfg(feature = "docx")]
     MissingDocument,
-    #[cfg(feature = "docx")]
-    NestingDepth,
     MissingPart,
     Limit,
 }
@@ -66,8 +64,6 @@ impl fmt::Display for PreflightError {
             Self::Xml => "Invalid or unsupported OOXML XML",
             #[cfg(feature = "docx")]
             Self::MissingDocument => "Missing word/document.xml",
-            #[cfg(feature = "docx")]
-            Self::NestingDepth => "OOXML preflight nesting depth exceeded",
             Self::MissingPart => "Missing required OOXML part",
             Self::Limit => "OOXML preflight limit exceeded",
         })
@@ -270,6 +266,45 @@ fn uses_numbering(node: &Node, styles: &Styles, complete: &mut bool) -> bool {
 
 #[cfg(feature = "docx")]
 pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError> {
+    docx_font_preflight_with_errors(bytes, |error| error, parse_preflight_error)
+}
+
+#[cfg(feature = "docx")]
+fn parse_preflight_error(error: docx_parse::ParseError) -> PreflightError {
+    match error {
+        docx_parse::ParseError::ResourceLimit { .. } => PreflightError::Limit,
+        _ => PreflightError::Xml,
+    }
+}
+
+#[cfg(feature = "docx")]
+enum DocxPreflightError {
+    Preflight(PreflightError),
+    Parse(docx_parse::ParseError),
+}
+
+#[cfg(feature = "docx")]
+impl From<PreflightError> for DocxPreflightError {
+    fn from(error: PreflightError) -> Self {
+        Self::Preflight(error)
+    }
+}
+
+#[cfg(feature = "docx")]
+#[doc(hidden)]
+pub fn docx_font_preflight_with_errors<E>(
+    bytes: &[u8],
+    from_preflight: impl FnOnce(PreflightError) -> E,
+    from_parse: impl FnOnce(docx_parse::ParseError) -> E,
+) -> Result<FontPreflight, E> {
+    docx_font_preflight_inner(bytes).map_err(|error| match error {
+        DocxPreflightError::Preflight(error) => from_preflight(error),
+        DocxPreflightError::Parse(error) => from_parse(error),
+    })
+}
+
+#[cfg(feature = "docx")]
+fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPreflightError> {
     let mut parts = Parts {
         zip: Zip::new(bytes)?,
         nodes: xml::MAX_NODES,
@@ -318,11 +353,7 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
         let xml = parts.zip.read(path)?;
         if let Some(xml) = &xml {
             let (story_depth, _) = docx_parse::nesting::scan_story_nesting(xml, path, &limits)
-                .map_err(|error| match error {
-                    docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. } => PreflightError::NestingDepth,
-                    docx_parse::ParseError::ResourceLimit { .. } => PreflightError::Limit,
-                    _ => PreflightError::Xml,
-                })?;
+                .map_err(DocxPreflightError::Parse)?;
             depth = depth.max(story_depth);
         }
         stories.insert(path, xml);
@@ -497,23 +528,27 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             complete,
         })
     })
+    .map_err(DocxPreflightError::from)
 }
 
 /// wasm wrapper over [`docx_font_preflight`]: DOCX bytes in, font requirements JSON out.
 #[cfg(all(feature = "wasm", feature = "docx"))]
 #[wasm_bindgen]
 pub fn font_preflight(bytes: &[u8]) -> Result<String, JsValue> {
-    docx_font_preflight(bytes)
-        .map(|result| result.to_json())
-        .map_err(|error| {
-            if error == PreflightError::NestingDepth {
+    docx_font_preflight_with_errors(
+        bytes,
+        |error| JsValue::from_str(&error.to_string()),
+        |error| {
+            if matches!(error, docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. }) {
                 let value = js_sys::Error::new(&error.to_string());
                 let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
                 value.into()
             } else {
-                JsValue::from_str(&error.to_string())
+                JsValue::from_str(&parse_preflight_error(error).to_string())
             }
-        })
+        },
+    )
+    .map(|result| result.to_json())
 }
 
 #[cfg(feature = "docx")]

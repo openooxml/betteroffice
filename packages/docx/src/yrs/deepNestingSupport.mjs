@@ -17,7 +17,7 @@ const wrappers = {
 };
 
 export const shapes = [...Object.keys(wrappers), 'mix'];
-export const depths = [26, 27, 31, 64];
+export const depths128 = [26, 27, 31, 64, 128];
 
 async function packageAt(shape, depth) {
   let body = paragraph('Hello');
@@ -107,15 +107,26 @@ export async function editAndReopen(yrs, shape, depth) {
   }
 }
 
-export async function refuseAndRecover(yrs, shape) {
+function nestingError(error) {
+  return error instanceof Error
+    && error.code === 'nestingDepth'
+    && error.message === 'resource limit nestingDepth exceeded in word/document.xml';
+}
+
+export async function refuseAndRecover(yrs, shape, bound) {
   const session = await yrs.createYrsSession();
   try {
-    const overLimit = await packageAt(shape, 65);
-    assert.throws(() => session.openDocx(overLimit, true),
-      (error) => error instanceof Error && error.code === 'nestingDepth');
+    const overLimit = await packageAt(shape, bound + 1);
+    assert.throws(() => session.openDocx(overLimit, true), nestingError);
     session.openDocx(await packageAt(shape, 1), true);
     assert.ok(paragraphIn(session, 'Hello') || shapeTextIn(session, 'Hello'));
   } finally {
     session.destroy();
   }
+}
+
+export async function checkPreflight(preflight, shape, bound) {
+  assert.ok(await preflight(await packageAt(shape, bound)));
+  const overLimit = await packageAt(shape, bound + 1);
+  await assert.rejects(async () => preflight(overLimit), nestingError);
 }

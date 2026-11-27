@@ -1576,7 +1576,8 @@ pub fn list_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts, depth) = crate::seed::parse_docx_with_parts_scanned(bytes)?;
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
     docx_parse::nesting::with_nesting_stack(depth, || snapshot(envelope, &parts, options, None))
 }
 
@@ -1587,7 +1588,8 @@ pub fn find_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts, depth) = crate::seed::parse_docx_with_parts_scanned(bytes)?;
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
     docx_parse::nesting::with_nesting_stack(depth, || snapshot(envelope, &parts, options, Some(query)))
 }
 

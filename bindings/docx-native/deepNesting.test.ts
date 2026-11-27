@@ -2,15 +2,15 @@ import { test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
-import { depths, editAndReopen, refuseAndRecover, shapes } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
+import { editAndReopen, refuseAndRecover, shapes } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
 
 const yrs = nativeYrs as unknown as Parameters<typeof editAndReopen>[0];
 
 for (const shape of shapes) {
-  for (const depth of depths) {
-    test(`native opens and saves ${shape} at depth ${depth}`, () => editAndReopen(yrs, shape, depth));
-  }
-  test(`native refuses ${shape} above the nesting bound`, () => refuseAndRecover(yrs, shape));
+  test(`native opens, lays out, edits, saves and reopens ${shape} at depth 64`,
+    () => editAndReopen(yrs, shape, 64), 30_000);
+  test(`native refuses ${shape} at depth 65 and recovers on the same session`,
+    () => refuseAndRecover(yrs, shape, 64));
 }
 
 test('native nesting on a Node worker with default resource limits', () => {

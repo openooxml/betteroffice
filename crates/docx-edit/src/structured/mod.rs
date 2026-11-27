@@ -575,7 +575,6 @@ pub struct ExportRead<T> {
 pub enum ExportError {
     /// The input is not a readable DOCX package.
     Parse(String),
-    NestingDepth { part: String },
     Refused(ExportFailure),
 }
 
@@ -583,7 +582,6 @@ impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parse(message) => f.write_str(message),
-            Self::NestingDepth { part } => write!(f, "resource limit nestingDepth exceeded in {part}"),
             Self::Refused(failure) => failure.fmt(f),
         }
     }
@@ -591,12 +589,9 @@ impl fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
-impl From<docx_parse::ParseError> for ExportError {
-    fn from(error: docx_parse::ParseError) -> Self {
-        match error {
-            docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", part } => Self::NestingDepth { part },
-            error => Self::Parse(error.to_string()),
-        }
+impl ExportError {
+    pub(crate) fn parse(error: docx_parse::ParseError) -> Self {
+        Self::Parse(error.to_string())
     }
 }
 
@@ -795,7 +790,7 @@ pub(crate) fn with_exported_docx<T>(
     };
     let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
         Ok(parsed) => parsed,
-        Err(error) => return finish(Err(error.into())),
+        Err(error) => return finish(Err(ExportError::parse(error))),
     };
     docx_parse::nesting::with_nesting_stack(depth, || {
         finish(snapshot(envelope, Some(&parts), &resolved))

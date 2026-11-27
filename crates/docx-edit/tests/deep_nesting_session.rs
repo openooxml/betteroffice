@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use docx_edit::session::{EditSessionCore, EngineErrorKind, Host};
+use docx_parse::MAX_NESTING_DEPTH;
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -59,18 +60,16 @@ fn text_node<'a>(value: &'a mut Value, text: &str) -> Option<&'a mut Value> {
     None
 }
 
-fn open_edit_save(
-    shape: &str,
-    depth: usize,
-    open: impl Fn(&EditSessionCore, &[u8]),
-) {
+fn open_edit_save(shape: &str, depth: usize) {
     let bytes = source::package(shape, depth);
     let session = session();
-    open(&session, &bytes);
-    session.layout_document_with_regions_json(
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let layout = session.layout_document_with_regions_json(
         r#"{"bodyStory":"body","renderEnv":{},"measured":[],"options":{"pageSize":{"w":816,"h":1056},"margins":{"top":96,"bottom":96,"left":96,"right":96}}}"#,
     ).unwrap();
     docx_parse::nesting::with_nesting_stack(depth, || {
+        let layout: Value = docx_parse::json::decode(&layout, "layout").unwrap();
+        assert!(!layout["layout"]["pages"].as_array().unwrap().is_empty());
         for text in ["Top", "Hello"] {
             if let Some((story, id)) = paragraph(&session, text) {
                 session.insert_text(&story, &id, 0, "Edited ", None, None).unwrap();
@@ -79,12 +78,8 @@ fn open_edit_save(
             }
         }
 
-        let limits = docx_parse::ParseLimits {
-            max_nesting_depth: depth.max(64),
-            ..docx_parse::ParseLimits::default()
-        };
-        let package = docx_parse::parse_docx_s9_wire_with_limits(
-            &bytes, docx_parse::S9ParseOptions::default(), &limits,
+        let package = docx_parse::parse_docx_s9_wire(
+            &bytes, docx_parse::S9ParseOptions::default(),
         ).unwrap().document.package;
         let mut document = serde_json::to_value(package.document).unwrap();
         for text in ["Top", "Hello"] {
@@ -126,7 +121,7 @@ fn open_edit_save(
         });
         let saved = docx_parse::write_docx_s13_json(&request.to_string(), &bytes).unwrap();
         let reopened = self::session();
-        open(&reopened, &saved);
+        reopened.open_docx(&saved, true, None, None).unwrap();
         for text in ["Edited Top", "Edited Hello"] {
             assert!(paragraph(&reopened, text).is_some() || shape_text(&reopened, text, None),
                 "{shape} at {depth}: missing {text}");
@@ -137,10 +132,8 @@ fn open_edit_save(
 #[test]
 fn fixed_depth_open_layout_edit_save_and_reopen() {
     for shape in source::SHAPES {
-        for depth in [26, 27, 31, 64] {
-            open_edit_save(shape, depth, |session, bytes| {
-                session.open_docx(bytes, true, None, None).unwrap();
-            });
+        for depth in source::depths() {
+            open_edit_save(shape, depth);
         }
     }
 }
@@ -149,8 +142,11 @@ fn fixed_depth_open_layout_edit_save_and_reopen() {
 fn refusal_keeps_the_session_usable() {
     for shape in source::SHAPES {
         let session = session();
-        let error = session.open_docx(&source::package(shape, 65), true, None, None).unwrap_err();
-        assert_eq!(error.kind, EngineErrorKind::ResourceLimit { kind: "nestingDepth" });
+        let error = session
+            .open_docx(&source::package(shape, MAX_NESTING_DEPTH + 1), true, None, None)
+            .unwrap_err();
+        assert_eq!(error.kind, EngineErrorKind::Message);
+        assert_eq!(error.message, "resource limit nestingDepth exceeded in word/document.xml");
         session.open_docx(&source::package(shape, 1), true, None, None).unwrap();
         assert!(paragraph(&session, "Hello").is_some() || shape_text(&session, "Hello", None));
     }
@@ -161,10 +157,10 @@ fn font_preflight_accepts_the_bound_and_refuses_the_next_level() {
     use ooxml_font_preflight::{PreflightError, docx_font_preflight};
 
     for shape in source::SHAPES {
-        assert!(docx_font_preflight(&source::package(shape, 64)).is_ok());
+        assert!(docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH)).is_ok());
         assert_eq!(
-            docx_font_preflight(&source::package(shape, 65)).unwrap_err(),
-            PreflightError::NestingDepth,
+            docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH + 1)).unwrap_err(),
+            PreflightError::Limit,
         );
     }
 }

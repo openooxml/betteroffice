@@ -1,5 +1,20 @@
 use serde::de::DeserializeOwned;
 
+pub const MAX_NESTING_DEPTH: usize =
+    nesting_bound(option_env!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH"));
+pub const MAX_JSON_DEPTH: usize = 10 * (2 * MAX_NESTING_DEPTH) + 2 * (MAX_NESTING_DEPTH / 4) + 32;
+
+const fn nesting_bound(value: Option<&str>) -> usize {
+    match value {
+        None => 64,
+        Some(value) => match value.as_bytes() {
+            b"64" => 64,
+            b"128" => 128,
+            _ => panic!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH must be 64 or 128"),
+        },
+    }
+}
+
 pub fn nesting_depth(json: &[u8], limit: usize) -> Option<usize> {
     let mut depth: usize = 0;
     let mut deepest = 0;

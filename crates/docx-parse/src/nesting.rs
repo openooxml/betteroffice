@@ -4,15 +4,11 @@ use quick_xml::{Reader, events::Event};
 
 use crate::{ParseError, ParseLimits};
 
-pub const MAX_NESTING_DEPTH: usize = 64;
-// ParseLimits overrides can exercise twice the default story depth.
+pub(crate) use ooxml_drawingml::docx_json::{MAX_JSON_DEPTH, MAX_NESTING_DEPTH};
+
 pub const MAX_NESTING_CEILING: usize = 2 * MAX_NESTING_DEPTH;
-// Inline wrappers repeat within a paragraph independently of story containers.
-pub const MAX_INLINE_WRAPPERS: usize = MAX_NESTING_DEPTH / 4;
-// Text boxes use nine elements per level and inline controls use two per wrapper.
+pub(crate) const MAX_INLINE_WRAPPERS: usize = MAX_NESTING_DEPTH / 4;
 pub(crate) const MAX_XML_DEPTH: usize = 9 * MAX_NESTING_CEILING + 2 * MAX_INLINE_WRAPPERS + 32;
-// Text-box payloads add up to ten arrays or objects per level, plus the wire envelope.
-pub(crate) const MAX_JSON_DEPTH: usize = 10 * MAX_NESTING_CEILING + 2 * MAX_INLINE_WRAPPERS + 32;
 
 #[doc(hidden)]
 pub fn with_nesting_stack<R>(depth: usize, f: impl FnOnce() -> R) -> R {
@@ -44,6 +40,10 @@ pub(crate) fn limit(kind: &'static str, part: &str) -> ParseError {
         kind,
         part: part.to_owned(),
     }
+}
+
+pub fn nesting_depth_part(message: &str) -> Option<&str> {
+    message.strip_prefix("resource limit nestingDepth exceeded in ")
 }
 
 #[derive(Clone, Copy, Default)]
@@ -201,8 +201,8 @@ mod tests {
         assert_eq!(MAX_NESTING_CEILING, 2 * MAX_NESTING_DEPTH);
         assert_eq!(MAX_INLINE_WRAPPERS, MAX_NESTING_DEPTH / 4);
         assert_eq!(MAX_XML_DEPTH, 9 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32);
+        assert_eq!(ParseLimits::default().max_nesting_depth, MAX_NESTING_DEPTH);
         assert_eq!(ParseLimits::default().max_xml_depth, MAX_XML_DEPTH);
-        assert_eq!(MAX_JSON_DEPTH, docx_layout::MAX_DOCUMENT_JSON_DEPTH);
         assert_eq!(MAX_JSON_DEPTH, 10 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32);
     }
 

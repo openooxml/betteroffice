@@ -85,15 +85,19 @@ fn effect_names(effects: Vec<SkippedEffect>) -> Vec<String> {
 #[napi(catch_unwind, js_name = "font_preflight")]
 pub fn font_preflight(env: Env, bytes: Uint8Array) -> napi::Result<String> {
     let _call = EngineCall::function(env);
-    ooxml_font_preflight::docx_font_preflight(&bytes)
-        .map(|result| result.to_json())
-        .map_err(|error| match error {
-            ooxml_font_preflight::PreflightError::NestingDepth => map_error(env, EngineError {
-                kind: EngineErrorKind::ResourceLimit { kind: "nestingDepth" },
-                message: error.to_string(),
-            }),
-            _ => throw_message(&env, error.to_string()),
-        })
+    use docx_parse::ParseError;
+    use ooxml_font_preflight::PreflightError;
+
+    ooxml_font_preflight::docx_font_preflight_with_errors(
+        &bytes,
+        |error| throw_message(&env, error.to_string()),
+        |error| match error {
+            ParseError::ResourceLimit { kind: "nestingDepth", .. } => map_parse_error(env, error),
+            ParseError::ResourceLimit { .. } => throw_message(&env, PreflightError::Limit.to_string()),
+            _ => throw_message(&env, PreflightError::Xml.to_string()),
+        },
+    )
+    .map(|result| result.to_json())
 }
 
 fn throw_message(env: &Env, message: String) -> Error {
@@ -396,15 +400,36 @@ impl JsClock {
     }
 }
 
+fn throw_nesting_depth(env: &Env, message: String) -> Error {
+    let result = (|| -> Result<()> {
+        let mut exception = env.create_error(Error::from_reason(message.clone()))?;
+        exception.set_named_property("code", "nestingDepth")?;
+        env.throw(exception)
+    })();
+    match result {
+        Ok(()) => Error::new(Status::PendingException, message),
+        Err(error) => error,
+    }
+}
+
+fn map_parse_error(env: Env, error: docx_parse::ParseError) -> Error {
+    let message = error.to_string();
+    if matches!(error, docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. }) {
+        throw_nesting_depth(&env, message)
+    } else {
+        throw_message(&env, message)
+    }
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
+    if error.kind == EngineErrorKind::Message
+        && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
+    {
+        return throw_nesting_depth(&env, error.message);
+    }
     let result = (|| -> Result<()> {
         match error.kind {
             EngineErrorKind::Message => env.throw(&error.message),
-            EngineErrorKind::ResourceLimit { kind } => {
-                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
-                exception.set_named_property("code", kind)?;
-                env.throw(exception)
-            }
             EngineErrorKind::PeerMetadata { code } => {
                 let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
                 exception.set_named_property("name", "PeerMetadataError")?;
@@ -4062,7 +4087,8 @@ pub fn parse_docx_s8(env: Env, data: Uint8Array) -> Result<String> {
 #[napi(catch_unwind, js_name = "parse_docx_s9")]
 pub fn parse_docx_s9(env: Env, data: Uint8Array, options_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::parse_docx_s9(&data, &options_json).map_err(|error| map_error(env, error))
+    docx_parse::parse_docx_s9_json_checked(&data, &options_json)
+        .map_err(|error| map_parse_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_relationships_xml")]
@@ -4074,19 +4100,19 @@ pub fn parse_relationships_xml(env: Env, xml: Uint8Array, part_path: String) -> 
 #[napi(catch_unwind, js_name = "serialize_docx_s10")]
 pub fn serialize_docx_s10(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::serialize_docx_s10(&request_json).map_err(|error| map_error(env, error))
+    docx_parse::serialize_docx_s10_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s11")]
 pub fn serialize_docx_s11(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::serialize_docx_s11(&request_json).map_err(|error| map_error(env, error))
+    docx_parse::serialize_docx_s11_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s12")]
 pub fn serialize_docx_s12(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::serialize_docx_s12(&request_json).map_err(|error| map_error(env, error))
+    docx_parse::serialize_docx_s12_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "paragraphPatchWriterVersion")]
@@ -4101,8 +4127,8 @@ pub fn write_docx_s13_wasm(
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
-    docx_engine::write_docx_s13_wasm(&request_json, &original_docx)
-        .map_err(|error| map_error(env, error))
+    docx_parse::write_docx_s13_json_checked(&request_json, &original_docx)
+        .map_err(|error| map_parse_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }
 
@@ -4113,8 +4139,8 @@ pub fn write_docx_s13_wasm_with_warnings(
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
-    docx_engine::write_docx_s13_wasm_with_warnings(&request_json, &original_docx)
-        .map_err(|error| map_error(env, error))
+    docx_parse::write_docx_s13_with_warnings_json_checked(&request_json, &original_docx)
+        .map_err(|error| map_parse_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }
 

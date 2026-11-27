@@ -104,9 +104,11 @@ fn js_err(error: impl std::fmt::Display) -> JsValue {
 impl From<EngineError> for JsValue {
     fn from(error: EngineError) -> Self {
         match error.kind {
-            EngineErrorKind::ResourceLimit { kind } => {
+            EngineErrorKind::Message
+                if docx_parse::nesting::nesting_depth_part(&error.message).is_some() =>
+            {
                 let value = js_sys::Error::new(&error.message);
-                let _ = js_sys::Reflect::set(&value, &"code".into(), &kind.into());
+                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
                 value.into()
             }
             EngineErrorKind::PeerMetadata { code } => {

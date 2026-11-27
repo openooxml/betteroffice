@@ -8,7 +8,7 @@ use quick_xml::events::{BytesStart, Event};
 use thiserror::Error;
 
 /// Maximum block and inline nesting depth.
-pub use crate::nesting::MAX_NESTING_DEPTH;
+pub const MAX_NESTING_DEPTH: usize = crate::nesting::MAX_NESTING_DEPTH;
 
 const MAX_GROUP_TEXT_BOX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GROUP_TEXT_BOX_NESTING: usize = 4;

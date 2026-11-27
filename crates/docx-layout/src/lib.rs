@@ -111,6 +111,8 @@ pub mod work_counters;
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+
+use ooxml_drawingml::docx_json::{self, MAX_JSON_DEPTH};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -179,13 +181,10 @@ impl std::fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-#[doc(hidden)]
-pub const MAX_DOCUMENT_JSON_DEPTH: usize = 1344;
-
 fn decode_document_json<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, String> {
-    ooxml_drawingml::docx_json::nesting_depth(input.as_bytes(), MAX_DOCUMENT_JSON_DEPTH)
+    docx_json::nesting_depth(input.as_bytes(), MAX_JSON_DEPTH)
         .ok_or_else(|| "resource limit nestingDepth exceeded in layout JSON".to_owned())?;
-    ooxml_drawingml::docx_json::deserialize(input.as_bytes()).map_err(|error| error.to_string())
+    docx_json::deserialize(input.as_bytes()).map_err(|error| error.to_string())
 }
 
 /// Run pagination from a typed native input.
@@ -244,7 +243,7 @@ fn js_error(error: String) -> JsValue {
 
 #[cfg(target_arch = "wasm32")]
 fn check_document_json(input: &str) -> Result<(), JsValue> {
-    if ooxml_drawingml::docx_json::nesting_depth(input.as_bytes(), MAX_DOCUMENT_JSON_DEPTH).is_some() {
+    if docx_json::nesting_depth(input.as_bytes(), MAX_JSON_DEPTH).is_some() {
         return Ok(());
     }
     let value = js_sys::Error::new("resource limit nestingDepth exceeded in layout JSON");

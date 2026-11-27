@@ -1,4 +1,4 @@
-use docx_parse::{ParseError, ParseLimits, S9ParseOptions, parse_docx_s9_wire_with_limits};
+use docx_parse::{MAX_NESTING_DEPTH, ParseError, S9ParseOptions, parse_docx_s9_wire};
 
 const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
@@ -7,9 +7,13 @@ const NS: &str = concat!(
     r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#,
 );
 
-pub const SHAPES: [&str; 4] = ["sdt", "tbl", "txbx", "mix"];
+pub(crate) const SHAPES: [&str; 4] = ["sdt", "tbl", "txbx", "mix"];
 
-pub fn package(shape: &str, depth: usize) -> Vec<u8> {
+pub(crate) fn depths() -> impl Iterator<Item = usize> {
+    [26, 27, 31, 64].into_iter().chain((MAX_NESTING_DEPTH > 64).then_some(MAX_NESTING_DEPTH))
+}
+
+pub(crate) fn package(shape: &str, depth: usize) -> Vec<u8> {
     let mut body = "<w:p><w:r><w:t>Hello</w:t></w:r></w:p>".to_owned();
     for level in (0..depth).rev() {
         let wrapper = if shape == "mix" { SHAPES[level % 3] } else { shape };
@@ -44,21 +48,18 @@ pub fn package(shape: &str, depth: usize) -> Vec<u8> {
 #[test]
 fn parser_accepts_the_supported_depth_and_refuses_the_next_level() {
     for shape in SHAPES {
-        for (depth, limit) in [(26, 64), (27, 64), (31, 64), (64, 64), (128, 128)] {
-            let limits = ParseLimits { max_nesting_depth: limit, ..ParseLimits::default() };
+        for depth in depths() {
             let source = package(shape, depth);
-            let parsed = parse_docx_s9_wire_with_limits(&source, S9ParseOptions::default(), &limits)
+            let parsed = parse_docx_s9_wire(&source, S9ParseOptions::default())
                 .unwrap_or_else(|error| panic!("{shape} at {depth}: {error}"));
             docx_parse::nesting::with_nesting_stack(depth, move || {
                 assert!(serde_json::to_string(&parsed).unwrap().contains("Hello"));
             });
         }
-        for limit in [64, 128] {
-            let limits = ParseLimits { max_nesting_depth: limit, ..ParseLimits::default() };
-            assert!(matches!(
-                parse_docx_s9_wire_with_limits(&package(shape, limit + 1), S9ParseOptions::default(), &limits),
-                Err(ParseError::ResourceLimit { kind: "nestingDepth", .. })
-            ), "{shape} at {}", limit + 1);
-        }
+        let refused_depth = MAX_NESTING_DEPTH + 1;
+        assert!(matches!(
+            parse_docx_s9_wire(&package(shape, refused_depth), S9ParseOptions::default()),
+            Err(ParseError::ResourceLimit { kind: "nestingDepth", .. })
+        ), "{shape} at {refused_depth}");
     }
 }
