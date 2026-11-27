@@ -46,7 +46,8 @@ impl IndexedReplacement {
         segments: &mut SegmentIndex,
     ) -> bool {
         let (slot, paragraph_start) = paragraphs.unit_at(self.start);
-        if !paragraphs.shift_for_text_replace(self.start, self.start + self.removed, self.inserted) {
+        if !paragraphs.shift_for_text_replace(self.start, self.start + self.removed, self.inserted)
+        {
             return false;
         }
         segments.geometry_stale = true;
@@ -765,7 +766,12 @@ impl EditingDoc {
         }
         drop(txn);
         if let Some(projection) = projection {
-            self.advance_indexes_after_replacement(&story, before, self.committed_epoch(), projection);
+            self.advance_indexes_after_replacement(
+                &story,
+                before,
+                self.committed_epoch(),
+                projection,
+            );
         }
         Ok((receipt, at))
     }
@@ -878,9 +884,9 @@ impl EditingDoc {
                 let content_start =
                     past_leading_blocks_indexed(&story, txn, bounds.start, indexed.as_ref());
                 let makes_block_leading = range.start == content_start
-                    && chunks.iter().any(|chunk| {
-                        chunk.start == range.end && chunk.is_block_embed(txn)
-                    });
+                    && chunks
+                        .iter()
+                        .any(|chunk| chunk.start == range.end && chunk.is_block_embed(txn));
                 range.start >= content_start
                     && !makes_block_leading
                     && chunks.iter().all(|chunk| {
@@ -899,7 +905,13 @@ impl EditingDoc {
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
                 let outcome = suggest_delete(
-                    txn, &story, ctx, revision, &range, &chunks, projection.as_mut(),
+                    txn,
+                    &story,
+                    ctx,
+                    revision,
+                    &range,
+                    &chunks,
+                    projection.as_mut(),
                 );
                 if after.is_some() {
                     at -= outcome.removed;

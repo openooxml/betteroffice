@@ -2850,7 +2850,9 @@ impl EditSession {
 
     /// @internal
     pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
-        self.core.paragraph_segments(story, para_id).map_err(JsValue::from)
+        self.core
+            .paragraph_segments(story, para_id)
+            .map_err(JsValue::from)
     }
 
     /// @internal

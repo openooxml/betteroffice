@@ -701,7 +701,11 @@ impl StoryRevisions {
     }
 
     fn stamp(&mut self, txn: &yrs::TransactionMut, events: &yrs::types::Events, stories: bool) {
-        let replacement = if stories { self.replacement.take() } else { None };
+        let replacement = if stories {
+            self.replacement.take()
+        } else {
+            None
+        };
         let text_change = |event: &yrs::types::Event| {
             let (story, change) = replacement.as_ref()?;
             let path = event.path();
@@ -1431,9 +1435,9 @@ impl EditingDoc {
         }
         let mut indexes = self.segment_indexes.lock().unwrap();
         if let Some(mut segments) = indexes.take(story_id, before) {
-                if !segments.geometry_stale
-                    && Arc::make_mut(&mut segments).shift_for_text_delete(start, end)
-                {
+            if !segments.geometry_stale
+                && Arc::make_mut(&mut segments).shift_for_text_delete(start, end)
+            {
                 indexes.insert(story_id, after, segments);
             }
         }

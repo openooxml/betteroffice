@@ -452,7 +452,8 @@ impl PendingSplice {
         let seed_identity = doc.source_metadata()?.seed_identity(story_id)?;
         let generation = generation(txn)?;
         let bounds = if let Some(index) = indexed {
-            index.bounds_at(txn, start)
+            index
+                .bounds_at(txn, start)
                 .filter(|bounds| bounds.start <= start && start <= bounds.pilcrow)
         } else {
             work.provenance_story_scans.fetch_add(1, Ordering::Relaxed);
