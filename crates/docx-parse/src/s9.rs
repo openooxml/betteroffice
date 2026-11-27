@@ -15,9 +15,9 @@ use crate::chart::{Chart, parse_chart_parts};
 use crate::comments::remove_orphan_comment_ranges;
 use crate::document::{DocumentBody, extract_all_template_variables, parse_document_body_compact};
 use crate::fonts::{FontTable, parse_font_table};
-use crate::header_footer::{HeaderFooter, parse_header_footer_parts, select_header_footer_parts};
+use crate::header_footer::{HeaderFooter, parse_related_header_footers};
 use crate::media::{MediaFile, MediaScan, MediaTable, build_media_map_with_warnings};
-use crate::nesting::{scan_open_story, with_nesting_stack};
+use crate::nesting::{scan_open_package, with_nesting_stack};
 use crate::notes::Note;
 use crate::numbering::{NumberingDefinitions, parse_numbering};
 use crate::paragraph::{HexIdAllocator, Paragraph};
@@ -549,10 +549,7 @@ fn parse_s9_package_impl(
     }
     let mut budget = ParseBudget::new(limits);
     let document_path = crate::relationships::office_document_path(parts, &mut budget)?;
-    let depth = find_part(parts, &document_path)
-        .map(|(path, xml)| scan_open_story(xml, path, limits, &mut budget.clone()))
-        .transpose()?
-        .unwrap_or_default();
+    let depth = scan_open_package(parts, &document_path, limits, budget.clone())?;
     with_nesting_stack(depth, || {
         parse_s9_package_inner(
             parts,
@@ -584,7 +581,7 @@ fn parse_s9_package_inner<'a>(
     capture_connectors: bool,
     document_path: String,
     mut budget: ParseBudget<'a>,
-    mut depth: usize,
+    depth: usize,
 ) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     budget.preview_connectors = capture_connectors.then(Default::default);
     if let Some(table) = media_table {
@@ -782,43 +779,31 @@ fn parse_s9_package_inner<'a>(
     };
     budget.connector_story = None;
 
-    let header_footer_parts = if options.parse_headers_footers {
-        let (headers, footers) = section_story_references(&body);
-        select_header_footer_parts(parts, &document_path, &relationships, |id, is_header| {
-            let references = if is_header { &headers } else { &footers };
-            references.contains(id)
-        })?
+    let (mut headers, mut footers) = if options.parse_headers_footers {
+        let (headers, footers) = parse_related_header_footers(
+            parts,
+            &relationships,
+            Some(&theme),
+            Some(&style_map),
+            doc_defaults,
+            Some(&numbering),
+            &media,
+            &charts,
+            &mut smart_art,
+            &mut budget,
+            &mut ids,
+        )?;
+        (Some(headers), Some(footers))
     } else {
-        Vec::new()
+        (None, None)
     };
-    let mut scan_budget = budget.clone();
-    let mut scan = |path, xml| {
-        depth = depth.max(scan_open_story(xml, path, limits, &mut scan_budget)?);
-        Ok::<(), ParseError>(())
-    };
-    for part in &header_footer_parts {
-        scan(part.path, part.xml)?;
-    }
-    let note_paths = options
-        .parse_notes
-        .then_some(["word/footnotes.xml", "word/endnotes.xml"]);
-    for (path, xml) in note_paths
-        .into_iter()
-        .flatten()
-        .chain(["word/comments.xml"])
-        .filter_map(|path| find_part(parts, path))
-    {
-        scan(path, xml)?;
-    }
 
-    with_nesting_stack(depth, move || {
-        let doc_defaults = styles
-            .as_ref()
-            .and_then(|definitions| definitions.doc_defaults.as_ref());
-        let (mut headers, mut footers) = if options.parse_headers_footers {
-            let (headers, footers, _) = parse_header_footer_parts(
+    let (mut footnotes, mut endnotes, mut footnote_separators, mut endnote_separators) =
+        if options.parse_notes {
+            let all_footnotes = parse_note_part(
                 parts,
-                header_footer_parts,
+                "word/footnotes.xml",
+                true,
                 &relationships,
                 Some(&theme),
                 Some(&style_map),
@@ -830,236 +815,185 @@ fn parse_s9_package_inner<'a>(
                 &mut budget,
                 &mut ids,
             )?;
-            (Some(headers), Some(footers))
-        } else {
-            (None, None)
-        };
-
-        let (mut footnotes, mut endnotes, mut footnote_separators, mut endnote_separators) =
-            if options.parse_notes {
-                let all_footnotes = parse_note_part(
-                    parts,
-                    "word/footnotes.xml",
-                    true,
-                    &relationships,
-                    Some(&theme),
-                    Some(&style_map),
-                    doc_defaults,
-                    Some(&numbering),
-                    &media,
-                    &charts,
-                    &mut smart_art,
-                    &mut budget,
-                    &mut ids,
-                )?;
-                let all_endnotes = parse_note_part(
-                    parts,
-                    "word/endnotes.xml",
-                    false,
-                    &relationships,
-                    Some(&theme),
-                    Some(&style_map),
-                    doc_defaults,
-                    Some(&numbering),
-                    &media,
-                    &charts,
-                    &mut smart_art,
-                    &mut budget,
-                    &mut ids,
-                )?;
-                let (footnotes, footnote_separators) = partition_notes(all_footnotes);
-                let (endnotes, endnote_separators) = partition_notes(all_endnotes);
-                (
-                    Some(footnotes),
-                    Some(endnotes),
-                    Some(footnote_separators),
-                    Some(endnote_separators),
-                )
-            } else {
-                (None, None, None, None)
-            };
-
-        let comments = parse_comment_part(
-            parts,
-            &relationships,
-            Some(&theme),
-            Some(&style_map),
-            doc_defaults,
-            &media,
-            &charts,
-            &mut smart_art,
-            &mut budget,
-            &mut ids,
-        )?;
-        let comment_ids: Vec<_> = comments.iter().map(|comment| comment.id).collect();
-        if !comments.is_empty() {
-            body.comments = Some(comments);
-        }
-
-        remove_orphan_comment_ranges(&mut body.content, &comment_ids);
-        if let Some(sections) = &mut body.sections {
-            for section in sections {
-                remove_orphan_comment_ranges(&mut section.content, &comment_ids);
-            }
-        }
-        for story in headers
-            .iter_mut()
-            .flat_map(IndexMap::values_mut)
-            .chain(footers.iter_mut().flat_map(IndexMap::values_mut))
-        {
-            remove_orphan_comment_ranges(&mut story.content, &comment_ids);
-        }
-        for note in footnotes
-            .iter_mut()
-            .flat_map(|notes| notes.iter_mut())
-            .chain(endnotes.iter_mut().flat_map(|notes| notes.iter_mut()))
-            .chain(
-                footnote_separators
-                    .iter_mut()
-                    .flat_map(|notes| notes.iter_mut()),
-            )
-            .chain(
-                endnote_separators
-                    .iter_mut()
-                    .flat_map(|notes| notes.iter_mut()),
-            )
-        {
-            remove_orphan_comment_ranges(&mut note.content, &comment_ids);
-        }
-
-        let repeated_para_ids = dedupe_package_paragraph_ids(
-            &mut body,
-            headers.as_mut(),
-            footers.as_mut(),
-            footnotes.as_mut(),
-            endnotes.as_mut(),
-            footnote_separators.as_mut(),
-            endnote_separators.as_mut(),
-        );
-        if repeated_para_ids > 0 {
-            warnings.push(format!(
-                "BetterOffice found {repeated_para_ids} paragraphs sharing a `w14:paraId` on open. A host addressing paragraphs by that raw Word ID should not assume it is unique; prefer a session anchor with `resolveParagraphAnchor()` or call `persistParagraphIds()` to repair the duplicates."
-            ));
-        }
-
-        let template_variables = options
-            .detect_variables
-            .then(|| extract_all_template_variables(&body.content));
-        warnings.extend(media_warnings);
-        warnings.extend(smart_art.warnings);
-        warnings.extend(budget.take_unmodeled_inline_warnings());
-        let warnings = (!warnings.is_empty()).then_some(warnings);
-
-        let mut document = S9DocumentWire {
-            package: S9PackageWire {
-                document: body.into(),
-                styles,
-                theme,
-                numbering: numbering.definitions,
-                settings,
-                font_table,
-                header_entries: headers.map(|stories| stories.into_iter().collect()),
-                footer_entries: footers.map(|stories| stories.into_iter().collect()),
-                footnotes,
-                endnotes,
-                footnote_separators,
-                endnote_separators,
-                relationship_entries: relationships.into_iter().collect(),
-                media_entries: match media_table {
-                    Some(_) => Vec::new(),
-                    None => media.into_iter().collect(),
-                },
-                chart_entries: charts.into_iter().collect(),
-            },
-            template_variables,
-            warnings,
-        };
-        if let Some(error) = budget.media_read_error() {
-            return Err(ParseError::Container(error));
-        }
-        if let Some(table) = media_table {
-            resolve_host_media(&mut document.package, table)?;
-        }
-
-        let (canonical_base64, canonical_sha256) = if options.include_canonical {
-            let canonical = canonical_document(&document, data)?;
-            let canonical_bytes = to_canonical_bytes(&canonical)
-                .map_err(|error| ParseError::Canonical(error.to_string()))?;
-            let sha = canonical_sha256(&canonical)
-                .map_err(|error| ParseError::Canonical(error.to_string()))?;
+            let all_endnotes = parse_note_part(
+                parts,
+                "word/endnotes.xml",
+                false,
+                &relationships,
+                Some(&theme),
+                Some(&style_map),
+                doc_defaults,
+                Some(&numbering),
+                &media,
+                &charts,
+                &mut smart_art,
+                &mut budget,
+                &mut ids,
+            )?;
+            let (footnotes, footnote_separators) = partition_notes(all_footnotes);
+            let (endnotes, endnote_separators) = partition_notes(all_endnotes);
             (
-                Some(base64::engine::general_purpose::STANDARD.encode(canonical_bytes)),
-                Some(sha),
+                Some(footnotes),
+                Some(endnotes),
+                Some(footnote_separators),
+                Some(endnote_separators),
             )
         } else {
-            (None, None)
+            (None, None, None, None)
         };
-        let embedded_font_parts = parts
-            .iter()
-            .filter(|(path, _)| path.to_ascii_lowercase().starts_with("word/fonts/"))
-            .map(|(path, bytes)| BinaryPartWire {
-                path: path.clone(),
-                base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-            })
-            .collect();
-        let font_table_relationships_xml = find_part(parts, "word/_rels/fontTable.xml.rels")
-            .filter(|(_, xml)| is_valid_utf8_xml_text(xml))
-            .map(|(_, xml)| String::from_utf8_lossy(xml).into_owned());
 
-        let connectors = budget
-            .preview_connectors
-            .map(|sources| {
-                sources
-                    .lock()
-                    .map(|mut sources| std::mem::take(&mut *sources))
-                    .map_err(|_| ParseError::Container("preview connectors unavailable".into()))
-            })
-            .transpose()?
-            .unwrap_or_default();
-        Ok((
-            Some((
-                S9WireEnvelope {
-                    wire_version: 1,
-                    document,
-                    embedded_font_parts,
-                    font_table_relationships_xml,
-                    canonical_base64,
-                    canonical_sha256,
-                },
-                budget_stopped,
-                connectors,
-            )),
-            depth,
-        ))
-    })
-}
-
-fn section_story_references(body: &DocumentBody) -> (HashSet<&str>, HashSet<&str>) {
-    let mut headers = HashSet::new();
-    let mut footers = HashSet::new();
-    let properties = body
-        .sections
-        .iter()
-        .flatten()
-        .map(|section| &section.properties)
-        .chain(body.final_section_properties.iter());
-    for properties in properties {
-        headers.extend(
-            properties
-                .header_references
-                .iter()
-                .flatten()
-                .map(|reference| reference.relationship_id.as_str()),
-        );
-        footers.extend(
-            properties
-                .footer_references
-                .iter()
-                .flatten()
-                .map(|reference| reference.relationship_id.as_str()),
-        );
+    let comments = parse_comment_part(
+        parts,
+        &relationships,
+        Some(&theme),
+        Some(&style_map),
+        doc_defaults,
+        &media,
+        &charts,
+        &mut smart_art,
+        &mut budget,
+        &mut ids,
+    )?;
+    let comment_ids: Vec<_> = comments.iter().map(|comment| comment.id).collect();
+    if !comments.is_empty() {
+        body.comments = Some(comments);
     }
-    (headers, footers)
+
+    remove_orphan_comment_ranges(&mut body.content, &comment_ids);
+    if let Some(sections) = &mut body.sections {
+        for section in sections {
+            remove_orphan_comment_ranges(&mut section.content, &comment_ids);
+        }
+    }
+    for story in headers
+        .iter_mut()
+        .flat_map(IndexMap::values_mut)
+        .chain(footers.iter_mut().flat_map(IndexMap::values_mut))
+    {
+        remove_orphan_comment_ranges(&mut story.content, &comment_ids);
+    }
+    for note in footnotes
+        .iter_mut()
+        .flat_map(|notes| notes.iter_mut())
+        .chain(endnotes.iter_mut().flat_map(|notes| notes.iter_mut()))
+        .chain(
+            footnote_separators
+                .iter_mut()
+                .flat_map(|notes| notes.iter_mut()),
+        )
+        .chain(
+            endnote_separators
+                .iter_mut()
+                .flat_map(|notes| notes.iter_mut()),
+        )
+    {
+        remove_orphan_comment_ranges(&mut note.content, &comment_ids);
+    }
+
+    let repeated_para_ids = dedupe_package_paragraph_ids(
+        &mut body,
+        headers.as_mut(),
+        footers.as_mut(),
+        footnotes.as_mut(),
+        endnotes.as_mut(),
+        footnote_separators.as_mut(),
+        endnote_separators.as_mut(),
+    );
+    if repeated_para_ids > 0 {
+        warnings.push(format!(
+            "BetterOffice found {repeated_para_ids} paragraphs sharing a `w14:paraId` on open. A host addressing paragraphs by that raw Word ID should not assume it is unique; prefer a session anchor with `resolveParagraphAnchor()` or call `persistParagraphIds()` to repair the duplicates."
+        ));
+    }
+
+    let template_variables = options
+        .detect_variables
+        .then(|| extract_all_template_variables(&body.content));
+    warnings.extend(media_warnings);
+    warnings.extend(smart_art.warnings);
+    warnings.extend(budget.take_unmodeled_inline_warnings());
+    let warnings = (!warnings.is_empty()).then_some(warnings);
+
+    let mut document = S9DocumentWire {
+        package: S9PackageWire {
+            document: body.into(),
+            styles,
+            theme,
+            numbering: numbering.definitions,
+            settings,
+            font_table,
+            header_entries: headers.map(|stories| stories.into_iter().collect()),
+            footer_entries: footers.map(|stories| stories.into_iter().collect()),
+            footnotes,
+            endnotes,
+            footnote_separators,
+            endnote_separators,
+            relationship_entries: relationships.into_iter().collect(),
+            media_entries: match media_table {
+                Some(_) => Vec::new(),
+                None => media.into_iter().collect(),
+            },
+            chart_entries: charts.into_iter().collect(),
+        },
+        template_variables,
+        warnings,
+    };
+    if let Some(error) = budget.media_read_error() {
+        return Err(ParseError::Container(error));
+    }
+    if let Some(table) = media_table {
+        resolve_host_media(&mut document.package, table)?;
+    }
+
+    let (canonical_base64, canonical_sha256) = if options.include_canonical {
+        let canonical = canonical_document(&document, data)?;
+        let canonical_bytes = to_canonical_bytes(&canonical)
+            .map_err(|error| ParseError::Canonical(error.to_string()))?;
+        let sha = canonical_sha256(&canonical)
+            .map_err(|error| ParseError::Canonical(error.to_string()))?;
+        (
+            Some(base64::engine::general_purpose::STANDARD.encode(canonical_bytes)),
+            Some(sha),
+        )
+    } else {
+        (None, None)
+    };
+    let embedded_font_parts = parts
+        .iter()
+        .filter(|(path, _)| path.to_ascii_lowercase().starts_with("word/fonts/"))
+        .map(|(path, bytes)| BinaryPartWire {
+            path: path.clone(),
+            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+        .collect();
+    let font_table_relationships_xml = find_part(parts, "word/_rels/fontTable.xml.rels")
+        .filter(|(_, xml)| is_valid_utf8_xml_text(xml))
+        .map(|(_, xml)| String::from_utf8_lossy(xml).into_owned());
+
+    let connectors = budget
+        .preview_connectors
+        .map(|sources| {
+            sources
+                .lock()
+                .map(|mut sources| std::mem::take(&mut *sources))
+                .map_err(|_| ParseError::Container("preview connectors unavailable".into()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok((
+        Some((
+            S9WireEnvelope {
+                wire_version: 1,
+                document,
+                embedded_font_parts,
+                font_table_relationships_xml,
+                canonical_base64,
+                canonical_sha256,
+            },
+            budget_stopped,
+            connectors,
+        )),
+        depth,
+    ))
 }
 
 /// Flags every paragraph whose ID repeats one earlier in the package,

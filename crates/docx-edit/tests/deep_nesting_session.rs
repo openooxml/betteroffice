@@ -318,12 +318,8 @@ fn session_models_save_through_s13_json_at_depth_64() {
     );
 }
 
-#[test]
-fn font_preflight_skips_an_unreferenced_oversized_header() {
-    use ooxml_font_preflight::docx_font_preflight;
-
-    let source = source::package("tbl", 1);
-    let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
+fn with_unreferenced_header(source: &[u8], header: Vec<u8>) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(source).unwrap();
     let relationships = concat!(
         r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
         r#"<Relationship Id="rIdHeader" Target="header1.xml" "#,
@@ -334,14 +330,42 @@ fn font_preflight_skips_an_unreferenced_oversized_header() {
         "word/_rels/document.xml.rels".to_owned(),
         relationships.as_bytes().to_vec(),
     ));
+    parts.push(("word/header1.xml".to_owned(), header));
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn opens_a_related_header_without_a_section_reference() {
+    let source = source::package("tbl", 0);
+    let header = concat!(
+        r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        "<w:p><w:r><w:t>Unreferenced header</w:t></w:r></w:p></w:hdr>",
+    );
+    let package = with_unreferenced_header(&source, header.as_bytes().to_vec());
+    let session = session();
+    session.open_docx(&package, true, None, None).unwrap();
+
+    let story = "hf:rIdHeader";
+    assert!(session.story_ids().iter().any(|id| id == story));
+    let paragraphs: Vec<Value> = serde_json::from_str(&session.paragraphs(story).unwrap()).unwrap();
+    assert!(
+        paragraphs
+            .iter()
+            .any(|paragraph| paragraph["text"] == "Unreferenced header")
+    );
+}
+
+#[test]
+fn font_preflight_skips_an_unreferenced_oversized_header() {
+    use ooxml_font_preflight::docx_font_preflight;
+
+    let source = source::package("tbl", 1);
     let header_xml =
         r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#;
     let mut header = header_xml.as_bytes().to_vec();
     header.resize(32 * 1024 * 1024, b' ');
     header.extend_from_slice(b"</w:hdr>");
-    parts.push(("word/header1.xml".to_owned(), header));
-
-    let package = ooxml_opc::rezip_parts(&parts).unwrap();
+    let package = with_unreferenced_header(&source, header);
     assert_eq!(
         docx_font_preflight(&package).unwrap(),
         docx_font_preflight(&source).unwrap(),

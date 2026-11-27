@@ -93,14 +93,23 @@ pub(crate) fn scan_xml_nesting(
     scan_nesting(xml, part, limits, story_root, None)
 }
 
-pub(crate) fn scan_open_story(
-    xml: &[u8],
-    part: &str,
+pub(crate) fn scan_open_package(
+    parts: &[(String, Vec<u8>)],
+    document_path: &str,
     limits: &ParseLimits,
-    budget: &mut ParseBudget<'_>,
+    mut budget: ParseBudget<'_>,
 ) -> Result<usize, ParseError> {
-    budget.charge_xml_bytes(xml.len(), part)?;
-    scan_nesting(xml, part, limits, false, Some(budget)).map(|(depth, _)| depth)
+    let mut depth = 0;
+    for (path, xml) in xml_parts(parts) {
+        let scan_budget = if path.eq_ignore_ascii_case(document_path) {
+            budget.charge_xml_bytes(xml.len(), path)?;
+            Some(&mut budget)
+        } else {
+            None
+        };
+        depth = depth.max(scan_nesting(xml, path, limits, false, scan_budget)?.0);
+    }
+    Ok(depth)
 }
 
 fn scan_nesting(
@@ -253,18 +262,22 @@ pub(crate) fn scan_package(
     limits: &ParseLimits,
 ) -> Result<usize, ParseError> {
     let mut depth = 0;
-    for (path, xml) in parts {
+    for (path, xml) in xml_parts(parts) {
+        depth = depth.max(scan_story_nesting(xml, path, limits)?.0);
+    }
+    Ok(depth)
+}
+
+fn xml_parts(parts: &[(String, Vec<u8>)]) -> impl Iterator<Item = (&str, &[u8])> {
+    parts.iter().filter_map(|(path, xml)| {
         let looks_like_xml = xml
             .strip_prefix(b"\xef\xbb\xbf")
             .unwrap_or(xml)
             .iter()
             .find(|byte| !byte.is_ascii_whitespace())
             == Some(&b'<');
-        if looks_like_xml {
-            depth = depth.max(scan_story_nesting(xml, path, limits)?.0);
-        }
-    }
-    Ok(depth)
+        looks_like_xml.then_some((path.as_str(), xml.as_slice()))
+    })
 }
 
 #[cfg(test)]
