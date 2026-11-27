@@ -162,38 +162,43 @@ struct List {
     key: String,
     /// Per level: its start and the `w:lvlRestart` value.
     levels: [(i64, Option<f64>); LEVELS],
+    /// Per level: this instance's `w:startOverride`.
+    overrides: [Option<i64>; LEVELS],
 }
 
 impl List {
     fn resolve(numbering: &NumberingMap, num_id: f64) -> Option<Self> {
         let instance = numbering.get_instance(num_id)?;
-        let overrides = instance.level_overrides.as_deref().unwrap_or_default();
-        let own = overrides.iter().any(|value| value.start_override.is_some());
-        let key = if own {
-            format!("{}#{num_id}", instance.abstract_num_id)
-        } else {
-            instance.abstract_num_id.to_string()
-        };
+        let level_overrides = instance.level_overrides.as_deref().unwrap_or_default();
+        let clamp = |start: f64| start.clamp(0.0, MAX_START as f64) as i64;
         let mut levels = [(1, None); LEVELS];
+        let mut overrides = [None; LEVELS];
         for (level, entry) in levels.iter_mut().enumerate() {
-            let Some(definition) = numbering.get_level(num_id, level as f64) else {
-                continue;
-            };
-            let start = overrides
+            overrides[level] = level_overrides
                 .iter()
                 .find(|value| value.ilvl == level as f64)
                 .and_then(|value| value.start_override)
-                .or(definition.start)
+                .filter(|start| start.is_finite())
+                .map(clamp);
+            let Some(definition) = numbering.get_level(num_id, level as f64) else {
+                continue;
+            };
+            let start = definition
+                .start
                 .or_else(|| {
                     numbering
                         .get_abstract_level(instance.abstract_num_id, level as f64)?
                         .start
                 })
                 .filter(|start| start.is_finite())
-                .map_or(0, |start| start.clamp(0.0, MAX_START as f64) as i64);
+                .map_or(0, clamp);
             *entry = (start, definition.lvl_restart);
         }
-        Some(Self { key, levels })
+        Some(Self {
+            key: instance.abstract_num_id.to_string(),
+            levels,
+            overrides,
+        })
     }
 
     fn initial(&self) -> Vec<i64> {
@@ -272,6 +277,12 @@ pub(crate) fn renders_format(format: &str) -> bool {
             | "decimalZero5"
             | "none"
             | "bullet"
+            | "chineseCounting"
+            | "chineseCountingThousand"
+            | "taiwaneseCounting"
+            | "taiwaneseCountingThousand"
+            | "chineseLegalSimplified"
+            | "ideographTraditional"
     )
 }
 
@@ -300,8 +311,58 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
         Some("decimalZero4") => format!("{value:04}"),
         Some("decimalZero5") => format!("{value:05}"),
         Some("none") => String::new(),
+        Some(
+            "chineseCounting"
+            | "chineseCountingThousand"
+            | "taiwaneseCounting"
+            | "taiwaneseCountingThousand",
+        ) => format_chinese_counting(value, &CHINESE_DIGITS, &CHINESE_UNITS),
+        Some("chineseLegalSimplified") => {
+            format_chinese_counting(value, &CHINESE_LEGAL_DIGITS, &CHINESE_LEGAL_UNITS)
+        }
+        Some("ideographTraditional") if value <= 10 => {
+            ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"][value as usize - 1]
+                .to_owned()
+        }
         _ => value.to_string(),
     })
+}
+
+const CHINESE_DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+const CHINESE_UNITS: [&str; 4] = ["", "十", "百", "千"];
+const CHINESE_LEGAL_DIGITS: [&str; 10] =
+    ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
+const CHINESE_LEGAL_UNITS: [&str; 4] = ["", "拾", "佰", "仟"];
+
+/// Word's Chinese counting (`chineseCounting`, `chineseCountingThousand`).
+fn format_chinese_counting(value: i64, digits: &[&str; 10], units: &[&str; 4]) -> String {
+    if !(1..=9999).contains(&value) {
+        return value.to_string();
+    }
+    let places = [
+        value / 1000 % 10,
+        value / 100 % 10,
+        value / 10 % 10,
+        value % 10,
+    ];
+    let mut output = String::new();
+    let mut pending_zero = false;
+    for (index, &digit) in places.iter().enumerate() {
+        let unit = 3 - index;
+        if digit == 0 {
+            pending_zero = !output.is_empty();
+            continue;
+        }
+        if pending_zero {
+            output.push_str(digits[0]);
+            pending_zero = false;
+        }
+        if !(digit == 1 && unit == 1 && output.is_empty() && digits[1] == "一") {
+            output.push_str(digits[digit as usize]);
+        }
+        output.push_str(units[unit]);
+    }
+    output
 }
 
 pub(crate) fn list_level_formats(values: &BTreeMap<String, Any>) -> Vec<String> {
@@ -442,6 +503,11 @@ pub(crate) fn list_marker(
     }
     match &list {
         Some(list) => {
+            if state.seen_num_ids.insert(format!("{num_id}:{level}"))
+                && let Some(start) = list.overrides[level]
+            {
+                counters[level] = start - 1;
+            }
             counters[level] = counters[level].saturating_add(1);
             list.restart_below(counters, level);
         }
@@ -613,13 +679,12 @@ mod tests {
     }
 
     #[test]
-    fn a_start_override_restarts_as_a_list_of_its_own() {
+    fn a_restart_numbering_instance_counts_again_from_its_override() {
         let numbering = definitions(
             &decimal_level(1),
             concat!(
                 r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
                 r#"<w:num w:numId="2"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#,
-                r#"<w:num w:numId="3"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="20"/><w:lvl w:ilvl="0"><w:start w:val="5"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride></w:num>"#
             ),
         );
         let mut state = ListState::new(Some(numbering));
@@ -629,14 +694,95 @@ mod tests {
                 &[
                     paragraph(1.0, 0.0, "%1."),
                     paragraph(1.0, 0.0, "%1."),
-                    paragraph(2.0, 0.0, "%1."),
-                    paragraph(2.0, 0.0, "%1."),
                     paragraph(1.0, 0.0, "%1."),
-                    paragraph(3.0, 0.0, "%1."),
+                    paragraph(2.0, 0.0, "%1."),
+                    paragraph(2.0, 0.0, "%1."),
                 ]
             ),
-            ["1.", "2.", "1.", "2.", "3.", "20."],
-            "a start override also wins over a whole level override"
+            ["1.", "2.", "3.", "1.", "2."]
+        );
+    }
+
+    #[test]
+    fn an_override_applies_once_and_instances_share_counters() {
+        let lvl = |ilvl: u32, start: u32, extra: &str| {
+            format!(
+                r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{start}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/>{extra}</w:lvl>"#
+            )
+        };
+        let over = |level: u32, value: u32| {
+            format!(
+                r#"<w:lvlOverride w:ilvl="{level}"><w:startOverride w:val="{value}"/></w:lvlOverride>"#
+            )
+        };
+        let instance = |id: u32, chapter: u32| {
+            format!(
+                r#"<w:num w:numId="{id}"><w:abstractNumId w:val="4"/>{}{}</w:num>"#,
+                over(0, chapter),
+                over(1, 1)
+            )
+        };
+        let numbering = definitions(
+            &[lvl(0, 1, ""), lvl(1, 3, r#"<w:lvlRestart w:val="0"/>"#)].concat(),
+            &[
+                r#"<w:num w:numId="5"><w:abstractNumId w:val="4"/></w:num>"#.to_owned(),
+                instance(24, 1),
+                instance(25, 2),
+            ]
+            .concat(),
+        );
+        let mut state = ListState::new(Some(numbering));
+        let heading = |level: f64| paragraph(5.0, level, if level == 0.0 { "%1" } else { "%1.%2" });
+        let first = |id: f64| paragraph(id, 1.0, "%1.%2");
+        assert_eq!(
+            markers(
+                &mut state,
+                &[
+                    heading(0.0),
+                    first(24.0),
+                    heading(1.0),
+                    first(24.0),
+                    heading(0.0),
+                    first(25.0),
+                    heading(1.0),
+                ]
+            ),
+            ["1", "1.1", "1.2", "1.3", "2", "2.1", "2.2"],
+            "lvlRestart=0 never rewinds level 1; a repeated numId does not reapply its override"
+        );
+    }
+
+    #[test]
+    fn chinese_counting_writes_word_numerals() {
+        for (value, text) in [
+            (1, "一"),
+            (9, "九"),
+            (10, "十"),
+            (11, "十一"),
+            (20, "二十"),
+            (23, "二十三"),
+            (100, "一百"),
+            (101, "一百零一"),
+            (110, "一百一十"),
+            (1001, "一千零一"),
+            (2020, "二千零二十"),
+        ] {
+            assert_eq!(
+                format_list_counter(value, Some("chineseCountingThousand")).unwrap(),
+                text
+            );
+        }
+        assert_eq!(
+            format_list_counter(12, Some("chineseLegalSimplified")).unwrap(),
+            "壹拾贰"
+        );
+        assert_eq!(
+            format_list_counter(3, Some("ideographTraditional")).unwrap(),
+            "丙"
+        );
+        assert_eq!(
+            format_list_counter(10000, Some("chineseCounting")).unwrap(),
+            "10000"
         );
     }
 
