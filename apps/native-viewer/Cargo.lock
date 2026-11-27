@@ -196,6 +196,7 @@ dependencies = [
  "betteroffice-opc",
  "foldhash 0.2.0",
  "libm",
+ "memchr",
  "ryu-js",
  "serde",
  "serde_json",
