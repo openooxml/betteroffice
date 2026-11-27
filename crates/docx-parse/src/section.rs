@@ -266,15 +266,16 @@ pub fn parse_section_properties(element: Option<&XmlElement>) -> SectionProperti
     value
 }
 
+/// The section Word lays a body without `w:sectPr` out on: A4, 3.17cm sides, a line grid (312 twips).
 pub fn default_section_properties() -> SectionProperties {
     SectionProperties {
-        page_width: Some(12_240.0),
-        page_height: Some(15_840.0),
+        page_width: Some(11_906.0),
+        page_height: Some(16_838.0),
         orientation: Some("portrait".to_owned()),
         margin_top: Some(1_440.0),
         margin_bottom: Some(1_440.0),
-        margin_left: Some(1_440.0),
-        margin_right: Some(1_440.0),
+        margin_left: Some(1_800.0),
+        margin_right: Some(1_800.0),
         header_distance: Some(720.0),
         footer_distance: Some(720.0),
         gutter: Some(0.0),
@@ -283,6 +284,11 @@ pub fn default_section_properties() -> SectionProperties {
         equal_width: Some(true),
         section_start: Some("nextPage".to_owned()),
         vertical_align: Some("top".to_owned()),
+        doc_grid: Some(DocumentGrid {
+            grid_type: Some("lines".to_owned()),
+            line_pitch: Some(312.0),
+            char_space: None,
+        }),
         ..SectionProperties::default()
     }
 }
