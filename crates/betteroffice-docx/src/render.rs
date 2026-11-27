@@ -110,6 +110,18 @@ fn json_error(error: serde_json::Error) -> Error {
     Error::Render(error.to_string())
 }
 
+fn render_error(message: String) -> Error {
+    if let Some(part) = docx_parse::nesting::nesting_depth_part(&message) {
+        docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            part: part.to_owned(),
+        }
+        .into()
+    } else {
+        Error::Render(message)
+    }
+}
+
 /// The package fields a region layout request reads, serialized as in the parsed package.
 fn layout_package(model: &DocumentModel) -> Result<Value> {
     let notes = |notes: &[Note]| -> Vec<Value> {
@@ -180,12 +192,13 @@ impl Document {
             self.envelope(),
             self.original_parts.clone(),
             self.source_bytes(),
+            self.source_depth,
         )
-        .map_err(Error::Render)?;
+        .map_err(render_error)?;
         let converted = self.seeded_display_list(&engine, &package, |request, chains| {
             engine
                 .layout_document_with_regions_retained(request)
-                .map_err(Error::Render)?;
+                .map_err(render_error)?;
             Ok(engine.retained_page_display_list(chains, target.page).ok())
         })?;
         let Some((display_list, unreadable)) = converted else {
@@ -220,14 +233,17 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(depth, || {
             let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
             let engine = docx_edit::EngineSession::new(1);
-            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes)
-                .map_err(Error::Render)?;
+            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
+                .map_err(render_error)?;
             let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
                 let output = engine
                     .layout_document_with_regions_json(request)
-                    .map_err(Error::Render)?;
-                let mut output: Value =
-                    docx_parse::json::reparse_scanned_model(&output).map_err(json_error)?;
+                    .map_err(render_error)?;
+                let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
+                    .map_err(|error| match error {
+                        docx_parse::ParseError::Canonical(message) => Error::Render(message),
+                        error => error.into(),
+                    })?;
                 output["fontChains"] = json!(chains);
                 docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
             })?;

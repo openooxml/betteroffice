@@ -4475,6 +4475,7 @@ impl EditingDoc {
                         let paragraph = || source_paragraph(ordinal);
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
+                            package_depth: self.package_depth.get(),
                             session_key: key,
                             story,
                             metadata: metadata.as_deref(),

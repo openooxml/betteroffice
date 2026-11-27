@@ -413,25 +413,22 @@ pub fn paragraph_patch_writer_version() -> u32 {
 }
 
 pub fn write_docx_s13_json(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
-    write_docx_s13(request, original_docx).map_err(|error| error.to_string())
+    serializer::s13::write_json_with_report(request_json, original_docx).map(|(bytes, _)| bytes)
 }
 
 /// Writes a DOCX from a typed model and original package.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn write_docx_s13_wasm(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_json(request_json, original_docx).map_err(js_error)
+    write_docx_s13_json(request_json, original_docx).map_err(s13_js_error)
 }
 
 pub fn write_docx_s13_with_warnings_json(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
-    let (bytes, warnings) =
-        write_docx_s13_with_warnings(request, original_docx).map_err(|error| error.to_string())?;
-    let warnings = serde_json::to_vec(&warnings).map_err(|error| error.to_string())?;
+    let (bytes, report) = serializer::s13::write_json_with_report(request_json, original_docx)?;
+    let warnings = serde_json::to_vec(&report.warnings).map_err(|error| error.to_string())?;
     let mut framed = (warnings.len() as u64).to_le_bytes().to_vec();
     framed.extend_from_slice(&warnings);
     framed.extend_from_slice(&bytes);
@@ -446,7 +443,16 @@ pub fn write_docx_s13_wasm_with_warnings(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_with_warnings_json(request_json, original_docx).map_err(js_error)
+    write_docx_s13_with_warnings_json(request_json, original_docx).map_err(s13_js_error)
+}
+
+#[cfg(feature = "wasm")]
+fn s13_js_error(message: String) -> JsValue {
+    if let Some(part) = nesting::nesting_depth_part(&message) {
+        json::js_parse_error(nesting::limit("nestingDepth", part))
+    } else {
+        js_error(message)
+    }
 }
 
 #[cfg(feature = "tiff")]

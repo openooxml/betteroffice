@@ -583,6 +583,7 @@ struct Budget {
 struct Exporter<'a> {
     options: &'a Resolved,
     source: Option<&'a SourceMetadata>,
+    package_depth: usize,
     content: DocxStructuredContent,
     budget: Budget,
     /// The root subtree under construction: its blocks and a lower bound of its size.
@@ -644,7 +645,13 @@ fn walk(
     let source = doc.source_metadata();
     walk_with(
         doc,
-        Exporter::new(options, source.as_deref(), scope, reserve),
+        Exporter::new(
+            options,
+            source.as_deref(),
+            doc.package_depth.get(),
+            scope,
+            reserve,
+        ),
     )
 }
 
@@ -671,6 +678,7 @@ impl<'a> Exporter<'a> {
     fn new(
         options: &'a Resolved,
         source: Option<&'a SourceMetadata>,
+        package_depth: usize,
         scope: AnchorScope,
         reserve: bool,
     ) -> Self {
@@ -697,6 +705,7 @@ impl<'a> Exporter<'a> {
         Self {
             options,
             source,
+            package_depth,
             budget: Budget {
                 max_bytes: options.max_bytes,
                 max_blocks: options.max_blocks,
@@ -957,6 +966,7 @@ impl<'a> Exporter<'a> {
                 .push(Rc::new(EditingDoc::new(SCRATCH_CLIENT_ID)));
         }
         let doc = Rc::clone(&self.scratch[self.reading]);
+        doc.package_depth.set(self.package_depth);
         let provenance =
             crate::seed::seed_blocks(&doc, self.source, &[(story.to_owned(), blocks)])?;
         Ok((doc, provenance))
@@ -3321,7 +3331,13 @@ impl<'a> Exporter<'a> {
                     "shape" => {
                         let shape = any_str(payload.get("shapeJson"))
                             .filter(|json| self.fits(json.len()))
-                            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+                            .and_then(|json| {
+                                docx_parse::json::reparse_scanned_model::<Value>(
+                                    json,
+                                    self.package_depth,
+                                )
+                                .ok()
+                            });
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3447,7 +3463,9 @@ impl<'a> Exporter<'a> {
                 locked: false,
             };
         }
-        let data = data.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        let data = data.and_then(|json| {
+            docx_parse::json::reparse_scanned_model::<Value>(json, self.package_depth).ok()
+        });
         let has_nodes = |key: &str| {
             data.as_ref()
                 .and_then(|data| data.get(key))
@@ -4505,7 +4523,7 @@ mod tests {
         for limit in 1..40 {
             let source = doc.source_metadata();
             let mut exporter =
-                Exporter::new(&options, source.as_deref(), AnchorScope::Session, false);
+                Exporter::new(&options, source.as_deref(), 0, AnchorScope::Session, false);
             exporter.budget.max_visited = limit;
             let content = walk_with(&doc, exporter);
             let blocks = &content.stories[0].blocks;
@@ -4550,7 +4568,7 @@ mod tests {
             })
             .unwrap();
             let txn = doc.yrs_doc().transact();
-            let mut exporter = Exporter::new(&options, None, AnchorScope::Session, false);
+            let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
             exporter.story_ids = txn
                 .get_map(crate::STORIES)
                 .map(|stories| stories.keys(&txn).map(str::to_owned).collect())
@@ -4604,7 +4622,7 @@ mod tests {
         doc.seed_story("body", &["One", "Two", "Three", "Four"].map(paragraph))
             .unwrap();
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
-        let mut exporter = Exporter::new(&options, None, AnchorScope::Session, false);
+        let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
         exporter.budget.max_visited = 5;
         let content = walk_with(&doc, exporter);
         assert!(content.truncated);

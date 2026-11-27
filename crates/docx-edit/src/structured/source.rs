@@ -359,6 +359,7 @@ pub(crate) struct RawSource {
 pub(crate) struct SourceParts {
     pub document: String,
     pub parts: Vec<(String, Vec<u8>)>,
+    pub(crate) scanned_depth: Option<usize>,
 }
 
 impl SourceParts {
@@ -408,7 +409,26 @@ impl SourceParts {
             .into_iter()
             .filter(|(path, _)| kept.contains(&path.to_ascii_lowercase()))
             .collect();
-        Self { document, parts }
+        Self {
+            document,
+            parts,
+            scanned_depth: None,
+        }
+    }
+
+    pub(crate) fn package_depth(&self) -> Result<usize, docx_parse::ParseError> {
+        if let Some(depth) = self.scanned_depth {
+            return Ok(depth);
+        }
+        let limits = docx_parse::ParseLimits {
+            max_nesting_depth: docx_parse::nesting::MAX_NESTING_CEILING,
+            ..docx_parse::ParseLimits::default()
+        };
+        let mut depth = 0;
+        for (part, bytes) in &self.parts {
+            depth = depth.max(docx_parse::nesting::scan_story_nesting(bytes, part, &limits)?.0);
+        }
+        Ok(depth)
     }
 
     fn part(&self, path: &str) -> Option<&[u8]> {

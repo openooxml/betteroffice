@@ -208,8 +208,7 @@ impl EditSessionCore {
         };
         let (envelope, parts, media, depth) =
             crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), &limits)?;
-        let depth = depth.max(self.engine.depth.get());
-        self.engine.depth.set(depth);
+        self.engine.depth.set(depth.max(self.engine.depth.get()));
         self.on_stack(|| {
             let host_envelope = thin_docx_envelope(&envelope);
             self.engine.doc().clear_edit_provenance();
@@ -231,6 +230,7 @@ impl EditSessionCore {
                     source.clone(),
                     digest.clone(),
                     seed_media,
+                    depth,
                 )
                 .map_err(EngineError::message)?;
                 self.awaiting_comment_baseline.set(false);
@@ -238,9 +238,14 @@ impl EditSessionCore {
                 self.engine.doc().install_media(media);
                 fonts
             } else {
-                let (mut metadata, index, fonts) =
-                    crate::seed::replica_source(envelope, parts, source.clone(), digest.clone())
-                        .map_err(EngineError::message)?;
+                let (mut metadata, index, fonts) = crate::seed::replica_source(
+                    envelope,
+                    parts,
+                    source.clone(),
+                    digest.clone(),
+                    depth,
+                )
+                .map_err(EngineError::message)?;
                 metadata.watch_comments(self.engine.doc());
                 self.engine
                     .doc()
@@ -265,6 +270,7 @@ impl EditSessionCore {
                 whole_body: false,
             };
             let json = serde_json::to_string(&host).map_err(EngineError::message)?;
+            self.engine.doc().package_depth.set(depth);
             self.docx_source.replace(Some(source));
             self.parse_limits.replace(limits);
             self.paragraph_styles.replace(None);
@@ -315,6 +321,7 @@ impl EditSessionCore {
                 media,
                 &document_path,
                 connectors,
+                depth,
             )
             .map_err(EngineError::message)?;
             self.awaiting_comment_baseline.set(false);

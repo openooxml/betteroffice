@@ -64,6 +64,8 @@ pub struct Document {
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
+    #[cfg(feature = "raster")]
+    pub(crate) source_depth: usize,
     /// By body paragraph ordinal, the fresh ID handed to a paragraph that
     /// repeats an earlier paragraph's ID and the authored ID it saves with
     /// until it is edited or the model is changed.
@@ -170,6 +172,8 @@ impl Document {
                 default_limits: *limits == ParseLimits::default(),
                 model: ModelSlot(Some(model)),
                 nesting_depth,
+                #[cfg(feature = "raster")]
+                source_depth: nesting_depth,
                 opened_ids: authored_ids.clone(),
                 authored_ids,
                 #[cfg(any(feature = "fonts", feature = "raster"))]

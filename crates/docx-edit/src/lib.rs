@@ -52,7 +52,7 @@
 #[cfg(test)]
 extern crate self as docx_edit;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -822,6 +822,7 @@ impl Drop for CommitHook {
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
+    pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
     direct_batches: AtomicBool,
@@ -948,6 +949,7 @@ impl EditingDoc {
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
             doc,
+            package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
             direct_batches: AtomicBool::new(false),

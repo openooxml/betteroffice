@@ -21,7 +21,15 @@ const fn nesting_bound(value: Option<&str>) -> usize {
 pub const MAX_NESTING_CEILING: usize = 2 * MAX_NESTING_DEPTH;
 #[doc(hidden)]
 pub const MAX_INLINE_WRAPPERS: usize = MAX_NESTING_DEPTH / 4;
-pub(crate) const MAX_XML_DEPTH: usize = 9 * MAX_NESTING_CEILING + 2 * MAX_INLINE_WRAPPERS + 32;
+pub(crate) const MAX_XML_DEPTH: usize = xml_depth_bound(MAX_NESTING_CEILING);
+
+const fn xml_depth_bound(depth: usize) -> usize {
+    9 * depth + 2 * MAX_INLINE_WRAPPERS + 32
+}
+
+pub(crate) const fn json_depth_bound(depth: usize) -> usize {
+    xml_depth_bound(depth) + depth
+}
 
 #[doc(hidden)]
 pub fn with_nesting_stack<R>(depth: usize, f: impl FnOnce() -> R) -> R {

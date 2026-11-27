@@ -151,7 +151,7 @@ impl EditSessionCore {
     /// Unions seeded opaque sequence names into document state.
     pub fn seed_opaque_sequences(&self, names_json: &str) -> EngineResult<()> {
         let names: Vec<String> = serde_json::from_str(names_json).map_err(EngineError::message)?;
-        crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None);
+        self.on_stack(|| crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None));
         Ok(())
     }
 

@@ -18,13 +18,19 @@ const PIXELS_PER_INCH: f64 = 96.0;
 const MAX_SHAPE_BODY_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 const MAX_SHAPE_INLINE_DEPTH: usize = docx_parse::nesting::MAX_INLINE_WRAPPERS;
 
-/// Shared styles for shape text lowering.
+/// Package context for drawing and field payloads.
 #[derive(Clone, Default)]
-pub struct ShapeStyles(Option<Arc<crate::seed::StyleResolver>>);
+pub struct ShapeStyles {
+    resolver: Option<Arc<crate::seed::StyleResolver>>,
+    pub(super) package_depth: usize,
+}
 
 impl ShapeStyles {
     pub(super) fn new(doc: &crate::EditingDoc) -> Self {
-        Self(doc.shape_style_resolver())
+        Self {
+            resolver: doc.shape_style_resolver(),
+            package_depth: doc.package_depth.get(),
+        }
     }
 }
 
@@ -32,18 +38,19 @@ impl std::fmt::Debug for ShapeStyles {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_tuple("ShapeStyles")
-            .field(&self.0.is_some())
+            .field(&self.resolver.is_some())
             .finish()
     }
 }
 
 impl PartialEq for ShapeStyles {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-            (None, None) => true,
-            _ => false,
-        }
+        self.package_depth == other.package_depth
+            && match (&self.resolver, &other.resolver) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -55,7 +62,7 @@ struct ShapeRunStyles<'a> {
 
 impl ShapeRunStyles<'_> {
     fn formatting(&self, run: &Value) -> RunFormatting {
-        let mut formatting = if let Some(source) = &self.env.shape_styles.0 {
+        let mut formatting = if let Some(source) = &self.env.shape_styles.resolver {
             let attributes =
                 crate::seed::payload(source.render_shape_run_attrs(run, self.paragraph.as_deref()))
                     .unwrap_or_default()
@@ -629,7 +636,7 @@ fn shape_paragraph(
     nested_sequences: &mut Vec<String>,
     env: &RenderEnv,
 ) -> ParagraphBlock {
-    let (mut values, paragraph_formatting) = if let Some(source) = &env.shape_styles.0 {
+    let (mut values, paragraph_formatting) = if let Some(source) = &env.shape_styles.resolver {
         let (properties, formatting) = source.render_paragraph(paragraph);
         let values: std::collections::BTreeMap<String, yrs::Any> = crate::seed::payload(properties)
             .unwrap_or_default()
@@ -675,7 +682,7 @@ fn shape_paragraph(
         attrs.list_marker_font_size = number_in(bullet, "size");
         attrs.list_marker_color = resolve_shape_color(bullet.get("color"), env);
     }
-    if env.shape_styles.0.is_some() {
+    if env.shape_styles.resolver.is_some() {
         let styled = super::lower_paragraph_attrs(
             &values,
             None,
@@ -689,7 +696,7 @@ fn shape_paragraph(
     } else {
         attrs.shading = shape_shading(field(paragraph, "formatting"), env);
     }
-    let defaults = if env.shape_styles.0.is_some() {
+    let defaults = if env.shape_styles.resolver.is_some() {
         super::paragraph_run_defaults(&values, super::paragraph_chain_size(env, &values), env)
     } else {
         RunFormatting::default()
@@ -981,7 +988,7 @@ fn shape_document_runs(run: &Value, styles: &ShapeRunStyles<'_>) -> Vec<Run> {
                 let payload = crate::seed::chart_payload(chart, &Default::default());
                 let values = crate::seed::payload(payload).ok()?;
                 let values = values.into_iter().collect();
-                let chart = super::lower_chart_block(&values, None, env)?;
+                let chart = super::lower_chart_block(&values, None, env).ok()??;
                 let mut image = super::lower_image_values(&values, &formatting, env);
                 image.width = chart.width;
                 image.height = chart.height;
