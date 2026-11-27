@@ -237,7 +237,9 @@ fn restore_namespaces(
     history: &mut Vec<(Vec<u8>, Option<bool>)>,
     scope: usize,
 ) {
-    while history.len() > scope && let Some((prefix, previous)) = history.pop() {
+    while history.len() > scope
+        && let Some((prefix, previous)) = history.pop()
+    {
         if let Some(word) = previous {
             namespaces.insert(prefix, word);
         } else {
