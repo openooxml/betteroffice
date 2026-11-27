@@ -1,0 +1,73 @@
+from queue import SimpleQueue
+from threading import Thread
+
+import pytest
+
+from betteroffice_docx import Document, ParseError
+from conftest import PARTS, W, W14, _package
+
+
+def _nested(shape: str, depth: int) -> bytes:
+    body = '<w:p w14:paraId="10000002"><w:r><w:t>Hello</w:t></w:r></w:p>'
+    for level in reversed(range(depth)):
+        wrapper = ("sdt", "tbl", "txbx")[level % 3] if shape == "mix" else shape
+        if wrapper == "sdt":
+            body = (
+                '<w:sdt><w:sdtPr><w:id w:val="1"/></w:sdtPr>'
+                f'<w:sdtContent>{body}</w:sdtContent></w:sdt>'
+            )
+        elif wrapper == "tbl":
+            body = (
+                '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>'
+                f'<w:tr><w:tc>{body}<w:p/></w:tc></w:tr></w:tbl>'
+            )
+        else:
+            body = (
+                '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/>'
+                f'<wp:docPr id="{level + 1}" name="Text Box"/><a:graphic>'
+                '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+                '<wps:wsp><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx>'
+                f'<w:txbxContent>{body}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>'
+                '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+            )
+    return _package({
+        **PARTS,
+        "word/document.xml": (
+            f'<w:document xmlns:w="{W}" xmlns:w14="{W14}" '
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            '<w:body><w:p w14:paraId="10000001"><w:r><w:t>Top</w:t></w:r></w:p>'
+            f'{body}<w:sectPr/></w:body></w:document>'
+        ),
+    })
+
+
+@pytest.mark.parametrize("shape", ["sdt", "tbl", "txbx", "mix"])
+def test_deep_nesting_on_a_default_thread(shape, layout_input):
+    failures = SimpleQueue()
+
+    def check():
+        try:
+            for limits, depth in [(None, 65), ({"max_nesting_depth": 128}, 129)]:
+                with pytest.raises(ParseError) as error:
+                    Document.open(_nested(shape, depth), limits=limits)
+                assert error.value.code == "nestingDepth"
+                assert "Top" in Document.open(_nested(shape, 1), limits=limits).text
+
+            limits = {"max_nesting_depth": 128}
+            document = Document.open(_nested(shape, 128), limits=limits)
+            assert document.layout(layout_input).pages > 0
+            document.replace_text("10000001", "Edited Top")
+            document.replace_text("10000002", "Edited Hello")
+            reopened = Document.open(document.save(), limits=limits)
+            assert reopened.paragraph("10000001").text == "Edited Top"
+            assert reopened.paragraph("10000002").text == "Edited Hello"
+        except BaseException as error:
+            failures.put(error)
+
+    thread = Thread(target=check)
+    thread.start()
+    thread.join()
+    if not failures.empty():
+        raise failures.get()
