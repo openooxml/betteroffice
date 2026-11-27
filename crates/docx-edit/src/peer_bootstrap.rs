@@ -78,10 +78,10 @@ impl PeerMetadataError {
             Self::ShapeMismatch => "shape-mismatch",
             Self::Truncated => "truncated",
             Self::InvalidLength => "invalid-length",
-            Self::Json(_) => "invalid-json",
             Self::Json(error) if docx_parse::nesting::nesting_depth_part(error).is_some() => {
                 "nestingDepth"
             }
+            Self::Json(_) => "invalid-json",
             Self::InvalidMetadata(_) => "invalid-metadata",
             Self::SourceMismatch => "source-mismatch",
             Self::Package(_) => "invalid-package",

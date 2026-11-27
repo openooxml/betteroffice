@@ -7,7 +7,8 @@ use crate::{ParseError, ParseLimits};
 pub(crate) use ooxml_drawingml::docx_json::{MAX_JSON_DEPTH, MAX_NESTING_DEPTH};
 
 pub const MAX_NESTING_CEILING: usize = 2 * MAX_NESTING_DEPTH;
-pub(crate) const MAX_INLINE_WRAPPERS: usize = MAX_NESTING_DEPTH / 4;
+#[doc(hidden)]
+pub const MAX_INLINE_WRAPPERS: usize = MAX_NESTING_DEPTH / 4;
 pub(crate) const MAX_XML_DEPTH: usize = 9 * MAX_NESTING_CEILING + 2 * MAX_INLINE_WRAPPERS + 32;
 
 #[doc(hidden)]
