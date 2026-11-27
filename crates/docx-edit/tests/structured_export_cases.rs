@@ -1752,11 +1752,20 @@ fn supported_table_depth_exports_its_innermost_paragraph() {
     while let Some(block) = pending.pop() {
         match &block.content {
             BlockKind::Table { table } => {
-                pending.extend(table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks));
+                pending.extend(
+                    table
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.cells)
+                        .flat_map(|cell| &cell.blocks),
+                );
             }
             BlockKind::ContentControl { blocks, .. } => pending.extend(blocks),
             _ if paragraph_like(block)
-                && matches!(&block.anchor, Anchor::Paragraph { para_id, .. } if para_id == "01000000") =>
+                && matches!(
+                    &block.anchor,
+                    Anchor::Paragraph { para_id, .. } if para_id == "01000000"
+                ) =>
             {
                 deepest = Some(block);
             }

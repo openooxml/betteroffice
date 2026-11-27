@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use docx_edit::session::{EditSessionCore, EngineErrorKind, Host};
-use docx_parse::MAX_NESTING_DEPTH;
+use docx_parse::{MAX_NESTING_DEPTH, S13SaveRequest};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -10,12 +11,24 @@ mod source {
 }
 
 fn session() -> EditSessionCore {
-    EditSessionCore::new(1, Host::new(Arc::new(|| 0), Arc::new(|| 1), Arc::new(|| 0.0)))
+    EditSessionCore::new(
+        1,
+        Host::new(Arc::new(|| 0), Arc::new(|| 1), Arc::new(|| 0.0)),
+    )
+}
+
+fn reparse_output(json: &str) -> Value {
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer).unwrap();
+    deserializer.end().unwrap();
+    value
 }
 
 fn paragraph(session: &EditSessionCore, text: &str) -> Option<(String, String)> {
     session.story_ids().into_iter().find_map(|story| {
-        let entries: Vec<Value> = serde_json::from_str(&session.paragraphs(&story).unwrap()).unwrap();
+        let entries: Vec<Value> =
+            serde_json::from_str(&session.paragraphs(&story).unwrap()).unwrap();
         let entry = entries.iter().find(|entry| entry["text"] == text)?;
         Some((story, entry["paraId"].as_str()?.to_owned()))
     })
@@ -23,23 +36,29 @@ fn paragraph(session: &EditSessionCore, text: &str) -> Option<(String, String)> 
 
 fn shape_text(session: &EditSessionCore, text: &str, replacement: Option<&str>) -> bool {
     for story in session.story_ids() {
-        let entries: Vec<Value> = serde_json::from_str(&session.story_segments(&story).unwrap()).unwrap();
+        let entries: Vec<Value> =
+            serde_json::from_str(&session.story_segments(&story).unwrap()).unwrap();
         let mut index = 0;
         for entry in entries {
             if let Some(json) = entry["payload"]["shapeJson"].as_str() {
-                let mut shape: Value = docx_parse::json::decode(json, "shape").unwrap();
+                let mut shape = reparse_output(json);
                 if let Some(node) = text_node(&mut shape, text) {
                     if let Some(replacement) = replacement {
                         node["text"] = json!(replacement);
                         let operations = json!([{
-                            "op": "setEmbedAttr", "index": index, "key": "shapeJson", "value": shape.to_string()
+                            "op": "setEmbedAttr",
+                            "index": index,
+                            "key": "shapeJson",
+                            "value": shape.to_string(),
                         }]);
                         session.apply_raw_ops(&story, &operations.to_string()).unwrap();
                     }
                     return true;
                 }
             }
-            index += entry["text"].as_str().map_or(1, |text| text.encode_utf16().count());
+            index += entry["text"]
+                .as_str()
+                .map_or(1, |text| text.encode_utf16().count());
         }
     }
     false
@@ -64,23 +83,30 @@ fn open_edit_save(shape: &str, depth: usize) {
     let bytes = source::package(shape, depth);
     let session = session();
     session.open_docx(&bytes, true, None, None).unwrap();
-    let layout = session.layout_document_with_regions_json(
-        r#"{"bodyStory":"body","renderEnv":{},"measured":[],"options":{"pageSize":{"w":816,"h":1056},"margins":{"top":96,"bottom":96,"left":96,"right":96}}}"#,
-    ).unwrap();
+    let layout = session
+        .layout_document_with_regions_json(concat!(
+            r#"{"bodyStory":"body","renderEnv":{},"measured":[],"#,
+            r#""options":{"pageSize":{"w":816,"h":1056},"#,
+            r#""margins":{"top":96,"bottom":96,"left":96,"right":96}}}"#,
+        ))
+        .unwrap();
     docx_parse::nesting::with_nesting_stack(depth, || {
-        let layout: Value = docx_parse::json::decode(&layout, "layout").unwrap();
+        let layout = reparse_output(&layout);
         assert!(!layout["layout"]["pages"].as_array().unwrap().is_empty());
         for text in ["Top", "Hello"] {
             if let Some((story, id)) = paragraph(&session, text) {
-                session.insert_text(&story, &id, 0, "Edited ", None, None).unwrap();
+                session
+                    .insert_text(&story, &id, 0, "Edited ", None, None)
+                    .unwrap();
             } else {
                 assert!(shape_text(&session, text, Some(&format!("Edited {text}"))));
             }
         }
 
-        let package = docx_parse::parse_docx_s9_wire(
-            &bytes, docx_parse::S9ParseOptions::default(),
-        ).unwrap().document.package;
+        let package = docx_parse::parse_docx_s9_wire(&bytes, docx_parse::S9ParseOptions::default())
+            .unwrap()
+            .document
+            .package;
         let mut document = serde_json::to_value(package.document).unwrap();
         for text in ["Top", "Hello"] {
             let edited = format!("Edited {text}");
@@ -88,15 +114,18 @@ fn open_edit_save(shape: &str, depth: usize) {
             text_node(&mut document["content"], text).unwrap()["text"] = json!(edited);
         }
         let sections = document["sections"].as_array().map(|sections| {
-            sections.iter().map(|section| {
-                let start = section["contentStart"].as_u64().unwrap() as usize;
-                let end = section["contentEnd"].as_u64().unwrap() as usize;
-                json!({
-                    "id": section["id"],
-                    "properties": section["properties"],
-                    "content": &document["content"].as_array().unwrap()[start..end],
+            sections
+                .iter()
+                .map(|section| {
+                    let start = section["contentStart"].as_u64().unwrap() as usize;
+                    let end = section["contentEnd"].as_u64().unwrap() as usize;
+                    json!({
+                        "id": section["id"],
+                        "properties": section["properties"],
+                        "content": &document["content"].as_array().unwrap()[start..end],
+                    })
                 })
-            }).collect::<Vec<_>>()
+                .collect::<Vec<_>>()
         });
         document["sections"] = json!(sections);
 
@@ -105,7 +134,12 @@ fn open_edit_save(shape: &str, depth: usize) {
         for part in &mut splices {
             part.as_object_mut().unwrap().remove("sectionOnly");
             part["paragraphs"] = json!(
-                part["paragraphs"].as_array().unwrap().iter().map(|entry| &entry[0]).collect::<Vec<_>>()
+                part["paragraphs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| &entry[0])
+                    .collect::<Vec<_>>()
             );
         }
         let request = json!({
@@ -119,12 +153,15 @@ fn open_edit_save(shape: &str, depth: usize) {
                 "splicedParts": splices,
             },
         });
-        let saved = docx_parse::write_docx_s13_json(&request.to_string(), &bytes).unwrap();
+        let request = serde_json::from_value(request).unwrap();
+        let saved = docx_parse::write_docx_s13(request, &bytes).unwrap();
         let reopened = self::session();
         reopened.open_docx(&saved, true, None, None).unwrap();
         for text in ["Edited Top", "Edited Hello"] {
-            assert!(paragraph(&reopened, text).is_some() || shape_text(&reopened, text, None),
-                "{shape} at {depth}: missing {text}");
+            assert!(
+                paragraph(&reopened, text).is_some() || shape_text(&reopened, text, None),
+                "{shape} at {depth}: missing {text}",
+            );
         }
     });
 }
@@ -146,7 +183,10 @@ fn refusal_keeps_the_session_usable() {
             .open_docx(&source::package(shape, MAX_NESTING_DEPTH + 1), true, None, None)
             .unwrap_err();
         assert_eq!(error.kind, EngineErrorKind::Message);
-        assert_eq!(error.message, "resource limit nestingDepth exceeded in word/document.xml");
+        assert_eq!(
+            error.message,
+            "resource limit nestingDepth exceeded in word/document.xml",
+        );
         session.open_docx(&source::package(shape, 1), true, None, None).unwrap();
         assert!(paragraph(&session, "Hello").is_some() || shape_text(&session, "Hello", None));
     }
@@ -163,4 +203,75 @@ fn font_preflight_accepts_the_bound_and_refuses_the_next_level() {
             PreflightError::Limit,
         );
     }
+}
+
+#[test]
+fn caller_layout_request_keeps_serde_recursion_limit() {
+    let session = session();
+    session
+        .open_docx(&source::package("tbl", 1), true, None, None)
+        .unwrap();
+    let input = format!(
+        r#"{{"bodyStory":"body","renderEnv":{{"extra":{}null{}}}}}"#,
+        "[".repeat(200),
+        "]".repeat(200),
+    );
+    let expected = serde_json::from_str::<Value>(&input).unwrap_err().to_string();
+    assert!(expected.starts_with("recursion limit exceeded"));
+    let error = session.layout_document_with_regions_json(&input).unwrap_err();
+    assert_eq!(error.message, format!("parse: {expected}"));
+}
+
+#[test]
+fn caller_save_request_keeps_serde_recursion_limit() {
+    let bytes = source::package("tbl", 1);
+    let request = format!(
+        concat!(
+            r#"{{"determinism":{{"seed":"{}","now":"2026-01-01T00:00:00.000Z"}},"#,
+            r#""document":{{"content":[{{"type":"paragraph","formatting":{{}},"#,
+            r#""content":[],"extra":{}null{}}}]}}}}"#,
+        ),
+        "0".repeat(64),
+        "[".repeat(200),
+        "]".repeat(200),
+    );
+
+    let expected = serde_json::from_str::<S13SaveRequest>(&request)
+        .unwrap_err()
+        .to_string();
+    assert!(expected.starts_with("recursion limit exceeded"));
+    assert_eq!(
+        docx_parse::write_docx_s13_json(&request, &bytes).unwrap_err(),
+        expected,
+    );
+}
+
+#[test]
+fn font_preflight_skips_an_unreferenced_oversized_header() {
+    use ooxml_font_preflight::docx_font_preflight;
+
+    let source = source::package("tbl", 1);
+    let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
+    let relationships = concat!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rIdHeader" Target="header1.xml" "#,
+        r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>"#,
+        "</Relationships>",
+    );
+    parts.push((
+        "word/_rels/document.xml.rels".to_owned(),
+        relationships.as_bytes().to_vec(),
+    ));
+    let header_xml =
+        r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#;
+    let mut header = header_xml.as_bytes().to_vec();
+    header.resize(32 * 1024 * 1024, b' ');
+    header.extend_from_slice(b"</w:hdr>");
+    parts.push(("word/header1.xml".to_owned(), header));
+
+    let package = ooxml_opc::rezip_parts(&parts).unwrap();
+    assert_eq!(
+        docx_font_preflight(&package).unwrap(),
+        docx_font_preflight(&source).unwrap(),
+    );
 }
