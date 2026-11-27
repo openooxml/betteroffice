@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
 
-use crate::{ParseError, ParseLimits};
+use crate::{ParseBudget, ParseError, ParseLimits};
 
 pub(crate) const MAX_NESTING_DEPTH: usize =
     nesting_bound(option_env!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH"));
@@ -90,6 +90,26 @@ pub(crate) fn scan_xml_nesting(
     limits: &ParseLimits,
     story_root: bool,
 ) -> Result<(usize, usize), ParseError> {
+    scan_nesting(xml, part, limits, story_root, None)
+}
+
+pub(crate) fn scan_open_story(
+    xml: &[u8],
+    part: &str,
+    limits: &ParseLimits,
+    budget: &mut ParseBudget<'_>,
+) -> Result<usize, ParseError> {
+    budget.charge_xml_bytes(xml.len(), part)?;
+    scan_nesting(xml, part, limits, false, Some(budget)).map(|(depth, _)| depth)
+}
+
+fn scan_nesting(
+    xml: &[u8],
+    part: &str,
+    limits: &ParseLimits,
+    story_root: bool,
+    mut budget: Option<&mut ParseBudget<'_>>,
+) -> Result<(usize, usize), ParseError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().check_end_names = false;
     let mut frames = [Frame::default(); MAX_XML_DEPTH + 1];
@@ -108,6 +128,9 @@ pub(crate) fn scan_xml_nesting(
                 offset: reader.buffer_position(),
                 message: error.to_string(),
             })?;
+        if let Some(budget) = &mut budget {
+            budget.charge_event(part)?;
+        }
         let empty = matches!(event, Event::Empty(_));
         match event {
             Event::Start(start) | Event::Empty(start) => {
@@ -214,8 +237,7 @@ fn restore_namespaces(
     history: &mut Vec<(Vec<u8>, Option<bool>)>,
     scope: usize,
 ) {
-    while history.len() > scope {
-        let (prefix, previous) = history.pop().unwrap();
+    while history.len() > scope && let Some((prefix, previous)) = history.pop() {
         if let Some(word) = previous {
             namespaces.insert(prefix, word);
         } else {

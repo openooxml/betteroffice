@@ -9,7 +9,7 @@ use crate::media::MediaMap;
 use crate::numbering::NumberingMap;
 use crate::paragraph::HexIdAllocator;
 use crate::relationships::{
-    Relationship, RelationshipMap, RelationshipTarget, office_document_path, parse_relationships,
+    RelationshipMap, RelationshipTarget, office_document_path, parse_relationships,
     relationship_part_path, relationship_types, resolve_relationship_target,
 };
 use crate::smart_art::SmartArtContext;
@@ -42,6 +42,14 @@ pub struct HeaderFooterAliasGroup {
     pub is_header: bool,
     pub part_path: String,
     pub relationship_ids: Vec<String>,
+}
+
+pub(crate) struct HeaderFooterPart<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) xml: &'a [u8],
+    relationship_id: String,
+    is_header: bool,
+    expected_path: String,
 }
 
 /// Parse one `w:hdr` or `w:ftr` root through the same dispatcher used by the
@@ -145,16 +153,92 @@ pub fn parse_related_header_footers_with_aliases(
     ),
     ParseError,
 > {
-    let mut headers = IndexMap::new();
-    let mut footers = IndexMap::new();
-    let mut aliases = IndexMap::new();
     let document_path = office_document_path(parts, budget)?;
-    for (relationship_id, relationship) in document_relationships {
-        let Some((is_header, expected_path, part_path, xml)) =
-            related_header_footer_part(parts, &document_path, relationship)?
+    let selected =
+        select_header_footer_parts(parts, &document_path, document_relationships, |_, _| true)?;
+    parse_header_footer_parts(
+        parts,
+        selected,
+        document_relationships,
+        theme,
+        styles,
+        doc_defaults,
+        numbering,
+        media,
+        charts,
+        smart_art,
+        budget,
+        ids,
+    )
+}
+
+pub(crate) fn select_header_footer_parts<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    document_path: &str,
+    relationships: &RelationshipMap,
+    includes: impl Fn(&str, bool) -> bool,
+) -> Result<Vec<HeaderFooterPart<'a>>, ParseError> {
+    let mut selected = Vec::new();
+    for (id, relationship) in relationships {
+        let is_header = match relationship.relationship_type.as_str() {
+            relationship_types::HEADER => true,
+            relationship_types::FOOTER => false,
+            _ => continue,
+        };
+        if !includes(id, is_header) {
+            continue;
+        }
+        let RelationshipTarget::Internal(expected_path) =
+            resolve_relationship_target(document_path, relationship)?
         else {
             continue;
         };
+        if let Some((path, xml)) = find_part_case_insensitive(parts, &expected_path) {
+            selected.push(HeaderFooterPart {
+                path,
+                xml,
+                relationship_id: id.clone(),
+                is_header,
+                expected_path,
+            });
+        }
+    }
+    Ok(selected)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_header_footer_parts(
+    parts: &[(String, Vec<u8>)],
+    selected: Vec<HeaderFooterPart<'_>>,
+    document_relationships: &RelationshipMap,
+    theme: Option<&Theme>,
+    styles: Option<&StyleMap>,
+    doc_defaults: Option<&DocDefaults>,
+    numbering: Option<&NumberingMap>,
+    media: &MediaMap,
+    charts: &ChartPartsMap,
+    smart_art: &mut SmartArtContext,
+    budget: &mut ParseBudget<'_>,
+    ids: &mut HexIdAllocator,
+) -> Result<
+    (
+        IndexMap<String, HeaderFooter>,
+        IndexMap<String, HeaderFooter>,
+        Vec<HeaderFooterAliasGroup>,
+    ),
+    ParseError,
+> {
+    let mut headers = IndexMap::new();
+    let mut footers = IndexMap::new();
+    let mut aliases = IndexMap::new();
+    for HeaderFooterPart {
+        path: part_path,
+        xml,
+        relationship_id,
+        is_header,
+        expected_path,
+    } in selected
+    {
         let relationships_path = relationship_part_path(part_path);
         let part_relationships = find_part_case_insensitive(parts, &relationships_path)
             .map(|(path, xml)| parse_relationships(xml, path, budget))
@@ -182,39 +266,21 @@ pub fn parse_related_header_footers_with_aliases(
         };
         let story = parse_header_footer(root, is_header, "default", &mut parser)?;
         budget.connector_story = None;
-        if is_header {
-            headers.insert(relationship_id.clone(), story);
-        } else {
-            footers.insert(relationship_id.clone(), story);
-        }
         record_alias(
             &mut aliases,
             parts,
             is_header,
             &expected_path,
             part_path,
-            relationship_id,
+            &relationship_id,
         );
+        if is_header {
+            headers.insert(relationship_id, story);
+        } else {
+            footers.insert(relationship_id, story);
+        }
     }
     Ok((headers, footers, alias_groups(aliases)))
-}
-
-fn related_header_footer_part<'a>(
-    parts: &'a [(String, Vec<u8>)],
-    document_path: &str,
-    relationship: &Relationship,
-) -> Result<Option<(bool, String, &'a str, &'a [u8])>, ParseError> {
-    let is_header = relationship.relationship_type == relationship_types::HEADER;
-    if !is_header && relationship.relationship_type != relationship_types::FOOTER {
-        return Ok(None);
-    }
-    let RelationshipTarget::Internal(expected_path) =
-        resolve_relationship_target(document_path, relationship)?
-    else {
-        return Ok(None);
-    };
-    Ok(find_part_case_insensitive(parts, &expected_path)
-        .map(|(part_path, xml)| (is_header, expected_path, part_path, xml)))
 }
 
 fn record_alias(
