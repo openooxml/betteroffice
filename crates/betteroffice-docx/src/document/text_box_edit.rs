@@ -31,7 +31,7 @@ impl Document {
                     return;
                 }
                 let edited = (|| {
-                    let mut paragraph: Paragraph = serde::Deserialize::deserialize(&*value)
+                    let mut paragraph: Paragraph = serde_json::from_value(value.clone())
                         .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
                     let (receipt, _) =
                         edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
