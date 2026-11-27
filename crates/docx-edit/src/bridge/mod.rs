@@ -1547,23 +1547,27 @@ fn walk_story_chunks<T: ReadTxn>(
                     instruction.as_deref(),
                     shared_any(field, txn, "resultProjection").as_ref(),
                 );
-                paragraph_runs.push(RawRun {
-                    kind: RawRunKind::Field {
+                let display_text = if hidden {
+                    String::new()
+                } else {
+                    revealed_field_text(
+                        || shared_map_string(field, txn, "fieldData"),
+                        shared_any(field, txn, "resultProjection").is_some(),
+                        env,
+                    )
+                    .unwrap_or_else(|| {
+                        shared_map_string(field, txn, "displayText").unwrap_or_default()
+                    })
+                };
+                let shows_code_text = is_display_code_field(&field_type);
+                let kind = if shows_code_text {
+                    RawRunKind::Text(display_text)
+                } else {
+                    RawRunKind::Field {
                         field_type: mapped_type.clone(),
                         raw_type: (field_type != mapped_type).then_some(field_type),
                         instruction,
-                        fallback: Some(if hidden {
-                            String::new()
-                        } else {
-                            revealed_field_text(
-                                || shared_map_string(field, txn, "fieldData"),
-                                shared_any(field, txn, "resultProjection").is_some(),
-                                env,
-                            )
-                            .unwrap_or_else(|| {
-                                shared_map_string(field, txn, "displayText").unwrap_or_default()
-                            })
-                        }),
+                        fallback: Some(display_text),
                         source: field_join
                             .as_ref()
                             .and_then(|_| shared_map_string(field, txn, "fieldData")),
@@ -1572,18 +1576,24 @@ fn walk_story_chunks<T: ReadTxn>(
                             .and_then(any_bool)
                             .unwrap_or(false),
                         nested_sequences,
-                    },
-                    formatting: lower_run_formatting(attributes, env),
-                    story_start: story_index,
-                    story_end: story_index + 1,
-                    pm_start: paragraph_pm_units,
-                    pm_end: paragraph_pm_units + 1,
-                    inherited_hyperlink: inherited_hyperlink_style(attributes, env),
-                    hyperlink_size_inherited: false,
-                    inline_sdt_widget: None,
-                    atom: true,
-                    revision_hidden: env.revision_hidden(attributes),
-                });
+                    }
+                };
+                let empty_code_text = matches!(&kind, RawRunKind::Text(text) if text.is_empty());
+                if !empty_code_text {
+                    paragraph_runs.push(RawRun {
+                        kind,
+                        formatting: lower_run_formatting(attributes, env),
+                        story_start: story_index,
+                        story_end: story_index + 1,
+                        pm_start: paragraph_pm_units,
+                        pm_end: paragraph_pm_units + 1,
+                        inherited_hyperlink: inherited_hyperlink_style(attributes, env),
+                        hyperlink_size_inherited: false,
+                        inline_sdt_widget: None,
+                        atom: true,
+                        revision_hidden: env.revision_hidden(attributes),
+                    });
+                }
                 story_index += 1;
                 paragraph_pm_units += 1;
                 at_block_boundary = false;
@@ -3087,7 +3097,12 @@ fn lower_image_values(
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: map_bool(values, "noChangeAspect"),
-        effect_extent: None,
+        effect_extent: {
+            let top = map_number(values, "effectExtentTop");
+            let bottom = map_number(values, "effectExtentBottom");
+            (top.is_some() || bottom.is_some())
+                .then(|| serde_json::json!({ "top": top, "bottom": bottom }))
+        },
         effects: None,
         outline: image_outline(values, env),
         decorative: None,
@@ -4510,6 +4525,10 @@ fn collect_shape_sequences(shape: &ShapeBlock, opaque_sequences: &mut BTreeSet<S
     for child in &shape.children {
         collect_shape_sequences(child, opaque_sequences);
     }
+}
+
+fn is_display_code_field(field_type: &str) -> bool {
+    matches!(field_type, "MACROBUTTON" | "GOTOBUTTON")
 }
 
 fn lower_nested_sequences(
