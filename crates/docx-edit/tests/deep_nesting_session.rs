@@ -223,7 +223,63 @@ fn caller_layout_request_keeps_serde_recursion_limit() {
 }
 
 #[test]
-fn caller_save_request_keeps_serde_recursion_limit() {
+fn session_models_save_through_s13_json_at_depth_64() {
+    for shape in ["sdt", "txbx"] {
+        let bytes = source::package(shape, 64);
+        let session = session();
+        session.open_docx(&bytes, true, None, None).unwrap();
+        docx_parse::nesting::with_nesting_stack(64, || {
+            let package =
+                docx_parse::parse_docx_s9_wire(&bytes, docx_parse::S9ParseOptions::default())
+                    .unwrap()
+                    .document
+                    .package;
+            let mut document = serde_json::to_value(package.document).unwrap();
+            document.as_object_mut().unwrap().remove("sections");
+
+            if let Some((story, id)) = paragraph(&session, "Hello") {
+                session
+                    .insert_text(&story, &id, 0, "Edited ", None, None)
+                    .unwrap();
+                let paragraphs: Vec<Value> =
+                    serde_json::from_str(&session.paragraphs(&story).unwrap()).unwrap();
+                let edited = paragraphs
+                    .iter()
+                    .find(|entry| entry["paraId"] == id)
+                    .unwrap();
+                text_node(&mut document["content"], "Hello").unwrap()["text"] =
+                    edited["text"].clone();
+            } else {
+                assert!(shape_text(&session, "Hello", Some("Edited Hello")));
+                let segments: Vec<Value> =
+                    serde_json::from_str(&session.story_segments("body").unwrap()).unwrap();
+                let edited = segments
+                    .iter()
+                    .find_map(|entry| entry["payload"]["shapeJson"].as_str())
+                    .unwrap();
+                let run_content = &mut document["content"][1]["content"][0]["content"][0];
+                assert_eq!(run_content["type"], "shape");
+                run_content["shape"] = reparse_output(edited);
+            }
+
+            let request = json!({
+                "determinism": {"seed": "0".repeat(64), "now": "2026-01-01T00:00:00.000Z"},
+                "document": document,
+                "relationshipEntries": package.relationship_entries,
+                "options": {"updateModifiedDate": false},
+            });
+            let saved = docx_parse::write_docx_s13_json(&request.to_string(), &bytes)
+                .unwrap_or_else(|error| panic!("{shape}: {error}"));
+            let reopened = self::session();
+            reopened.open_docx(&saved, true, None, None).unwrap();
+            assert!(
+                paragraph(&reopened, "Edited Hello").is_some()
+                    || shape_text(&reopened, "Edited Hello", None),
+                "{shape}: missing the edited innermost text",
+            );
+        });
+    }
+
     let bytes = source::package("tbl", 1);
     let request = format!(
         concat!(
