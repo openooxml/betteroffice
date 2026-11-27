@@ -3914,13 +3914,22 @@ fn emu_to_pixels(value: f64) -> f64 {
 /// One inset of the shape's text body in px, as the display list reads it, so
 /// the wrap width measured here is the width the text is later emitted into.
 fn text_body_inset(shape: &ShapeBlock, side: &str) -> f64 {
-    shape
+    let margin = shape
         .text_body_properties
         .as_ref()
         .and_then(|properties| properties.get("margins"))
         .and_then(|margins| margins.get(side))
         .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let half_line = shape
+        .stroke
+        .as_ref()
+        .and_then(|stroke| stroke.get("width"))
+        .and_then(Value::as_f64)
         .unwrap_or(0.0)
+        .max(0.0)
+        / 2.0;
+    margin + half_line
 }
 
 fn measure_shape(

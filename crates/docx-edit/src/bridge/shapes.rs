@@ -565,6 +565,14 @@ fn shape_inner_text(
             (None, background),
         );
     }
+    if let Some(spacing) = blocks
+        .first_mut()
+        .and_then(|first| first.attrs.as_mut())
+        .and_then(|attrs| attrs.spacing.as_mut())
+        .filter(|spacing| spacing.before_auto == Some(true))
+    {
+        spacing.before = Some(0.0);
+    }
     Some(blocks)
 }
 

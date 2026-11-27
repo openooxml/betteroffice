@@ -10847,22 +10847,24 @@ fn emit_shape_fragment_with_clip(
             .text_body_properties
             .as_ref()
             .and_then(|properties| properties.get("margins"));
-        let margin_left = body_margins
-            .and_then(|margins| margins.get("left"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_right = body_margins
-            .and_then(|margins| margins.get("right"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_top = body_margins
-            .and_then(|margins| margins.get("top"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_bottom = body_margins
-            .and_then(|margins| margins.get("bottom"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let half_line = block
+            .stroke
+            .as_ref()
+            .and_then(|stroke| stroke.width)
+            .unwrap_or(0.0)
+            .max(0.0)
+            / 2.0;
+        let margin = |side: &str| {
+            body_margins
+                .and_then(|margins| margins.get(side))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                + half_line
+        };
+        let margin_left = margin("left");
+        let margin_right = margin("right");
+        let margin_top = margin("top");
+        let margin_bottom = margin("bottom");
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -10906,11 +10908,11 @@ fn emit_shape_fragment_with_clip(
         let content_x = frag.x + margin_left + (body_width - content_width) / 2.0;
         let content_y = frag.y + margin_top + (body_height - available_height) / 2.0;
         let text_start = prims.len();
-        let bounded = group_clip.is_some()
-            && properties
-                .and_then(|properties| properties.get("autoFit"))
-                .and_then(Value::as_str)
-                != Some("shape")
+        let auto_fit = properties
+            .and_then(|properties| properties.get("autoFit"))
+            .and_then(Value::as_str);
+        let bounded = (group_clip.is_some() || auto_fit == Some("none"))
+            && auto_fit != Some("shape")
             && properties
                 .and_then(|properties| properties.get("verticalOverflow"))
                 .and_then(Value::as_str)
@@ -10922,7 +10924,7 @@ fn emit_shape_fragment_with_clip(
             let y_offset = anchor_offset + top;
             let para_y = content_y + y_offset;
             let mut line_y = y_offset;
-            let to_line = if bounded {
+            let to_line = if bounded && group_clip.is_some() {
                 pm.lines
                     .iter()
                     .take_while(|line| {
