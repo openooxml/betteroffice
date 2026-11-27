@@ -90,6 +90,7 @@ pub use font_store::{
 };
 pub use line_break::{
     BreakOpportunity, break_allowed_between, break_opportunities, presentation_break_opportunities,
+    presentation_break_opportunities_with, word_break_opportunities,
 };
 pub use measure::{
     FontChains, FontSlotUse, GlyphRunHead, GlyphRunWriter, MeasureError, MeasureInput,
