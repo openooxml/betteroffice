@@ -572,18 +572,18 @@ fn parse_s9_package_impl(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn parse_s9_package_inner(
+fn parse_s9_package_inner<'a>(
     parts: &[(String, Vec<u8>)],
     data: &[u8],
     options: S9ParseOptions,
     limits: &ParseLimits,
     body_blocks: Option<usize>,
-    media_table: Option<&MediaTable>,
+    media_table: Option<&'a MediaTable>,
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
     document_path: String,
-    mut budget: ParseBudget<'_>,
+    mut budget: ParseBudget<'a>,
     mut depth: usize,
 ) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     budget.preview_connectors = capture_connectors.then(Default::default);
