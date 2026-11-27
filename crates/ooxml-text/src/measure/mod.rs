@@ -503,6 +503,9 @@ pub fn measure_paragraph_typed(
         mark_font,
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
+        default_tab_twips: tabs::default_interval_twips(
+            attrs.and_then(|a| a.default_tab_stop_twips),
+        ),
         indent_left_px: insets.left,
         first_line_offset_px: insets.first_line_offset + marker_advance,
         zones,

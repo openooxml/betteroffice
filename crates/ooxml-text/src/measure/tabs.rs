@@ -41,6 +41,13 @@ const PEN_ON_STOP_TWIPS: f32 = 0.05;
 /// The implicit grid is laid out to ten inches past the left indent.
 const GRID_CEILING_SPAN_TWIPS: f32 = 14_400.0;
 
+/// The paragraph's default tab interval (`w:defaultTabStop`), else 720 twips.
+pub(super) fn default_interval_twips(declared: Option<f32>) -> f32 {
+    declared
+        .filter(|twips| twips.is_finite() && *twips >= 1.0 && *twips <= 31_680.0)
+        .unwrap_or(DEFAULT_TAB_INTERVAL_TWIPS)
+}
+
 /// Converts 96-DPI pixels to twips.
 pub(super) fn px_to_twips(px: f32) -> f32 {
     px / 96.0 * 1440.0
@@ -76,9 +83,13 @@ fn same_stop_position(a: f32, b: f32) -> bool {
 }
 
 /// The paragraph's effective stop list, in twips, sorted by position:
-/// declared stops overlaid on the implicit 720-twip grid, with `clear`
+/// declared stops overlaid on the implicit `interval`-twip grid, with `clear`
 /// entries knocked out.
-fn compute_tab_stops(declared: &[TabStopIn], left_indent_twips: f32) -> Vec<(f32, StopKind)> {
+fn compute_tab_stops(
+    declared: &[TabStopIn],
+    left_indent_twips: f32,
+    interval: f32,
+) -> Vec<(f32, StopKind)> {
     let mut kept: Vec<(f32, StopKind)> = Vec::new();
     let mut cleared_at: Vec<f32> = Vec::new();
     for stop in declared {
@@ -115,9 +126,8 @@ fn compute_tab_stops(declared: &[TabStopIn], left_indent_twips: f32) -> Vec<(f32
         left_indent_twips
     };
     let grid_ceiling = left_indent_twips + GRID_CEILING_SPAN_TWIPS;
-    let mut grid_pos =
-        ((grid_seed / DEFAULT_TAB_INTERVAL_TWIPS).floor() + 1.0) * DEFAULT_TAB_INTERVAL_TWIPS;
-    while grid_pos - DEFAULT_TAB_INTERVAL_TWIPS < grid_ceiling {
+    let mut grid_pos = ((grid_seed / interval).floor() + 1.0) * interval;
+    while grid_pos - interval < grid_ceiling {
         let shadowed = kept.iter().any(|s| same_stop_position(s.0, grid_pos));
         let knocked_out = cleared_at.iter().any(|&p| same_stop_position(p, grid_pos));
         let duplicates_indent =
@@ -125,7 +135,7 @@ fn compute_tab_stops(declared: &[TabStopIn], left_indent_twips: f32) -> Vec<(f32
         if !shadowed && !knocked_out && !duplicates_indent {
             grid.push((grid_pos, StopKind::Start));
         }
-        grid_pos += DEFAULT_TAB_INTERVAL_TWIPS;
+        grid_pos += interval;
     }
 
     grid.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -134,8 +144,8 @@ fn compute_tab_stops(declared: &[TabStopIn], left_indent_twips: f32) -> Vec<(f32
 
 /// Distance from `from_x_px` to the next default-grid line, a full stride
 /// when already sitting exactly on one.
-fn default_grid_advance(from_x_px: f32) -> f32 {
-    let stride_px = twips_to_px(DEFAULT_TAB_INTERVAL_TWIPS);
+fn default_grid_advance(from_x_px: f32, interval: f32) -> f32 {
+    let stride_px = twips_to_px(interval);
     let advance = stride_px - (from_x_px % stride_px);
     if advance <= 0.0 { stride_px } else { advance }
 }
@@ -166,16 +176,18 @@ pub(super) fn calculate_tab_width(
     left_indent_twips: f32,
     following_width_px: f32,
     available_width_px: f32,
+    interval_twips: f32,
 ) -> TabAdvance {
+    let interval = default_interval_twips(Some(interval_twips));
     let current_x_twips = px_to_twips(current_x_px);
-    let grid = compute_tab_stops(declared, left_indent_twips);
+    let grid = compute_tab_stops(declared, left_indent_twips, interval);
 
     // past every stop in the grid: plain default-interval spacing
     let Some(&(pos, kind)) = grid
         .iter()
         .find(|s| s.0 > current_x_twips + PEN_ON_STOP_TWIPS)
     else {
-        return TabAdvance::start(default_grid_advance(current_x_px));
+        return TabAdvance::start(default_grid_advance(current_x_px, interval));
     };
 
     let mut width = twips_to_px(pos) - current_x_px;
@@ -196,7 +208,7 @@ pub(super) fn calculate_tab_width(
     // following content wider than the span: give up on the stop and use the
     // default grid instead
     if width < 1.0 {
-        return TabAdvance::start(default_grid_advance(current_x_px));
+        return TabAdvance::start(default_grid_advance(current_x_px, interval));
     }
     if kind == StopKind::End && width > available_width_px + 1e-3 {
         let clamped = available_width_px - following_width_px;

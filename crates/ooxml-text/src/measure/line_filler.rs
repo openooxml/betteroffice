@@ -82,6 +82,8 @@ pub(super) struct FillParams<'a> {
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
     pub tabs: &'a [TabStopIn],
+    /// Default tab stop interval (`w:defaultTabStop`) in twips.
+    pub default_tab_twips: f32,
     /// `indent.left` in px — tab stops are content-area-relative, so the
     /// indent is added back when converting line x to grid coordinates.
     pub indent_left_px: f32,
@@ -560,6 +562,7 @@ impl Filler<'_> {
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
+            self.p.default_tab_twips,
         )
     }
 
@@ -1613,6 +1616,7 @@ mod tests {
             mark_font: None,
             compat: &compat,
             tabs: &[],
+            default_tab_twips: tabs::DEFAULT_TAB_INTERVAL_TWIPS,
             indent_left_px: 0.0,
             first_line_offset_px: 0.0,
             zones: &[],

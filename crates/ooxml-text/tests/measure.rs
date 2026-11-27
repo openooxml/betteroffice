@@ -2148,14 +2148,15 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
     )
     .unwrap();
     assert_eq!(measured["lines"].as_array().unwrap().len(), 2);
+    let next_stop = |x: f64| ((x / grid_interval).floor() + 1.0) * grid_interval;
     approx(
         measured["lines"][0]["width"].as_f64().unwrap(),
-        144.0 - body_start + W0,
+        next_stop(body_start) - body_start + W0,
         "first-line tab advances from the marker stop",
     );
     approx(
         measured["lines"][1]["width"].as_f64().unwrap(),
-        144.0 - 113.4 + W0,
+        next_stop(113.4) - 113.4 + W0,
         "second-line tab advances from the left indent",
     );
     assert!(measured["lines"][1].get("markerTabOffset").is_none());
@@ -3982,4 +3983,32 @@ fn auto_spacing_crosses_runs_and_gates_digits_separately() {
         4.0,
         "the digit opt-out leaves the letter boundary alone",
     );
+}
+
+#[test]
+fn default_tab_stops_follow_the_document_interval() {
+    for (interval, expected_stop) in [(Some(368.0), 368.0 / 15.0), (None, 48.0)] {
+        let mut attrs = json!({});
+        if let Some(twips) = interval {
+            attrs["defaultTabStopTwips"] = json!(twips);
+        }
+        let measured = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "text", "text": "0" },
+                    { "kind": "tab" },
+                    { "kind": "text", "text": "0" }
+                ],
+                "attrs": attrs
+            }),
+            400.0,
+        )
+        .unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            expected_stop + W0,
+            &format!("tab with interval {interval:?}"),
+        );
+    }
 }
