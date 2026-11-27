@@ -13,7 +13,7 @@ use docx_raster::{
 };
 use serde_json::{Number, Value, json};
 
-use crate::{Document, DocumentModel, Error, Result};
+use crate::{Document, DocumentModel, Error, ParseLimits, Result};
 
 #[cfg(feature = "render-path-counter")]
 std::thread_local! {
@@ -228,7 +228,7 @@ impl Document {
                 source_ordinals: true,
                 ..Default::default()
             },
-            &self.parse_limits,
+            &ParseLimits::default(),
         )?;
         docx_parse::nesting::with_nesting_stack(depth, || {
             let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;

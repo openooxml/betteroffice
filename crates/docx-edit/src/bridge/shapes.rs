@@ -1790,10 +1790,9 @@ mod tests {
             matches!(&page_runs[..], [Run::Field(field)] if field.field_type == "PAGE"),
             "{page_runs:?}"
         );
-        let nested = (0..6).fold(
-            reference,
-            |inner, _| json!({"type": "inlineSdt", "content": [inner]}),
-        );
+        let nested = (0..MAX_SHAPE_INLINE_DEPTH - 2).fold(reference, |inner, _| {
+            json!({"type": "inlineSdt", "content": [inner]})
+        });
         let deep = runs(&nested);
         assert!(
             matches!(&deep[..], [Run::Field(field)] if field.fallback.as_deref() == Some("p")),

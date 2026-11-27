@@ -17,7 +17,7 @@ use crate::document::{DocumentBody, extract_all_template_variables, parse_docume
 use crate::fonts::{FontTable, parse_font_table};
 use crate::header_footer::{HeaderFooter, parse_related_header_footers};
 use crate::media::{MediaFile, MediaScan, MediaTable, build_media_map_with_warnings};
-use crate::nesting::{scan_open_package, with_nesting_stack};
+use crate::nesting::{scan_package, with_nesting_stack};
 use crate::notes::Note;
 use crate::numbering::{NumberingDefinitions, parse_numbering};
 use crate::paragraph::{HexIdAllocator, Paragraph};
@@ -549,7 +549,7 @@ fn parse_s9_package_impl(
     }
     let mut budget = ParseBudget::new(limits);
     let document_path = crate::relationships::office_document_path(parts, &mut budget)?;
-    let depth = scan_open_package(parts, &document_path, limits, budget.clone())?;
+    let depth = scan_package(parts, limits, false)?;
     with_nesting_stack(depth, || {
         parse_s9_package_inner(
             parts,

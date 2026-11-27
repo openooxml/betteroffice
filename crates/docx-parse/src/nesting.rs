@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
 
-use crate::{ParseBudget, ParseError, ParseLimits};
+use crate::{ParseError, ParseLimits};
 
 pub(crate) const MAX_NESTING_DEPTH: usize =
     nesting_bound(option_env!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH"));
@@ -90,37 +90,8 @@ pub(crate) fn scan_xml_nesting(
     limits: &ParseLimits,
     story_root: bool,
 ) -> Result<(usize, usize), ParseError> {
-    scan_nesting(xml, part, limits, story_root, None)
-}
-
-pub(crate) fn scan_open_package(
-    parts: &[(String, Vec<u8>)],
-    document_path: &str,
-    limits: &ParseLimits,
-    mut budget: ParseBudget<'_>,
-) -> Result<usize, ParseError> {
-    let mut depth = 0;
-    for (path, xml) in xml_parts(parts) {
-        let scan_budget = if path.eq_ignore_ascii_case(document_path) {
-            budget.charge_xml_bytes(xml.len(), path)?;
-            Some(&mut budget)
-        } else {
-            None
-        };
-        depth = depth.max(scan_nesting(xml, path, limits, false, scan_budget)?.0);
-    }
-    Ok(depth)
-}
-
-fn scan_nesting(
-    xml: &[u8],
-    part: &str,
-    limits: &ParseLimits,
-    story_root: bool,
-    mut budget: Option<&mut ParseBudget<'_>>,
-) -> Result<(usize, usize), ParseError> {
     let mut reader = Reader::from_reader(xml);
-    reader.config_mut().check_end_names = false;
+    reader.config_mut().allow_dangling_amp = true;
     let mut frames = [Frame::default(); MAX_XML_DEPTH + 1];
     let mut namespaces = HashMap::new();
     let mut history = Vec::new();
@@ -128,24 +99,16 @@ fn scan_nesting(
     let mut deepest = 0;
     let mut elements = 0;
     let combined_cap = limits.max_nesting_depth.min(MAX_NESTING_CEILING);
-    let element_cap = limits.max_xml_depth.min(MAX_XML_DEPTH);
-    loop {
-        let event = reader
-            .read_event()
-            .map_err(|error| ParseError::MalformedXml {
-                part: part.to_owned(),
-                offset: reader.buffer_position(),
-                message: error.to_string(),
-            })?;
-        if let Some(budget) = &mut budget {
-            budget.charge_event(part)?;
-        }
+    'scan: while let Ok(event) = reader.read_event() {
         let empty = matches!(event, Event::Empty(_));
         match event {
             Event::Start(start) | Event::Empty(start) => {
                 let scope = history.len();
                 let decoder = reader.decoder();
-                for attribute in start.attributes().with_checks(false).flatten() {
+                for attribute in start.attributes().with_checks(false) {
+                    let Ok(attribute) = attribute else {
+                        break 'scan;
+                    };
                     let key = attribute.key.as_ref();
                     let prefix = if key == b"xmlns" {
                         &b""[..]
@@ -218,7 +181,7 @@ fn scan_nesting(
                 if frame.combined > combined_cap || frame.inline > MAX_INLINE_WRAPPERS {
                     return Err(limit("nestingDepth", part));
                 }
-                if depth >= element_cap {
+                if depth >= MAX_XML_DEPTH {
                     return Err(limit("xmlDepth", part));
                 }
                 deepest = deepest
@@ -235,10 +198,11 @@ fn scan_nesting(
                 restore_namespaces(&mut namespaces, &mut history, frames[depth].namespace_scope);
                 depth -= 1;
             }
-            Event::Eof => return Ok((deepest, elements)),
+            Event::Eof => break,
             _ => {}
         }
     }
+    Ok((deepest, elements))
 }
 
 fn restore_namespaces(
@@ -260,10 +224,11 @@ fn restore_namespaces(
 pub(crate) fn scan_package(
     parts: &[(String, Vec<u8>)],
     limits: &ParseLimits,
+    story_root: bool,
 ) -> Result<usize, ParseError> {
     let mut depth = 0;
     for (path, xml) in xml_parts(parts) {
-        depth = depth.max(scan_story_nesting(xml, path, limits)?.0);
+        depth = depth.max(scan_xml_nesting(xml, path, limits, story_root)?.0);
     }
     Ok(depth)
 }
@@ -294,6 +259,26 @@ mod tests {
         );
         assert_eq!(ParseLimits::default().max_nesting_depth, MAX_NESTING_DEPTH);
         assert_eq!(ParseLimits::default().max_xml_depth, MAX_XML_DEPTH);
+    }
+
+    #[test]
+    fn a_truncated_story_keeps_its_depth_and_later_stories_are_scanned() {
+        let limits = ParseLimits::default();
+        let truncated = b"<w:document><w:body><w:sdt></w:sdt><w:p";
+        assert_eq!(
+            scan_story_nesting(truncated, "word/document.xml", &limits).unwrap(),
+            (1, 3)
+        );
+        let parts = [
+            ("word/document.xml".to_owned(), truncated.to_vec()),
+            (
+                "word/header1.xml".to_owned(),
+                b"<w:hdr><w:p><w:r><w:t>A & B</w:t></w:r></w:p>\
+                  <w:sdt><w:sdtContent><w:tbl/></w:sdtContent></w:sdt></w:hdr>"
+                    .to_vec(),
+            ),
+        ];
+        assert_eq!(scan_package(&parts, &limits, true).unwrap(), 2);
     }
 
     #[test]
