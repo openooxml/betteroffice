@@ -173,12 +173,6 @@ impl EditSessionCore {
         docx_parse::nesting::with_nesting_stack(self.engine.depth.get(), f)
     }
 
-    fn on_request_stack<R>(&self, input: &str, f: impl FnOnce() -> EngineResult<R>) -> EngineResult<R> {
-        let depth = docx_parse::json::nesting_depth(input.as_bytes(), "session request")?;
-        self.engine.depth.set(depth.max(self.engine.depth.get()));
-        self.on_stack(f)
-    }
-
     pub fn client_id(&self) -> f64 {
         self.engine.doc().client_id() as f64
     }

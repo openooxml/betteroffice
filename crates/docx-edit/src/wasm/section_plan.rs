@@ -6,8 +6,6 @@ mod transport {
     use docx_parse::{BlockContent, DocumentBody, SectionProperties};
     use serde::Deserialize;
 
-    use crate::session::{EngineError, EngineResult};
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct BodyFragments {
@@ -42,38 +40,25 @@ mod transport {
 
     type Children = Vec<(BlockSlot, Vec<BlockContent>)>;
 
-    fn rebuild_blocks(json: &str, children: Children) -> EngineResult<Vec<BlockContent>> {
+    fn rebuild_blocks(json: &str, children: Children) -> Result<Vec<BlockContent>, String> {
         let mut blocks: Vec<BlockContent> =
-            docx_parse::json::decode(json, "section save plan")?;
+            serde_json::from_str(json).map_err(|error| error.to_string())?;
         for (slot, content) in children {
-            *block_slot(&mut blocks, slot).ok_or_else(|| EngineError::message("Invalid block fragment slot"))? = content;
+            *block_slot(&mut blocks, slot).ok_or("Invalid block fragment slot")? = content;
         }
         Ok(blocks)
     }
 
     impl BodyFragments {
-        fn rebuild(self) -> EngineResult<DocumentBody> {
+        fn rebuild(self) -> Result<DocumentBody, String> {
             let slots = self.blocks.len() + 1;
-            let mut depths = Vec::with_capacity(slots);
-            depths.push(0);
-            for fragment in &self.blocks {
-                let depth = depths.get(fragment.parent).copied()
-                    .ok_or_else(|| EngineError::message("Invalid block fragment parent"))? + 1;
-                if depth > docx_parse::nesting::MAX_NESTING_CEILING {
-                    return Err(docx_parse::ParseError::ResourceLimit {
-                        kind: "nestingDepth",
-                        part: "section save plan".into(),
-                    }.into());
-                }
-                depths.push(depth);
-            }
             let mut children: Vec<Children> = (0..slots).map(|_| Vec::new()).collect();
             for fragment in self.blocks.into_iter().rev() {
                 let nested = children.pop().expect("one slot per fragment");
                 let blocks = rebuild_blocks(&fragment.json, nested)?;
                 children
                     .get_mut(fragment.parent)
-                    .ok_or_else(|| EngineError::message("Invalid block fragment parent"))?
+                    .ok_or("Invalid block fragment parent")?
                     .push((fragment.slot, blocks));
             }
             let nested = children.pop().expect("a slot for the body");
@@ -149,7 +134,7 @@ mod transport {
         };
         use crate::save::sections::{SectionPlanInput, section_save_plan};
 
-        use super::{BodyFragments, EngineError, EngineResult};
+        use super::BodyFragments;
 
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -340,11 +325,11 @@ mod transport {
             }
         }
 
-        pub(in crate::wasm) fn plan_json(json: &str) -> EngineResult<String> {
-            let input: Input = docx_parse::json::decode(json, "section save plan")?;
+        pub(in crate::wasm) fn plan_json(json: &str) -> Result<String, String> {
+            let input: Input = serde_json::from_str(json).map_err(|error| error.to_string())?;
             let source = input.source.map(BodyFragments::rebuild).transpose()?;
             let output = input.output.rebuild()?;
-            let identities = ParagraphIdentities::try_from(input.identities).map_err(EngineError::message)?;
+            let identities = ParagraphIdentities::try_from(input.identities)?;
             let plan = input.plan.into();
             let sections: Vec<_> = input.sections.into_iter().map(SectionInfo::from).collect();
             let result = section_save_plan(
@@ -360,7 +345,7 @@ mod transport {
                 &plan,
             );
             match result {
-                Ok(plan) => serde_json::to_string(&plan).map_err(EngineError::message),
+                Ok(plan) => serde_json::to_string(&plan).map_err(|error| error.to_string()),
                 Err(error) => Ok(serde_json::json!({ "error": error.0 }).to_string()),
             }
         }

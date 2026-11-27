@@ -30,7 +30,7 @@ ooxml-opc.workspace = true
 indexmap = { version = "2", features = ["serde"] }
 libm.workspace = true
 memchr = "2"
-ooxml-drawingml = { workspace = true, features = ["chart", "docx-json"] }
+ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-metafile = { workspace = true, features = ["svg"], optional = true }
 quick-xml = { version = "0.41", features = ["encoding"] }
 ryu-js = "1"

@@ -206,18 +206,18 @@ impl Document {
         target: PngTarget,
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            validate_scale(options)?;
-            let bytes = self.save()?;
-            let (parsed, parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
-                &bytes,
-                docx_parse::S9ParseOptions {
-                    detect_variables: false,
-                    source_ordinals: true,
-                    ..Default::default()
-                },
-                &self.parse_limits,
-            )?;
+        validate_scale(options)?;
+        let bytes = self.save()?;
+        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+            &bytes,
+            docx_parse::S9ParseOptions {
+                detect_variables: false,
+                source_ordinals: true,
+                ..Default::default()
+            },
+            &self.parse_limits,
+        )?;
+        docx_parse::nesting::with_nesting_stack(depth, || {
             let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes)
@@ -226,9 +226,10 @@ impl Document {
                 let output = engine
                     .layout_document_with_regions_json(request)
                     .map_err(Error::Render)?;
-                let mut output: Value = docx_parse::json::decode(&output, "layout output")?;
+                let mut output: Value =
+                    docx_parse::json::reparse_scanned_model(&output).map_err(json_error)?;
                 output["fontChains"] = json!(chains);
-                docx_layout::build_display_list_value(&output.to_string()).map_err(Error::Render)
+                docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
             })?;
             self.render_display_list_scaled(&display_list, target.page, options.scale)
         })

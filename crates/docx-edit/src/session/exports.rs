@@ -41,7 +41,7 @@ impl EditSessionCore {
         options: &str,
         current_request: Option<String>,
     ) -> EngineResult<String> {
-        self.on_request_stack(current_request.as_deref().unwrap_or_default(), || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let options: crate::structured::PageExportOptions =
                 serde_json::from_str(options).map_err(EngineError::message)?;
@@ -67,7 +67,7 @@ impl EditSessionCore {
         request: &str,
         options: &str,
     ) -> EngineResult<String> {
-        self.on_request_stack(request, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let options: crate::structured::PageExportOptions =
                 serde_json::from_str(options).map_err(EngineError::message)?;

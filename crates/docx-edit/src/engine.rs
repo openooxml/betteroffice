@@ -2840,7 +2840,7 @@ fn plain_layout_options_fingerprint(mut request: serde_json::Value) -> String {
 
 /// `request_json` without the view-only `renderEnv.reservations`.
 fn without_reservations(request_json: &str) -> String {
-    let Ok(mut request) = docx_parse::json::decode::<serde_json::Value>(request_json, "layout request") else {
+    let Ok(mut request) = serde_json::from_str::<serde_json::Value>(request_json) else {
         return request_json.to_owned();
     };
     match request
@@ -5439,10 +5439,10 @@ impl EngineSession {
                 trigger
             });
         }
-        let mut previous: serde_json::Value = docx_parse::json::decode(&previous.request_json, "layout request")
+        let mut previous: serde_json::Value = serde_json::from_str(&previous.request_json)
             .map_err(|error| format!("parse: {error}"))?;
         let mut next: serde_json::Value =
-            docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+            serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let take_preview = |request: &mut serde_json::Value| -> Result<_, String> {
             let Some(env) = request.get_mut("renderEnv").filter(|env| env.is_object()) else {
                 return Ok(None);
@@ -6833,7 +6833,7 @@ impl EngineSession {
     /// this envelope, so the host no longer orchestrates dirty measurement.
     pub fn measure_paragraph_json(&self, input_json: &str) -> Result<String, String> {
         let mut value: serde_json::Value =
-            docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("invalid: parse: {error}"))?;
+            serde_json::from_str(input_json).map_err(|error| format!("invalid: parse: {error}"))?;
         let key = value_block_key(&value)
             .ok_or_else(|| "invalid: measurement block requires a stable id".to_owned())?;
         if value.get("compat").is_none() {
@@ -6885,7 +6885,9 @@ impl EngineSession {
             if !template.resident_safe {
                 return None;
             }
-            let block: LayoutBlock = serde_json::from_value(template.envelope.get("block")?.clone()).ok()?;
+            let block: LayoutBlock = serde_json::to_string(template.envelope.get("block")?)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())?;
             (block == *previous_block).then(|| template.envelope.clone())
         })
     }
@@ -6907,7 +6909,7 @@ impl EngineSession {
             #[serde(default)]
             worker_headers_footers: Option<serde_json::Value>,
         }
-        let request: Request = docx_parse::json::decode(input_json, "layout request").map_err(|error| {
+        let request: Request = serde_json::from_str(input_json).map_err(|error| {
             self.consume_relayout_trigger();
             format!("parse: {error}")
         })?;
@@ -7030,7 +7032,7 @@ impl EngineSession {
                 .map_err(|error| error.to_string())?;
             if needs_regions {
                 let mut full_request: serde_json::Value =
-                    docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+                    serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
                 full_request["bodyStory"] = serde_json::json!(story);
                 full_request["renderEnv"] = if worker.render_env.is_null() {
                     serde_json::json!({})
@@ -7323,7 +7325,7 @@ impl EngineSession {
         use_preview_superset: bool,
     ) -> Result<String, String> {
         let request: RegionLayoutInput =
-            docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+            serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let source = self
             .doc
@@ -7348,7 +7350,7 @@ impl EngineSession {
             && !RenderEnv::parse_revision_preview(&render_env["revisionPreview"]).is_empty()
         {
             let request =
-                docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+                serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
             let separators = self
                 .doc
                 .note_separator_state()?
@@ -7400,7 +7402,7 @@ impl EngineSession {
         if let Some(body_story) = body_story {
             let render_env_json = serde_json::to_string(&render_env)
                 .map_err(|error| format!("serialize render environment: {error}"))?;
-            let mut render_env: RenderEnv = docx_parse::json::decode(&render_env_json, "layout request")
+            let mut render_env: RenderEnv = serde_json::from_str(&render_env_json)
                 .map_err(|error| format!("parse render environment: {error}"))?;
             if cache_key.is_some() {
                 render_env.revision_preview.clear();
@@ -8013,7 +8015,7 @@ impl EngineSession {
             self.ensure_region_retention();
         }
         let request: serde_json::Value =
-            docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+            serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let (request_fingerprint, region_request_fingerprint) = if trigger.uses_region_path() {
             (String::new(), Some(self.region_layout_fingerprint(request)))
         } else {
@@ -8027,7 +8029,7 @@ impl EngineSession {
                     state.request_fingerprint.is_empty() && state.request_json != input_json
                 })
                 .map(|state| {
-                    docx_parse::json::decode(&state.request_json, "layout request")
+                    serde_json::from_str(&state.request_json)
                         .map(plain_layout_options_fingerprint)
                         .map_err(|error| format!("parse: {error}"))
                 })
@@ -8053,7 +8055,7 @@ impl EngineSession {
             pagination.region_placements.clear();
         }
         let request: RegionLayoutInput =
-            docx_parse::json::decode(input_json, "layout request").map_err(|error| format!("parse: {error}"))?;
+            serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let cached_page_totals = request.cached_page_totals;
         let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
         let request_options = input.options.clone();
@@ -8063,7 +8065,7 @@ impl EngineSession {
             Some({
                 let json = serde_json::to_string(&render_env)
                     .map_err(|error| format!("serialize render environment: {error}"))?;
-                docx_parse::json::decode::<RenderEnv>(&json, "render environment")
+                serde_json::from_str::<RenderEnv>(&json)
                     .map_err(|error| format!("parse render environment: {error}"))?
             })
         };
@@ -10587,7 +10589,7 @@ impl EngineSession {
                     let envelope_json = serde_json::to_string(&envelope)
                         .map_err(|error| format!("serialize measurement envelope: {error}"))?;
                     let extent_json = docx_layout::measure_paragraph_json_resident(&envelope_json)?;
-                    let extent: ParagraphExtent = docx_parse::json::decode(&extent_json, "layout request")
+                    let extent: ParagraphExtent = serde_json::from_str(&extent_json)
                         .map_err(|error| format!("parse resident paragraph extent: {error}"))?;
                     Ok(BlockExtent::Paragraph(extent))
                 },
@@ -11978,7 +11980,7 @@ impl EngineSession {
             .extras_json
             .clone()
             .ok_or_else(|| "resident display extras are not built".to_owned())?;
-        let mut value: serde_json::Value = docx_parse::json::decode(&extras, "layout request")
+        let mut value: serde_json::Value = serde_json::from_str(&extras)
             .map_err(|error| format!("parse display extras: {error}"))?;
         let fields = value
             .as_object_mut()
@@ -12001,7 +12003,7 @@ impl EngineSession {
         // The host writes the shown frame's extras in its own JSON. When they
         // carry these headers and footers, keep them verbatim, so the next
         // frame builds on the shown one.
-        let reparsed: serde_json::Value = docx_parse::json::decode(&rebuilt, "layout request")
+        let reparsed: serde_json::Value = serde_json::from_str(&rebuilt)
             .map_err(|error| format!("parse display extras: {error}"))?;
         if json_option_equal(reparsed.get("headersFooters"), shown.as_ref()) {
             return Ok(extras);
@@ -13092,14 +13094,14 @@ impl EngineSession {
         }
         let env = &capture.render_env;
         let request: serde_json::Value =
-            docx_parse::json::decode(&region_state.request_json, "layout request").map_err(|error| {
+            serde_json::from_str(&region_state.request_json).map_err(|error| {
                 refuse(
                     ExportFailureCode::LayoutUnavailable,
                     &format!("The retained layout request cannot be read: {error}"),
                 )
             })?;
         let current = current
-            .map(|request| docx_parse::json::decode::<serde_json::Value>(request, "layout request"))
+            .map(serde_json::from_str::<serde_json::Value>)
             .transpose()
             .map_err(|error| {
                 refuse(

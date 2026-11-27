@@ -684,20 +684,11 @@ pub(crate) fn parse_raw_op(value: &Value) -> EngineResult<RawOp> {
 }
 
 pub(crate) fn parse_raw_ops(ops_json: &str) -> EngineResult<Vec<RawOp>> {
-    let value: Value = docx_parse::json::decode(ops_json, "edit operations")?;
+    let value: Value = serde_json::from_str(ops_json).map_err(EngineError::message)?;
     let entries = value
         .as_array()
         .ok_or_else(|| EngineError::message("apply_raw_ops expects an array of ops"))?;
-    entries.iter().map(|entry| {
-        if entry.get("op").and_then(Value::as_str) == Some("setEmbedAttr")
-            && matches!(entry.get("key").and_then(Value::as_str),
-                Some("shapeJson" | "textBoxJson" | "fieldData" | "chartJson"))
-            && let Some(json) = entry.get("value").and_then(Value::as_str)
-        {
-            docx_parse::json::nesting_depth(json.as_bytes(), "embed payload")?;
-        }
-        parse_raw_op(entry)
-    }).collect()
+    entries.iter().map(parse_raw_op).collect()
 }
 
 /// Parses an accept/reject target from JSON: `{"revisionId": string}` (one

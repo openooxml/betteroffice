@@ -1453,7 +1453,9 @@ impl EditSession {
     #[doc(hidden)]
     #[wasm_bindgen(skip_typescript)]
     pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
-        section_plan::plan_json(input_json).map_err(JsValue::from)
+        section_plan::plan_json(input_json)
+            .map_err(EngineError::message)
+            .map_err(JsValue::from)
     }
 
     pub fn section_margins_json(&self) -> String {

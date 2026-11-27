@@ -7645,8 +7645,8 @@ fn lower_docx_with(
     let source_json = if payloads && needs_source_json(&parsed) {
         let serialized =
             serde_json::to_string(&envelope.document).map_err(|error| error.to_string())?;
-        let mut ordered: OrderedValue =
-            docx_parse::json::decode(&serialized, "seed source JSON").map_err(|error| error.to_string())?;
+        let mut ordered: OrderedValue = docx_parse::json::reparse_scanned_model(&serialized)
+            .map_err(|error| error.to_string())?;
         resolve_seed_ordered_fonts(&mut ordered, &envelope.document.package.theme);
         let mut values = BTreeMap::new();
         ordered.collect_source_json(&mut values);

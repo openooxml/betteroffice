@@ -92,8 +92,6 @@ impl EditSessionCore {
         source: Option<Vec<u8>>,
         sidecar: Option<&[u8]>,
     ) -> EngineResult<()> {
-        let depth = crate::peer_bootstrap::metadata_depth(metadata)?;
-        self.engine.depth.set(depth.max(self.engine.depth.get()));
         self.on_stack(|| {
             let source = source.map(PackageBytes::from);
             let bootstrap = self
@@ -308,8 +306,8 @@ impl EditSessionCore {
     /// document that has no opening yet starts one; see
     /// [`EditingDoc::begin_opening`].
     pub fn load_json(&self, stories_json: &str) -> EngineResult<String> {
-        self.on_request_stack(stories_json, || {
-            let value: Value = docx_parse::json::decode(stories_json, "story seed")?;
+        self.on_stack(|| {
+            let value: Value = serde_json::from_str(stories_json).map_err(EngineError::message)?;
             let entries = value
                 .as_array()
                 .ok_or_else(|| EngineError::message("load_json expects an array of stories"))?;

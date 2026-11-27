@@ -319,6 +319,13 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
     if main.next().is_some() || document_path != "word/document.xml" {
         complete = false;
     }
+    let limits = docx_parse::ParseLimits::default();
+    let (document, mut depth) = parts
+        .docx_story(document_path, &mut complete, &limits)?
+        .ok_or(PreflightError::MissingDocument)?;
+    if document.name != "w:document" || document.child("w:body").is_none() {
+        return Err(PreflightError::Xml.into());
+    }
     let (directory, name) = document_path
         .rsplit_once('/')
         .unwrap_or(("", document_path));
@@ -330,7 +337,7 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
     let rels = parts.part(&rels_path, &mut complete)?;
     let mut rels = relationships_from(rels.as_ref(), directory, &mut complete);
     let explicit = rels.len();
-    for kind in ["footnotes", "endnotes", "comments"] {
+    for kind in ["footnotes", "endnotes"] {
         if !rels.iter().any(|rel| rel.kind == kind) {
             rels.push(Relationship {
                 id: String::new(),
@@ -339,81 +346,60 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
             });
         }
     }
-    let mut stories = std::collections::BTreeMap::new();
-    let mut depth = 0;
-    let limits = docx_parse::ParseLimits::default();
-    for path in std::iter::once(document_path).chain(
+    let target = |kind, default: &str| {
         rels.iter()
-            .filter(|rel| matches!(rel.kind.as_str(), "header" | "footer" | "footnotes" | "endnotes" | "comments"))
-            .map(|rel| rel.target.as_str()),
-    ) {
-        if stories.contains_key(path) {
-            continue;
-        }
-        let xml = parts.zip.read(path)?;
-        if let Some(xml) = &xml {
-            let (story_depth, _) = docx_parse::nesting::scan_story_nesting(xml, path, &limits)
-                .map_err(DocxPreflightError::Parse)?;
-            depth = depth.max(story_depth);
-        }
-        stories.insert(path, xml);
+            .find(|rel| rel.kind == kind)
+            .map(|rel| rel.target.clone())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let theme_path = target("theme", "word/theme/theme1.xml");
+    if theme_path != "word/theme/theme1.xml" {
+        complete = false;
     }
+    let theme_xml = parts.part(&theme_path, &mut complete)?;
+    if theme_xml.is_none() && rels.iter().any(|rel| rel.kind == "theme") {
+        complete = false;
+    }
+    let settings_path = target("settings", "word/settings.xml");
+    if settings_path != "word/settings.xml" {
+        complete = false;
+    }
+    let settings = parts.part(&settings_path, &mut complete)?;
+    let theme = Theme::parse(theme_xml.as_ref(), settings.as_ref());
+    let styles_path = target("styles", "word/styles.xml");
+    if styles_path != "word/styles.xml" {
+        complete = false;
+    }
+    let styles_xml = parts.part(&styles_path, &mut complete)?;
+    let styles = Styles::parse(styles_xml.as_ref(), &theme, &mut complete);
+    let mut related = Vec::new();
+    let mut header_footer = BTreeSet::new();
+    let mut notes = BTreeSet::new();
     docx_parse::nesting::with_nesting_stack(depth, || {
-        let xml = stories.remove(document_path).flatten().ok_or(PreflightError::MissingDocument)?;
-        let document = xml::parse_with_depth(&xml, &mut parts.nodes, limits.max_xml_depth)?;
-        complete &= !document.incomplete;
-        if document.name != "w:document" || document.child("w:body").is_none() {
-            return Err(PreflightError::Xml);
-        }
-        let target = |kind, default: &str| {
-            rels.iter()
-                .find(|rel| rel.kind == kind)
-                .map(|rel| rel.target.clone())
-                .unwrap_or_else(|| default.to_owned())
-        };
-        let theme_path = target("theme", "word/theme/theme1.xml");
-        if theme_path != "word/theme/theme1.xml" {
-            complete = false;
-        }
-        let theme_xml = parts.part(&theme_path, &mut complete)?;
-        if theme_xml.is_none() && rels.iter().any(|rel| rel.kind == "theme") {
-            complete = false;
-        }
-        let settings_path = target("settings", "word/settings.xml");
-        if settings_path != "word/settings.xml" {
-            complete = false;
-        }
-        let settings = parts.part(&settings_path, &mut complete)?;
-        let theme = Theme::parse(theme_xml.as_ref(), settings.as_ref());
-        let styles_path = target("styles", "word/styles.xml");
-        if styles_path != "word/styles.xml" {
-            complete = false;
-        }
-        let styles_xml = parts.part(&styles_path, &mut complete)?;
-        let styles = Styles::parse(styles_xml.as_ref(), &theme, &mut complete);
-        let mut related = Vec::new();
-        let mut header_footer = BTreeSet::new();
-        let mut notes = BTreeSet::new();
         references(&document, &mut header_footer, &mut notes, &mut complete);
-        let mut visited = BTreeSet::new();
-        let mut loaded = BTreeSet::new();
-        for (index, rel) in rels.iter().enumerate() {
-            if (matches!(rel.kind.as_str(), "header" | "footer") && header_footer.contains(&rel.id))
-                || matches!(rel.kind.as_str(), "footnotes" | "endnotes")
+    });
+    let mut visited = BTreeSet::new();
+    let mut loaded = BTreeSet::new();
+    for (index, rel) in rels.iter().enumerate() {
+        if (matches!(rel.kind.as_str(), "header" | "footer") && header_footer.contains(&rel.id))
+            || matches!(rel.kind.as_str(), "footnotes" | "endnotes")
+        {
+            if !visited.insert(rel.target.clone()) {
+                continue;
+            }
+            if let Some((root, story_depth)) =
+                parts.docx_story(&rel.target, &mut complete, &limits)?
             {
-                if !visited.insert(rel.target.clone()) {
-                    continue;
-                }
-                if let Some(xml) = stories.remove(rel.target.as_str()).flatten() {
-                    let root = xml::parse_with_depth(&xml, &mut parts.nodes, limits.max_xml_depth)?;
-                    complete &= !root.incomplete;
-                    loaded.insert(rel.target.clone());
-                    related.push((rel, root));
-                } else if index < explicit {
-                    complete = false;
-                }
+                depth = depth.max(story_depth);
+                loaded.insert(rel.target.clone());
+                related.push((rel, root));
+            } else if index < explicit {
+                complete = false;
             }
         }
+    }
+    let rels = &rels;
+    docx_parse::nesting::with_nesting_stack(depth, move || {
         let numbering = if uses_numbering(&document, &styles, &mut complete)
             || related
                 .iter()
@@ -456,7 +442,8 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
         let resolved_headers: BTreeSet<_> = rels
             .iter()
             .filter(|rel| {
-                matches!(rel.kind.as_str(), "header" | "footer") && loaded.contains(&rel.target)
+                matches!(rel.kind.as_str(), "header" | "footer")
+                    && loaded.contains(&rel.target)
             })
             .map(|rel| rel.id.clone())
             .collect();
@@ -528,7 +515,27 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
             complete,
         })
     })
-    .map_err(DocxPreflightError::from)
+}
+
+#[cfg(feature = "docx")]
+impl Parts<'_> {
+    fn docx_story(
+        &mut self,
+        name: &str,
+        complete: &mut bool,
+        limits: &docx_parse::ParseLimits,
+    ) -> Result<Option<(Node, usize)>, DocxPreflightError> {
+        let Some(bytes) = self.zip.read(name)? else {
+            return Ok(None);
+        };
+        let (depth, _) = docx_parse::nesting::scan_story_nesting(&bytes, name, limits)
+            .map_err(DocxPreflightError::Parse)?;
+        let node = docx_parse::nesting::with_nesting_stack(depth, || {
+            xml::parse_with_depth(&bytes, &mut self.nodes, limits.max_xml_depth)
+        })?;
+        *complete &= !node.incomplete;
+        Ok(Some((node, depth)))
+    }
 }
 
 /// wasm wrapper over [`docx_font_preflight`]: DOCX bytes in, font requirements JSON out.

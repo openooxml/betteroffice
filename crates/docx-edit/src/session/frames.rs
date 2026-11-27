@@ -21,7 +21,7 @@ impl EditSessionCore {
     /// `{ measured, options, layout }` JSON in, `DisplayList` JSON out, built
     /// against the same resident font store this session measures with.
     pub fn build_display_list_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .build_display_list_json(input)
@@ -40,7 +40,7 @@ impl EditSessionCore {
         input: &str,
         expected_frame_epoch: f64,
     ) -> EngineResult<Vec<u8>> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let epoch = validate_frame_epoch(expected_frame_epoch)?;
             self.engine

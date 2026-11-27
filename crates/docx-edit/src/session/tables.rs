@@ -36,11 +36,12 @@ impl EditSessionCore {
         author_name: Option<String>,
         author_date: Option<String>,
     ) -> EngineResult<String> {
-        self.on_request_stack(fragment_json, || {
+        self.on_stack(|| {
             writable_story(self.engine.doc(), story)?;
             let index = loc_index(self.engine.doc(), story, para_id, offset)?;
             let ctx = edit_ctx(author_name, author_date)?;
-            let fragment: Value = docx_parse::json::decode(fragment_json, "table fragment")?;
+            let fragment: Value =
+                serde_json::from_str(fragment_json).map_err(EngineError::message)?;
             let receipt = self
                 .engine
                 .doc()
@@ -51,10 +52,8 @@ impl EditSessionCore {
     }
 
     pub fn validate_table_fragment(&self, fragment_json: &str) -> EngineResult<()> {
-        self.on_request_stack(fragment_json, || {
-            let fragment: Value = docx_parse::json::decode(fragment_json, "table fragment")?;
-            EditingDoc::validate_table_fragment(&fragment).map_err(EngineError::message)
-        })
+        let fragment: Value = serde_json::from_str(fragment_json).map_err(EngineError::message)?;
+        EditingDoc::validate_table_fragment(&fragment).map_err(EngineError::message)
     }
 
     pub fn insert_row(

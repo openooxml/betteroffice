@@ -333,89 +333,73 @@ pub fn parse_docx_s8(data: &[u8]) -> Result<String, JsValue> {
     parse_docx_s8_json(data).map_err(js_error)
 }
 
-pub fn parse_docx_s9_json(data: &[u8], options_json: &str) -> Result<String, String> {
-    parse_docx_s9_json_checked(data, options_json).map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn parse_docx_s9_json_checked(data: &[u8], options_json: &str) -> Result<String, ParseError> {
+fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
     let options = if options_json.is_empty() {
         S9ParseOptions::default()
     } else {
-        json::decode(options_json, "S9 options")?
+        serde_json::from_str(options_json).map_err(|error| error.to_string())?
     };
+    Ok(options)
+}
+
+fn parse_s9_wire_json(data: &[u8], options: S9ParseOptions) -> Result<String, ParseError> {
     let (envelope, _, depth) =
         s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default())?;
     nesting::with_nesting_stack(depth, move || {
-        serde_json::to_string(&envelope).map_err(json::canonical)
+        serde_json::to_string(&envelope).map_err(|error| ParseError::Canonical(error.to_string()))
     })
+}
+
+pub fn parse_docx_s9_json(data: &[u8], options_json: &str) -> Result<String, String> {
+    let options = parse_s9_options(options_json)?;
+    parse_s9_wire_json(data, options).map_err(|error| error.to_string())
 }
 
 /// Parses the full document wire in one package pass.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn parse_docx_s9(data: &[u8], options_json: &str) -> Result<String, JsValue> {
-    parse_docx_s9_json_checked(data, options_json).map_err(json::js_parse_error)
+    let options = parse_s9_options(options_json).map_err(js_error)?;
+    parse_s9_wire_json(data, options).map_err(json::js_parse_error)
 }
 
 pub fn serialize_docx_s10_json(request_json: &str) -> Result<String, String> {
-    serialize_docx_s10_json_checked(request_json).map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn serialize_docx_s10_json_checked(request_json: &str) -> Result<String, ParseError> {
-    json::with_json_stack(request_json.as_bytes(), "S10 request", || {
-        let request = json::decode(request_json, "S10 request")?;
-        let response = serialize_s10_wire(request)?;
-        serde_json::to_string(&response).map_err(json::canonical)
-    })?
+    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let response = serialize_s10_wire(request).map_err(|error| error.to_string())?;
+    serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
 /// Serializes an S10 request.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn serialize_docx_s10(request_json: &str) -> Result<String, JsValue> {
-    serialize_docx_s10_json_checked(request_json).map_err(json::js_parse_error)
+    serialize_docx_s10_json(request_json).map_err(js_error)
 }
 
 pub fn serialize_docx_s11_json(request_json: &str) -> Result<String, String> {
-    serialize_docx_s11_json_checked(request_json).map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn serialize_docx_s11_json_checked(request_json: &str) -> Result<String, ParseError> {
-    json::with_json_stack(request_json.as_bytes(), "S11 request", || {
-        let request = json::decode(request_json, "S11 request")?;
-        let response = serialize_s11_wire(request)?;
-        serde_json::to_string(&response).map_err(json::canonical)
-    })?
+    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let response = serialize_s11_wire(request).map_err(|error| error.to_string())?;
+    serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
 /// Serializes an S11 request.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn serialize_docx_s11(request_json: &str) -> Result<String, JsValue> {
-    serialize_docx_s11_json_checked(request_json).map_err(json::js_parse_error)
+    serialize_docx_s11_json(request_json).map_err(js_error)
 }
 
 pub fn serialize_docx_s12_json(request_json: &str) -> Result<String, String> {
-    serialize_docx_s12_json_checked(request_json).map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn serialize_docx_s12_json_checked(request_json: &str) -> Result<String, ParseError> {
-    json::with_json_stack(request_json.as_bytes(), "S12 request", || {
-        let request = json::decode(request_json, "S12 request")?;
-        let response = serialize_s12_wire(request)?;
-        serde_json::to_string(&response).map_err(json::canonical)
-    })?
+    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let response = serialize_s12_wire(request).map_err(|error| error.to_string())?;
+    serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
 /// Serializes an S12 request.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn serialize_docx_s12(request_json: &str) -> Result<String, JsValue> {
-    serialize_docx_s12_json_checked(request_json).map_err(json::js_parse_error)
+    serialize_docx_s12_json(request_json).map_err(js_error)
 }
 
 pub fn paragraph_patch_writer_version_native() -> u32 {
@@ -429,45 +413,29 @@ pub fn paragraph_patch_writer_version() -> u32 {
 }
 
 pub fn write_docx_s13_json(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, String> {
-    write_docx_s13_json_checked(request_json, original_docx).map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn write_docx_s13_json_checked(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, ParseError> {
-    json::with_json_stack(request_json.as_bytes(), "S13 request", || {
-        write_docx_s13(json::decode(request_json, "S13 request")?, original_docx)
-    })?
+    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    write_docx_s13(request, original_docx).map_err(|error| error.to_string())
 }
 
 /// Writes a DOCX from a typed model and original package.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn write_docx_s13_wasm(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_json_checked(request_json, original_docx).map_err(json::js_parse_error)
+    write_docx_s13_json(request_json, original_docx).map_err(js_error)
 }
 
 pub fn write_docx_s13_with_warnings_json(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, String> {
-    write_docx_s13_with_warnings_json_checked(request_json, original_docx)
-        .map_err(|error| error.to_string())
-}
-
-#[doc(hidden)]
-pub fn write_docx_s13_with_warnings_json_checked(
-    request_json: &str,
-    original_docx: &[u8],
-) -> Result<Vec<u8>, ParseError> {
-    json::with_json_stack(request_json.as_bytes(), "S13 request", || {
-        let request = json::decode(request_json, "S13 request")?;
-        let (bytes, warnings) = write_docx_s13_with_warnings(request, original_docx)?;
-        let warnings = serde_json::to_vec(&warnings).map_err(json::canonical)?;
-        let mut framed = (warnings.len() as u64).to_le_bytes().to_vec();
-        framed.extend_from_slice(&warnings);
-        framed.extend_from_slice(&bytes);
-        Ok(framed)
-    })?
+    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let (bytes, warnings) =
+        write_docx_s13_with_warnings(request, original_docx).map_err(|error| error.to_string())?;
+    let warnings = serde_json::to_vec(&warnings).map_err(|error| error.to_string())?;
+    let mut framed = (warnings.len() as u64).to_le_bytes().to_vec();
+    framed.extend_from_slice(&warnings);
+    framed.extend_from_slice(&bytes);
+    Ok(framed)
 }
 
 /// [`write_docx_s13_wasm`], framing save diagnostics ahead of the package
@@ -478,7 +446,7 @@ pub fn write_docx_s13_wasm_with_warnings(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_with_warnings_json_checked(request_json, original_docx).map_err(json::js_parse_error)
+    write_docx_s13_with_warnings_json(request_json, original_docx).map_err(js_error)
 }
 
 #[cfg(feature = "tiff")]

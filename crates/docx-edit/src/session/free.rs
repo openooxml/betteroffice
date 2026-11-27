@@ -53,16 +53,14 @@ pub fn find_docx_content_controls_json(
 }
 
 pub fn render_docx_markdown_json(content: &str, options: &str) -> EngineResult<String> {
-    docx_parse::json::with_json_stack(content.as_bytes(), "structured content", || {
-        let content: crate::structured::DocxStructuredContent =
-            docx_parse::json::decode(content, "structured content")?;
-        let options: crate::structured::MarkdownOptions =
-            serde_json::from_str(options).map_err(EngineError::message)?;
-        snapshot_json(
-            crate::structured::render_docx_markdown(&content, &options)
-                .map_err(crate::structured::ExportError::Refused),
-        )
-    })?
+    let content: crate::structured::DocxStructuredContent =
+        serde_json::from_str(content).map_err(EngineError::message)?;
+    let options: crate::structured::MarkdownOptions =
+        serde_json::from_str(options).map_err(EngineError::message)?;
+    snapshot_json(
+        crate::structured::render_docx_markdown(&content, &options)
+            .map_err(crate::structured::ExportError::Refused),
+    )
 }
 
 pub fn render_docx_markdown_with_pages_json(content: &str, options: &str) -> EngineResult<String> {
@@ -83,21 +81,19 @@ pub fn render_docx_markdown_with_pages_json(content: &str, options: &str) -> Eng
         structured: crate::structured::DocxStructuredContent,
         layout: Layout,
     }
-    docx_parse::json::with_json_stack(content.as_bytes(), "structured content", || {
-        let content: Paged = docx_parse::json::decode(content, "structured content")?;
-        let options: crate::structured::PageMarkdownOptions =
-            serde_json::from_str(options).map_err(EngineError::message)?;
-        snapshot_json(
-            crate::structured::render_docx_markdown_with_pages(
-                &content.structured,
-                crate::structured::PageAnnotations {
-                    export_fingerprint: &content.layout.export_fingerprint,
-                    pages: &content.layout.pages,
-                    fragments: &content.layout.fragments,
-                },
-                &options,
-            )
-            .map_err(crate::structured::ExportError::Refused),
+    let content: Paged = serde_json::from_str(content).map_err(EngineError::message)?;
+    let options: crate::structured::PageMarkdownOptions =
+        serde_json::from_str(options).map_err(EngineError::message)?;
+    snapshot_json(
+        crate::structured::render_docx_markdown_with_pages(
+            &content.structured,
+            crate::structured::PageAnnotations {
+                export_fingerprint: &content.layout.export_fingerprint,
+                pages: &content.layout.pages,
+                fragments: &content.layout.fragments,
+            },
+            &options,
         )
-    })?
+        .map_err(crate::structured::ExportError::Refused),
+    )
 }

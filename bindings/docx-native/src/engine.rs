@@ -643,117 +643,114 @@ impl EditSession {
         }
         let (page, scale) = png_request(&target_json, &options_json)
             .map_err(|message| throw_error(&env, &message))?;
-        docx_parse::json::with_json_stack(display_list_json.as_bytes(), "display list", || {
-            let value: serde_json::Value = docx_parse::json::decode(&display_list_json, "display list")
-                .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
-            let chains: std::collections::HashMap<String, Vec<u32>> = match value.get("fontChains") {
-                Some(chains) => serde_json::from_value(chains.clone())
-                    .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?,
-                None => std::collections::HashMap::new(),
-            };
-            let list: docx_layout::display_list::DisplayList = serde_json::from_value(value)
-                .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
-            let display_page = list
-                .pages
-                .get(page)
-                .filter(|page| !page.unbuilt)
-                .ok_or_else(|| throw_error(&env, "png-invalid: page is unavailable"))?;
-            let dimension = |number: &serde_json::Number| -> Result<u32> {
-                let value = number
-                    .as_f64()
-                    .filter(|value| value.is_finite() && *value > 0.0)
-                    .ok_or_else(|| {
-                        throw_error(&env, "png-invalid: page dimensions must be positive")
-                    })?;
-                let scaled = (value * scale).ceil();
-                if !scaled.is_finite() || scaled > f64::from(docx_raster::MAX_PAGE_DIM) {
-                    return Err(throw_error(
-                        &env,
-                        "png-too-large: page exceeds the dimension limit",
-                    ));
-                }
-                Ok(scaled.max(1.0) as u32)
-            };
-            let width = dimension(&display_page.width)?;
-            let height = dimension(&display_page.height)?;
-            if u64::from(width) * u64::from(height) > docx_raster::MAX_PAGE_PIXELS {
+        let value: serde_json::Value = serde_json::from_str(&display_list_json)
+            .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
+        let chains: std::collections::HashMap<String, Vec<u32>> = match value.get("fontChains") {
+            Some(chains) => serde_json::from_value(chains.clone())
+                .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?,
+            None => std::collections::HashMap::new(),
+        };
+        let list: docx_layout::display_list::DisplayList = serde_json::from_value(value)
+            .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
+        let display_page = list
+            .pages
+            .get(page)
+            .filter(|page| !page.unbuilt)
+            .ok_or_else(|| throw_error(&env, "png-invalid: page is unavailable"))?;
+        let dimension = |number: &serde_json::Number| -> Result<u32> {
+            let value = number
+                .as_f64()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    throw_error(&env, "png-invalid: page dimensions must be positive")
+                })?;
+            let scaled = (value * scale).ceil();
+            if !scaled.is_finite() || scaled > f64::from(docx_raster::MAX_PAGE_DIM) {
                 return Err(throw_error(
                     &env,
-                    "png-too-large: page exceeds the pixel limit",
+                    "png-too-large: page exceeds the dimension limit",
                 ));
             }
-            let chains = chains
-                .into_iter()
-                .map(|(key, ids)| {
-                    (
-                        key,
-                        ids.into_iter().map(ooxml_text::FontId::from_u32).collect(),
-                    )
-                })
-                .collect();
-            let mut images = docx_raster::ImageMap::new();
+            Ok(scaled.max(1.0) as u32)
+        };
+        let width = dimension(&display_page.width)?;
+        let height = dimension(&display_page.height)?;
+        if u64::from(width) * u64::from(height) > docx_raster::MAX_PAGE_PIXELS {
+            return Err(throw_error(
+                &env,
+                "png-too-large: page exceeds the pixel limit",
+            ));
+        }
+        let chains = chains
+            .into_iter()
+            .map(|(key, ids)| {
+                (
+                    key,
+                    ids.into_iter().map(ooxml_text::FontId::from_u32).collect(),
+                )
+            })
+            .collect();
+        let mut images = docx_raster::ImageMap::new();
+        collect_png_images(
+            &document,
+            &display_page.primitives,
+            docx_raster::ImageScope::Body,
+            &mut images,
+        );
+        for region in [&display_page.header, &display_page.footer]
+            .into_iter()
+            .flatten()
+        {
             collect_png_images(
                 &document,
-                &display_page.primitives,
-                docx_raster::ImageScope::Body,
+                &region.primitives,
+                docx_raster::ImageScope::HeaderFooter(&region.r_id),
                 &mut images,
             );
-            for region in [&display_page.header, &display_page.footer]
-                .into_iter()
-                .flatten()
-            {
-                collect_png_images(
-                    &document,
-                    &region.primitives,
-                    docx_raster::ImageScope::HeaderFooter(&region.r_id),
-                    &mut images,
-                );
-            }
-            for area in &display_page.note_areas {
-                let kind = if area.kind.as_deref() == Some("endnote") {
-                    docx_raster::NoteKind::Endnote
+        }
+        for area in &display_page.note_areas {
+            let kind = if area.kind.as_deref() == Some("endnote") {
+                docx_raster::NoteKind::Endnote
+            } else {
+                docx_raster::NoteKind::Footnote
+            };
+            let scope = docx_raster::ImageScope::Notes(kind);
+            collect_png_images(&document, &area.separator_primitives, scope, &mut images);
+            collect_png_images(&document, &area.primitives, scope, &mut images);
+        }
+        let rendered = document
+            .with_measure_fonts_ref(|fonts| {
+                let resources = docx_raster::RenderResources::new(fonts, &chains, &images);
+                docx_raster::render_page_cached_scaled(
+                    &list,
+                    page,
+                    &resources,
+                    &mut docx_raster::GlyphCache::default(),
+                    &mut docx_raster::ImageCache::default(),
+                    scale as f32,
+                )
+            })
+            .map_err(|error| {
+                let prefix = if error.contains("unknown FontId")
+                    || error.starts_with("missing font chain")
+                    || (error.starts_with("font chain") && error.contains("empty"))
+                {
+                    "png-font-unavailable:"
+                } else if error.contains("past the") || error.contains("budget") {
+                    "png-too-large:"
                 } else {
-                    docx_raster::NoteKind::Footnote
+                    "png-invalid:"
                 };
-                let scope = docx_raster::ImageScope::Notes(kind);
-                collect_png_images(&document, &area.separator_primitives, scope, &mut images);
-                collect_png_images(&document, &area.primitives, scope, &mut images);
-            }
-            let rendered = document
-                .with_measure_fonts_ref(|fonts| {
-                    let resources = docx_raster::RenderResources::new(fonts, &chains, &images);
-                    docx_raster::render_page_cached_scaled(
-                        &list,
-                        page,
-                        &resources,
-                        &mut docx_raster::GlyphCache::default(),
-                        &mut docx_raster::ImageCache::default(),
-                        scale as f32,
-                    )
-                })
-                .map_err(|error| {
-                    let prefix = if error.contains("unknown FontId")
-                        || error.starts_with("missing font chain")
-                        || (error.starts_with("font chain") && error.contains("empty"))
-                    {
-                        "png-font-unavailable:"
-                    } else if error.contains("past the") || error.contains("budget") {
-                        "png-too-large:"
-                    } else {
-                        "png-invalid:"
-                    };
-                    throw_error(&env, &format!("{prefix} {error}"))
-                })?;
-            let missing: Vec<PrimitiveAt> = rendered
-                .skipped_pictures
-                .iter()
-                .map(|picture| picture.at)
-                .collect();
-            let effects =
-                skipped_effects::skipped_effects(display_page, &missing, &skipped_effects::NATIVE);
-            Ok((rendered, effects))
-        })
-        .map_err(|error| map_error(env, error.into()))?
+                throw_error(&env, &format!("{prefix} {error}"))
+            })?;
+        let missing: Vec<PrimitiveAt> = rendered
+            .skipped_pictures
+            .iter()
+            .map(|picture| picture.at)
+            .collect();
+        let effects =
+            skipped_effects::skipped_effects(display_page, &missing, &skipped_effects::NATIVE);
+        Ok((rendered, effects))
     }
 
     fn clear_observer(&self, env: Env) -> Result<()> {
@@ -4087,8 +4084,7 @@ pub fn parse_docx_s8(env: Env, data: Uint8Array) -> Result<String> {
 #[napi(catch_unwind, js_name = "parse_docx_s9")]
 pub fn parse_docx_s9(env: Env, data: Uint8Array, options_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_parse::parse_docx_s9_json_checked(&data, &options_json)
-        .map_err(|error| map_parse_error(env, error))
+    docx_engine::parse_docx_s9(&data, &options_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_relationships_xml")]
@@ -4100,19 +4096,19 @@ pub fn parse_relationships_xml(env: Env, xml: Uint8Array, part_path: String) -> 
 #[napi(catch_unwind, js_name = "serialize_docx_s10")]
 pub fn serialize_docx_s10(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_parse::serialize_docx_s10_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
+    docx_engine::serialize_docx_s10(&request_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s11")]
 pub fn serialize_docx_s11(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_parse::serialize_docx_s11_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
+    docx_engine::serialize_docx_s11(&request_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s12")]
 pub fn serialize_docx_s12(env: Env, request_json: String) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_parse::serialize_docx_s12_json_checked(&request_json).map_err(|error| map_parse_error(env, error))
+    docx_engine::serialize_docx_s12(&request_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "paragraphPatchWriterVersion")]
@@ -4127,8 +4123,8 @@ pub fn write_docx_s13_wasm(
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
-    docx_parse::write_docx_s13_json_checked(&request_json, &original_docx)
-        .map_err(|error| map_parse_error(env, error))
+    docx_engine::write_docx_s13_wasm(&request_json, &original_docx)
+        .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }
 
@@ -4139,8 +4135,8 @@ pub fn write_docx_s13_wasm_with_warnings(
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
-    docx_parse::write_docx_s13_with_warnings_json_checked(&request_json, &original_docx)
-        .map_err(|error| map_parse_error(env, error))
+    docx_engine::write_docx_s13_wasm_with_warnings(&request_json, &original_docx)
+        .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }
 

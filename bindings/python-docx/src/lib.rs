@@ -85,9 +85,14 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
 fn map_error(error: CoreError) -> PyErr {
     let message = error.to_string();
     match error {
-        CoreError::Parse(docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. }) => {
+        CoreError::Parse(docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            ..
+        }) => {
             let error = ParseError::new_err(message);
-            Python::attach(|py| { let _ = error.value(py).setattr("code", "nestingDepth"); });
+            Python::attach(|py| {
+                let _ = error.value(py).setattr("code", "nestingDepth");
+            });
             error
         }
         CoreError::Parse(_) => ParseError::new_err(message),
@@ -105,15 +110,6 @@ fn map_error(error: CoreError) -> PyErr {
         | CoreError::RenderAreaTooLarge { .. } => RenderError::new_err(message),
         CoreError::Export(_) => ExportError::new_err(message),
         _ => DocxError::new_err(message),
-    }
-}
-
-fn map_json_error(error: docx_parse::ParseError, context: &str) -> PyErr {
-    match error {
-        docx_parse::ParseError::Canonical(message) => {
-            PyValueError::new_err(format!("{context}: {message}"))
-        }
-        error => map_error(error.into()),
     }
 }
 
@@ -253,20 +249,14 @@ fn render_docx_markdown<'py>(
         .import("json")?
         .call_method1("dumps", (content,))?
         .extract::<String>()?;
+    let content: DocxStructuredContent = serde_json::from_str(&text)
+        .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
     let options = MarkdownOptions {
         max_bytes: Some(max_bytes),
     };
     let rendered = py
-        .detach(|| {
-            docx_parse::json::with_json_stack(text.as_bytes(), "structured content", || {
-                let content: DocxStructuredContent = docx_parse::json::decode(&text, "structured content")?;
-                betteroffice_docx::render_docx_markdown(&content, &options)
-            })?
-        })
-        .map_err(|error| match error {
-            CoreError::Parse(error) => map_json_error(error, "invalid structured content"),
-            error => map_export_error(py, error),
-        })?;
+        .detach(|| betteroffice_docx::render_docx_markdown(&content, &options))
+        .map_err(|error| map_export_error(py, error))?;
     to_dict(py, serde_json::to_string(&rendered))
 }
 
@@ -860,8 +850,8 @@ impl PyDisplayList {
     /// Adopt a display list produced elsewhere, so it can be rasterized here.
     #[staticmethod]
     fn from_json(text: &str) -> PyResult<Self> {
-        let inner: DisplayList = docx_parse::json::decode(text, "display list")
-            .map_err(|error| map_json_error(error, "invalid display list"))?;
+        let inner: DisplayList = serde_json::from_str(text)
+            .map_err(|error| PyValueError::new_err(format!("invalid display list: {error}")))?;
         Ok(Self::new(inner))
     }
 
@@ -1604,15 +1594,9 @@ impl PyDocument {
                 .call_method1("dumps", (input,))?
                 .extract::<String>()?,
         };
-        let result = py.detach(|| {
-            docx_parse::json::with_json_stack(text.as_bytes(), "layout input", || {
-                let input: LayoutInput = docx_parse::json::decode(&text, "layout input")?;
-                self.inner.layout(input)
-            })?
-        }).map_err(|error| match error {
-            CoreError::Parse(error) => map_json_error(error, "invalid layout input"),
-            error => map_error(error),
-        })?;
+        let input: LayoutInput = serde_json::from_str(&text)
+            .map_err(|error| PyValueError::new_err(format!("invalid layout input: {error}")))?;
+        let result = py.detach(|| self.inner.layout(input)).map_err(map_error)?;
         let payload = serde_json::to_string(&result.layout)
             .map_err(|error| LayoutError::new_err(error.to_string()))?;
         Ok(PyLayout {

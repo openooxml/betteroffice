@@ -431,6 +431,7 @@ jobs:
       - name: Test DOCX at depth 128 in Rust
         if: steps.ws.outputs.present == 'true'
         env:
+          CARGO_TARGET_DIR: target/nesting-128
           BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
         run: |
           cargo test --locked -p betteroffice-docx-parse --lib nesting::tests

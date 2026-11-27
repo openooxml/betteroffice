@@ -5,7 +5,7 @@ use crate::engine::RelayoutTrigger;
 
 impl EditSessionCore {
     pub fn apply_raw_ops(&self, story: &str, ops_json: &str) -> EngineResult<()> {
-        self.on_request_stack(ops_json, || {
+        self.on_stack(|| {
             writable_story(self.engine.doc(), story)?;
             let ops = parse_raw_ops(ops_json)?;
             let ctx = EditCtx::local(String::new(), String::new());
@@ -17,7 +17,7 @@ impl EditSessionCore {
     }
 
     pub fn apply_seed_raw_ops(&self, story: &str, ops_json: &str) -> EngineResult<()> {
-        self.on_request_stack(ops_json, || {
+        self.on_stack(|| {
             let ops = parse_raw_ops(ops_json)?;
             let ctx = EditCtx::local(String::new(), String::new());
             self.engine

@@ -6,7 +6,7 @@ impl EditSessionCore {
     /// a later resident edit re-measures only the changed block. Errors with
     /// the engine's message for input it cannot measure.
     pub fn measure_paragraph_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .measure_paragraph_json(input)
@@ -18,7 +18,7 @@ impl EditSessionCore {
     /// input and the resulting layout are retained for the resident edit path.
     /// Errors on unparseable input or on layout failure.
     pub fn layout_document_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_json(input)
@@ -29,7 +29,7 @@ impl EditSessionCore {
     /// Region-layout input JSON in, the font families and sizes that input
     /// needs as JSON out, so the host can register fonts before laying out.
     pub fn layout_font_requirements_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_font_requirements_json(input)
@@ -41,7 +41,7 @@ impl EditSessionCore {
     /// regions already composed as JSON out — ready for the display builder
     /// with no host-side layout mutation. Retains the pass for resident edits.
     pub fn layout_document_with_regions_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_with_regions_json(input)
@@ -54,7 +54,7 @@ impl EditSessionCore {
     /// — the measured arena stays retained wasm-side and is fetched on demand
     /// via [`Self::retained_kernel_inputs_json`].
     pub fn layout_document_with_regions_retained_json(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_with_regions_retained_json(input)
@@ -66,7 +66,7 @@ impl EditSessionCore {
         &self,
         input: &str,
     ) -> EngineResult<crate::engine::RetainedLayoutMeta> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_with_regions_retained_meta(input)
@@ -85,7 +85,7 @@ impl EditSessionCore {
     /// [`Self::layout_document_with_regions_retained_json`] without the reply,
     /// for a caller that reads only the retained state.
     pub fn layout_document_with_regions_retained(&self, input: &str) -> EngineResult<()> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_with_regions_retained(input)
@@ -97,7 +97,7 @@ impl EditSessionCore {
     /// resident path when that edit was the [`Self::edit_text_resident`] taken
     /// last; see `EngineSession::layout_document_with_regions_after_edit`.
     pub fn layout_document_with_regions_after_edit(&self, input: &str) -> EngineResult<()> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let edit = self
                 .resident_text_edit
@@ -126,7 +126,7 @@ impl EditSessionCore {
         input: &str,
         pages: u32,
     ) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             self.engine
                 .layout_document_with_regions_prefix_retained_json(input, pages as usize)
@@ -143,7 +143,7 @@ impl EditSessionCore {
         input: &str,
         pages: u32,
     ) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let layout = self
                 .engine
@@ -157,7 +157,7 @@ impl EditSessionCore {
     /// step at a time; see `EngineSession::begin_region_layout`. Returns the
     /// progress JSON, with `layoutJson` once the pass is complete.
     pub fn begin_region_layout(&self, input: &str) -> EngineResult<String> {
-        self.on_request_stack(input, || {
+        self.on_stack(|| {
             let _fonts = self.fonts.enter();
             let progress = self
                 .engine

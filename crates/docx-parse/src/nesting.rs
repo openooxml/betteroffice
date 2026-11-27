@@ -4,7 +4,19 @@ use quick_xml::{Reader, events::Event};
 
 use crate::{ParseError, ParseLimits};
 
-pub(crate) use ooxml_drawingml::docx_json::{MAX_JSON_DEPTH, MAX_NESTING_DEPTH};
+pub(crate) const MAX_NESTING_DEPTH: usize =
+    nesting_bound(option_env!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH"));
+
+const fn nesting_bound(value: Option<&str>) -> usize {
+    match value {
+        None => 64,
+        Some(value) => match value.as_bytes() {
+            b"64" => 64,
+            b"128" => 128,
+            _ => panic!("BETTEROFFICE_DOCX_TEST_NESTING_DEPTH must be 64 or 128"),
+        },
+    }
+}
 
 pub const MAX_NESTING_CEILING: usize = 2 * MAX_NESTING_DEPTH;
 #[doc(hidden)]
@@ -204,7 +216,6 @@ mod tests {
         assert_eq!(MAX_XML_DEPTH, 9 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32);
         assert_eq!(ParseLimits::default().max_nesting_depth, MAX_NESTING_DEPTH);
         assert_eq!(ParseLimits::default().max_xml_depth, MAX_XML_DEPTH);
-        assert_eq!(MAX_JSON_DEPTH, 10 * 2 * MAX_NESTING_DEPTH + 2 * (MAX_NESTING_DEPTH / 4) + 32);
     }
 
     #[test]
