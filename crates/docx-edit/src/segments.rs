@@ -277,7 +277,7 @@ impl ParagraphIndex {
         let mut at = slot + 1;
         while at < self.length_changes.len() {
             self.length_changes[at] += delta;
-            at += at & at.wrapping_neg();
+            at += at.isolate_lowest_one();
         }
         true
     }

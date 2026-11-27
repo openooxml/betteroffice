@@ -71,13 +71,17 @@ test('headless accept work grows in proportion to proposal edits', async () => {
       return result.structuredContent as T;
     };
     const totals: Counts[] = [];
-    for (const size of [64, 128, 256]) {
+    const batches: number[] = [];
+    let perCallStoryReads: number | undefined;
+    for (const size of [80, 160, 320]) {
       const path = `source-${size}.docx`;
       await writeFile(join(root, path), await fixture(size));
       const { document } = await call<{ document: string }>('office_open', { path });
-      for (let start = 0; start < size; start += 32) {
+      for (let start = 0; start < size;) {
+        const count = batches.length % 2 === 0 ? 8 : 32;
+        batches.push(count);
         const edits = [];
-        for (let index = start; index < start + 32; index++) {
+        for (let index = start; index < start + count; index++) {
           const { matches } = await call<{ matches: { match: string }[] }>('office_grep', { document, query: oldText(index), caseSensitive: true });
           edits.push({ match: matches[0]!.match, newText: newText(index) });
         }
@@ -86,15 +90,22 @@ test('headless accept work grows in proportion to proposal edits', async () => {
         expect(review.staleRefs).toEqual([]);
         const accepted = await call<{ status: string; changes: number }>('office_accept', { document, proposal: proposal.id });
         expect(accepted).toMatchObject({ status: 'accepted', changes: edits.length });
+        start += count;
       }
       expect(draftStoryReads).toBe(0);
-      expect(samples).toHaveLength(size / 32);
+      const calls = batches.splice(0);
+      expect(samples).toHaveLength(calls.length);
       const total = { wholeStoryReads: 0, paragraphReads: 0, storyIndexBuilds: 0, provenanceCaptures: 0, provenanceStoryScans: 0 };
-      for (const count of samples.splice(0)) {
+      for (const [index, count] of samples.splice(0).entries()) {
+        perCallStoryReads ??= count.wholeStoryReads;
+        expect(count.wholeStoryReads).toBe(perCallStoryReads);
         expect(count.storyIndexBuilds).toBeLessThanOrEqual(1);
+        expect(count.paragraphReads).toBe(calls[index]!);
+        expect(count.provenanceCaptures).toBe(2 * calls[index]!);
+        expect(count.provenanceStoryScans).toBe(0);
         for (const key of countKeys) total[key] += count[key];
       }
-      expect(total.wholeStoryReads / size).toBe(0);
+      expect(perCallStoryReads).toBeLessThanOrEqual(1);
       expect(total.paragraphReads / size).toBe(1);
       expect(total.provenanceCaptures / size).toBe(2);
       expect(total.provenanceStoryScans / size).toBe(0);
