@@ -1893,7 +1893,7 @@ fn plan_paragraph(
                 }
             }
             let inherit = &new_inherit[j];
-            if !run_changes.is_empty() && !readonly_atom(&old[i]) {
+            if !run_changes.is_empty() && !readonly_atom(&old[i], context.package_depth) {
                 if let Some(last) = run_edits.last_mut()
                     && last.to == offsets[i]
                     && (same_run
@@ -2027,10 +2027,10 @@ fn verification_properties(snapshot: &Snapshot, markers: &[(u32, String, bool)])
     properties
 }
 
-fn readonly_atom(token: &Token) -> bool {
+fn readonly_atom(token: &Token, depth: usize) -> bool {
     marker_atom(token)
         || matches!(&token.content,
-        Content::Atom(kind, payload) if preserved_drawing(kind, payload))
+        Content::Atom(kind, payload) if preserved_drawing(kind, payload, depth))
 }
 
 fn marker_atom(token: &Token) -> bool {
