@@ -652,7 +652,7 @@ fn preserved_drawing(kind: &str, payload: &Attrs) -> bool {
         "shape" => payload
             .get("shapeJson")
             .and_then(Value::as_str)
-            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|json| docx_parse::json::decode::<Value>(json, "shape payload").ok())
             .is_some_and(|shape| {
                 ["drawingXml", "drawingRunXml"]
                     .iter()
@@ -1005,7 +1005,7 @@ fn closed_complex_field(payload: &Attrs) -> bool {
     let data = payload
         .get("fieldData")
         .and_then(Value::as_str)
-        .and_then(|data| serde_json::from_str::<Value>(data).ok());
+        .and_then(|data| docx_parse::json::decode::<Value>(data, "field payload").ok());
     payload.get("modelKind").and_then(Value::as_str) == Some("field")
         && payload.get("fieldKind").and_then(Value::as_str) == Some("complex")
         && ![

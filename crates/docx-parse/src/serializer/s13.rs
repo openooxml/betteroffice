@@ -177,12 +177,29 @@ pub fn write_docx_s13_parts(
 
 /// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
 pub fn write_docx_s13_parts_with_report(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    let limits = crate::ParseLimits {
+        max_nesting_depth: crate::nesting::MAX_NESTING_CEILING,
+        ..crate::ParseLimits::default()
+    };
+    let scanned = crate::nesting::scan_package(original_parts, &limits);
+    let depth = scanned.as_ref().copied().unwrap_or(crate::nesting::MAX_NESTING_CEILING);
+    crate::nesting::with_nesting_stack(depth, move || {
+        scanned?;
+        write_parts(request, original_parts, source, limits)
+    })
+}
+
+fn write_parts(
+    mut request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    limits: crate::ParseLimits,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
-    let limits = crate::xml::ParseLimits::default();
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
     let mut package = Package::new(original_parts, document_path);
@@ -3786,9 +3803,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                     }
                     if let Some(text_body) = shape.text_body.as_ref() {
                         for value in &text_body.content {
-                            let block: BlockContent = serde_json::to_string(&(value.clone()))
-                                .and_then(|s| serde_json::from_str(&s))
-                                .ok()?;
+                            let block: BlockContent = BlockContent::deserialize(value).ok()?;
                             self.story(std::slice::from_ref(&block))?;
                         }
                     }

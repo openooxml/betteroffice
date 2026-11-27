@@ -315,6 +315,7 @@ where
 pub enum BridgeError {
     /// The story or a comment anchor could not be read.
     Edit(EditError),
+    NestedPayload(String),
     /// The document counts in code points rather than UTF-16 units, so every
     /// offset in the block output would be wrong.
     WrongOffsetKind,
@@ -336,6 +337,7 @@ impl fmt::Display for BridgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Edit(error) => error.fmt(f),
+            Self::NestedPayload(message) => f.write_str(message),
             Self::WrongOffsetKind => write!(f, "render bridge requires OffsetKind::Utf16"),
             Self::UnterminatedStory(story) => {
                 write!(f, "story {story:?} does not end in a pilcrow embed")
@@ -1666,7 +1668,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_pm_start + 1 + u64::from(pm_offset),
                     env,
                     story_id,
-                ) else {
+                )? else {
                     return Err(BridgeError::UnsupportedEmbed {
                         story: story_id.to_owned(),
                         index: story_index,
@@ -1774,7 +1776,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_pm_start + 1 + u64::from(paragraph_pm_units),
                     env,
                     story_id,
-                ) {
+                )? {
                     paragraph_drawings.push(DrawingMarker {
                         pm_offset: paragraph_pm_units,
                         story_index,
@@ -1991,27 +1993,39 @@ pub fn yrsDocToLayoutBlocks(
 }
 
 /// The display-only shape a legacy VML text box carries next to its verbatim markup.
+fn decode_payload(json: &str, part: &str) -> Result<Option<Value>, BridgeError> {
+    match docx_parse::json::decode(json, part) {
+        Ok(value) => Ok(Some(value)),
+        Err(error @ docx_parse::ParseError::ResourceLimit { .. }) => {
+            Err(BridgeError::NestedPayload(error.to_string()))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 fn opaque_text_box(
     values: &HashMap<String, Any>,
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Option<ShapeBlock> {
+) -> Result<Option<ShapeBlock>, BridgeError> {
     // Pictures shown as runs already hold the drawing's source position.
     if !opaque_image_previews(values).is_empty() {
-        return None;
+        return Ok(None);
     }
     let Some(Any::String(source)) = values.get("textBoxJson") else {
-        return None;
+        return Ok(None);
     };
-    let value = serde_json::from_str::<Value>(&env.media.tokenized_json(source)).ok()?;
+    let Some(value) = decode_payload(&env.media.tokenized_json(source), "text box")? else {
+        return Ok(None);
+    };
     if value.get("hidden").and_then(Value::as_bool) == Some(true) {
-        return None;
+        return Ok(None);
     }
     let projected =
         group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
     let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
-    shapes::lower_shape_json(&rendered, pm_start, env)
+    Ok(shapes::lower_shape_json(&rendered, pm_start, env))
 }
 
 fn opaque_image_previews(values: &HashMap<String, Any>) -> Vec<&HashMap<String, Any>> {
@@ -2033,7 +2047,7 @@ fn revealed_field_text(
     if !env.show_hidden_text {
         return None;
     }
-    let value: Value = serde_json::from_str(&source()?).ok()?;
+    let value: Value = docx_parse::json::decode(source()?, "field payload").ok()?;
     crate::seed::nested_field_display_text(&value, projected_children)
 }
 
@@ -2073,7 +2087,7 @@ fn field_code_join<T: ReadTxn>(
 /// data holds when its code paragraphs were bound without their fields.
 fn copied_code_fields<T: ReadTxn>(field: &MapRef, txn: &T) -> Vec<Vec<CodeField>> {
     let data = shared_map_string(field, txn, "fieldData")
-        .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+        .and_then(|data| docx_parse::json::decode::<Value>(&data, "field payload").ok());
     let copies = data
         .as_ref()
         .and_then(|data| data.get("structuredCode"))
@@ -2166,7 +2180,7 @@ impl FieldCodeParagraph {
                 RawRunKind::Field {
                     source: Some(source),
                     ..
-                } => serde_json::from_str::<Value>(source)
+                } => docx_parse::json::decode::<Value>(source, "field payload")
                     .ok()
                     .and_then(|source| code_field(&source))
                     .is_some_and(|source| fields.any(|field| *field == source)),
@@ -3033,7 +3047,7 @@ fn shape_fill(values: &std::collections::HashMap<String, Any>) -> Option<Value> 
             fill.insert("gradientAngle".to_owned(), Value::from(value));
         }
         if let Some(stops) = map_string(values, "gradientStops")
-            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+            .and_then(|value| docx_parse::json::decode::<Value>(&value, "drawing payload").ok())
             .filter(Value::is_array)
         {
             fill.insert("gradientStops".to_owned(), stops);
@@ -3094,16 +3108,19 @@ fn lower_shape_block<T: ReadTxn>(
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Option<(ShapeBlock, bool, Option<DrawingProvenance>)> {
+) -> Result<Option<(ShapeBlock, bool, Option<DrawingProvenance>)>, BridgeError> {
     let values = shared_values(shape, txn);
-    if let Some((block, text_box, provenance)) = values
+    let raw = values
         .get("shapeJson")
         .and_then(|value| match value {
             Any::String(source) => Some(env.media.tokenized_json(source)),
             _ => None,
-        })
-        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-        .and_then(|value| {
+        });
+    let decoded = match raw {
+        Some(source) => decode_payload(&source, "shape")?,
+        None => None,
+    };
+    if let Some((block, text_box, provenance)) = decoded.and_then(|value| {
             let provenance = shape_drawing_provenance(&value);
             let projected =
                 group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
@@ -3112,64 +3129,65 @@ fn lower_shape_block<T: ReadTxn>(
                 || rendered.get("shapeType").and_then(Value::as_str) == Some("textBox");
             shapes::lower_shape_json(&rendered, pm_start, env)
                 .map(|block| (block, text_box, provenance))
-        })
-    {
-        return Some((block, text_box, provenance));
+        }) {
+        return Ok(Some((block, text_box, provenance)));
     }
-    let shape_type = map_string(&values, "shapeType").unwrap_or_else(|| "rect".to_owned());
-    let geometry_path = values
-        .get("geometryPath")
-        .and_then(any_json)
-        .and_then(|value| value.as_array().cloned())
-        .filter(|value| !value.is_empty())
-        .or_else(|| preset_geometry(&shape_type))?;
-    let (width, height) = constrain_to_page(
-        map_number(&values, "width")
-            .filter(|value| *value != 0.0)
-            .unwrap_or(100.0),
-        map_number(&values, "height")
-            .filter(|value| *value != 0.0)
-            .unwrap_or(80.0),
-        env,
-    );
-    let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
-    Some((
-        ShapeBlock {
-            sdt_groups: None,
-            id: BlockId::Str(format!("shape:{pm_start}")),
-            shape_type,
-            geometry_path,
-            fill: shape_fill(&values),
-            stroke: shape_stroke(&values),
-            transform: shape_transform(&values),
-            width,
-            height,
-            x: None,
-            y: None,
-            inner_text: None,
-            nested_sequences: Vec::new(),
-            inner_measures: None,
-            children: Vec::new(),
-            scene: None,
-            effects: None,
-            text_body_properties: None,
-            wrap_distances: None,
-            position: None,
-            wrap_type: None,
-            wrap_text: None,
-            relative_height: None,
-            behind_doc: None,
-            decorative: None,
-            title: None,
-            description: None,
-            doc_start: Some(pm_start as f64),
-            doc_end: Some((pm_start + 1) as f64),
-            pm_start: Some(pm_start as f64),
-            pm_end: Some((pm_start + 1) as f64),
-        },
-        text_box,
-        None,
-    ))
+    Ok((|| {
+        let shape_type = map_string(&values, "shapeType").unwrap_or_else(|| "rect".to_owned());
+        let geometry_path = values
+            .get("geometryPath")
+            .and_then(any_json)
+            .and_then(|value| value.as_array().cloned())
+            .filter(|value| !value.is_empty())
+            .or_else(|| preset_geometry(&shape_type))?;
+        let (width, height) = constrain_to_page(
+            map_number(&values, "width")
+                .filter(|value| *value != 0.0)
+                .unwrap_or(100.0),
+            map_number(&values, "height")
+                .filter(|value| *value != 0.0)
+                .unwrap_or(80.0),
+            env,
+        );
+        let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
+        Some((
+            ShapeBlock {
+                sdt_groups: None,
+                id: BlockId::Str(format!("shape:{pm_start}")),
+                shape_type,
+                geometry_path,
+                fill: shape_fill(&values),
+                stroke: shape_stroke(&values),
+                transform: shape_transform(&values),
+                width,
+                height,
+                x: None,
+                y: None,
+                inner_text: None,
+                nested_sequences: Vec::new(),
+                inner_measures: None,
+                children: Vec::new(),
+                scene: None,
+                effects: None,
+                text_body_properties: None,
+                wrap_distances: None,
+                position: None,
+                wrap_type: None,
+                wrap_text: None,
+                relative_height: None,
+                behind_doc: None,
+                decorative: None,
+                title: None,
+                description: None,
+                doc_start: Some(pm_start as f64),
+                doc_end: Some((pm_start + 1) as f64),
+                pm_start: Some(pm_start as f64),
+                pm_end: Some((pm_start + 1) as f64),
+            },
+            text_box,
+            None,
+        ))
+    })())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3366,7 +3384,7 @@ fn lower_chart_block(
     env: &RenderEnv,
 ) -> Option<ChartBlock> {
     let mut chart = map_string(values, "chartJson")
-        .and_then(|value| serde_json::from_str::<Value>(&value).ok())?;
+        .and_then(|value| docx_parse::json::decode::<Value>(&value, "drawing payload").ok())?;
     resolve_chart_theme_fonts(&mut chart, env.font_theme.as_ref());
     let (width, height) = constrain_to_page(
         map_number(values, "width")

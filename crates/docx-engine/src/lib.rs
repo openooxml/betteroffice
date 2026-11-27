@@ -14,17 +14,14 @@ pub fn renderer_version() -> &'static str {
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::export_docx_structured_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::export_docx_markdown_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::list_docx_content_controls_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn find_docx_content_controls_json(
@@ -33,29 +30,32 @@ pub fn find_docx_content_controls_json(
     options: &str,
 ) -> EngineResult<String> {
     docx_edit::session::free::find_docx_content_controls_json(bytes, query, options)
-        .map_err(EngineError::message)
 }
 
 pub fn render_docx_markdown_json(content: &str, options: &str) -> EngineResult<String> {
     docx_edit::session::free::render_docx_markdown_json(content, options)
-        .map_err(EngineError::message)
 }
 
 pub fn render_docx_markdown_with_pages_json(content: &str, options: &str) -> EngineResult<String> {
     docx_edit::session::free::render_docx_markdown_with_pages_json(content, options)
-        .map_err(EngineError::message)
 }
 
 pub fn build_display_list_json(input: &str) -> EngineResult<String> {
-    docx_layout::build_display_list_json_str(input).map_err(EngineError::message)
+    docx_parse::json::with_json_stack(input.as_bytes(), "layout request", || {
+        docx_layout::build_display_list_json_str(input).map_err(EngineError::message)
+    })?
 }
 
 pub fn layout_document_json(input: &str) -> EngineResult<String> {
-    docx_layout::layout_document_json_str(input).map_err(EngineError::message)
+    docx_parse::json::with_json_stack(input.as_bytes(), "layout request", || {
+        docx_layout::layout_document_json_str(input).map_err(EngineError::message)
+    })?
 }
 
 pub fn measure_paragraph_json(input: &str) -> EngineResult<String> {
-    docx_layout::measure_paragraph_json_str(input).map_err(EngineError::message)
+    docx_parse::json::with_json_stack(input.as_bytes(), "layout request", || {
+        docx_layout::measure_paragraph_json_str(input).map_err(EngineError::message)
+    })?
 }
 
 pub fn register_measure_font(bytes: &[u8]) -> EngineResult<u32> {
@@ -225,7 +225,7 @@ pub fn parse_docx_s8(data: &[u8]) -> EngineResult<String> {
 }
 
 pub fn parse_docx_s9(data: &[u8], options_json: &str) -> EngineResult<String> {
-    docx_parse::parse_docx_s9_json(data, options_json).map_err(EngineError::message)
+    docx_parse::parse_docx_s9_json_checked(data, options_json).map_err(EngineError::from)
 }
 
 pub fn parse_relationships_xml(xml: &[u8], part_path: &str) -> EngineResult<String> {
@@ -233,15 +233,15 @@ pub fn parse_relationships_xml(xml: &[u8], part_path: &str) -> EngineResult<Stri
 }
 
 pub fn serialize_docx_s10(request_json: &str) -> EngineResult<String> {
-    docx_parse::serialize_docx_s10_json(request_json).map_err(EngineError::message)
+    docx_parse::serialize_docx_s10_json_checked(request_json).map_err(EngineError::from)
 }
 
 pub fn serialize_docx_s11(request_json: &str) -> EngineResult<String> {
-    docx_parse::serialize_docx_s11_json(request_json).map_err(EngineError::message)
+    docx_parse::serialize_docx_s11_json_checked(request_json).map_err(EngineError::from)
 }
 
 pub fn serialize_docx_s12(request_json: &str) -> EngineResult<String> {
-    docx_parse::serialize_docx_s12_json(request_json).map_err(EngineError::message)
+    docx_parse::serialize_docx_s12_json_checked(request_json).map_err(EngineError::from)
 }
 
 pub fn paragraph_patch_writer_version() -> u32 {
@@ -249,15 +249,15 @@ pub fn paragraph_patch_writer_version() -> u32 {
 }
 
 pub fn write_docx_s13_wasm(request_json: &str, original_docx: &[u8]) -> EngineResult<Vec<u8>> {
-    docx_parse::write_docx_s13_json(request_json, original_docx).map_err(EngineError::message)
+    docx_parse::write_docx_s13_json_checked(request_json, original_docx).map_err(EngineError::from)
 }
 
 pub fn write_docx_s13_wasm_with_warnings(
     request_json: &str,
     original_docx: &[u8],
 ) -> EngineResult<Vec<u8>> {
-    docx_parse::write_docx_s13_with_warnings_json(request_json, original_docx)
-        .map_err(EngineError::message)
+    docx_parse::write_docx_s13_with_warnings_json_checked(request_json, original_docx)
+        .map_err(EngineError::from)
 }
 
 pub fn decode_tiff_png(data: &[u8]) -> EngineResult<Vec<u8>> {

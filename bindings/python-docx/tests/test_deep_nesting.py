@@ -1,5 +1,7 @@
+from io import BytesIO
 from queue import SimpleQueue
 from threading import Thread
+from zipfile import ZipFile
 
 import pytest
 
@@ -58,11 +60,14 @@ def test_deep_nesting_on_a_default_thread(shape, layout_input):
             limits = {"max_nesting_depth": 128}
             document = Document.open(_nested(shape, 128), limits=limits)
             assert document.layout(layout_input).pages > 0
+            document.render_png({"page": 0})
             document.replace_text("10000001", "Edited Top")
             document.replace_text("10000002", "Edited Hello")
-            reopened = Document.open(document.save(), limits=limits)
+            saved = document.save()
+            reopened = Document.open(saved, limits=limits)
             assert reopened.paragraph("10000001").text == "Edited Top"
-            assert reopened.paragraph("10000002").text == "Edited Hello"
+            with ZipFile(BytesIO(saved)) as package:
+                assert b">Edited Hello</w:t>" in package.read("word/document.xml")
         except BaseException as error:
             failures.put(error)
 

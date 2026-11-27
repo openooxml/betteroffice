@@ -9,6 +9,7 @@ pub struct EngineError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineErrorKind {
     Message,
+    ResourceLimit { kind: &'static str },
     PeerMetadata {
         code: &'static str,
     },
@@ -43,6 +44,18 @@ fn is_cell_has_no_story(message: &str) -> bool {
     message
         .strip_prefix("table cell \"")
         .is_some_and(|rest| rest.ends_with("\" has no story"))
+}
+
+impl From<docx_parse::ParseError> for EngineError {
+    fn from(error: docx_parse::ParseError) -> Self {
+        let kind = match &error {
+            docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", .. } => {
+                EngineErrorKind::ResourceLimit { kind: "nestingDepth" }
+            }
+            _ => EngineErrorKind::Message,
+        };
+        Self { kind, message: error.to_string() }
+    }
 }
 
 impl From<crate::OpError> for EngineError {

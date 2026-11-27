@@ -107,20 +107,15 @@ impl<'de> Deserialize<'de> for ParagraphContent {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| serde::de::Error::custom("paragraph content requires a string type"))?;
         let decoded = match node_type {
-            "insertion" | "deletion" | "moveFrom" | "moveTo" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
+            "insertion" | "deletion" | "moveFrom" | "moveTo" => serde_json::from_value(value)
                 .map(Self::Tracked),
-            "moveFromRangeStart" | "moveToRangeStart" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
+            "moveFromRangeStart" | "moveToRangeStart" => serde_json::from_value(value)
                 .map(Self::RangeStart),
-            "moveFromRangeEnd" | "moveToRangeEnd" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
+            "moveFromRangeEnd" | "moveToRangeEnd" => serde_json::from_value(value)
                 .map(Self::RangeEnd),
-            "commentRangeStart" | "commentRangeEnd" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
+            "commentRangeStart" | "commentRangeEnd" => serde_json::from_value(value)
                 .map(Self::CommentRange),
-            _ => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
+            _ => serde_json::from_value(value)
                 .map(Self::Inline),
         };
         decoded.map_err(serde::de::Error::custom)
@@ -582,7 +577,7 @@ fn parse_paragraph_contents(
     watermark_claimed_separately: bool,
     scopes: &[DirectionScope],
 ) -> Result<Vec<ParagraphContent>, ParseError> {
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let tracked_context = if deletion {
         TrackedContext::Deletion
     } else {
@@ -1004,7 +999,7 @@ fn parse_hyperlink_composed(
     watermark_claimed_separately: bool,
     scopes: &[DirectionScope],
 ) -> Result<Hyperlink, ParseError> {
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let mut hyperlink = parse_hyperlink(
         element,
         relationships,

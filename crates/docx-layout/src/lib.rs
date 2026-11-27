@@ -179,6 +179,15 @@ impl std::fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
+#[doc(hidden)]
+pub const MAX_DOCUMENT_JSON_DEPTH: usize = 1344;
+
+fn decode_document_json<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, String> {
+    ooxml_drawingml::docx_json::nesting_depth(input.as_bytes(), MAX_DOCUMENT_JSON_DEPTH)
+        .ok_or_else(|| "resource limit nestingDepth exceeded in layout JSON".to_owned())?;
+    ooxml_drawingml::docx_json::deserialize(input.as_bytes()).map_err(|error| error.to_string())
+}
+
 /// Run pagination from a typed native input.
 pub fn compute_layout_input(input: &mut types::Input) -> Result<types::Layout, LayoutError> {
     place::layout_document(input)
@@ -187,7 +196,7 @@ pub fn compute_layout_input(input: &mut types::Input) -> Result<types::Layout, L
 /// Parse the `{ measured, options }` envelope and run the placement walk.
 pub fn compute_layout(input: &str) -> Result<types::Layout, LayoutError> {
     let mut parsed: types::Input =
-        serde_json::from_str(input).map_err(|e| LayoutError::Invalid(format!("parse: {e}")))?;
+        decode_document_json(input).map_err(|e| LayoutError::Invalid(format!("parse: {e}")))?;
     compute_layout_input(&mut parsed)
 }
 
@@ -233,10 +242,21 @@ fn js_error(error: String) -> JsValue {
     JsValue::from_str(&error)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn check_document_json(input: &str) -> Result<(), JsValue> {
+    if ooxml_drawingml::docx_json::nesting_depth(input.as_bytes(), MAX_DOCUMENT_JSON_DEPTH).is_some() {
+        return Ok(());
+    }
+    let value = js_sys::Error::new("resource limit nestingDepth exceeded in layout JSON");
+    let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
+    Err(value.into())
+}
+
 /// wasm wrapper over [`layout_to_json`].
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
 pub fn layout_document_json(input: &str) -> Result<String, JsValue> {
+    check_document_json(input)?;
     layout_document_json_str(input).map_err(js_error)
 }
 
@@ -594,6 +614,7 @@ pub fn build_display_list_json_str(input: &str) -> Result<String, String> {
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
 pub fn build_display_list_json(input: &str) -> Result<String, JsValue> {
+    check_document_json(input)?;
     build_display_list_json_str(input).map_err(js_error)
 }
 
@@ -1075,6 +1096,7 @@ pub fn measure_paragraph_json_str(input: &str) -> Result<String, String> {
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
 pub fn measure_paragraph_json(input: &str) -> Result<String, JsValue> {
+    check_document_json(input)?;
     measure_paragraph_json_str(input).map_err(js_error)
 }
 
@@ -1083,9 +1105,9 @@ pub fn measure_paragraph_json(input: &str) -> Result<String, JsValue> {
 /// remeasures a dirty paragraph inside a larger operation.
 pub fn measure_paragraph_json_resident(input: &str) -> Result<String, String> {
     let envelope: serde_json::Value =
-        serde_json::from_str(input).map_err(|error| format!("invalid: parse: {error}"))?;
+        decode_document_json(input).map_err(|error| format!("invalid: parse: {error}"))?;
     let mut input: ooxml_text::measure::MeasureInput =
-        serde_json::from_str(input).map_err(|error| format!("invalid: parse: {error}"))?;
+        decode_document_json(input).map_err(|error| format!("invalid: parse: {error}"))?;
     apply_word_features(&mut input.block, &envelope["block"]);
     input.compat.space_shrink_limit =
         Some(docx_space_shrink_limit(&envelope["compat"], &input.block));

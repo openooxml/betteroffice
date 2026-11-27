@@ -161,6 +161,9 @@ impl From<docx_edit::structured::ExportError> for Error {
                 Self::Edit(docx_edit::EditError::InvalidUpdate(message))
             }
             docx_edit::structured::ExportError::Refused(failure) => Self::Export(failure),
+            docx_edit::structured::ExportError::NestingDepth { part } => {
+                Self::Parse(docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", part })
+            }
         }
     }
 }

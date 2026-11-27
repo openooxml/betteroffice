@@ -49,7 +49,9 @@ fn parser_accepts_the_supported_depth_and_refuses_the_next_level() {
             let source = package(shape, depth);
             let parsed = parse_docx_s9_wire_with_limits(&source, S9ParseOptions::default(), &limits)
                 .unwrap_or_else(|error| panic!("{shape} at {depth}: {error}"));
-            assert!(serde_json::to_string(&parsed).unwrap().contains("Hello"));
+            docx_parse::nesting::with_nesting_stack(depth, move || {
+                assert!(serde_json::to_string(&parsed).unwrap().contains("Hello"));
+            });
         }
         for limit in [64, 128] {
             let limits = ParseLimits { max_nesting_depth: limit, ..ParseLimits::default() };

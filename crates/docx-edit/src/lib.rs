@@ -195,7 +195,7 @@ pub use seed::{
 };
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
-pub use seed::seed_from_parsed_docx;
+pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
 pub use stories::{
     AllStories, ListStoriesResponse, ListStoryUse, StoryInfo, StoryInfoKind, StorySelection,

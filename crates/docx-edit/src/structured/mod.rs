@@ -575,6 +575,7 @@ pub struct ExportRead<T> {
 pub enum ExportError {
     /// The input is not a readable DOCX package.
     Parse(String),
+    NestingDepth { part: String },
     Refused(ExportFailure),
 }
 
@@ -582,12 +583,22 @@ impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parse(message) => f.write_str(message),
+            Self::NestingDepth { part } => write!(f, "resource limit nestingDepth exceeded in {part}"),
             Self::Refused(failure) => failure.fmt(f),
         }
     }
 }
 
 impl std::error::Error for ExportError {}
+
+impl From<docx_parse::ParseError> for ExportError {
+    fn from(error: docx_parse::ParseError) -> Self {
+        match error {
+            docx_parse::ParseError::ResourceLimit { kind: "nestingDepth", part } => Self::NestingDepth { part },
+            error => Self::Parse(error.to_string()),
+        }
+    }
+}
 
 impl From<ExportFailure> for ExportError {
     fn from(failure: ExportFailure) -> Self {
@@ -752,10 +763,7 @@ pub fn export_docx_structured(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    let resolved = Resolved::new(options)?;
-    let (envelope, parts) =
-        crate::seed::parse_docx_with_parts(bytes).map_err(ExportError::Parse)?;
-    snapshot(envelope, Some(&parts), &resolved)
+    with_exported_docx(bytes, options, std::convert::identity)
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
@@ -763,13 +771,35 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let content = export_docx_structured(bytes, options)?;
+    with_exported_docx(bytes, options, |content| markdown_snapshot(content, options))
+}
+
+pub(crate) fn markdown_snapshot(
+    content: Result<DocxStructuredContent, ExportError>,
+    options: &ExportOptions,
+) -> Result<MarkdownContent, ExportError> {
     Ok(render_docx_markdown(
-        &content,
-        &MarkdownOptions {
-            max_bytes: options.max_bytes,
-        },
+        &content?,
+        &MarkdownOptions { max_bytes: options.max_bytes },
     )?)
+}
+
+pub(crate) fn with_exported_docx<T>(
+    bytes: &[u8],
+    options: &ExportOptions,
+    finish: impl FnOnce(Result<DocxStructuredContent, ExportError>) -> T,
+) -> T {
+    let resolved = match Resolved::new(options) {
+        Ok(resolved) => resolved,
+        Err(error) => return finish(Err(error.into())),
+    };
+    let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
+        Ok(parsed) => parsed,
+        Err(error) => return finish(Err(error.into())),
+    };
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        finish(snapshot(envelope, Some(&parts), &resolved))
+    })
 }
 
 /// Exports a parsed package as a snapshot, reading its current content. `parts` are the inflated

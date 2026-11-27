@@ -212,10 +212,21 @@ pub fn parse_docx_s9_wire_parts_with_limits(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>), ParseError> {
+    parse_docx_s9_wire_parts_with_depth(data, options, limits)
+        .map(|(envelope, parts, _)| (envelope, parts))
+}
+
+#[doc(hidden)]
+pub fn parse_docx_s9_wire_parts_with_depth(
+    data: &[u8],
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, usize), ParseError> {
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
-    let envelope = parse_s9_package(&parts, data, options, limits, None, None)?
+    let (envelope, depth) = parse_s9_package(&parts, data, options, limits, None, None)?;
+    let envelope = envelope
         .expect("a whole body is never refused");
-    Ok((envelope, parts))
+    Ok((envelope, parts, depth))
 }
 
 /// [`parse_docx_s9_wire_parts_with_limits`] leaving the media in the package:
@@ -237,10 +248,21 @@ pub fn parse_docx_s9_wire_with_media_table_bytes(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, MediaTable), ParseError> {
+    parse_docx_s9_wire_with_media_and_depth(data, options, limits)
+        .map(|(envelope, parts, table, _)| (envelope, parts, table))
+}
+
+#[doc(hidden)]
+pub fn parse_docx_s9_wire_with_media_and_depth(
+    data: PackageBytes,
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, MediaTable, usize), ParseError> {
     let (parts, table) = media_table_parts_bytes(&data)?;
-    let envelope = parse_s9_package(&parts, &data, options, limits, None, Some(&table))?
+    let (envelope, depth) = parse_s9_package(&parts, &data, options, limits, None, Some(&table))?;
+    let envelope = envelope
         .expect("a whole body is never refused");
-    Ok((envelope, parts, table))
+    Ok((envelope, parts, table, depth))
 }
 
 /// The package's parts other than its media, inflated, and its media table.
@@ -324,7 +346,7 @@ pub fn parse_docx_s9_preview_from_parts_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 #[doc(hidden)]
@@ -362,7 +384,7 @@ pub fn parse_docx_s9_preview_from_parts_full_dom_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 /// [`parse_docx_s9_preview_from_parts`] with images naming their parts by
@@ -397,7 +419,7 @@ pub fn parse_docx_s9_preview_with_media_table_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 #[doc(hidden)]
@@ -409,6 +431,19 @@ pub fn parse_docx_preview_with_connectors(
     limits: &ParseLimits,
     paragraph_budget: Option<usize>,
 ) -> Result<Option<PreviewWithConnectors>, ParseError> {
+    parse_docx_preview_with_connectors_and_depth(parts, table, blocks, options, limits, paragraph_budget)
+        .map(|(preview, _)| preview)
+}
+
+#[doc(hidden)]
+pub fn parse_docx_preview_with_connectors_and_depth(
+    parts: &[(String, Vec<u8>)],
+    table: &MediaTable,
+    blocks: usize,
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+    paragraph_budget: Option<usize>,
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     parse_media_preview(
         parts,
         table,
@@ -428,7 +463,7 @@ fn parse_media_preview(
     limits: &ParseLimits,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
-) -> Result<Option<PreviewWithConnectors>, ParseError> {
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     if options.determinism_seed.is_none() || options.include_canonical {
         return Err(ParseError::Canonical(
             "parsing parts needs a determinism seed and no canonical envelope".to_owned(),
@@ -456,7 +491,7 @@ fn parse_s9_package(
     limits: &ParseLimits,
     body_blocks: Option<usize>,
     media_table: Option<&MediaTable>,
-) -> Result<Option<S9WireEnvelope>, ParseError> {
+) -> Result<(Option<S9WireEnvelope>, usize), ParseError> {
     parse_s9_package_impl(
         parts,
         data,
@@ -468,7 +503,7 @@ fn parse_s9_package(
         None,
         false,
     )
-    .map(|preview| preview.map(|(envelope, _, _)| envelope))
+    .map(|(preview, depth)| (preview.map(|(envelope, _, _)| envelope), depth))
 }
 
 fn validate_main_root(name: &str, namespace: Option<&str>, path: &str) -> Result<(), ParseError> {
@@ -491,6 +526,28 @@ fn validate_main_root(name: &str, namespace: Option<&str>, path: &str) -> Result
 
 #[allow(clippy::too_many_arguments)]
 fn parse_s9_package_impl(
+    parts: &[(String, Vec<u8>)],
+    data: &[u8],
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+    body_blocks: Option<usize>,
+    media_table: Option<&MediaTable>,
+    prefix_preview: bool,
+    paragraph_budget: Option<usize>,
+    capture_connectors: bool,
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
+    let depth = crate::nesting::scan_package(parts, limits)?;
+    crate::nesting::with_nesting_stack(depth, || {
+        parse_s9_package_inner(
+            parts, data, options, limits, body_blocks, media_table, prefix_preview,
+            paragraph_budget, capture_connectors,
+        )
+    })
+    .map(|preview| (preview, depth))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_s9_package_inner(
     parts: &[(String, Vec<u8>)],
     data: &[u8],
     options: S9ParseOptions,
@@ -668,7 +725,7 @@ fn parse_s9_package_impl(
                                 legacy_partial,
                             )?;
                         if read >= kept_children {
-                            return parse_s9_package_impl(
+                            return parse_s9_package_inner(
                                 parts,
                                 data,
                                 options,

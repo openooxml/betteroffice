@@ -17,11 +17,13 @@ name = "ooxml_drawingml"
 [features]
 default = []
 chart = []
+docx-json = ["dep:serde_json"]
 png = ["dep:flate2", "dep:crc32fast"]
 tiff = ["png", "dep:tiff", "dep:weezl"]
 
 [dependencies]
 indexmap = { version = "2", features = ["serde"] }
+serde_json = { version = "1", features = ["unbounded_depth"], optional = true }
 serde = { version = "1", features = ["derive"] }
 crc32fast = { version = "1", optional = true }
 flate2 = { version = "1", optional = true }

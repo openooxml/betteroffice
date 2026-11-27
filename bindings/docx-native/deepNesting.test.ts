@@ -1,8 +1,10 @@
-import { expect, test } from 'bun:test';
+import { test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import * as yrs from '@betteroffice/docx-native/yrs';
+import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import { depths, editAndReopen, refuseAndRecover, shapes } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
+
+const yrs = nativeYrs as unknown as Parameters<typeof editAndReopen>[0];
 
 for (const shape of shapes) {
   for (const depth of depths) {
@@ -14,6 +16,6 @@ for (const shape of shapes) {
 test('native nesting on a Node worker with default resource limits', () => {
   const script = fileURLToPath(new URL('./deepNesting.worker.mjs', import.meta.url));
   const result = spawnSync('node', [script], { encoding: 'utf8', timeout: 120_000 });
-  expect(result.error ?? result.stderr).toBe('');
-  expect(result.status).toBe(0);
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr || `Node worker exited with ${result.signal}`);
 }, 125_000);

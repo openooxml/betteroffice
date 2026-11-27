@@ -1602,12 +1602,12 @@ impl<'de> Deserialize<'de> for BuildInput {
         let headers_footers = wire
             .headers_footers
             .clone()
-            .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+            .map(serde_json::from_value)
             .transpose()
             .map_err(serde::de::Error::custom)?;
         let headers_footers_content = wire
             .headers_footers
-            .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+            .map(serde_json::from_value)
             .transpose()
             .map_err(serde::de::Error::custom)?;
         Ok(Self {
@@ -8454,9 +8454,7 @@ fn emit_line<'a>(
                     baseline - layout_height
                 };
                 if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) = serde_json::to_string(&inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ShapeBlockIn>(&s).ok())
+                    && let Some(shape_block) = serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
                 {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
@@ -14038,11 +14036,9 @@ pub fn build_display_list_value_with_fonts(
     input: &str,
     fonts: &ooxml_text::FontStore,
 ) -> Result<DisplayList, String> {
-    let mut wire: Value = serde_json::from_str(input).map_err(|e| format!("parse: {e}"))?;
+    let mut wire: Value = crate::decode_document_json(input).map_err(|e| format!("parse: {e}"))?;
     normalize_integral_json_numbers(&mut wire);
-    let parsed: BuildInput = serde_json::to_string(&wire)
-        .map_err(|e| format!("parse: {e}"))
-        .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("parse: {e}")))?;
+    let parsed: BuildInput = serde_json::from_value(wire).map_err(|e| format!("parse: {e}"))?;
     Ok(build_display_list(&parsed, fonts))
 }
 
@@ -14427,14 +14423,13 @@ fn resident_build_input_for(
     pages: Option<&HashSet<usize>>,
 ) -> Result<BuildInput, String> {
     let mut fields: serde_json::Map<String, Value> =
-        serde_json::from_str(extras).map_err(|e| format!("parse display extras: {e}"))?;
+        crate::decode_document_json(extras).map_err(|e| format!("parse display extras: {e}"))?;
     for key in ["measured", "options", "layout"] {
         fields.remove(key);
     }
     let mut wire = Value::Object(fields);
     normalize_integral_json_numbers(&mut wire);
-    let extras: ResidentExtrasWire = serde_json::to_string(&wire)
-        .and_then(|s| serde_json::from_str(&s))
+    let extras: ResidentExtrasWire = serde_json::from_value(wire)
         .map_err(|e| format!("parse resident display input: {e}"))?;
     let mut transcoder = crate::transcode::Transcoder::default();
     let mut unreadable = Vec::new();
@@ -14480,12 +14475,12 @@ fn resident_build_input_for(
     let headers_footers = extras
         .headers_footers
         .clone()
-        .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+        .map(serde_json::from_value)
         .transpose()
         .map_err(|e| format!("parse resident display input: {e}"))?;
     let headers_footers_content = extras
         .headers_footers
-        .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+        .map(serde_json::from_value)
         .transpose()
         .map_err(|e| format!("parse resident display input: {e}"))?;
     Ok(BuildInput {

@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// Nesting levels of tables, block controls and field results the walk descends.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 /// Stream units one export visits before it stops.
 const MAX_VISITED: usize = 4_000_000;
 /// Diagnostics one export returns.
@@ -3321,7 +3321,7 @@ impl<'a> Exporter<'a> {
                     "shape" => {
                         let shape = any_str(payload.get("shapeJson"))
                             .filter(|json| self.fits(json.len()))
-                            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+                            .and_then(|json| docx_parse::json::decode::<Value>(json, "structured field payload").ok());
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3447,7 +3447,7 @@ impl<'a> Exporter<'a> {
                 locked: false,
             };
         }
-        let data = data.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        let data = data.and_then(|json| docx_parse::json::decode::<Value>(json, "structured field payload").ok());
         let has_nodes = |key: &str| {
             data.as_ref()
                 .and_then(|data| data.get(key))

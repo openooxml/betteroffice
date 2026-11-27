@@ -1,6 +1,9 @@
 //! Shared DrawingML models and resolution.
 
 #[cfg(feature = "chart")]
+#[cfg(feature = "docx-json")]
+#[doc(hidden)]
+pub mod docx_json;
 pub mod chart;
 mod color;
 mod emit;

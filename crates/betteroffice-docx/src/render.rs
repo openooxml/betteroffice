@@ -153,16 +153,18 @@ fn layout_package(model: &DocumentModel) -> Result<Value> {
 
 impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
-        if !self.renders_from_model() {
-            return self.render_png_saved(target, options);
-        }
-        validate_scale(options)?;
-        let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
-            return self.render_png_saved(target, options);
-        };
-        #[cfg(feature = "render-path-counter")]
-        MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
-        rendered
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if !self.renders_from_model() {
+                return self.render_png_saved(target, options);
+            }
+            validate_scale(options)?;
+            let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
+                return self.render_png_saved(target, options);
+            };
+            #[cfg(feature = "render-path-counter")]
+            MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
+            rendered
+        })
     }
 
     /// The page laid out from the model, or `None` when its conversion failed or omitted content.
@@ -204,29 +206,32 @@ impl Document {
         target: PngTarget,
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
-        validate_scale(options)?;
-        let bytes = self.save()?;
-        let package = docx_parse::parse_docx_s9_wire(
-            &bytes,
-            docx_parse::S9ParseOptions {
-                detect_variables: false,
-                ..Default::default()
-            },
-        )?
-        .document
-        .package;
-        let engine = docx_edit::EngineSession::new(1);
-        docx_edit::seed_from_docx(engine.doc(), &bytes).map_err(Error::Render)?;
-        let package = serde_json::to_value(package).map_err(json_error)?;
-        let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
-            let output = engine
-                .layout_document_with_regions_json(request)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            validate_scale(options)?;
+            let bytes = self.save()?;
+            let (parsed, parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
+                &bytes,
+                docx_parse::S9ParseOptions {
+                    detect_variables: false,
+                    source_ordinals: true,
+                    ..Default::default()
+                },
+                &self.parse_limits,
+            )?;
+            let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
+            let engine = docx_edit::EngineSession::new(1);
+            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes)
                 .map_err(Error::Render)?;
-            let mut output: Value = serde_json::from_str(&output).map_err(json_error)?;
-            output["fontChains"] = json!(chains);
-            docx_layout::build_display_list_value(&output.to_string()).map_err(Error::Render)
-        })?;
-        self.render_display_list_scaled(&display_list, target.page, options.scale)
+            let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
+                let output = engine
+                    .layout_document_with_regions_json(request)
+                    .map_err(Error::Render)?;
+                let mut output: Value = docx_parse::json::decode(&output, "layout output")?;
+                output["fontChains"] = json!(chains);
+                docx_layout::build_display_list_value(&output.to_string()).map_err(Error::Render)
+            })?;
+            self.render_display_list_scaled(&display_list, target.page, options.scale)
+        })
     }
 
     /// How many [`Document::render_png`] calls on this thread laid out from the model.
@@ -311,7 +316,9 @@ impl Document {
         display_list: &DisplayList,
         page_ordinal: usize,
     ) -> Result<RenderedPage> {
-        self.render_display_list_scaled(display_list, page_ordinal, 1.0)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            self.render_display_list_scaled(display_list, page_ordinal, 1.0)
+        })
     }
 
     fn render_display_list_scaled(

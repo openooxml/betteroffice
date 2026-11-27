@@ -18,15 +18,17 @@ required-features = ["docx"]
 
 [features]
 default = ["docx", "pptx", "xlsx"]
-docx = []
+docx = ["dep:docx-parse"]
 pptx = []
 xlsx = []
-wasm = ["dep:wasm-bindgen"]
+wasm = ["dep:wasm-bindgen", "dep:js-sys"]
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = ["-Oz"]
 
 [dependencies]
+docx-parse = { workspace = true, optional = true }
+js-sys = { version = "0.3", optional = true }
 quick-xml.workspace = true
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 ooxml-text.workspace = true

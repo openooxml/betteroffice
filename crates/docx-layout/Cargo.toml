@@ -32,7 +32,7 @@ wasm-opt = ['-O3']
 [dependencies]
 foldhash = { version = "0.2", default-features = false }
 libm.workspace = true
-ooxml-drawingml = { workspace = true, features = ["chart"] }
+ooxml-drawingml = { workspace = true, features = ["chart", "docx-json"] }
 ooxml-text.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

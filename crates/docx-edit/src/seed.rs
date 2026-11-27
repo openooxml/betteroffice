@@ -7387,10 +7387,20 @@ pub(crate) fn checked_package_digest(digest: &str) -> Result<String, String> {
 /// Parses a DOCX for editing with the inflated parts the identity index
 /// reads. `digest` is its [`package_digest`], so the parser does not hash the
 /// package again.
+#[cfg(test)]
 pub(crate) fn parse_docx_package_with_digest(
     bytes: &[u8],
     digest: String,
 ) -> Result<(docx_parse::S9WireEnvelope, Vec<(String, Vec<u8>)>), String> {
+    parse_docx_package_with_digest_and_limits(bytes, digest, &docx_parse::ParseLimits::default())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_package_with_digest_and_limits(
+    bytes: &[u8],
+    digest: String,
+    limits: &docx_parse::ParseLimits,
+) -> Result<(docx_parse::S9WireEnvelope, Vec<(String, Vec<u8>)>), docx_parse::ParseError> {
     docx_parse::parse_docx_s9_wire_parts_with_limits(
         bytes,
         docx_parse::S9ParseOptions {
@@ -7398,13 +7408,13 @@ pub(crate) fn parse_docx_package_with_digest(
             determinism_seed: Some(digest),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        limits,
     )
-    .map_err(|error| error.to_string())
 }
 
 /// [`parse_docx_package_with_digest`] leaving the media in the package: an
 /// image names its part by a `media:{n}` token of the returned table.
+#[cfg(test)]
 pub(crate) fn parse_docx_package_with_media(
     bytes: PackageBytes,
     digest: String,
@@ -7416,29 +7426,53 @@ pub(crate) fn parse_docx_package_with_media(
     ),
     String,
 > {
-    docx_parse::parse_docx_s9_wire_with_media_table_bytes(
+    parse_docx_package_with_depth(bytes, digest, &docx_parse::ParseLimits::default())
+        .map(|(envelope, parts, media, _)| (envelope, parts, media))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_package_with_depth(
+    bytes: PackageBytes,
+    digest: String,
+    limits: &docx_parse::ParseLimits,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        Vec<(String, Vec<u8>)>,
+        docx_parse::media::MediaTable,
+        usize,
+    ),
+    docx_parse::ParseError,
+> {
+    docx_parse::s9::parse_docx_s9_wire_with_media_and_depth(
         bytes,
         docx_parse::S9ParseOptions {
             source_ordinals: true,
             determinism_seed: Some(digest),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        limits,
     )
-    .map_err(|error| error.to_string())
 }
 
 /// [`parse_docx_for_edit`] plus the parts provenance resolves against.
 pub(crate) fn parse_docx_with_parts(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts), String> {
-    let (envelope, parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
+    parse_docx_with_parts_scanned(bytes)
+        .map(|(envelope, parts, _)| (envelope, parts))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_with_parts_scanned(
+    bytes: &[u8],
+) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
+    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok((envelope, SourceParts::new(parts)))
+    )?;
+    Ok((envelope, SourceParts::new(parts), depth))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -7612,7 +7646,7 @@ fn lower_docx_with(
         let serialized =
             serde_json::to_string(&envelope.document).map_err(|error| error.to_string())?;
         let mut ordered: OrderedValue =
-            serde_json::from_str(&serialized).map_err(|error| error.to_string())?;
+            docx_parse::json::decode(&serialized, "seed source JSON").map_err(|error| error.to_string())?;
         resolve_seed_ordered_fonts(&mut ordered, &envelope.document.package.theme);
         let mut values = BTreeMap::new();
         ordered.collect_source_json(&mut values);
@@ -8198,19 +8232,22 @@ pub(crate) fn source_index(
     digest: Option<String>,
 ) -> Result<SourceIndex, String> {
     let digest = digest.unwrap_or_else(|| package_digest(&bytes));
-    let (envelope, parts, _) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
-    let ids = PackageIds::scan(&parts);
-    let parts = SourceParts::new(parts);
-    let lowered = lower_docx(envelope, None)?;
-    Ok(build_source_index(
-        bytes,
-        digest,
-        &parts,
-        ids,
-        lowered.roots,
-        &lowered.relationships,
-        lowered.context.paragraphs,
-    ))
+    let (envelope, parts, _, depth) = parse_docx_package_with_depth(bytes.clone(), digest.clone(), &docx_parse::ParseLimits::default())
+        .map_err(|error| error.to_string())?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        let ids = PackageIds::scan(&parts);
+        let parts = SourceParts::new(parts);
+        let lowered = lower_docx(envelope, None)?;
+        Ok(build_source_index(
+            bytes,
+            digest,
+            &parts,
+            ids,
+            lowered.roots,
+            &lowered.relationships,
+            lowered.context.paragraphs,
+        ))
+    })
 }
 
 /// Seeds every story of the parsed package, resolving source provenance against `parts`, and
@@ -8256,8 +8293,18 @@ pub fn seed_from_docx_with_generation(
     bytes: &[u8],
     generation: &str,
 ) -> Result<(), String> {
+    seed_from_docx_with_generation_and_limits(document, bytes, generation, &docx_parse::ParseLimits::default())
+}
+
+#[doc(hidden)]
+pub fn seed_from_docx_with_generation_and_limits(
+    document: &EditingDoc,
+    bytes: &[u8],
+    generation: &str,
+    limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
-    seed_stories(document, bytes)?;
+    seed_stories_with_limits(document, bytes, limits)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -8307,12 +8354,14 @@ pub fn seed_docx_preview(
     bytes: &[u8],
     blocks: usize,
 ) -> Result<bool, String> {
-    let Some((envelope, media, _, document_path, connectors)) =
-        parse_docx_preview(bytes.into(), blocks, None)?
+    let Some((envelope, media, _, document_path, connectors, depth)) =
+        parse_docx_preview(bytes.into(), blocks, None).map_err(|error| error.to_string())?
     else {
         return Ok(false);
     };
-    seed_preview_envelope(document, envelope, media, &document_path, connectors).map(|_| true)
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        seed_preview_envelope(document, envelope, media, &document_path, connectors).map(|_| true)
+    })
 }
 
 /// The parse [`seed_docx_preview`] seeds from and the media its images name,
@@ -8328,12 +8377,14 @@ pub(crate) fn parse_docx_preview(
         bool,
         String,
         docx_parse::s9::PreviewConnectorSources,
+        usize,
     )>,
-    String,
+    docx_parse::ParseError,
 > {
     let (parts, media) =
-        docx_parse::media_table_parts_bytes(&bytes).map_err(|error| error.to_string())?;
-    let envelope = docx_parse::s9::parse_docx_preview_with_connectors(
+        docx_parse::media_table_parts_bytes(&bytes)?;
+    let limits = docx_parse::ParseLimits::default();
+    let (envelope, depth) = docx_parse::s9::parse_docx_preview_with_connectors_and_depth(
         &parts,
         &media,
         blocks,
@@ -8342,25 +8393,23 @@ pub(crate) fn parse_docx_preview(
             determinism_seed: Some(PREVIEW_SEED.to_owned()),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        &limits,
         paragraph_budget,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let Some((envelope, budget_stopped, connectors)) = envelope else {
         return Ok(None);
     };
-    let limits = docx_parse::xml::ParseLimits::default();
     let document_path = docx_parse::relationships::office_document_path(
         &parts,
         &mut docx_parse::xml::ParseBudget::new(&limits),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     Ok(Some((
         envelope,
         media,
         budget_stopped,
         document_path,
         connectors,
+        depth,
     )))
 }
 
@@ -8466,22 +8515,33 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
 }
 
 pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), String> {
+    seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
+}
+
+fn seed_stories_with_limits(
+    document: &EditingDoc,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
-    let (envelope, parts, media) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
-    seed_parsed_docx(
-        document,
-        envelope,
-        parts,
-        bytes,
-        digest,
-        SeedMedia::DataUrls {
-            table: &media,
-            layout_tokens: false,
-        },
-    )?;
-    document.install_media(media);
-    Ok(())
+    let (envelope, parts, media, depth) = parse_docx_package_with_depth(bytes.clone(), digest.clone(), limits)
+        .map_err(|error| error.to_string())?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        seed_parsed_docx(
+            document,
+            envelope,
+            parts,
+            bytes,
+            digest,
+            SeedMedia::DataUrls {
+                table: &media,
+                layout_tokens: false,
+            },
+        )?;
+        document.install_media(media);
+        Ok(())
+    })
 }
 
 #[cfg(test)]

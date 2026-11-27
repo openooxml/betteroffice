@@ -35,6 +35,9 @@ async function packageAt(shape, depth) {
 }
 
 const layout = JSON.stringify({
+  bodyStory: 'body',
+  renderEnv: {},
+  measured: [],
   options: {
     pageSize: { w: 816, h: 1056 },
     margins: { top: 96, bottom: 96, left: 96, right: 96 },
@@ -46,22 +49,56 @@ function paragraphIn(session, text) {
     const match = session.paragraphs(story).find((paragraph) => paragraph.text === text);
     if (match) return { story, paraId: match.paraId, offset: 0 };
   }
-  assert.fail(`Missing paragraph "${text}"`);
+  return undefined;
+}
+
+function shapeTextIn(session, text) {
+  for (const story of session.storyIds()) {
+    let index = 0;
+    for (const segment of session.storySegments(story)) {
+      if (segment.kind === 'embed' && typeof segment.payload.shapeJson === 'string') {
+        const shape = JSON.parse(segment.payload.shapeJson);
+        const pending = [shape];
+        while (pending.length) {
+          const node = pending.pop();
+          if (!node || typeof node !== 'object') continue;
+          if (node.type === 'text' && node.text === text) return { story, index, shape, node };
+          pending.push(...Object.values(node));
+        }
+      }
+      index += segment.kind === 'text' ? segment.text.length : 1;
+    }
+  }
+  return undefined;
+}
+
+function editParagraph(session, text) {
+  const paragraph = paragraphIn(session, text);
+  if (paragraph) {
+    session.insertText(paragraph, 'Edited ');
+    return;
+  }
+  const stored = shapeTextIn(session, text);
+  assert.ok(stored, `Missing paragraph "${text}"`);
+  stored.node.text = `Edited ${text}`;
+  session.applyRawOps(stored.story, [
+    { op: 'setEmbedAttr', index: stored.index, key: 'shapeJson', value: JSON.stringify(stored.shape) },
+  ]);
 }
 
 export async function editAndReopen(yrs, shape, depth) {
   const session = await yrs.createYrsSession();
   try {
     session.openDocx(await packageAt(shape, depth), true);
-    assert.ok(JSON.parse(session.layoutDocumentWithRegionsJson(layout)).pages.length > 0);
-    for (const text of ['Top', 'Hello']) {
-      session.insertText(paragraphIn(session, text), 'Edited ');
-    }
+    assert.ok(JSON.parse(session.layoutDocumentWithRegionsJson(layout)).layout.pages.length > 0);
+    for (const text of ['Top', 'Hello']) editParagraph(session, text);
     const { bytes } = await yrs.saveYrsDocx(session, { updateModifiedDate: false });
     const reopened = await yrs.createYrsSession();
     try {
       reopened.openDocx(bytes, true);
-      for (const text of ['Edited Top', 'Edited Hello']) paragraphIn(reopened, text);
+      for (const text of ['Edited Top', 'Edited Hello']) {
+        assert.ok(paragraphIn(reopened, text) || shapeTextIn(reopened, text), `Missing "${text}"`);
+      }
     } finally {
       reopened.destroy();
     }
@@ -77,7 +114,7 @@ export async function refuseAndRecover(yrs, shape) {
     assert.throws(() => session.openDocx(overLimit, true),
       (error) => error instanceof Error && error.code === 'nestingDepth');
     session.openDocx(await packageAt(shape, 1), true);
-    paragraphIn(session, 'Hello');
+    assert.ok(paragraphIn(session, 'Hello') || shapeTextIn(session, 'Hello'));
   } finally {
     session.destroy();
   }

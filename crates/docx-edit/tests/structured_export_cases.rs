@@ -1736,7 +1736,7 @@ fn diagnostics_stay_capped() {
 }
 
 #[test]
-fn deep_nesting_stops_at_the_depth_limit() {
+fn supported_table_depth_exports_its_innermost_paragraph() {
     let mut nested = para("01000000", &run("Deepest"));
     for level in 0..40 {
         nested = format!(
@@ -1746,16 +1746,8 @@ fn deep_nesting_stops_at_the_depth_limit() {
     }
     let xml = format!("{nested}{}", para("03000000", &run("After")));
     let bytes = Package::new(&xml).bytes();
-    let content = std::thread::Builder::new()
-        .stack_size(256 << 20)
-        .spawn(move || export(&bytes, &options(RevisionView::Accepted)))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert!(content.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == DiagnosticCode::UnsupportedContent
-            && diagnostic.message.contains("nested more than")
-    }));
+    let content = export(&bytes, &options(RevisionView::Accepted));
+    assert_eq!(labels(paragraph(&content, "01000000")), ["Deepest"]);
     assert_eq!(labels(paragraph(&content, "03000000")), ["After"]);
 }
 

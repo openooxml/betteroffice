@@ -15,7 +15,8 @@ use crate::fmath;
 
 const EMU_PER_INCH: f64 = 914_400.0;
 const PIXELS_PER_INCH: f64 = 96.0;
-const MAX_SHAPE_BODY_DEPTH: usize = 8;
+const MAX_SHAPE_BODY_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
+const MAX_SHAPE_INLINE_DEPTH: usize = docx_parse::nesting::MAX_INLINE_WRAPPERS;
 
 /// Shared styles for shape text lowering.
 #[derive(Clone, Default)]
@@ -752,7 +753,7 @@ fn shape_content_runs(
     nested_sequences: &mut Vec<String>,
     styles: &ShapeRunStyles<'_>,
 ) -> Vec<Run> {
-    if depth >= MAX_SHAPE_BODY_DEPTH {
+    if depth >= MAX_SHAPE_INLINE_DEPTH {
         skip_deep_content(content, nested_sequences);
         return Vec::new();
     }
@@ -826,7 +827,7 @@ fn skip_deep_content(content: &Value, nested_sequences: &mut Vec<String>) {
 /// A PAGE or NUMPAGES field stays a field, and a field too deep to lower a
 /// hyperlink's runs shows its cached text.
 fn projected_result(field_value: &Value, depth: usize) -> Option<&Vec<Value>> {
-    if depth + 2 >= MAX_SHAPE_BODY_DEPTH
+    if depth + 2 >= MAX_SHAPE_INLINE_DEPTH
         || matches!(
             string(field_value, "fieldType").as_deref(),
             Some("PAGE" | "NUMPAGES")
