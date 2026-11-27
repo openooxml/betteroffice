@@ -1,7 +1,7 @@
 import Module, { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { isMainThread, Worker, workerData } from 'node:worker_threads';
-import { checkPreflight, depths128, editAndReopen, refuseAndRecover, shapes } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
+import { checkPreflight, depths, depths128, editAndReopen, refuseAndRecover, shapes } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
 
 async function check(bound) {
   const require = createRequire(import.meta.url);
@@ -16,7 +16,7 @@ async function check(bound) {
   const yrs = await import('@betteroffice/docx-native/yrs');
   const { font_preflight: preflight } = require(entry);
   for (const shape of shapes) {
-    for (const depth of bound === 128 ? depths128 : [bound]) {
+    for (const depth of bound === 128 ? depths128 : depths) {
       await editAndReopen(yrs, shape, depth);
     }
     await refuseAndRecover(yrs, shape, bound);

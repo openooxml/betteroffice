@@ -3,14 +3,16 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import {
-  editAndReopen, openWithLargeUnreferencedHeader, refuseAndRecover, shapes,
+  depths, editAndReopen, openWithLargeUnreferencedHeader, refuseAndRecover, shapes,
 } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
 
 const yrs = nativeYrs as unknown as Parameters<typeof editAndReopen>[0];
 
 for (const shape of shapes) {
-  test(`native opens, lays out, edits, saves and reopens ${shape} at depth 64`,
-    () => editAndReopen(yrs, shape, 64), 30_000);
+  for (const depth of depths) {
+    test(`native opens, lays out, edits, saves and reopens ${shape} at depth ${depth}`,
+      () => editAndReopen(yrs, shape, depth), 30_000);
+  }
   test(`native refuses ${shape} at depth 65 and recovers on the same session`,
     () => refuseAndRecover(yrs, shape, 64));
 }

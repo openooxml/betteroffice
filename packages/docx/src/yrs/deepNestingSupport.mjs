@@ -17,7 +17,8 @@ const wrappers = {
 };
 
 export const shapes = [...Object.keys(wrappers), 'mix'];
-export const depths128 = [26, 27, 31, 64, 128];
+export const depths = [26, 27, 31, 64];
+export const depths128 = [...depths, 128];
 
 async function packageAt(shape, depth) {
   let body = paragraph('Hello');

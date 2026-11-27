@@ -59,16 +59,17 @@ def test_deep_nesting_on_a_default_thread(shape, layout_input):
             assert "resource limit nestingDepth exceeded in word/document.xml" in str(error.value)
             assert "Top" in Document.open(_nested(shape, 1)).text
 
-            document = Document.open(_nested(shape, bound))
-            assert document.layout(layout_input).pages > 0
-            document.render_png({"page": 0})
-            document.replace_text("10000001", "Edited Top")
-            document.replace_text("10000002", "Edited Hello")
-            saved = document.save()
-            reopened = Document.open(saved)
-            assert reopened.paragraph("10000001").text == "Edited Top"
-            with ZipFile(BytesIO(saved)) as package:
-                assert b">Edited Hello</w:t>" in package.read("word/document.xml")
+            for depth in sorted({26, 27, 31, 64, bound}):
+                document = Document.open(_nested(shape, depth))
+                assert document.layout(layout_input).pages > 0
+                document.render_png({"page": 0})
+                document.replace_text("10000001", "Edited Top")
+                document.replace_text("10000002", "Edited Hello")
+                saved = document.save()
+                reopened = Document.open(saved)
+                assert reopened.paragraph("10000001").text == "Edited Top"
+                with ZipFile(BytesIO(saved)) as package:
+                    assert b">Edited Hello</w:t>" in package.read("word/document.xml")
         except BaseException as error:
             failures.put(error)
 
