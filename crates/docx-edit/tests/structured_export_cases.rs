@@ -1747,7 +1747,23 @@ fn supported_table_depth_exports_its_innermost_paragraph() {
     let xml = format!("{nested}{}", para("03000000", &run("After")));
     let bytes = Package::new(&xml).bytes();
     let content = export(&bytes, &options(RevisionView::Accepted));
-    assert_eq!(labels(paragraph(&content, "01000000")), ["Deepest"]);
+    let mut pending: Vec<&Block> = body(&content).iter().collect();
+    let mut deepest = None;
+    while let Some(block) = pending.pop() {
+        match &block.content {
+            BlockKind::Table { table } => {
+                pending.extend(table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks));
+            }
+            BlockKind::ContentControl { blocks, .. } => pending.extend(blocks),
+            _ if paragraph_like(block)
+                && matches!(&block.anchor, Anchor::Paragraph { para_id, .. } if para_id == "01000000") =>
+            {
+                deepest = Some(block);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(labels(deepest.expect("no paragraph 01000000")), ["Deepest"]);
     assert_eq!(labels(paragraph(&content, "03000000")), ["After"]);
 }
 
