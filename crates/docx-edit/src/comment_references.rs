@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use yrs::types::text::YChange;
 use yrs::types::{Attrs, EntryChange, Event, PathSegment};
 use yrs::{
     Any, DeepObservable, Map, MapPrelim, MapRef, Out, ReadTxn, Subscription, Text, TextRef,
@@ -122,7 +121,7 @@ pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<Str
     let mut payloads: BTreeMap<&str, Vec<(String, Any)>> = BTreeMap::new();
     for (index, (_, story)) in stories.iter().enumerate() {
         let mut offset = 0;
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(story, txn) {
             if let Out::YMap(map) = &diff.insert
                 && let Some(id) = referenced_comment(map, txn)
                 && let Some((&id, _)) = ends.get_key_value(id.as_str())

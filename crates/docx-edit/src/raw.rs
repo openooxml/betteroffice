@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use yrs::types::text::YChange;
 use yrs::types::{Attrs, Delta};
 use yrs::{
     Any, Assoc, ClientID, ID, In, IndexScope, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex,
@@ -84,7 +83,7 @@ fn valid_paragraph_id(value: &Any) -> bool {
 /// Finds the map-backed embed sitting exactly at story `index`.
 fn embed_at<T: ReadTxn>(story: &yrs::TextRef, txn: &T, index: u32) -> OpResult<MapRef> {
     let mut offset = 0u32;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(story, txn) {
         if offset == index {
             if let Out::YMap(map) = diff.insert {
                 return Ok(map);
@@ -419,7 +418,7 @@ impl InsertRun {
         let mut targets = Vec::with_capacity(embeds.len());
         let mut next = 0;
         let mut offset = 0;
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(story, txn) {
             let len = out_len(&diff.insert);
             if next < embeds.len() && offset == embeds[next].index {
                 let Out::YMap(map) = diff.insert else {
@@ -597,7 +596,7 @@ fn apply_raw_ops_to_story(
 
 fn is_utf16_boundary<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(story, txn) {
         if index == offset {
             return true;
         }

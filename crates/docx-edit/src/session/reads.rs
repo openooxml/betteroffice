@@ -360,6 +360,7 @@ impl EditSessionCore {
     pub fn work_counts(&self) -> String {
         let work = &self.engine.doc().work_counts;
         json!({
+            "storyDiffs": crate::STORY_DIFFS.load(Ordering::Relaxed),
             "wholeStoryReads": work.whole_story_reads.load(Ordering::Relaxed),
             "paragraphReads": work.paragraph_reads.load(Ordering::Relaxed),
             "storyIndexBuilds": work.story_index_builds.load(Ordering::Relaxed),

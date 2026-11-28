@@ -6,7 +6,6 @@ use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use yrs::branch::{Branch, BranchID};
-use yrs::types::text::YChange;
 use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -789,7 +788,7 @@ impl StoryBounds {
     fn new(story: &TextRef, txn: &impl ReadTxn) -> Option<Self> {
         let mut bounds = Self::default();
         let (mut start, mut at) = (0u32, 0u32);
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(story, txn) {
             let end = at.checked_add(crate::out_len(&diff.insert))?;
             if let Out::YMap(map) = diff.insert {
                 if is_block_map(&map, txn) {

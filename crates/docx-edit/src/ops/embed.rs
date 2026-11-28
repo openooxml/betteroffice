@@ -1,7 +1,6 @@
 //! Map-backed embed operations.
 
 use yrs::types::AsPrelim;
-use yrs::types::text::YChange;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::control_values::{guard_embed_insert, guard_embed_write};
@@ -20,7 +19,7 @@ use crate::{
 /// pilcrows included).
 pub(crate) fn embed_map_at<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> OpResult<MapRef> {
     let mut offset = 0u32;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(story, txn) {
         if offset == index {
             if let Out::YMap(map) = diff.insert {
                 return Ok(map);
@@ -73,7 +72,7 @@ fn embed_by_id<T: ReadTxn>(txn: &T, embed_id: &str) -> OpResult<(String, MapRef)
         let Some(Out::YText(story)) = stories.get(txn, &story_id) else {
             continue;
         };
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(&story, txn) {
             if let Out::YMap(map) = diff.insert
                 && !is_pilcrow(&map, txn)
                 && embed_has_id(&map, txn, embed_id)
@@ -90,7 +89,7 @@ fn embed_position_by_id<T: ReadTxn>(txn: &T, embed_id: &str) -> OpResult<(String
     let (story_id, target) = embed_by_id(txn, embed_id)?;
     let story = story_ref(txn, &story_id)?;
     let mut offset = 0u32;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(&story, txn) {
         if let Out::YMap(map) = &diff.insert
             && *map == target
         {
@@ -230,8 +229,7 @@ impl EditingDoc {
         if is_pilcrow(&embed, &txn) || crate::segments::is_block_embed(&kind) {
             return Err(OpError::NotTopLevel);
         }
-        let attrs = source
-            .diff(&txn, YChange::identity)
+        let attrs = crate::story_diff(&source, &txn)
             .into_iter()
             .find(|diff| matches!(&diff.insert, Out::YMap(map) if *map == embed))
             .expect("located embed has a text diff")

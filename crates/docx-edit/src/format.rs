@@ -883,7 +883,7 @@ fn holds_suggestion_container<T: ReadTxn>(chunks: &[crate::ops::Chunk], txn: &T)
 /// Whether suggested formatting over `start..end` of a story, and over the text its block embeds
 /// hold, would be refused anywhere, so a refusal leaves every part of the selection unchanged.
 fn refuses_suggestion<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> bool {
-    let chunks = story_chunks(story.diff(txn, YChange::identity), txn, start..end, false);
+    let chunks = story_chunks(crate::story_diff(story, txn), txn, start..end, false);
     free_spans_in(&chunks, start, end, false)
         .into_iter()
         .any(|(at, len)| {
@@ -977,7 +977,7 @@ fn text_has<T: ReadTxn>(
     saw_text: &mut bool,
 ) -> bool {
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(story, txn) {
         let len = out_len(&diff.insert);
         let chunk_end = offset + len;
         if chunk_end.min(end) > offset.max(start) {
@@ -1863,7 +1863,7 @@ impl EditingDoc {
         keeper: &mut Keeper<'_>,
     ) -> OpResult<Vec<String>> {
         self.prepare_table_styles(delta, &range.story);
-        let diffs = story.diff(txn, YChange::identity);
+        let diffs = crate::story_diff(story, txn);
         let paragraphs: Vec<_> = story_paragraphs(&diffs, txn)
             .into_iter()
             .filter(|paragraph| paragraph.end > range.start && paragraph.start < range.end)
@@ -1952,7 +1952,7 @@ impl EditingDoc {
         self.prepare_table_styles(delta, child);
         let mut revision_ids = Vec::new();
         let font_merge = delta.font_merge();
-        let diffs = text.diff(txn, YChange::identity);
+        let diffs = crate::story_diff(&text, txn);
         let paragraphs = story_paragraphs(&diffs, txn);
         let chunks = story_chunks(diffs, txn, 0..text.len(txn), font_merge.is_some());
         let mut formatted = Vec::new();

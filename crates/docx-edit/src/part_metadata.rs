@@ -1,6 +1,5 @@
 use crate::{EditCtx, EditingDoc, map_string};
 use serde_json::Value;
-use yrs::types::text::YChange;
 use yrs::{Any, Out};
 use yrs::{Map, MapPrelim, ReadTxn, Text, Transact};
 pub(crate) const PART_METADATA: &str = "partMetadata";
@@ -93,7 +92,7 @@ impl EditingDoc {
         for story in all {
             let mut offset = 0;
             let mut refs = Vec::new();
-            for diff in story.diff(&txn, YChange::identity) {
+            for diff in crate::story_diff(&story, &txn) {
                 if let Out::YMap(map) = &diff.insert
                     && map_string(map, &txn, crate::KIND_KEY).as_deref() == Some("noteRef")
                 {

@@ -3,8 +3,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use yrs::types::text::YChange;
-use yrs::{Any, Array, ClientID, Map, Out, ReadTxn, Text};
+use yrs::{Any, Array, ClientID, Map, Out, ReadTxn};
 
 /// Draws a replica's `{client_id}:{counter}` ids.
 pub(crate) struct SessionIds {
@@ -144,7 +143,7 @@ impl SessionIds {
                     }
                 }
                 Out::YText(text) => {
-                    for chunk in text.diff(txn, YChange::identity) {
+                    for chunk in crate::story_diff(&text, txn) {
                         if let Some(attrs) = &chunk.attributes {
                             for (key, value) in attrs.iter() {
                                 note(key, &prefix, seen);

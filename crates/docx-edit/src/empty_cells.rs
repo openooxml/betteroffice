@@ -5,7 +5,6 @@
 
 use std::collections::HashSet;
 
-use yrs::types::text::YChange;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::{
@@ -52,7 +51,7 @@ pub(crate) fn naming_table<T: ReadTxn>(
             continue;
         };
         let mut offset = 0u32;
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(&story, txn) {
             if let Out::YMap(map) = &diff.insert
                 && map_string(map, txn, KIND_KEY).as_deref() == Some("table")
                 && names_cell(map, txn, story_id)
@@ -79,7 +78,7 @@ pub(crate) fn named_cell_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
         let Out::YText(story) = value else {
             continue;
         };
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(&story, txn) {
             let Out::YMap(map) = &diff.insert else {
                 continue;
             };

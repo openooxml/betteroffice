@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
-use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
 
 use crate::bridge::inline_sdt_size;
 use crate::empty_cells::{EmptyCell, named_cell_ids};
@@ -208,7 +207,7 @@ fn build_story<T: ReadTxn>(
     let mut table_index = 0;
     let mut paragraphs = Vec::new();
     let mut seen = HashSet::new();
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in crate::story_diff(&story, txn) {
         match diff.insert {
             Out::Any(Any::String(text)) => inline_length += text.encode_utf16().count() as u64,
             Out::YMap(map) if is_pilcrow(&map, txn) => {
@@ -488,7 +487,7 @@ fn revision_ranges<T: ReadTxn>(
         let mut paragraphs = HashSet::new();
         let mut changes: Vec<Change> = Vec::new();
         let mut previous: HashMap<&str, usize> = HashMap::new();
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in crate::story_diff(&story, txn) {
             if let Out::YMap(map) = &diff.insert {
                 if is_pilcrow(map, txn) {
                     let para_id = map_string(map, txn, PARA_ID).unwrap_or_default();
@@ -567,6 +566,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use yrs::types::Attrs;
+    use yrs::types::text::YChange;
     use yrs::{MapPrelim, Text};
 
     fn story(doc: &EditingDoc, id: &str, segments: Value) {

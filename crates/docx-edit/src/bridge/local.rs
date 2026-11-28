@@ -301,8 +301,7 @@ fn preview_touches_state_inner<T: ReadTxn>(
                         let Some(story) = crate::story_text(txn, &story_id) else {
                             return true;
                         };
-                        let stateful = story
-                            .diff(txn, YChange::identity)
+                        let stateful = crate::story_diff(&story, txn)
                             .iter()
                             .any(|chunk| preview_touches_state_inner(chunk, txn, active_stories));
                         active_stories.remove(&story_id);
