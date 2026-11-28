@@ -3278,7 +3278,7 @@ describe('peerless stage fit', () => {
     addSlides(value.client, 'other');
     value.client.state.selection = null;
     const { view } = await mountedStage(value);
-    const result = factory.mock.results.at(-1);
+    const result = factory.mock.results[factory.mock.results.length - 1];
     expect(result?.type).toBe('return');
     const store = result!.value as ReturnType<typeof createPeerlessViewStore>;
     try {
