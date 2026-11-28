@@ -170,6 +170,7 @@ impl ParagraphIndex {
             start: (i64::from(original.start) + shift) as u32,
             pilcrow: (i64::from(original.pilcrow) + self.shift_before(slot + 1)) as u32,
             node_start: (i64::from(original.node_start) + shift) as u32,
+            pilcrow_id: original.pilcrow_id,
         })
     }
 
