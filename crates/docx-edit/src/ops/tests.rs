@@ -258,9 +258,20 @@ fn indexed_text_edits_match_diff_receipts_and_formatting() {
                 for text in ["", "é😀"] {
                     let actual = replica(&state, true);
                     let expected = replica(&state, false);
+                    let range = StoryRange::new("body", start, end);
+                    let mut txn = expected.transact_for(&ctx);
+                    let unindexed = expected
+                        .replace_runs_placed_in(
+                            &mut txn,
+                            &ctx,
+                            range.clone(),
+                            &[text::RunSlice::plain(text)],
+                        )
+                        .map(|(receipt, _)| receipt);
+                    drop(txn);
                     assert_eq!(
-                        actual.replace_range(&ctx, StoryRange::new("body", start, end), text),
-                        expected.replace_range(&ctx, StoryRange::new("body", start, end), text),
+                        actual.replace_range(&ctx, range, text),
+                        unindexed,
                         "{start}..{end} {text:?}"
                     );
                     assert_eq!(
@@ -301,21 +312,16 @@ fn indexed_windows_match_diff_after_formatted_cache_advances() {
         assert_windows(&doc, "body");
         // Typing over the unit just inserted, in one edit, advances the caches as the
         // delete and the insertion do one after the other.
-        let before = doc.committed_epoch();
         let text = if step % 2 == 0 { "x😀" } else { "é" };
-        let mut attrs = None;
-        doc.replace_range_placed_observed(&ctx, StoryRange::new("body", 1, 2), text, |effective| {
-            attrs = Some(effective.clone())
-        })
-        .unwrap();
+        doc.replace_range_placed_observed(&ctx, StoryRange::new("body", 1, 2), text, |_| {})
+            .unwrap();
         let after = doc.committed_epoch();
-        doc.advance_indexes_after_text_replace("body", before, after, (1, 2), text, attrs.as_ref());
         assert!(
             doc.segment_indexes
                 .lock()
                 .unwrap()
                 .get("body", after)
-                .is_some()
+                .is_some_and(|index| !index.geometry_stale)
         );
         assert!(
             doc.paragraph_indexes

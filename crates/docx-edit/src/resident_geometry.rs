@@ -1244,23 +1244,13 @@ mod tests {
                     .is_text_range(start, start + 1),
                 "{label}"
             );
-            let before = doc.committed_epoch();
-            let mut attrs = None;
             doc.replace_range_placed_observed(
                 &ctx,
                 StoryRange::new(story.as_str(), start, start + 1),
                 text,
-                |effective| attrs = Some(effective.clone()),
+                |_| {},
             )
             .unwrap();
-            doc.advance_indexes_after_text_replace(
-                &story,
-                before,
-                doc.committed_epoch(),
-                (start, start + 1),
-                text,
-                attrs.as_ref(),
-            );
             check(label, true);
         }
         let fill: crate::EditRequest = serde_json::from_value(json!({

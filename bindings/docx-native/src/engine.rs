@@ -3506,6 +3506,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_segments")]
+    pub fn paragraph_segments(&self, env: Env, story: String, para_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_segments(&story, &para_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "work_counts")]
+    pub fn work_counts(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document_unclocked(env)?.work_counts())
+    }
+
     #[napi(catch_unwind, js_name = "table_payload")]
     pub fn table_payload(
         &self,
