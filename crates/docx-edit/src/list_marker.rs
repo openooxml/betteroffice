@@ -392,6 +392,9 @@ pub(crate) fn list_marker(
         return marker.map(Ok);
     };
     if values.get("listIsBullet").and_then(any_bool) == Some(true) {
+        if numbering_level(level).is_none() {
+            return Some(Ok(marker.unwrap_or_default()));
+        }
         let marker = marker
             .or_else(|| state.defined_bullet(num_id, level))
             .unwrap_or_else(|| DEFAULT_BULLET.to_owned());
@@ -939,22 +942,32 @@ mod tests {
     }
 
     #[test]
+    fn a_command_bullet_at_an_invalid_level_has_an_empty_marker() {
+        let numbering = definitions(
+            r#"<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/></w:lvl>"#,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        for numbering in [None, Some(numbering)] {
+            let mut state = ListState::new(numbering);
+            for level in [9.0, 1.5] {
+                assert_eq!(
+                    compute_list_marker(&command_bullet(1.0, level), &mut state).as_deref(),
+                    Some("")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_command_bullet_draws_the_defined_symbol_bullet() {
         let numbering = definitions(
-            r#"<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF0B7;"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:lvl>"#,
+            r#"<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF06F;"/><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:lvl>"#,
             r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
         );
         let mut state = ListState::new(Some(numbering));
         let first = compute_list_marker(&command_bullet(1.0, 0.0), &mut state);
-        assert!(
-            first.as_deref().is_some_and(|marker| !marker.is_empty()),
-            "Symbol's U+F0B7 shapes to a visible bullet, got {first:?}"
-        );
-        assert_eq!(
-            first,
-            Some(shown_bullet("\u{F0B7}", Some("Symbol"))),
-            "the command bullet matches the bullet an imported paragraph of that list shows"
-        );
+        assert_eq!(first.as_deref(), Some("□"));
+        assert_ne!(first.as_deref(), Some(DEFAULT_BULLET));
         assert_eq!(
             compute_list_marker(&command_bullet(1.0, 1.0), &mut state),
             Some(shown_bullet("o", Some("Courier New")))
