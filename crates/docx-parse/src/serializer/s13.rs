@@ -4718,6 +4718,68 @@ mod tests {
     }
 
     #[test]
+    fn whole_save_keeps_nested_and_chained_fields_with_spanning_code() {
+        let document = concat!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> = 1 "yes" "no" </w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF 1 = 1 "again" "no"</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>again</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let original = base_package(document);
+        let parsed = crate::parse_docx_s9_wire(&original, Default::default()).unwrap();
+        let mut content = parsed.document.package.document.content;
+        for block in &mut content[1..4] {
+            let BlockContent::Paragraph(paragraph) = block else {
+                panic!("expected a paragraph");
+            };
+            Arc::make_mut(paragraph).content.retain(|child| {
+                !matches!(child, ParagraphContent::Inline(InlineNode::Run(run))
+                    if run.content.iter().all(|item| matches!(item, RunContent::InstrText { .. } | RunContent::FieldChar { .. })))
+            });
+        }
+        content[4] = serde_json::from_value(text_paragraph("edited", None)).unwrap();
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": content },
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap();
+        let parts = part_map(&write_docx_s13(request, &original).unwrap());
+        let read = |bytes: &[u8]| {
+            let limits = crate::xml::ParseLimits::default();
+            let xml = crate::xml::parse_xml(
+                bytes,
+                "word/document.xml",
+                &mut crate::xml::ParseBudget::new(&limits),
+            )
+            .unwrap();
+            xml.root()
+                .unwrap()
+                .child("w", "body")
+                .unwrap()
+                .children_named("w", "p")
+                .map(|paragraph| {
+                    paragraph
+                        .children_named("w", "r")
+                        .flat_map(|run| run.child_elements())
+                        .filter_map(|item| match item.local_name() {
+                            "fldChar" => item.attribute(Some("w"), "fldCharType").map(str::to_owned),
+                            "instrText" | "t" => Some(item.text_content()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = document.replace(">old<", ">edited<");
+        assert_eq!(read(&parts["word/document.xml"]), read(expected.as_bytes()));
+    }
+
+    #[test]
     fn a_hyperlink_whose_target_the_model_hides_keeps_its_relationship() {
         let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdFile" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="file:///C:/shared/report.docx" TargetMode="External"/></Relationships>"#;
         let mut parts = ooxml_opc::unzip_parts(&base_package(

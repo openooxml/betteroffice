@@ -20,7 +20,7 @@ use crate::section::SectionProperties;
 use crate::xml::ParseError;
 
 use super::context::{DeferredFormData, SerializerContext, shared_direction_prefix};
-use super::field_spans::{paragraph_key, spans_paragraphs};
+use super::field_spans::{FieldParagraph, paragraph_key, spans_paragraphs};
 use super::foundation::{BorderSide, write_border};
 use super::raw::{
     validate_form_field_data, validate_math_subtree, validate_raw_subtree,
@@ -58,9 +58,9 @@ pub fn serialize_paragraph(
     let result = serialize_paragraph_inner(
         paragraph,
         plan.as_ref()
-            .and_then(|plan| plan.closing.as_deref())
+            .and_then(|plan| plan.content.as_deref())
             .unwrap_or(&paragraph.content),
-        plan.as_ref().and_then(|plan| plan.opening),
+        plan.as_ref(),
         context,
     );
     context.direction = enclosing;
@@ -108,7 +108,7 @@ fn word_2010_prefix(attributes: &[RawAttribute]) -> (String, bool) {
 fn serialize_paragraph_inner(
     paragraph: &Paragraph,
     contents: &[ParagraphContent],
-    opening: Option<usize>,
+    field_plan: Option<&FieldParagraph>,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let mut writer = XmlWriter::with_capacity(512);
@@ -166,9 +166,11 @@ fn serialize_paragraph_inner(
             }
         }
         let xml = if let ParagraphContent::Inline(InlineNode::ComplexField(field)) = content {
-            let end_later = opening == Some(fields);
+            let end_later = field_plan.is_some_and(|plan| plan.opening == Some(fields));
+            let code_continues =
+                field_plan.is_some_and(|plan| plan.code_openings.contains(&fields));
             fields += 1;
-            serialize_complex_field_with_end(field, end_later, context)?
+            serialize_complex_field_part(field, code_continues, end_later, context)?
         } else {
             serialize_paragraph_content(content, context)?
         };
@@ -954,16 +956,18 @@ fn serialize_complex_field(
     field: &ComplexField,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    serialize_complex_field_with_end(field, false, context)
+    serialize_complex_field_part(field, false, false, context)
 }
 
-fn serialize_complex_field_with_end(
+fn serialize_complex_field_part(
     field: &ComplexField,
+    code_continues: bool,
     end_later: bool,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let shared = complex_field_direction_scopes(field);
     if let Some(source) = field.source_run_xml.as_deref()
+        && !code_continues
         && !end_later
         && !context.deletion
         && !context.in_revision
@@ -1013,7 +1017,7 @@ fn serialize_complex_field_with_end(
     let code_nodes = field
         .structured_code
         .as_ref()
-        .filter(|content| !content.spans_paragraphs())
+        .filter(|content| code_continues || !content.spans_paragraphs())
         .and_then(|content| content.inline.as_deref())
         .filter(|nodes| nodes.iter().any(|node| !matches!(node, InlineNode::Run(_))));
     let in_place = code_nodes.filter(|nodes| {
@@ -1063,6 +1067,9 @@ fn serialize_complex_field_with_end(
         for run in &field.field_code {
             output.push_str(&serialize_context_run(run, context)?);
         }
+    }
+    if code_continues {
+        return Ok(output);
     }
     output.push_str(&context.direction.transition(result_scopes));
     output.push_str("<w:r>");

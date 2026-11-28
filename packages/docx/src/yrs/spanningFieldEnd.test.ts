@@ -235,6 +235,49 @@ function inspect(xml: string) {
   return saved.story;
 }
 
+for (const location of ['body', 'table cell'] as const) {
+  test(`whole-body save preserves field code spanning paragraphs in the ${location}`, async () => {
+    const instruction = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+    const field = paragraph('<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>' +
+      fieldChar('begin') + instruction(' IF 1 = 1 ')) +
+      paragraph(instruction('"yes" ')) + paragraph(instruction('"no" ')) +
+      paragraph(fieldChar('separate') + textRun('yes') + fieldChar('end'));
+    const sourceBody = (location === 'body' ? field :
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${field}</w:tc></w:tr></w:tbl>`) +
+      paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
+    const source = await packageBytes(sourceBody);
+    const session = await createYrsSession();
+    try {
+      session.openDocx(source, true);
+      const target = session.searchText(BODY_NEXT, { caseSensitive: true })[0]!;
+      const { story, paraId } = target;
+      session.replaceRange({ story, start: { paraId, offset: target.start }, end: { paraId, offset: target.end } }, INSERTED);
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const reopened = await parseDocx(bytes, { preloadFonts: false });
+      expect(reopened.package.document.content).toHaveLength(location === 'body' ? 6 : 3);
+      if (location === 'table cell') {
+        const [table] = reopened.package.document.content;
+        expect(table?.type === 'table' && table.rows[0]?.cells[0]?.content.length).toBe(4);
+      }
+      const saved = inspect(await readDocument(bytes));
+      const expected = inspect(sourceBody);
+      expect(saved.paragraphs).toHaveLength(expected.paragraphs.length);
+      expect(saved.paragraphs.at(-1)).toBe(INSERTED);
+      expect(saved.fields).toHaveLength(1);
+      const [savedField] = saved.fields;
+      expect(savedField!.instructions.join('').trim().replace(/\s+/g, ' ')).toBe('IF 1 = 1 "yes" "no"');
+      expect(savedField!.result).toBe('yes');
+      expect(savedField!.separates).toEqual(expected.fields[0]!.separates);
+      expect(savedField!.end).toBe(expected.fields[0]!.end);
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
+}
+
 function spanningSaveMetrics(xml: string, expectedXml: string) {
   const actual = scanStory(xml);
   const expected = scanStory(expectedXml);
