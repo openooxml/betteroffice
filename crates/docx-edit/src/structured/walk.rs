@@ -19,7 +19,10 @@ use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
 use crate::ops::{Chunk, ChunkKind};
 use crate::queries::revision_parts;
-use crate::read_types::{block_control_id, control_metadata, inline_control_id, nested_control_id};
+use crate::read_types::{
+    block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
+    payload_str as any_str,
+};
 use crate::seed::{SourceMetadata, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
@@ -79,13 +82,6 @@ fn any_text(value: Option<&Any>) -> Option<String> {
         }
         Any::Number(value) => Some(value.to_string()),
         Any::BigInt(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn any_str(value: Option<&Any>) -> Option<&str> {
-    match present(value)? {
-        Any::String(value) => Some(value),
         _ => None,
     }
 }
@@ -3266,6 +3262,22 @@ impl<'a> Exporter<'a> {
             }
             "field" => self.field(ctx, payload, &base, depth),
             "image" => self.image(ctx, payload, &anchor, drawing_from_payload(payload, true)),
+            crate::seed::RAW_INLINE_KIND => {
+                let element =
+                    super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
+                let message = format!("An inline {element} is not represented in the export.");
+                self.note(
+                    DiagnosticCode::UnsupportedContent,
+                    Severity::Warning,
+                    Some(anchor.clone()),
+                    message,
+                );
+                InlineKind::Unsupported {
+                    element,
+                    alt_text: None,
+                    drawing: None,
+                }
+            }
             "opaqueDrawing" => {
                 let element =
                     super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
@@ -3305,7 +3317,7 @@ impl<'a> Exporter<'a> {
                     "shape" => {
                         let shape = any_str(payload.get("shapeJson"))
                             .filter(|json| self.fits(json.len()))
-                            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+                            .and_then(payload_json);
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3431,7 +3443,7 @@ impl<'a> Exporter<'a> {
                 locked: false,
             };
         }
-        let data = data.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        let data = data.and_then(payload_json);
         let has_nodes = |key: &str| {
             data.as_ref()
                 .and_then(|data| data.get(key))
