@@ -480,7 +480,7 @@ impl StoryParser<'_, '_> {
             charts: self.charts,
             smart_art: &mut *self.smart_art,
         };
-        let mut paragraph = Box::new(parse_paragraph_with_story_context(
+        let mut paragraph = parse_paragraph_with_story_context(
             child,
             self.relationships,
             self.theme,
@@ -493,9 +493,9 @@ impl StoryParser<'_, '_> {
             Some(&mut drawing),
             context,
             depth,
-        )?);
+        )?;
         self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
-        Ok(BlockContent::Paragraph(Arc::from(paragraph)))
+        Ok(BlockContent::Paragraph(Arc::new(paragraph)))
     }
 
     fn parse_block_sdt(
