@@ -286,6 +286,12 @@ fn styled_characters<'a>(
         .collect()
 }
 
+enum TextInsertion<'a> {
+    Typing,
+    Replacement,
+    ReplacementWithEastAsian(Option<&'a str>),
+}
+
 fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
     story
         .paragraphs
@@ -527,7 +533,14 @@ impl DeckSession {
                     self.remove_replacement_paragraph(context, story_id, marker, suffix == 0)?;
                 }
             }
-            let current = self.story(story_id)?;
+            let (current, east_asian_fonts) = {
+                let txn = self.doc.transact();
+                let story = story_ref(&txn, story_id)?;
+                (
+                    snapshot_story(&story, &txn, story_id)?,
+                    story_east_asian_fonts(&story, &txn),
+                )
+            };
             if current.paragraphs.len() != new_count {
                 return Err(EditError::InvalidState(
                     "story replacement produced an unexpected paragraph count".into(),
@@ -572,31 +585,63 @@ impl DeckSession {
                         .iter()
                         .map(|(character, _)| character.len_utf16() as u32)
                         .sum::<u32>();
-                let removed = old[text_prefix..old.len() - text_suffix]
+                let old_middle = &old[text_prefix..old.len() - text_suffix];
+                let middle = &draft[text_prefix..draft.len() - text_suffix];
+                let removed = old_middle
                     .iter()
                     .map(|(character, _)| character.len_utf16() as u32)
                     .sum::<u32>();
+                let mut middle_fonts = Vec::new();
+                if old_middle
+                    .iter()
+                    .map(|(character, _)| character)
+                    .eq(middle.iter().map(|(character, _)| character))
+                {
+                    middle_fonts.extend(
+                        paragraph
+                            .runs
+                            .iter()
+                            .zip(&east_asian_fonts[index])
+                            .flat_map(|(run, family)| {
+                                std::iter::repeat_n(family.as_deref(), run.text.chars().count())
+                            })
+                            .skip(text_prefix)
+                            .take(old_middle.len()),
+                    );
+                }
                 if removed > 0 {
                     self.delete_text(context, story_id, offset, offset + removed)?;
                 }
-                let middle = &draft[text_prefix..draft.len() - text_suffix];
+                let preserved_font = |position: usize| {
+                    middle_fonts.get(position).copied().filter(|_| {
+                        old_middle[position].1.font_family == middle[position].1.font_family
+                    })
+                };
                 let mut cursor = 0;
                 while cursor < middle.len() {
                     let style = middle[cursor].1;
+                    let preserved = preserved_font(cursor);
                     let count = middle[cursor..]
                         .iter()
-                        .take_while(|(_, candidate)| *candidate == style)
+                        .enumerate()
+                        .take_while(|(index, (_, candidate))| {
+                            *candidate == style && preserved_font(cursor + *index) == preserved
+                        })
                         .count();
                     let text: String = middle[cursor..cursor + count]
                         .iter()
                         .map(|(character, _)| *character)
                         .collect();
-                    self.insert_text_with_strike_inheritance(
+                    let mode = preserved.map_or(
+                        TextInsertion::Replacement,
+                        TextInsertion::ReplacementWithEastAsian,
+                    );
+                    self.insert_text_with_style(
                         context,
                         story_id,
                         offset,
                         &text,
-                        (style, false),
+                        (style, mode),
                     )?;
                     offset += text.encode_utf16().count() as u32;
                     cursor += count;
@@ -708,18 +753,24 @@ impl DeckSession {
         text: &str,
         style: &TextStyle,
     ) -> EditResult<TextReceipt> {
-        self.insert_text_with_strike_inheritance(context, story_id, index, text, (style, true))
+        self.insert_text_with_style(
+            context,
+            story_id,
+            index,
+            text,
+            (style, TextInsertion::Typing),
+        )
     }
 
-    fn insert_text_with_strike_inheritance(
+    fn insert_text_with_style(
         &self,
         context: &crate::EditCtx,
         story_id: &str,
         index: u32,
         text: &str,
-        insertion: (&TextStyle, bool),
+        insertion: (&TextStyle, TextInsertion<'_>),
     ) -> EditResult<TextReceipt> {
-        let (style, inherit_strike) = insertion;
+        let (style, mode) = insertion;
         validate_xml_text(text)?;
         validate_style_values(
             style.font_family.as_deref(),
@@ -759,14 +810,19 @@ impl DeckSession {
             if clear_strike {
                 style.strike = None;
             }
-            let east_asian = inserted_east_asian_font(&diffs, index, text, &style);
+            let east_asian = match mode {
+                TextInsertion::Typing | TextInsertion::Replacement => {
+                    inserted_east_asian_font(&diffs, index, text, &style)
+                }
+                TextInsertion::ReplacementWithEastAsian(family) => family.map(str::to_owned),
+            };
             insert_styled_text(
                 &story,
                 &mut txn,
                 index,
                 text,
                 &style,
-                inherit_strike && !clear_strike,
+                matches!(mode, TextInsertion::Typing) && !clear_strike,
                 east_asian.as_deref(),
             );
         }
@@ -1172,12 +1228,17 @@ pub(crate) fn validate_story<T: ReadTxn>(
     let mut offset = 0;
     let mut pilcrows = Vec::new();
     for diff in story.diff(txn, YChange::identity) {
-        if let Some(kern) = diff.attributes.as_ref().and_then(|attrs| attrs.get("kern"))
-            && !valid_kern(kern)
-        {
-            return Err(EditError::InvalidState(format!(
-                "story {story_id} has a kern threshold outside 0-4000pt"
-            )));
+        if let Some(attrs) = diff.attributes.as_deref() {
+            if let Some(kern) = attrs.get("kern")
+                && !valid_kern(kern)
+            {
+                return Err(EditError::InvalidState(format!(
+                    "story {story_id} has a kern threshold outside 0-4000pt"
+                )));
+            }
+            if let Some(Any::String(family)) = attrs.get(EAST_ASIAN_FONT_FAMILY) {
+                validate_xml_text(family)?;
+            }
         }
         let length = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert {
