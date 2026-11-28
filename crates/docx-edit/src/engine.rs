@@ -12183,7 +12183,7 @@ impl EngineSession {
                             if *epoch != self.doc_epoch() {
                                 return None;
                             }
-                            lowered_caret_position(map, input, story, paragraph, index)
+                            lowered_caret_position(map, input, story, &paragraph, index)
                                 .map(CaretExtent::Position)
                         };
                         extent().unwrap_or(CaretExtent::Unmapped)
@@ -31856,7 +31856,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         if let Some(cached) = cached {
             let len = engine.doc().story_len("body").unwrap();
             for index in 0..=len {
-                let geometry = |entry: Option<&crate::segments::ParaEntry>| {
+                let geometry = |entry: Option<crate::segments::ParaEntry>| {
                     entry.map(|entry| {
                         (
                             entry.para_id.clone(),
