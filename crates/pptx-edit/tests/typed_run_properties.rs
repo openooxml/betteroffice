@@ -1,4 +1,7 @@
-use pptx_edit::{DeckSession, EditCtx, TextCaps, TextStyle, TextStylePatch};
+use pptx_edit::{
+    DeckSession, EditCtx, EditError, TextCaps, TextParagraphDraft, TextRunDraft, TextStyle,
+    TextStylePatch,
+};
 
 const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -203,6 +206,60 @@ fn non_font_edits_and_untouched_runs_preserve_east_asian_typeface() {
             r#"<a:rPr><a:latin typeface="Arial"/><a:ea typeface="+mn-ea"/></a:rPr><a:t>保留</a:t>"#
         ),
         "{saved}"
+    );
+}
+
+#[test]
+fn bold_only_paragraph_replacement_preserves_east_asian_typefaces() {
+    let paragraphs = r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#;
+    let session = DeckSession::open(&deck(&slide(paragraphs)), 7111).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0];
+    let original = &story.paragraphs[0].runs[0];
+    let context = EditCtx::local("bold");
+    let mut draft = [TextParagraphDraft {
+        alignment: None,
+        bullet: None,
+        runs: vec![TextRunDraft {
+            text: original.text.clone(),
+            style: TextStyle {
+                bold: Some(true),
+                ..original.style.clone()
+            },
+        }],
+    }];
+    session
+        .set_story_paragraphs(&context, &story.id, &draft)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(
+        runs(&saved),
+        [r#"<a:rPr b="1"><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t>"#]
+    );
+
+    session
+        .format_text(
+            &EditCtx::local("font-pick"),
+            &story.id,
+            0,
+            1,
+            &TextStylePatch {
+                font_family: Some("Arial".to_owned()),
+                ..TextStylePatch::default()
+            },
+        )
+        .unwrap();
+    draft[0].runs[0].style.bold = Some(false);
+    session
+        .set_story_paragraphs(&context, &story.id, &draft)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(
+        runs(&saved),
+        [
+            r#"<a:rPr b="0"><a:latin typeface="Arial"/><a:ea typeface="Arial"/></a:rPr><a:t>中</a:t>"#,
+            r#"<a:rPr b="0"><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>文</a:t>"#,
+        ]
     );
 }
 
@@ -439,6 +496,46 @@ fn east_asian_font_pick_syncs_across_collaborative_peers_and_reopens() {
         resaved.contains(r#"<a:ea typeface="Microsoft YaHei"/>"#),
         "{resaved}"
     );
+}
+
+#[test]
+fn remote_east_asian_font_marks_with_invalid_xml_characters_are_rejected() {
+    use yrs::types::Attrs;
+    use yrs::updates::decoder::Decode;
+    use yrs::{Any, Doc, Map, ReadTxn, Text, TextRef, Transact, Update};
+
+    let paragraphs = r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#;
+    let session = DeckSession::open(&deck(&slide(paragraphs)), 7112).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story_id = &snapshot.slides[0].shapes[0].text_stories[0].id;
+    let before = session.encode_state_as_update_v1();
+    for key in ["eastAsianFontFamily"] {
+        let peer = Doc::with_client_id(7113);
+        peer.transact_mut()
+            .apply_update(Update::decode_v1(&before).unwrap())
+            .unwrap();
+        let mut txn = peer.transact_mut();
+        let story = txn
+            .get_map("pptx:stories")
+            .unwrap()
+            .get(&txn, story_id)
+            .unwrap()
+            .cast::<TextRef>()
+            .unwrap();
+        story.format(
+            &mut txn,
+            0,
+            2,
+            Attrs::from([(key.into(), Any::from("Invalid\u{1}Font"))]),
+        );
+        let update = txn.encode_update_v1();
+        let error = session.apply_update_v1(&update).unwrap_err();
+        assert!(
+            matches!(&error, EditError::InvalidText(message) if message.contains("U+0001")),
+            "{key}: {error}"
+        );
+        assert_eq!(session.encode_state_as_update_v1(), before);
+    }
 }
 
 #[test]
