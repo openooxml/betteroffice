@@ -4546,7 +4546,10 @@ class SaveContext {
   }
 
   private inheritedFormatting(storyId: string, properties: Attrs): ParagraphFormatting | undefined {
-    const baselineStoryId = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
+    const container = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
+    const baselineStoryId = this.cellParagraphs.has(container) || !NESTED_STORY_ID.test(container)
+      ? container
+      : storyId;
     const cell = this.cellParagraphs.has(baselineStoryId);
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     if (this.syntheticDefaults && !cell && !nested) {
