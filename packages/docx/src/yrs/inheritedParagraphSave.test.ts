@@ -28,7 +28,9 @@ function fixture(
   thirdProperties = '',
   normalProperties = '',
   extraStyles = '',
-  { styles, numbering }: { styles?: string; numbering?: string } = {}
+  { styles, numbering, table, normalBasedOn }: {
+    styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
+  } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -48,13 +50,14 @@ function fixture(
   if (numbering) parts.set('word/numbering.xml', toBytes(`<w:numbering xmlns:w="${W}">${numbering}</w:numbering>`));
   parts.set('word/styles.xml', toBytes(styles ?? `<w:styles xmlns:w="${W}">
   <w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normalProperties ? `<w:pPr>${normalProperties}</w:pPr>` : ''}</w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normalBasedOn ? `<w:basedOn w:val="${normalBasedOn}"/>` : ''}${normalProperties ? `<w:pPr>${normalProperties}</w:pPr>` : ''}</w:style>
   ${extraStyles}
 </w:styles>`));
   parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body>
   <w:p><w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
+  ${table ? '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>' : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -292,6 +295,95 @@ function setFirst(session: YrsSession, attrs: YrsParagraphAttrs): void {
   const first = session.paragraphs('body')[0]!;
   const position = { paraId: first.paraId, offset: 0 };
   session.setParagraphAttrs({ story: 'body', start: position, end: position }, attrs);
+}
+
+function editFirstText(session: YrsSession): void {
+  const first = session.paragraphs('body')[0]!;
+  session.insertText({ story: 'body', paraId: first.paraId, offset: 0 }, 'Edited ');
+}
+
+for (const { attribute, bidi, directBidi, side } of [
+  { attribute: 'left', bidi: false, directBidi: false, side: 'left' },
+  { attribute: 'start', bidi: false, directBidi: false, side: 'left' },
+  { attribute: 'start', bidi: true, directBidi: false, side: 'right' },
+  { attribute: 'start', bidi: true, directBidi: true, side: 'right' },
+  { attribute: 'end', bidi: true, directBidi: false, side: 'left' },
+]) {
+  const direction = directBidi ? 'direct RTL' : bidi ? 'style RTL' : 'LTR';
+  for (const [seeder, save] of [['native', 'public'], ['native', 'repack'], ['projected', 'repack']] as const) {
+    test(`${seeder} ${save} keeps w:${attribute} inherited in a ${direction} paragraph on rewrite`, async () => {
+      const inheritedBidi = bidi && !directBidi;
+      const bytes = fixture(
+        directBidi ? '<w:bidi/>' : '',
+        `<w:ind w:${attribute}="720"/>`,
+        inheritedBidi ? '<w:style w:type="paragraph" w:styleId="RTL"><w:pPr><w:bidi/></w:pPr></w:style>' : '',
+        { table: save === 'public', normalBasedOn: inheritedBidi ? 'RTL' : undefined }
+      );
+      const saved = await saveOnce(bytes, seeder, save, (session) => {
+        if (save === 'public') {
+          session.insertColumn({ story: 'body', tableIndex: 0, row: 0, column: 0 }, 'right');
+        } else {
+          editFirstText(session);
+        }
+      });
+      const xml = documentXml(saved);
+      const index = directBidi ? 2 : 1;
+      if (save === 'public') expect(xml.match(/<w:tc\b/g)).toHaveLength(2);
+      expect(paragraphs(xml)[0]).toContain('Edited ');
+      expect(paragraphs(xml)[index]).not.toContain('<w:ind');
+
+      const reopened = await createYrsSession({ clientId: 66104 });
+      try {
+        reopened.seedFromDocx(saved);
+        const properties = reopened.paragraphs('body')[index]!.properties;
+        expect(Boolean(properties.bidi)).toBe(bidi);
+        const [left, right] = properties.bidi
+          ? [properties.indentRight, properties.indentLeft]
+          : [properties.indentLeft, properties.indentRight];
+        expect(side === 'left' ? left : right).toBe(720);
+        expect((side === 'left' ? right : left) ?? null).toBeNull();
+      } finally {
+        reopened.destroy();
+      }
+    });
+  }
+}
+
+test('a direct indent that differs from its style survives a rewrite', async () => {
+  const bytes = fixture('<w:ind w:left="1440"/>', '<w:ind w:left="720"/>');
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[2]).toContain('<w:ind w:left="1440"/>');
+});
+
+test('an indent edit to zero overrides an inherited indent on rewrite', async () => {
+  const bytes = fixture('', '<w:ind w:left="720"/>');
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(paragraphs(xml)[0]).toContain('<w:ind w:left="0"/>');
+});
+
+test('an RTL indent edit equal to its inherited physical side stays inherited', async () => {
+  const bytes = fixture('', '<w:bidi/><w:ind w:start="720"/>');
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentRight: 720 }));
+  expect(paragraphs(xml)[0]).not.toContain('<w:ind');
+});
+
+test('a numbered paragraph keeps a direct indent equal to its style on rewrite', async () => {
+  const bytes = fixture(
+    '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720"/>',
+    '<w:ind w:left="720"/>',
+    '',
+    { numbering: AUTO_SPACE_NUMBERING }
+  );
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[2]).toContain('<w:ind w:left="720"/>');
+});
+
+for (const attribute of ['firstLine', 'hanging']) {
+  test(`the rewrite preserves the style w:${attribute} handling`, async () => {
+    const bytes = fixture('', `<w:ind w:left="720" w:${attribute}="360"/>`);
+    const xml = await repackAfter(bytes, editFirstText);
+    expect(paragraphs(xml)[1]).toContain(`<w:ind w:${attribute}="360"/>`);
+  });
 }
 
 test('a numbered paragraph keeps an indent edit that equals its style indent', async () => {
