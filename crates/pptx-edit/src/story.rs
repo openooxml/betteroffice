@@ -591,48 +591,53 @@ impl DeckSession {
                     .iter()
                     .map(|(character, _)| character.len_utf16() as u32)
                     .sum::<u32>();
-                let mut middle_fonts = Vec::new();
-                if old_middle
+                let old_fonts = paragraph
+                    .runs
                     .iter()
-                    .map(|(character, _)| character)
-                    .eq(middle.iter().map(|(character, _)| character))
-                {
-                    middle_fonts.extend(
-                        paragraph
-                            .runs
-                            .iter()
-                            .zip(&east_asian_fonts[index])
-                            .flat_map(|(run, family)| {
-                                std::iter::repeat_n(family.as_deref(), run.text.chars().count())
-                            })
-                            .skip(text_prefix)
-                            .take(old_middle.len()),
-                    );
-                }
+                    .zip(&east_asian_fonts[index])
+                    .flat_map(|(run, family)| {
+                        std::iter::repeat_n(family.as_deref(), run.text.chars().count())
+                    })
+                    .skip(text_prefix);
+                let draft_string: String = draft.iter().map(|(character, _)| *character).collect();
+                let draft_slots = ooxml_text::font_slot_characters(&draft_string, false, false)
+                    .skip(text_prefix)
+                    .map(|(_, slot)| slot);
+                let replacement_fonts: Vec<_> = old_middle
+                    .iter()
+                    .zip(middle)
+                    .zip(old_fonts.zip(draft_slots))
+                    .map(|(((old, old_style), (new, style)), (old_font, slot))| {
+                        (old == new).then(|| {
+                            inserted_east_asian_font(
+                                Some((old_style.font_family.as_deref(), old_font)),
+                                style.font_family.as_deref(),
+                                || slot == 2,
+                            )
+                        })
+                    })
+                    .collect();
                 if removed > 0 {
                     self.delete_text(context, story_id, offset, offset + removed)?;
                 }
-                let preserved_font = |position: usize| {
-                    middle_fonts.get(position).copied().filter(|_| {
-                        old_middle[position].1.font_family == middle[position].1.font_family
-                    })
-                };
+                let replacement_font =
+                    |position: usize| replacement_fonts.get(position).copied().flatten();
                 let mut cursor = 0;
                 while cursor < middle.len() {
                     let style = middle[cursor].1;
-                    let preserved = preserved_font(cursor);
+                    let font = replacement_font(cursor);
                     let count = middle[cursor..]
                         .iter()
                         .enumerate()
                         .take_while(|(index, (_, candidate))| {
-                            *candidate == style && preserved_font(cursor + *index) == preserved
+                            *candidate == style && replacement_font(cursor + *index) == font
                         })
                         .count();
                     let text: String = middle[cursor..cursor + count]
                         .iter()
                         .map(|(character, _)| *character)
                         .collect();
-                    let mode = preserved.map_or(
+                    let mode = font.map_or(
                         TextInsertion::Replacement,
                         TextInsertion::ReplacementWithEastAsian,
                     );
@@ -805,10 +810,12 @@ impl DeckSession {
                 style.strike = None;
             }
             let east_asian = match mode {
-                TextInsertion::Typing | TextInsertion::Replacement => {
-                    inserted_east_asian_font(&diffs, index, text, &style)
-                }
-                TextInsertion::ReplacementWithEastAsian(family) => family.map(str::to_owned),
+                TextInsertion::Typing | TextInsertion::Replacement => inserted_east_asian_font(
+                    font_beside(&diffs, index),
+                    style.font_family.as_deref(),
+                    || uses_east_asian_slot(text),
+                ),
+                TextInsertion::ReplacementWithEastAsian(family) => family,
             };
             insert_styled_text(
                 &story,
@@ -817,7 +824,7 @@ impl DeckSession {
                 text,
                 &style,
                 matches!(mode, TextInsertion::Typing) && !clear_strike,
-                east_asian.as_deref(),
+                east_asian,
             );
         }
         let length = text.encode_utf16().count() as u32;
@@ -1749,40 +1756,42 @@ pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
     paragraphs
 }
 
-fn font_beside(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<String>, Option<String>)> {
+fn font_beside(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<&str>)> {
     let mut offset = 0;
+    let mut anchor = None;
     for diff in diffs {
-        let length = out_len(&diff.insert);
-        if index <= offset + length {
-            if matches!(diff.insert, Out::Any(Any::String(_))) {
-                let attrs = diff.attributes.as_deref();
-                return Some((
-                    attrs.and_then(|attrs| any_string(attrs.get("fontFamily"))),
-                    attrs.and_then(|attrs| any_string(attrs.get(EAST_ASIAN_FONT_FAMILY))),
-                ));
+        let end = offset + out_len(&diff.insert);
+        if matches!(diff.insert, Out::Any(Any::String(_))) {
+            anchor = Some(diff);
+            if index < end {
+                break;
             }
+        } else if matches!(diff.insert, Out::YMap(_)) {
             if index == offset {
-                return None;
+                break;
             }
+            anchor = None;
         }
-        offset += length;
+        offset = end;
     }
-    None
+    let attrs = anchor?.attributes.as_deref();
+    let font = |key| match attrs.and_then(|attrs| attrs.get(key)) {
+        Some(Any::String(value)) => Some(value.as_ref()),
+        _ => None,
+    };
+    Some((font("fontFamily"), font(EAST_ASIAN_FONT_FAMILY)))
 }
 
-fn inserted_east_asian_font(
-    diffs: &[Diff<YChange>],
-    index: u32,
-    text: &str,
-    style: &TextStyle,
-) -> Option<String> {
-    let family = style.font_family.as_deref()?;
-    match font_beside(diffs, index) {
-        Some((beside_latin, Some(beside_ea))) if beside_latin.as_deref() == Some(family) => {
-            Some(beside_ea)
-        }
-        Some((beside_latin, None)) if beside_latin.as_deref() == Some(family) => None,
-        _ => uses_east_asian_slot(text).then(|| family.to_owned()),
+fn inserted_east_asian_font<'a>(
+    anchor: Option<(Option<&str>, Option<&'a str>)>,
+    family: Option<&'a str>,
+    uses_east_asian: impl FnOnce() -> bool,
+) -> Option<&'a str> {
+    let (anchor_latin, anchor_east_asian) = anchor?;
+    if family != anchor_latin && uses_east_asian() {
+        family
+    } else {
+        anchor_east_asian
     }
 }
 
