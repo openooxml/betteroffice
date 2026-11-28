@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Accepting proposed edits in large DOCX documents no longer slows down with document size.
+Accepting proposed edits through the agents tools reads only the paragraph each edit changes, which makes accepting edits in long DOCX documents several times faster.
