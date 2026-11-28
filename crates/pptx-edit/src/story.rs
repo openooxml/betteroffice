@@ -599,21 +599,19 @@ impl DeckSession {
                         std::iter::repeat_n(family.as_deref(), run.text.chars().count())
                     })
                     .skip(text_prefix);
-                let draft_string: String = draft.iter().map(|(character, _)| *character).collect();
-                let draft_slots = ooxml_text::font_slot_characters(&draft_string, false, false)
-                    .skip(text_prefix)
-                    .map(|(_, slot)| slot);
+                let middle_text: String = middle.iter().map(|(character, _)| *character).collect();
+                let uses_east_asian = uses_east_asian_slot(&middle_text);
                 let replacement_fonts: Vec<_> = old_middle
                     .iter()
                     .zip(middle)
-                    .zip(old_fonts.zip(draft_slots))
-                    .map(|(((old, old_style), (new, style)), (old_font, slot))| {
+                    .zip(old_fonts)
+                    .map(|(((old, old_style), (new, style)), old_font)| {
                         (old == new).then(|| {
-                            inserted_east_asian_font(
-                                Some((old_style.font_family.as_deref(), old_font)),
-                                style.font_family.as_deref(),
-                                || slot == 2,
-                            )
+                            if uses_east_asian && old_style.font_family != style.font_family {
+                                style.font_family.as_deref()
+                            } else {
+                                old_font
+                            }
                         })
                     })
                     .collect();
@@ -1758,28 +1756,24 @@ pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
 
 fn font_beside(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<&str>)> {
     let mut offset = 0;
-    let mut anchor = None;
     for diff in diffs {
-        let end = offset + out_len(&diff.insert);
-        if matches!(diff.insert, Out::Any(Any::String(_))) {
-            anchor = Some(diff);
-            if index < end {
-                break;
+        let length = out_len(&diff.insert);
+        if index <= offset + length {
+            if matches!(diff.insert, Out::Any(Any::String(_))) {
+                let attrs = diff.attributes.as_deref();
+                let font = |key| match attrs.and_then(|attrs| attrs.get(key)) {
+                    Some(Any::String(value)) => Some(value.as_ref()),
+                    _ => None,
+                };
+                return Some((font("fontFamily"), font(EAST_ASIAN_FONT_FAMILY)));
             }
-        } else if matches!(diff.insert, Out::YMap(_)) {
             if index == offset {
-                break;
+                return None;
             }
-            anchor = None;
         }
-        offset = end;
+        offset += length;
     }
-    let attrs = anchor?.attributes.as_deref();
-    let font = |key| match attrs.and_then(|attrs| attrs.get(key)) {
-        Some(Any::String(value)) => Some(value.as_ref()),
-        _ => None,
-    };
-    Some((font("fontFamily"), font(EAST_ASIAN_FONT_FAMILY)))
+    None
 }
 
 fn inserted_east_asian_font<'a>(
@@ -1787,11 +1781,12 @@ fn inserted_east_asian_font<'a>(
     family: Option<&'a str>,
     uses_east_asian: impl FnOnce() -> bool,
 ) -> Option<&'a str> {
+    let family = family?;
     let (anchor_latin, anchor_east_asian) = anchor?;
-    if family != anchor_latin && uses_east_asian() {
-        family
-    } else {
+    if anchor_latin == Some(family) {
         anchor_east_asian
+    } else {
+        uses_east_asian().then_some(family)
     }
 }
 
