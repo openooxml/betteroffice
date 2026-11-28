@@ -584,7 +584,7 @@ export function createPeerlessViewStore(
     if (intent.kind === 'insertText' && input.chunks.length) {
       intent = { ...intent, payload: { ...intent.payload, text: intent.payload.text + input.chunks.join('') } };
     }
-    if ('at' in intent.payload && intent.payload.at?.source === 'afterSeq' && intent.payload.at.seq <= initial.throughSeq) {
+    if ('at' in intent.payload && intent.payload.at?.source === 'afterSeq' && intent.payload.at.seq === 0) {
       const { at: _unsent, ...payload } = intent.payload;
       const confirmed = intent.kind === 'setSelection' || intent.kind === 'compositionEnd' ? null : confirmedReference();
       intent = { ...intent, payload: confirmed ? { ...payload, at: confirmed }
