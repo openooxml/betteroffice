@@ -1,6 +1,39 @@
 import { expect, test } from 'bun:test';
 import { acquire } from './asset-cache';
 
+test('leases for the same key share only within the same scope', async () => {
+  const key = 'scoped-font-lease';
+  const scope = {};
+  const first = acquire(key, scope);
+  const joined = acquire(key, scope);
+  const other = acquire(key, {});
+  let reads = 0;
+  const fetch = async () => Uint8Array.of(++reads).buffer;
+  try {
+    expect(await Promise.all([first.read(fetch), joined.read(fetch), other.read(fetch)]))
+      .toEqual([Uint8Array.of(1).buffer, Uint8Array.of(1).buffer, Uint8Array.of(2).buffer]);
+  } finally {
+    first.release();
+    joined.release();
+    other.release();
+  }
+});
+
+test('scoped and unscoped leases for the same key fetch independently', async () => {
+  const key = 'scoped-and-unscoped-font-lease';
+  const unscoped = acquire(key);
+  const scoped = acquire(key, {});
+  let reads = 0;
+  const fetch = async () => Uint8Array.of(++reads).buffer;
+  try {
+    expect(await Promise.all([unscoped.read(fetch), scoped.read(fetch)]))
+      .toEqual([Uint8Array.of(1).buffer, Uint8Array.of(2).buffer]);
+  } finally {
+    unscoped.release();
+    scoped.release();
+  }
+});
+
 test('entry removed after the last terminal: the next lease fetches again', async () => {
   const first = acquire('last-font-lease');
   const second = acquire('last-font-lease');

@@ -14,7 +14,7 @@ import { createFontRuntime } from './fontRuntime';
 import type { FontCdnDiagnostic } from '../../../shared/fontCdnDiagnostics';
 import { createPageFontPackResponder } from '../../../shared/office-session/fontPackSource';
 import { fontAssetResponse, withBrowserFontGlobals } from './fontAssets.test-support';
-import { openSlicedFace, sliceSourceOf } from './progressive-entry';
+import { openProgressiveFace, openSlicedFace, sliceSourceOf } from './progressive-entry';
 import { parseSkeleton } from './slices';
 import { writeFontCdnTree } from '../../../scripts/fonts/cdn-tree';
 import { getFontCdnConfiguration, implicitFontCdnBases, setFontCdnConfiguration, type FontCdnConfiguration } from '../../../shared/office-session/fontCdnRuntime';
@@ -721,6 +721,55 @@ test('settled ok x a reader joins: a held lease serves new readers their own cop
   }
 });
 
+test('reset x a reader joins: a reader after configureFontCdn fetches fresh and an old failure does not cool the new base', async () => {
+  const a = new URL(regularUrl);
+  const b = new URL('b.zst', a);
+  const started = deferred<void>();
+  const oldReply = deferred<void>();
+  const newReply = deferred<void>();
+  const observed = observeCdnFailures();
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    requests.push(href);
+    if (requests.length === 1) {
+      started.resolve();
+      await oldReply.promise;
+      return new Response(null, { status: 503 });
+    }
+    if (href === a.href) await newReply.promise;
+    return new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const readA = () => fontCdn.loadImplicitFontAsset(regular.file, a, 'latin', returnFontBytes);
+  const first = readA();
+  let readers = Promise.allSettled([first]);
+  try {
+    await beforeFontLoadFinishes(started.promise, first, 'the pre-reset transfer');
+    fonts.configureFontCdn({ baseUrl: false });
+    setFontCdnConfiguration(undefined);
+    const second = readA();
+    const third = fontCdn.loadImplicitFontAsset('b.zst', b, 'latin', returnFontBytes);
+    readers = Promise.allSettled([first, second, third]);
+    oldReply.resolve();
+
+    await expect(first).rejects.toMatchObject({ cause: { status: 503 } });
+    expect(fontCdn.implicitAssetCooldown(a)).toBeUndefined();
+    expect(fontCdn.implicitAssetCooldown(b)).toBeUndefined();
+    newReply.resolve();
+    const bytes = Uint8Array.of(42).buffer;
+    await expect(Promise.all([second, third])).resolves.toEqual([bytes, bytes]);
+    expect(requests).toEqual([a.href, a.href, b.href]);
+    expect(observed.warning).not.toHaveBeenCalled();
+    await expect(readA()).resolves.toEqual(bytes);
+    expect(requests).toEqual([a.href, a.href, b.href, a.href]);
+  } finally {
+    oldReply.resolve();
+    newReply.resolve();
+    await readers;
+    observed.restore();
+  }
+});
+
 test('settled failed: a new implicit reader fetches after cooldown expires', async () => {
   const url = new URL(regularUrl);
   const now = Date.now();
@@ -1316,6 +1365,58 @@ test('the published configureFontCdn clears the progressive entry cooldown', asy
     observed.restore();
     published.configureFontCdn({ baseUrl: false });
     setFontCdnConfiguration(previous);
+  }
+});
+
+test('reset x a progressive reader joins: a reader after configureFontCdn fetches fresh slice bytes', async () => {
+  const { ref } = fonts.createFontProvider().resolveScriptFallback('cjk-jp', false, false)!.slices!;
+  const url = Object.assign(async (file: string) => fontCdnAssetUrl(cjk, file), { implicitCdn: () => true });
+  const read = async (file: string) => (await fontAssetResponse(await url(file))).arrayBuffer();
+  const { skeleton } = JSON.parse(new TextDecoder().decode(await read(ref.index))) as {
+    skeleton: { file: string; encodedLength: number };
+  };
+  const skeletonUrl = await url(skeleton.file);
+  const decoding = deferred<void>();
+  const finishDecode = deferred<void>();
+  const observed = observeCdnFailures();
+  let skeletonFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input) === skeletonUrl.href && ++skeletonFetches === 1) {
+      return new Response(new Uint8Array(skeleton.encodedLength));
+    }
+    return fontAssetResponse(input);
+  }) as typeof fetch;
+  const first = openProgressiveFace(ref, {
+    url, read,
+    async decode() {
+      decoding.resolve();
+      await finishDecode.promise;
+      throw new Error('Invalid pre-reset slice');
+    },
+  });
+  let readers = Promise.allSettled([first]);
+  try {
+    await beforeFontLoadFinishes(decoding.promise, first, 'the pre-reset skeleton decode');
+    fonts.configureFontCdn({ baseUrl: false });
+    setFontCdnConfiguration(undefined);
+    const second = openProgressiveFace(ref, {
+      url, read,
+      async decode(bytes, maxOutput) {
+        return (await decoder(bytes, { codec: 'zstd', maxOutput })).font;
+      },
+    });
+    readers = Promise.allSettled([first, second]);
+    await expect(withinTestBudget(second, 'the post-reset progressive face')).resolves.toMatchObject({ revision: 1 });
+
+    finishDecode.resolve();
+    await expect(first).rejects.toThrow('Invalid pre-reset slice');
+    expect(skeletonFetches).toBe(2);
+    expect(fontCdn.implicitAssetCooldown(skeletonUrl)).toBeUndefined();
+    expect(observed.warning).not.toHaveBeenCalled();
+  } finally {
+    finishDecode.resolve();
+    await readers;
+    observed.restore();
   }
 });
 
