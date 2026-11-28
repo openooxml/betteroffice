@@ -3173,6 +3173,21 @@ describe('peerless stage fit', () => {
     } finally { view.unmount(); value.dispose(); }
   });
 
+  test('strip_arrow_past_an_inactive_last_thumbnail_keeps_the_active_slide', async () => {
+    const value = stripRun(['other', 'last']);
+    value.client.hold = true;
+    const view = render(value.strip());
+    try {
+      await flushStage();
+      const [, , last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      last.focus();
+      fireEvent.keyDown(last, { key: 'ArrowDown' });
+      fireEvent.keyDown(last, { key: 'PageDown' });
+      expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide')).toEqual([]);
+      expect(document.activeElement).toBe(last);
+    } finally { view.unmount(); value.dispose(); }
+  });
+
   test('thumbnail_click_focuses_stage_for_page_and_arrow_navigation', async () => {
     const value = session(true);
     addSlides(value.client, 'other', 'last');
