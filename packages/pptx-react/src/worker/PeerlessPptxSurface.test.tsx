@@ -29,7 +29,7 @@ import type { PptxGeometryTarget, PptxPluginContext, PptxPluginEvent, PptxPlugin
 import type { PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import * as peerlessEditorApi from './createPeerlessEditorApi';
 import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessViewStore';
-import { peerlessPainterFactories, peerlessSessionOpener, type PeerlessPresentation } from './usePeerlessPresentation';
+import { peerlessPainterFactories, peerlessSessionOpener, peerlessViewStoreFactory, type PeerlessPresentation } from './usePeerlessPresentation';
 import { PeerlessSlideStrip } from './PeerlessSlideStrip';
 import { UNAVAILABLE_PPTX_COMMANDS } from '../commands/createPptxCommandStore';
 import { commandFrameRaster, createCommandFrameImages, createCommandFramePainter,
@@ -3127,6 +3127,52 @@ describe('peerless stage fit', () => {
     } finally { view.unmount(); value.dispose(); }
   });
 
+  test('strip_arrow_starts_from_the_focused_thumbnail_while_a_switch_is_pending', async () => {
+    const value = stripRun(['other', 'third', 'last']);
+    value.client.hold = true;
+    const view = render(value.strip());
+    try {
+      await flushStage();
+      const [first, second, third, last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(second);
+      last.focus();
+      fireEvent.keyDown(last, { key: 'ArrowUp' });
+      expect(value.client.state.throughSeq).toBe(0);
+      expect(value.client.sent.map(({ kind, payload }) => ({ kind, payload }))).toEqual([
+        { kind: 'activateSlide', payload: { slideId: 'other' } },
+        { kind: 'activateSlide', payload: { slideId: 'third' } },
+      ]);
+      expect(document.activeElement).toBe(third);
+    } finally { view.unmount(); value.dispose(); }
+  });
+
+  test('strip_end_on_an_inactive_last_thumbnail_activates_it', async () => {
+    const value = stripRun(['other', 'last']);
+    value.client.hold = true;
+    const view = render(value.strip());
+    try {
+      await flushStage();
+      const [first, , last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      last.focus();
+      fireEvent.keyDown(last, { key: 'End' });
+      expect(value.client.sent.map(({ kind, payload }) => ({ kind, payload }))).toEqual([
+        { kind: 'activateSlide', payload: { slideId: 'last' } },
+      ]);
+      expect(document.activeElement).toBe(last);
+      await flushStage(() => {
+        value.client.state = { ...value.client.state, activeSlideId: 'last' };
+        value.client.ack(1, { ...value.client.state.frame, slideId: 'last', slideIndex: 2 });
+      });
+      expect(last.getAttribute('aria-current')).toBe('page');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'Home' });
+      expect(value.client.sent[1]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'slide' } });
+      expect(document.activeElement).toBe(first);
+    } finally { view.unmount(); value.dispose(); }
+  });
+
   test('thumbnail_click_focuses_stage_for_page_and_arrow_navigation', async () => {
     const value = session(true);
     addSlides(value.client, 'other', 'last');
@@ -3186,6 +3232,54 @@ describe('peerless stage fit', () => {
       await flushStage(() => { stage.focus(); fireEvent.keyDown(stage, { key: 'ArrowDown' }); });
       expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide')).toEqual([]);
     } finally { view.unmount(); }
+  });
+
+  test('stage_arrow_down_moves_on_while_a_switch_clears_a_stale_selection', async () => {
+    const value = session(true);
+    addSlides(value.client, 'other', 'last');
+    const bounds = { x: 20, y: 40, width: 300, height: 40 };
+    value.client.state.selection = { ...selection, kind: 'object', token: 'box-token', bounds,
+      rect: { x: 190500, y: 381000, width: 2857500, height: 381000 },
+      canMove: true, canResize: true, units: { x: 9525, y: 9525 } };
+    const { view } = await mountedStage(value);
+    try {
+      value.client.hold = true;
+      const stage = view.getByRole('application');
+      await flushStage(() => {
+        stage.focus();
+        fireEvent.keyDown(stage, { key: 'PageDown' });
+        fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      });
+      expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide').map(({ payload }) => payload)).toEqual([
+        { slideId: 'other' }, { slideId: 'last' },
+      ]);
+    } finally { view.unmount(); }
+  });
+
+  test('stage_arrow_down_keeps_the_slide_during_a_shape_gesture', async () => {
+    const factory = spyOn(peerlessViewStoreFactory, 'create');
+    restorers.push(() => factory.mockRestore());
+    const value = session(true);
+    addSlides(value.client, 'other');
+    value.client.state.selection = null;
+    const { view } = await mountedStage(value);
+    const result = factory.mock.results.at(-1);
+    expect(result?.type).toBe('return');
+    const store = result!.value as ReturnType<typeof createPeerlessViewStore>;
+    try {
+      value.client.hold = true;
+      const stage = view.getByRole('application');
+      stage.focus();
+      peerlessViewStore.setPeerlessGestureActive(store, 'shape', true);
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      fireEvent.keyDown(stage, { key: 'ArrowUp' });
+      expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide')).toEqual([]);
+      peerlessViewStore.setPeerlessGestureActive(store, 'shape', false);
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide').map(({ payload }) => payload)).toEqual([
+        { slideId: 'other' },
+      ]);
+    } finally { peerlessViewStore.setPeerlessGestureActive(store, 'shape', false); view.unmount(); }
   });
 
   test('arrow_down_moves_the_caret_until_text_is_deselected', async () => {
