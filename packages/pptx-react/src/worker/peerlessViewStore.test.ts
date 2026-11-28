@@ -314,6 +314,39 @@ test('a shift-click queued behind refused invokes with no selection is sent as a
   } finally { store.dispose(); }
 });
 
+test('insertText keeps an earlier selection reference from before store attachment', async () => {
+  const client = new FakeCommandClient();
+  for (const seq of [1, 2]) {
+    const selected = client.dispatch({ kind: 'setSelection', payload: { selection: selection(seq),
+      inputTime: 1, undoGroup: 'selection' } });
+    client.ack(seq, { selection: selection(seq), version: 'v0', frame: frame('abc', 0, seq) });
+    await selected;
+  }
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    void store.dispatch(insert('X', 1)).catch(() => {});
+    expect(client.envelopes[2]).toMatchObject({ kind: 'insertText', seq: 3, afterSeq: 1,
+      payload: { at: { source: 'afterSeq', seq: 1 }, text: 'X' } });
+  } finally { store.dispose(); }
+});
+
+test('relative moveShape keeps the preselected object reference at the opening sequence', async () => {
+  const client = new FakeCommandClient();
+  const bounds = { x: 20, y: 40, width: 300, height: 40 };
+  const selected = client.dispatch({ kind: 'selectObject', payload: { frame: client.state.frame,
+    shapeId: 'box', inputTime: 1, undoGroup: 'shape' } });
+  client.ack(1, { version: 'v0', frame: frame('abc', 0, 1), selection: { ...selection(0), kind: 'object',
+    token: 'box-token', bounds, rect: bounds, canMove: true, canResize: true, units: { x: 1, y: 1 } } });
+  await selected;
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    void store.dispatch({ kind: 'moveShape', payload: { frame: client.state.frame, shapeId: 'box',
+      at: { source: 'afterSeq', seq: 1 }, delta: { x: 10, y: 0 }, inputTime: 2, undoGroup: 'shape' } }).catch(() => {});
+    expect(client.envelopes[1]).toMatchObject({ kind: 'moveShape', seq: 2, afterSeq: 1,
+      payload: { at: { source: 'afterSeq', seq: 1 }, shapeId: 'box', delta: { x: 10, y: 0 } } });
+  } finally { store.dispose(); }
+});
+
 test('refusals returned to the dispatching caller stay off onError', async () => {
   const client = new FakeCommandClient();
   const onError = mock((_error: Error) => {});
