@@ -4,10 +4,15 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use crate::block::BlockContent;
+use crate::inline::{InlineNode, Run, RunContent};
+use crate::notes::Note;
+use crate::paragraph::ParagraphContent;
 use crate::paragraph_identity::{
     ParagraphOccurrence, Tag, attribute, ensure_ignorable, paragraph_occurrences,
     patch_paragraph_ids, tags, unescaped,
 };
+use crate::shape::Shape;
 use crate::xml::parse_javascript_integer_prefix;
 
 use super::context::RecordedParagraphs;
@@ -51,6 +56,17 @@ impl Marks {
                 .ids
                 .iter()
                 .all(|(id, count)| self.ids.get(id).is_some_and(|source| source >= count))
+    }
+
+    /// These marks without the comment markers `unloaded` holds. A comment marker takes no
+    /// position in the text, so the offsets of the others stay as they are.
+    fn without(mut self, unloaded: &CommentKeys) -> Self {
+        if !unloaded.is_empty() {
+            self.comments.retain(|(name, id, _)| {
+                !unloaded.contains(&(name.clone(), canonical_id(id.clone())))
+            });
+        }
+        self
     }
 }
 
@@ -365,15 +381,17 @@ fn written_neighbours(order: &[Option<u32>]) -> BTreeSet<u32> {
         .collect()
 }
 
-/// Source and wanted marks by ordinal, with written trailing comment ends moved to the next head.
+/// Source and wanted marks by ordinal, with written trailing comment ends moved to the next head
+/// and the source's without the comment markers `unloaded` holds.
 fn paragraph_marks<'x>(
     paragraphs: impl IntoIterator<Item = (u32, &'x str, &'x str)>,
     neighbours: &BTreeSet<u32>,
     breaks: bool,
+    unloaded: &CommentKeys,
 ) -> Option<BTreeMap<u32, (Marks, Marks)>> {
     let mut all = BTreeMap::new();
     for (ordinal, source, written) in paragraphs {
-        all.insert(ordinal, (marks(source)?, marks(written)?));
+        all.insert(ordinal, (marks(source)?.without(unloaded), marks(written)?));
     }
     let same = |a: &(String, String, usize), b: &(String, String, usize)| a.0 == b.0 && a.1 == b.1;
     let mut moves = BTreeMap::new();
@@ -801,10 +819,12 @@ fn layout<'s>(
 pub(crate) const KEPT_UNCHANGED: &str = "kept:structure";
 
 /// The elements whose count a paragraph whose run formatting alone changed must keep.
-const STRUCTURE: [&str; 29] = [
+const STRUCTURE: [&str; 31] = [
     "w:hyperlink",
     "w:smartTag",
     "w:customXml",
+    "w:dir",
+    "w:bdo",
     "w:sdt",
     "w:fldSimple",
     "w:fldChar",
@@ -1461,34 +1481,283 @@ fn keeps_ranges(source: &str, written: &str) -> Option<bool> {
     Some(unwrapped(source)? && unwrapped(written)? && crossing(source)? == crossing(written)?)
 }
 
-fn keeps_local_field_ranges(source: &str, written: &str) -> Option<bool> {
-    fn without_local_fields(xml: &str) -> Option<String> {
-        let mut depth = 0usize;
-        let mut cursor = 0;
-        let mut output = String::new();
-        for tag in tags(xml)? {
-            if tag.name != "w:fldChar" {
-                continue;
-            }
-            if !tag.empty || tag.end {
-                return None;
-            }
+fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
+    let mut depth = 0usize;
+    let mut cursor = 0;
+    let mut output = String::new();
+    for tag in tags(xml)? {
+        if tag.name != "w:fldChar" {
+            continue;
+        }
+        if !tag.empty || tag.end {
+            return None;
+        }
+        if local_only {
             match unescaped(xml, attribute(&tag, "w:fldCharType")?)?.as_str() {
                 "begin" => depth += 1,
                 "end" => depth = depth.checked_sub(1)?,
                 "separate" if depth > 0 => {}
                 _ => return None,
             }
-            output.push_str(&xml[cursor..tag.range.start]);
-            cursor = tag.range.end;
         }
-        output.push_str(&xml[cursor..]);
-        (depth == 0).then_some(output)
+        output.push_str(&xml[cursor..tag.range.start]);
+        cursor = tag.range.end;
     }
+    output.push_str(&xml[cursor..]);
+    (depth == 0).then_some(output)
+}
+
+fn keeps_local_field_ranges(source: &str, written: &str) -> Option<bool> {
     keeps_ranges(
-        &without_local_fields(source)?,
-        &without_local_fields(written)?,
+        &without_field_characters(source, true)?,
+        &without_field_characters(written, true)?,
     )
+}
+
+/// Whether `written` leaves open or closes the same fields outside it as `source` does, so that
+/// writing it in place of `source` keeps every field around it. False where
+/// [`unpaired_field_characters`] is `None`.
+fn keeps_field_characters(source: &str, written: &str) -> bool {
+    unpaired_field_characters(source)
+        .is_some_and(|unpaired| unpaired_field_characters(written) == Some(unpaired))
+}
+
+/// The field characters in `xml` whose partners lie outside it, by type and in order: the
+/// separates and ends of fields it does not begin, then the begins of fields it does not end,
+/// each with the separates that follow it. A field begun and ended in `xml` is left out with
+/// everything in it, so the list is empty where every field in `xml` is whole. `None` on a
+/// field character without a begin, separate or end type.
+fn unpaired_field_characters(xml: &str) -> Option<Vec<&'static str>> {
+    let mut unpaired = Vec::new();
+    let mut open = Vec::new();
+    for kind in field_character_types(xml)? {
+        match kind {
+            "begin" => {
+                open.push(unpaired.len());
+                unpaired.push("begin");
+            }
+            "end" => match open.pop() {
+                Some(begin) => unpaired.truncate(begin),
+                None => unpaired.push("end"),
+            },
+            _ => unpaired.push(kind),
+        }
+    }
+    Some(unpaired)
+}
+
+/// The types of the field characters in `xml`, in order. `None` on a field character without a
+/// begin, separate or end type.
+fn field_character_types(xml: &str) -> Option<Vec<&'static str>> {
+    let mut types = Vec::new();
+    for tag in tags(xml)? {
+        if tag.end || local_name(tag.name) != "fldChar" {
+            continue;
+        }
+        types.push(field_character_type(xml, &tag)?);
+    }
+    Some(types)
+}
+
+fn field_character_type(xml: &str, tag: &Tag<'_>) -> Option<&'static str> {
+    match &*unescaped(xml, attribute(tag, "w:fldCharType")?)? {
+        "begin" => Some("begin"),
+        "separate" => Some("separate"),
+        "end" => Some("end"),
+        _ => None,
+    }
+}
+
+fn spanning_field_boundaries(xml: &str) -> Option<HashSet<usize>> {
+    let mut boundaries = HashSet::new();
+    let mut paragraphs = Vec::new();
+    let mut stories = vec![Vec::new()];
+    for tag in tags(xml)? {
+        match tag.name {
+            "w:p" if tag.end => {
+                paragraphs.pop();
+            }
+            "w:p" if !tag.empty => paragraphs.push(tag.range.start),
+            "w:txbxContent" | "w:footnote" | "w:endnote" | "w:comment" if tag.end => {
+                stories.pop();
+            }
+            "w:txbxContent" | "w:footnote" | "w:endnote" | "w:comment" if !tag.empty => {
+                stories.push(Vec::new());
+            }
+            _ if !tag.end && local_name(tag.name) == "fldChar" => {
+                let Some(&paragraph) = paragraphs.last() else {
+                    continue;
+                };
+                let fields = stories.last_mut()?;
+                match field_character_type(xml, &tag) {
+                    Some("begin") => fields.push((paragraph, Vec::new())),
+                    Some("separate") => {
+                        if let Some((_, separates)) = fields.last_mut() {
+                            separates.push(paragraph);
+                        }
+                    }
+                    Some("end") => {
+                        if let Some((begin, separates)) = fields.pop()
+                            && begin != paragraph
+                        {
+                            boundaries.extend([begin, paragraph]);
+                            boundaries.extend(separates);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(boundaries)
+}
+
+/// How many fields `xml` begins and ends outside every other field before the first field it
+/// begins and does not end. `None` where `xml` ends every field it begins or
+/// [`field_character_types`] is `None`.
+fn whole_fields_before_open(xml: &str) -> Option<usize> {
+    let mut whole = 0usize;
+    let mut open = Vec::new();
+    for kind in field_character_types(xml)? {
+        match kind {
+            "begin" => open.push(whole),
+            "end" => {
+                if open.pop().is_some() && open.is_empty() {
+                    whole += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    open.first().copied()
+}
+
+fn local_name(name: &str) -> &str {
+    name.rsplit_once(':').map_or(name, |(_, local)| local)
+}
+
+/// Whether `tag` declares a namespace prefix or the default namespace.
+fn declares_namespace(tag: &Tag<'_>) -> bool {
+    tag.attributes
+        .iter()
+        .any(|(name, _)| *name == "xmlns" || name.starts_with("xmlns:"))
+}
+
+/// `written`, one paragraph written in place of the paragraph `source`, changed to leave open or
+/// close the same fields outside it as `source` does, where neither paragraph's start tag
+/// declares a namespace. Where `source` closes fields begun before it with runs holding only
+/// their ends, last in the paragraph, and `written` closes none, those runs are appended to
+/// `written`. Where `source` leaves one field open and `written` writes it closed with a last run
+/// holding only its end, that run is removed, provided as many whole fields come before the open
+/// one as in `source`. `None` for every other paragraph.
+fn carry_field_characters(source: &str, written: &str) -> Option<String> {
+    let wanted = unpaired_field_characters(source)?;
+    if wanted.is_empty() || !unpaired_field_characters(written)?.is_empty() {
+        return None;
+    }
+    let source_tags = tags(source)?;
+    let written_tags = tags(written)?;
+    if declares_namespace(source_tags.first()?) || declares_namespace(written_tags.first()?) {
+        return None;
+    }
+    let carried = if wanted.iter().all(|kind| *kind == "end") {
+        let (inner, elements) = paragraph_elements(&source_tags)?;
+        let mut runs = Vec::new();
+        for element in elements.iter().rev() {
+            let element = &inner[element.clone()];
+            if !lone_field_end(source, element) {
+                break;
+            }
+            runs.push(element.first()?.range.start..element.last()?.range.end);
+        }
+        let before = &source[..runs.last()?.start];
+        if !unpaired_field_characters(before)?.is_empty() {
+            return None;
+        }
+        paragraph_elements(&written_tags)?;
+        let close = written_tags.last()?.range.start;
+        let mut carried = written[..close].to_owned();
+        for run in runs.iter().rev() {
+            carried.push_str(&source[run.clone()]);
+        }
+        carried.push_str(&written[close..]);
+        carried
+    } else if wanted.first() == Some(&"begin") && wanted[1..].iter().all(|kind| *kind == "separate")
+    {
+        let (inner, elements) = paragraph_elements(&written_tags)?;
+        let last = &inner[elements.last()?.clone()];
+        if !lone_field_end(written, last) {
+            return None;
+        }
+        let run = last.first()?.range.start..last.last()?.range.end;
+        let carried = format!("{}{}", &written[..run.start], &written[run.end..]);
+        if whole_fields_before_open(&carried)? != whole_fields_before_open(source)? {
+            return None;
+        }
+        carried
+    } else {
+        return None;
+    };
+    let kept = unpaired_field_characters(&carried)? == wanted;
+    kept.then_some(carried)
+}
+
+/// The tags of `tags`, one `w:p` element, between its start and end tags, with the index ranges
+/// in them of the elements directly inside it. `None` where `tags` is not one paragraph.
+fn paragraph_elements<'t, 'a>(tags: &'t [Tag<'a>]) -> Option<(&'t [Tag<'a>], Vec<Range<usize>>)> {
+    let [open, inner @ .., close] = tags else {
+        return None;
+    };
+    if open.end || open.empty || local_name(open.name) != "p" || !close.end {
+        return None;
+    }
+    Some((inner, top_level_elements(inner)?))
+}
+
+/// The index ranges in `tags` of the elements at its top level. `None` where an end tag in
+/// `tags` closes nothing it opened or an element is left open.
+fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
+    let mut elements = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.end {
+            depth = depth.checked_sub(1)?;
+        } else if !tag.empty {
+            depth += 1;
+        }
+        if depth == 0 {
+            elements.push(start..index + 1);
+            start = index + 1;
+        }
+    }
+    (depth == 0).then_some(elements)
+}
+
+/// Whether `tags`, one element of `xml`, is a run holding only an empty field end character,
+/// after its properties if it has any.
+fn lone_field_end(xml: &str, tags: &[Tag<'_>]) -> bool {
+    let [open, inner @ .., close] = tags else {
+        return false;
+    };
+    let Some(elements) = top_level_elements(inner) else {
+        return false;
+    };
+    let character = match elements.as_slice() {
+        [character] => character,
+        [first, character] if local_name(inner[first.start].name) == "rPr" => character,
+        _ => return false,
+    };
+    let [tag] = &inner[character.clone()] else {
+        return false;
+    };
+    let kind = attribute(tag, "w:fldCharType").and_then(|value| unescaped(xml, value));
+    local_name(open.name) == "r"
+        && close.end
+        && tag.empty
+        && local_name(tag.name) == "fldChar"
+        && kind.as_deref() == Some("end")
 }
 
 /// Whether `xml`, one paragraph, holds both ends of everything in it that can pair across
@@ -1618,9 +1887,14 @@ fn unique_ranges<'x>(source: &str, fragments: impl IntoIterator<Item = &'x str>)
 /// the paragraph's source XML, each as the offset in `source` it goes at and its markup in
 /// `written`: a range start or end as its tag, a reference as the run that holds only it. Each
 /// goes right after the marker it follows in `written`, or after that marker's reference run.
-/// `None` unless `written` holds `source`'s comment markers in order with only such markers
-/// added, each after a marker that is an empty range tag or alone in its run.
-fn added_comment_ranges<'w>(source: &str, written: &'w str) -> Option<Vec<(usize, &'w str)>> {
+/// `None` unless `written` holds `source`'s comment markers, other than those `unloaded` holds,
+/// in order with only such markers added, each after a marker that is an empty range tag or
+/// alone in its run.
+fn added_comment_ranges<'w>(
+    source: &str,
+    written: &'w str,
+    unloaded: &CommentKeys,
+) -> Option<Vec<(usize, &'w str)>> {
     fn markers<'x>(xml: &'x str, tags: &[Tag<'x>]) -> Option<Vec<(usize, String)>> {
         tags.iter()
             .enumerate()
@@ -1636,7 +1910,15 @@ fn added_comment_ranges<'w>(source: &str, written: &'w str) -> Option<Vec<(usize
     }
     let source_tags = tags(source)?;
     let written_tags = tags(written)?;
-    let source_markers = markers(source, &source_tags)?;
+    let mut source_markers = markers(source, &source_tags)?;
+    if !unloaded.is_empty() {
+        source_markers.retain(|(index, id)| {
+            !unloaded.contains(&(
+                source_tags[*index].name.to_owned(),
+                canonical_id(id.clone()),
+            ))
+        });
+    }
     let mut held = source_markers.iter().peekable();
     let mut after = None;
     let mut added = Vec::new();
@@ -1790,7 +2072,11 @@ pub(super) fn remove_comment_markers(xml: &str, ids: &HashSet<String>) -> Option
     Some(result)
 }
 
-fn changed_comment_ranges(source: &str, written: &str) -> Option<String> {
+/// `source`, an unchanged paragraph's source XML, with the comment markers `written` lacks
+/// taken out, other than those `unloaded` holds, which stay where they are, and with those
+/// `written` adds put in (see [`added_comment_ranges`]). `None` when that changes nothing or
+/// does not leave `source` with the comment markers of `written`.
+fn changed_comment_ranges(source: &str, written: &str, unloaded: &CommentKeys) -> Option<String> {
     let keys = |xml: &str| -> Option<HashSet<(String, String)>> {
         tags(xml)?
             .iter()
@@ -1811,16 +2097,268 @@ fn changed_comment_ranges(source: &str, written: &str) -> Option<String> {
     };
     let held = keys(written)?;
     let spans = comment_removal_spans(source, |name, id| {
-        !held.contains(&(name.to_owned(), id.to_owned()))
+        let key = (name.to_owned(), id.to_owned());
+        !held.contains(&key) && !unloaded.contains(&key)
     })?;
     let mut result = source.to_owned();
     for span in spans.iter().rev() {
         result.replace_range(span.clone(), "");
     }
-    if let Some(added) = added_comment_ranges(&result, written) {
+    if let Some(added) = added_comment_ranges(&result, written, unloaded) {
         return Some(with_insertions(&result, &added));
     }
-    (!spans.is_empty() && keys(&result)? == held).then_some(result)
+    if spans.is_empty() {
+        return None;
+    }
+    let mut kept = keys(&result)?;
+    kept.retain(|key| !unloaded.contains(key));
+    (kept == held).then_some(result)
+}
+
+/// Comment markers by element name and canonical ID.
+pub(crate) type CommentKeys = HashSet<(String, String)>;
+
+/// The comments a save deletes and the comment markers its model holds, which decide the source
+/// comment markers a splice keeps in a paragraph it leaves alone (see
+/// [`unloaded_comment_markers`]).
+#[derive(Clone, Copy)]
+pub(crate) struct SavedComments<'a> {
+    /// The IDs of the comments the save deletes.
+    pub deleted: &'a HashSet<String>,
+    /// The comment markers the saved model holds anywhere in the document.
+    pub held: &'a CommentKeys,
+}
+
+/// The comment markers of `xml` that carry an ID, by element name and canonical ID.
+fn comment_keys(xml: &str) -> CommentKeys {
+    tags(xml)
+        .unwrap_or_default()
+        .iter()
+        .filter(|tag| {
+            !tag.end
+                && matches!(
+                    tag.name,
+                    "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
+                )
+        })
+        .filter_map(|tag| {
+            let id = unescaped(xml, attribute(tag, "w:id")?)?;
+            Some((tag.name.to_owned(), canonical_id(id)))
+        })
+        .collect()
+}
+
+/// The comment markers of `source`, a story part's source XML, whose comment is not one
+/// `comments` deletes and which neither the saved model holds anywhere in the document nor any
+/// XML of `written` holds, by canonical ID: markers the editing model did not load, which a save
+/// keeps where the source has them.
+fn unloaded_comment_markers<'w>(
+    source: &str,
+    written: impl IntoIterator<Item = &'w str>,
+    comments: SavedComments<'_>,
+) -> CommentKeys {
+    if !source.contains("<w:comment") {
+        return CommentKeys::new();
+    }
+    let written: CommentKeys = written.into_iter().flat_map(comment_keys).collect();
+    let mut unloaded = comment_keys(source);
+    unloaded.retain(|key| {
+        !comments.deleted.contains(&key.1) && !comments.held.contains(key) && !written.contains(key)
+    });
+    unloaded
+}
+
+/// The comment markers the stories `stories` of a model hold, by element name and the canonical
+/// ID their written XML spells: in paragraphs, table cells, content controls, hyperlinks, fields,
+/// tracked changes, runs and shape text boxes, and in the XML the model replays verbatim. A range
+/// end counts as its comment's reference too: the paragraph writer adds a reference after an end
+/// whose paragraph holds none.
+pub(crate) fn model_comment_markers<'a>(
+    stories: impl IntoIterator<Item = &'a [BlockContent]>,
+) -> CommentKeys {
+    let mut keys = CommentKeys::new();
+    for blocks in stories {
+        block_comment_markers(blocks, &mut keys);
+    }
+    keys
+}
+
+/// Adds the comment markers the note `note` holds as a save writes it to `keys`: those of its
+/// verbatim XML when it has one, which the save writes instead of its content, else those of its
+/// content.
+pub(crate) fn note_comment_markers(note: &Note, keys: &mut CommentKeys) {
+    match note.verbatim_xml.as_deref() {
+        Some(xml) => xml_comment_markers(xml, keys),
+        None => block_comment_markers(&note.content, keys),
+    }
+}
+
+/// Adds the comment markers the XML `xml` holds to `keys`.
+pub(crate) fn xml_comment_markers(xml: &str, keys: &mut CommentKeys) {
+    if xml.contains("<w:comment") {
+        keys.extend(comment_keys(xml));
+    }
+}
+
+/// Adds the marker `name` of comment `id` to `keys`, and for a range end the reference the
+/// paragraph writer puts after it unless its paragraph holds one.
+fn insert_comment_marker(keys: &mut CommentKeys, name: &str, id: f64) {
+    let id = canonical_id(js_number(id));
+    if name == "commentRangeEnd" {
+        keys.insert(("w:commentReference".to_owned(), id.clone()));
+    }
+    keys.insert((format!("w:{name}"), id));
+}
+
+fn block_comment_markers(blocks: &[BlockContent], keys: &mut CommentKeys) {
+    for block in blocks {
+        match block {
+            BlockContent::Paragraph(paragraph) => {
+                for content in &paragraph.content {
+                    match content {
+                        ParagraphContent::Inline(node) => inline_comment_markers(node, keys),
+                        ParagraphContent::Tracked(change) => {
+                            for node in &change.content {
+                                inline_comment_markers(node, keys);
+                            }
+                        }
+                        ParagraphContent::CommentRange(marker) => {
+                            insert_comment_marker(keys, &marker.node_type, marker.id);
+                        }
+                        ParagraphContent::RangeStart(_) | ParagraphContent::RangeEnd(_) => {}
+                    }
+                }
+            }
+            BlockContent::Table(table) => {
+                for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                    block_comment_markers(&cell.content, keys);
+                }
+            }
+            BlockContent::BlockSdt(sdt) => block_comment_markers(&sdt.content, keys),
+            BlockContent::RawXml(raw) => xml_comment_markers(&raw.xml, keys),
+        }
+    }
+}
+
+fn inline_comment_markers(node: &InlineNode, keys: &mut CommentKeys) {
+    match node {
+        InlineNode::Run(run) => run_comment_markers(run, keys),
+        InlineNode::Hyperlink(link) => {
+            let structured = link.structured_children.iter().flatten();
+            for child in link.children.iter().chain(structured) {
+                inline_comment_markers(child, keys);
+            }
+        }
+        InlineNode::SimpleField(field) => {
+            for run in &field.content {
+                run_comment_markers(run, keys);
+            }
+        }
+        InlineNode::ComplexField(field) => {
+            for run in field.field_code.iter().chain(&field.field_result) {
+                run_comment_markers(run, keys);
+            }
+            let structured = [&field.structured_code, &field.structured_result]
+                .into_iter()
+                .flatten()
+                .filter(|content| !content.spans_paragraphs())
+                .filter_map(|content| content.inline.as_deref())
+                .flatten();
+            for node in structured {
+                inline_comment_markers(node, keys);
+            }
+        }
+        InlineNode::InlineSdt(sdt) => {
+            for node in &sdt.content {
+                inline_comment_markers(node, keys);
+            }
+        }
+        InlineNode::Tracked(change) => {
+            for node in &change.content {
+                inline_comment_markers(node, keys);
+            }
+        }
+        InlineNode::Math(math) => xml_comment_markers(&math.omml_xml, keys),
+        InlineNode::RawXml(raw) => xml_comment_markers(&raw.xml, keys),
+        InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_) => {}
+    }
+}
+
+pub(super) fn spanning_result_has_unprojected_comments(nodes: &[InlineNode]) -> bool {
+    let mut keys = CommentKeys::new();
+    for node in nodes {
+        match node {
+            InlineNode::Run(_) | InlineNode::SimpleField(_) => {}
+            InlineNode::Hyperlink(link) => {
+                for child in link.structured_children.iter().flatten() {
+                    if !matches!(child, InlineNode::Run(_)) {
+                        inline_comment_markers(child, &mut keys);
+                    }
+                }
+            }
+            _ => inline_comment_markers(node, &mut keys),
+        }
+    }
+    !keys.is_empty()
+}
+
+fn run_comment_markers(run: &Run, keys: &mut CommentKeys) {
+    for content in &run.content {
+        match content {
+            RunContent::CommentReference { id: Some(id) } => {
+                insert_comment_marker(keys, "commentReference", *id);
+            }
+            RunContent::Shape { shape, .. } => shape_comment_markers(shape, keys),
+            RunContent::OpaqueDrawing { xml, .. } => xml_comment_markers(xml, keys),
+            _ => {}
+        }
+    }
+}
+
+fn shape_comment_markers(shape: &Shape, keys: &mut CommentKeys) {
+    for xml in [&shape.drawing_xml, &shape.drawing_run_xml]
+        .into_iter()
+        .flatten()
+    {
+        xml_comment_markers(xml, keys);
+    }
+    if let Some(body) = &shape.text_body {
+        for value in &body.content {
+            json_comment_markers(value, keys);
+        }
+    }
+    if let Some(model) = &shape.drawing_model {
+        json_comment_markers(model, keys);
+    }
+    for child in shape.children.iter().flatten() {
+        shape_comment_markers(child, keys);
+    }
+}
+
+/// Adds the comment markers a model kept as JSON, such as a text box's paragraphs, holds.
+fn json_comment_markers(value: &serde_json::Value, keys: &mut CommentKeys) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(name) = object.get("type").and_then(serde_json::Value::as_str)
+                && matches!(
+                    name,
+                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                )
+                && let Some(id) = object.get("id").and_then(serde_json::Value::as_f64)
+            {
+                insert_comment_marker(keys, name, id);
+            }
+            for child in object.values() {
+                json_comment_markers(child, keys);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                json_comment_markers(item, keys);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `source` with each tag in `added` inserted at its offset.
@@ -2253,6 +2791,7 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 struct SpliceOptions<'a> {
     sections: bool,
     replace_reasons: &'a mut Vec<String>,
+    comments: SavedComments<'a>,
 }
 
 /// `source` with the paragraphs `part` addresses rewritten from `recorded` where they changed
@@ -2264,7 +2803,10 @@ struct SpliceOptions<'a> {
 /// the caller writes `serialized` whole: among others when a paragraph to remove or insert is
 /// not [`simple`], one to rewrite does not [`keeps_ranges`] from its source to its written XML,
 /// one of them sits in anything but a story root or table cell, and when the result would need a
-/// namespace declaration the source does not have.
+/// namespace declaration the source does not have. An unchanged paragraph keeps the comment
+/// markers its written XML lacks when `comments` neither deletes their comment nor holds that
+/// marker anywhere in the model (see [`unloaded_comment_markers`]), and loses the others.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_story_part(
     source: &str,
     serialized: &str,
@@ -2273,6 +2815,7 @@ pub(crate) fn splice_story_part(
     assignments: &BTreeMap<u32, String>,
     patched: &BTreeMap<u32, String>,
     replace_reasons: &mut Vec<String>,
+    comments: SavedComments<'_>,
 ) -> Option<String> {
     splice_story_part_inner(
         source,
@@ -2284,10 +2827,12 @@ pub(crate) fn splice_story_part(
         SpliceOptions {
             sections: false,
             replace_reasons,
+            comments,
         },
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_section_story_part(
     source: &str,
     serialized: &str,
@@ -2296,6 +2841,7 @@ pub(crate) fn splice_section_story_part(
     assignments: &BTreeMap<u32, String>,
     patched: &BTreeMap<u32, String>,
     replace_reasons: &mut Vec<String>,
+    comments: SavedComments<'_>,
 ) -> Option<String> {
     let (source, _) = source_with_gained_breaks(source, recorded, part, patched)?;
     let source: &str = &source;
@@ -2309,6 +2855,7 @@ pub(crate) fn splice_section_story_part(
         SpliceOptions {
             sections: true,
             replace_reasons,
+            comments,
         },
     )?;
     super::section_patch::restore_sections(source, serialized, &spliced, recorded)
@@ -2408,6 +2955,11 @@ fn splice_story_part_inner(
     }
     let mut replaced = BTreeSet::new();
     let mut ranged = BTreeSet::new();
+    let unloaded = unloaded_comment_markers(
+        source,
+        std::iter::once(serialized).chain(patched.values().map(String::as_str)),
+        options.comments,
+    );
     let kept_marks = paragraph_marks(
         written
             .iter()
@@ -2415,6 +2967,7 @@ fn splice_story_part_inner(
             .map(|(&ordinal, xml)| (ordinal, &source[spans[&ordinal].clone()], xml.as_str())),
         &written_neighbours(&recorded.order),
         breaks,
+        &unloaded,
     )?;
     for (&ordinal, xml) in written {
         ooxml_opc::progress::tick();
@@ -2427,8 +2980,8 @@ fn splice_story_part_inner(
         if retained.admit(wanted, breaks) {
             continue;
         }
-        let rangeable = changed_comment_ranges(paragraph, xml).is_some_and(|patched| {
-            marks(&patched).is_some_and(|marks| marks.admit(wanted, breaks))
+        let rangeable = changed_comment_ranges(paragraph, xml, &unloaded).is_some_and(|patched| {
+            marks(&patched).is_some_and(|marks| marks.without(&unloaded).admit(wanted, breaks))
         });
         if rangeable {
             ranged.insert(ordinal);
@@ -2503,11 +3056,22 @@ fn splice_story_part_inner(
                             .paragraph_patches
                             .iter()
                             .any(|entry| entry.ordinal == *ordinal));
-                if legacy {
+                if recorded.carried_field_ends.contains(ordinal)
+                    || (recorded.paired_fields.contains(ordinal)
+                        && keeps_field_characters(paragraph, xml))
+                {
+                    keeps_ranges(
+                        &without_field_characters(paragraph, false)?,
+                        &without_field_characters(xml, false)?,
+                    )?
+                } else if legacy {
                     keeps_local_field_ranges(paragraph, xml)?
                 } else {
                     keeps_ranges(paragraph, xml)?
                 }
+            }
+            None if recorded.moved_field_ends.contains(ordinal) => {
+                simple(&without_field_characters(paragraph, false)?)?
             }
             None => simple(paragraph)?,
         };
@@ -2531,7 +3095,13 @@ fn splice_story_part_inner(
     }
     let changed_ranges = ranged
         .iter()
-        .map(|ordinal| changed_comment_ranges(&source[spans[ordinal].clone()], &written[ordinal]))
+        .map(|ordinal| {
+            changed_comment_ranges(
+                &source[spans[ordinal].clone()],
+                &written[ordinal],
+                &unloaded,
+            )
+        })
         .collect::<Option<Vec<_>>>()?;
     let mut prefixes = BTreeSet::new();
     let scopes = (!patched.is_empty()).then(|| NamespaceScopes::new(source));
@@ -2616,7 +3186,7 @@ fn splice_story_part_inner(
                 let xml = if replaced.contains(&ordinal) {
                     xml.clone()
                 } else if ranged.contains(&ordinal) {
-                    changed_comment_ranges(original, xml)?
+                    changed_comment_ranges(original, xml, &unloaded)?
                 } else {
                     original.to_owned()
                 };
@@ -2658,7 +3228,8 @@ fn splice_story_part_inner(
             continue;
         }
         let range = span(ordinal)?;
-        let patched = changed_comment_ranges(&source[range.clone()], &written[&ordinal])?;
+        let patched =
+            changed_comment_ranges(&source[range.clone()], &written[&ordinal], &unloaded)?;
         edits.push((range, 0, patched));
     }
     let structural = rows.inserted.union(&tables.inserted).copied().collect();
@@ -2687,8 +3258,12 @@ fn splice_story_part_inner(
     if !unique_ranges(&source, fragments.iter().copied())? {
         return None;
     }
+    let output = fragments.concat();
+    if !recorded.moved_field_ends.is_empty() && !keeps_field_characters(&source, &output) {
+        return None;
+    }
     options.replace_reasons.extend(tables.reasons);
-    Some(fragments.concat())
+    Some(output)
 }
 
 fn admit_fragment_namespaces(
@@ -2885,6 +3460,11 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
+/// `source` with its changed paragraphs and those whose written XML no longer agrees with their
+/// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
+/// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
+/// source bytes, those markers with them (see [`unloaded_comment_markers`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replace_story_part(
     source: &str,
     serialized: &str,
@@ -2893,6 +3473,7 @@ pub(crate) fn replace_story_part(
     assignments: &BTreeMap<u32, String>,
     patched: &BTreeMap<u32, String>,
     reasons: &mut Vec<String>,
+    comments: SavedComments<'_>,
 ) -> Option<String> {
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
@@ -2945,7 +3526,17 @@ pub(crate) fn replace_story_part(
             unchanged.push((ordinal, &source[span(ordinal)?], xml.as_str()));
         }
     }
-    let kept_marks = paragraph_marks(unchanged, &written_neighbours(&recorded.order), breaks)?;
+    let unloaded = unloaded_comment_markers(
+        &source,
+        std::iter::once(serialized).chain(patched.values().map(String::as_str)),
+        comments,
+    );
+    let kept_marks = paragraph_marks(
+        unchanged,
+        &written_neighbours(&recorded.order),
+        breaks,
+        &unloaded,
+    )?;
     for (&ordinal, xml) in &recorded.written {
         if rows.removed.contains(&ordinal) {
             continue;
@@ -2991,6 +3582,11 @@ pub(crate) fn replace_story_part(
                     xml = restored;
                 }
             }
+            if !keeps_field_characters(paragraph, &xml)
+                && let Some(carried) = carry_field_characters(paragraph, &xml)
+            {
+                xml = carried;
+            }
             edits.push((range, 2, xml));
         }
     }
@@ -3011,6 +3607,23 @@ pub(crate) fn replace_story_part(
         };
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
+    }
+    let changed_boundaries: Vec<_> = edits
+        .iter()
+        .filter(|(range, _, xml)| !keeps_field_characters(&source[range.clone()], xml))
+        .map(|(range, _, _)| range)
+        .collect();
+    if !changed_boundaries.is_empty()
+        && (unpaired_field_characters(&source)
+            .is_some_and(|unpaired| unpaired.iter().all(|kind| *kind == "separate"))
+            || spanning_field_boundaries(&source).is_some_and(|boundaries| {
+                changed_boundaries
+                    .iter()
+                    .any(|range| !range.is_empty() && boundaries.contains(&range.start))
+            }))
+    {
+        reasons.push("field: replacement changes the field characters around it".to_owned());
+        return None;
     }
     let edits = edits
         .iter()
@@ -3360,11 +3973,35 @@ mod tests {
             &assignments,
             &BTreeMap::new(),
             &mut Vec::new(),
+            no_comments(),
         )
     }
 
     fn splice(source: &str, paragraphs: &[(u32, &str)], changed: &[u32]) -> Option<String> {
         splice_around(source, paragraphs, changed, &[], ("", ""))
+    }
+
+    /// The comments of a save that deletes none and whose model holds no comment marker.
+    fn no_comments() -> SavedComments<'static> {
+        use std::sync::LazyLock;
+        static DELETED: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
+        static HELD: LazyLock<CommentKeys> = LazyLock::new(CommentKeys::new);
+        SavedComments {
+            deleted: &DELETED,
+            held: &HELD,
+        }
+    }
+
+    /// The keys of comment `id`'s range start, range end and reference.
+    fn comment_marker_keys(id: &str) -> CommentKeys {
+        [
+            "w:commentRangeStart",
+            "w:commentRangeEnd",
+            "w:commentReference",
+        ]
+        .into_iter()
+        .map(|name| (name.to_owned(), id.to_owned()))
+        .collect()
     }
 
     #[test]
@@ -3424,8 +4061,261 @@ mod tests {
         let written =
             r#"<w:p><w:r><w:t>Kept</w:t></w:r><w:r><w:commentReference w:id="1"/></w:r></w:p>"#;
         assert_eq!(
-            changed_comment_ranges(source, written).unwrap(),
+            changed_comment_ranges(source, written, &CommentKeys::new()).unwrap(),
             r#"<w:p keep='yes'><w:r><w:t>Kept</w:t></w:r><w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+        );
+    }
+
+    #[test]
+    fn changed_comment_markers_keep_the_unloaded_ones_where_the_source_has_them() {
+        let source = r#"<w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Kept</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:commentRangeStart w:id="2"/><w:r><w:t>Gone</w:t></w:r><w:commentRangeEnd w:id="2"/></w:p>"#;
+        let written = r#"<w:p><w:r><w:t>Kept</w:t></w:r><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t>Gone</w:t></w:r></w:p>"#;
+        let deleted = HashSet::from(["2".to_owned()]);
+        let held = CommentKeys::new();
+        let comments = SavedComments {
+            deleted: &deleted,
+            held: &held,
+        };
+        let unloaded = unloaded_comment_markers(source, [written], comments);
+        assert_eq!(
+            unloaded,
+            CommentKeys::from([
+                ("w:commentRangeStart".to_owned(), "1".to_owned()),
+                ("w:commentRangeEnd".to_owned(), "1".to_owned()),
+            ])
+        );
+        assert_eq!(
+            changed_comment_ranges(source, written, &unloaded).unwrap(),
+            r#"<w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Kept</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t>Gone</w:t></w:r></w:p>"#,
+        );
+    }
+
+    const HEAD_RUN: &str = "<w:r><w:t xml:space=\"preserve\">Head </w:t></w:r>";
+    const RANGE_IN_INSERTION: &str = "<w:ins w:id=\"41\" w:author=\"G\"><w:commentRangeStart w:id=\"1\"/><w:r><w:t>inserted</w:t></w:r><w:commentRangeEnd w:id=\"1\"/></w:ins>";
+    const INSERTION: &str =
+        "<w:ins w:id=\"41\" w:author=\"G\"><w:r><w:t>inserted</w:t></w:r></w:ins>";
+    const REFERENCE: &str = "<w:r><w:commentReference w:id=\"1\"/></w:r>";
+    const NOTED: &str = "<w:r><w:t>noted</w:t></w:r>";
+    const NOTED_SECOND: &str = "<w:commentRangeStart w:id=\"2\"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id=\"2\"/><w:r><w:commentReference w:id=\"2\"/></w:r>";
+    const NEIGHBOUR: &str = "<w:p><w:r><w:t>Other</w:t></w:r></w:p>";
+    const NEIGHBOUR_EDITED: &str = "<w:p><w:r><w:t>Other X</w:t></w:r></w:p>";
+
+    /// A source paragraph holding `content`, with an attribute the model does not write.
+    fn sourced(content: &str) -> String {
+        format!("<w:p w:rsidR=\"00A10001\">{content}</w:p>")
+    }
+
+    /// A paragraph holding `content` as the model writes it.
+    fn rewritten(content: &str) -> String {
+        format!("<w:p>{content}</w:p>")
+    }
+
+    /// The story splice's and the replacing splice's save of `first` then `NEIGHBOUR`, written
+    /// as `written` then `NEIGHBOUR_EDITED`, by a save that deletes the comments `deleted` and
+    /// whose model holds the comment markers `held`.
+    fn saved_beside_an_edited_neighbour(
+        first: &str,
+        written: &str,
+        deleted: &[&str],
+        held: &CommentKeys,
+    ) -> [Option<String>; 2] {
+        let source = body(&format!("{first}{NEIGHBOUR}"));
+        let mut recorded = RecordedParagraphs::default();
+        for (ordinal, xml) in [written, NEIGHBOUR_EDITED].into_iter().enumerate() {
+            recorded.written.insert(ordinal as u32, xml.to_owned());
+            recorded.order.push(Some(ordinal as u32));
+        }
+        let serialized =
+            format!("{SERIALIZED_ROOT}<w:body>{written}{NEIGHBOUR_EDITED}</w:body></w:document>");
+        let part = S13SplicedPart {
+            format_only: Vec::new(),
+            part: "word/document.xml".to_owned(),
+            sha256: String::new(),
+            paragraphs: vec![0, 1],
+            changed: vec![1],
+            inserted: Vec::new(),
+            removed: Vec::new(),
+            paragraph_patches: Vec::new(),
+            legacy_paragraphs: Vec::new(),
+            table_patches: Vec::new(),
+        };
+        let deleted: HashSet<String> = deleted.iter().map(|id| (*id).to_owned()).collect();
+        let comments = SavedComments {
+            deleted: &deleted,
+            held,
+        };
+        let none = BTreeMap::new();
+        [
+            splice_story_part(
+                &source,
+                &serialized,
+                &recorded,
+                &part,
+                &none,
+                &none,
+                &mut Vec::new(),
+                comments,
+            ),
+            replace_story_part(
+                &source,
+                &serialized,
+                &recorded,
+                &part,
+                &none,
+                &none,
+                &mut Vec::new(),
+                comments,
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_keeps_an_unloaded_range_of_a_kept_comment_on_the_story_splice() {
+        let first = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}"));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}{REFERENCE}"));
+        let [saved, _] =
+            saved_beside_an_edited_neighbour(&first, &written, &[], &CommentKeys::new());
+        assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_loses_only_the_markers_of_a_deleted_comment_on_the_story_splice() {
+        let first = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}"));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}"));
+        let [saved, _] =
+            saved_beside_an_edited_neighbour(&first, &written, &["1"], &CommentKeys::new());
+        let kept = sourced(&format!("{HEAD_RUN}{INSERTION}"));
+        assert_eq!(saved, Some(body(&format!("{kept}{NEIGHBOUR_EDITED}"))));
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_keeps_an_unloaded_range_beside_a_deleted_comment_on_a_splice() {
+        let first = sourced(&format!(
+            "{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}{NOTED_SECOND}"
+        ));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}{REFERENCE}{NOTED}"));
+        let [saved, _] =
+            saved_beside_an_edited_neighbour(&first, &written, &["2"], &CommentKeys::new());
+        let kept = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}{NOTED}"));
+        assert_eq!(saved, Some(body(&format!("{kept}{NEIGHBOUR_EDITED}"))));
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_keeps_an_unloaded_range_of_a_kept_comment_on_the_replacing_splice() {
+        let first = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}"));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}{REFERENCE}"));
+        let [_, saved] =
+            saved_beside_an_edited_neighbour(&first, &written, &[], &CommentKeys::new());
+        assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_loses_a_range_its_model_holds_in_another_part_on_the_story_splice() {
+        let first = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}"));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}"));
+        let held = comment_marker_keys("1");
+        let [saved, _] = saved_beside_an_edited_neighbour(&first, &written, &[], &held);
+        let kept = sourced(&format!("{HEAD_RUN}{INSERTION}"));
+        assert_eq!(saved, Some(body(&format!("{kept}{NEIGHBOUR_EDITED}"))));
+    }
+
+    #[test]
+    fn an_unchanged_paragraph_keeps_a_range_whose_reference_alone_its_model_holds_on_a_splice() {
+        let first = sourced(&format!("{HEAD_RUN}{RANGE_IN_INSERTION}{REFERENCE}"));
+        let written = rewritten(&format!("{HEAD_RUN}{INSERTION}{REFERENCE}"));
+        let held = CommentKeys::from([("w:commentReference".to_owned(), "1".to_owned())]);
+        for saved in saved_beside_an_edited_neighbour(&first, &written, &[], &held) {
+            assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+        }
+    }
+
+    #[test]
+    fn the_model_walk_finds_each_comment_marker_its_stories_hold_and_nothing_else() {
+        let range = |kind: &str, id: u32| json!({ "type": kind, "id": id });
+        let reference = |id: u32| json!({ "type": "run", "content": [{ "type": "commentReference", "id": id }] });
+        let text = || json!({ "type": "run", "content": [{ "type": "text", "text": "a" }] });
+        let paragraph =
+            |content: serde_json::Value| json!({ "type": "paragraph", "content": content });
+        let story = |blocks: serde_json::Value| -> Vec<BlockContent> {
+            serde_json::from_value(blocks).unwrap()
+        };
+        let boxed = |id: u32| {
+            json!({
+                "type": "rect", "shapeType": "rect", "size": { "width": 1, "height": 1 },
+                "textBody": { "content": [
+                    paragraph(json!([range("commentRangeStart", id), text(), reference(id)]))
+                ] }
+            })
+        };
+        let shape = json!({ "type": "run", "content": [{ "type": "shape", "shape": boxed(7) }] });
+        let replayed = json!({ "type": "run", "content": [{
+            "type": "opaqueDrawing", "kind": "pict", "xml": "<w:pict/>", "textBox": boxed(8)
+        }] });
+        let body = story(json!([
+            paragraph(json!([range("commentRangeStart", 1), text(), range("commentRangeEnd", 1)])),
+            { "type": "table", "rows": [{ "type": "tableRow", "cells": [{
+                "type": "tableCell",
+                "content": [paragraph(json!([range("commentRangeStart", 2), text()]))]
+            }] }] },
+            { "type": "blockSdt", "properties": { "sdtType": "richText" },
+              "content": [paragraph(json!([text(), range("commentRangeEnd", 3)]))] },
+            paragraph(json!([{ "type": "hyperlink", "children": [text(), reference(4)] }])),
+            paragraph(json!([text(), shape, replayed])),
+        ]));
+        let opening = paragraph(json!([range("commentRangeStart", 5), text()]));
+        let header = story(json!([opening]));
+        let footnote = story(json!([paragraph(json!([text(), reference(6)]))]));
+        let held = model_comment_markers([body.as_slice(), header.as_slice(), footnote.as_slice()]);
+        let key = |name: &str, id: &str| (format!("w:{name}"), id.to_owned());
+        assert_eq!(
+            held,
+            CommentKeys::from([
+                key("commentRangeStart", "1"),
+                key("commentRangeEnd", "1"),
+                key("commentReference", "1"),
+                key("commentRangeStart", "2"),
+                key("commentRangeEnd", "3"),
+                key("commentReference", "3"),
+                key("commentReference", "4"),
+                key("commentRangeStart", "5"),
+                key("commentReference", "6"),
+                key("commentRangeStart", "7"),
+                key("commentReference", "7"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_note_written_from_its_verbatim_xml_holds_only_the_comment_markers_of_that_xml() {
+        let note = |verbatim: Option<&str>| -> Note {
+            serde_json::from_value(json!({
+                "type": "footnote", "id": 1, "noteType": "normal",
+                "content": [{ "type": "paragraph", "content": [
+                    { "type": "commentRangeStart", "id": 7 },
+                    { "type": "commentRangeEnd", "id": 7 }
+                ] }],
+                "verbatimXml": verbatim
+            }))
+            .unwrap()
+        };
+        let held = |note: &Note| {
+            let mut keys = CommentKeys::new();
+            note_comment_markers(note, &mut keys);
+            keys
+        };
+        let verbatim = r#"<w:footnote><w:p><w:commentRangeStart w:id="9"/></w:p></w:footnote>"#;
+        let key = |name: &str, id: &str| (format!("w:{name}"), id.to_owned());
+        assert_eq!(
+            held(&note(Some(verbatim))),
+            CommentKeys::from([key("commentRangeStart", "9")])
+        );
+        assert_eq!(
+            held(&note(None)),
+            CommentKeys::from([
+                key("commentRangeStart", "7"),
+                key("commentRangeEnd", "7"),
+                key("commentReference", "7"),
+            ])
         );
     }
 
@@ -3783,6 +4673,7 @@ mod tests {
                 &BTreeMap::new(),
                 &patches,
                 &mut Vec::new(),
+                no_comments(),
             )
             .is_none()
         );
@@ -3796,6 +4687,7 @@ mod tests {
                 &BTreeMap::new(),
                 &patches,
                 &mut Vec::new(),
+                no_comments(),
             ),
             Some(correct_source.replace(host, &projected))
         );
@@ -3874,6 +4766,7 @@ mod tests {
                 &BTreeMap::new(),
                 &patches,
                 &mut Vec::new(),
+                no_comments(),
             )
             .is_none()
         );
@@ -3965,6 +4858,7 @@ mod tests {
             &BTreeMap::from([(0, "00000001".to_owned())]),
             &BTreeMap::from([(0, patched)]),
             &mut Vec::new(),
+            no_comments(),
         )
         .unwrap();
         assert!(saved.contains("<w14:token w14:val=\"retained\"/>"));
@@ -4124,6 +5018,7 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &mut Vec::new(),
+                no_comments(),
             ),
             Some(serialized)
         );
@@ -4176,6 +5071,7 @@ mod tests {
                         &BTreeMap::new(),
                         &BTreeMap::new(),
                         &mut Vec::new(),
+                        no_comments(),
                     ),
                     Some(serialized.clone())
                 );
@@ -5775,6 +6671,7 @@ mod tests {
                 &none,
                 &patched,
                 &mut Vec::new(),
+                no_comments(),
             ),
             replace_story_part(
                 source,
@@ -5784,6 +6681,7 @@ mod tests {
                 &none,
                 &patched,
                 &mut Vec::new(),
+                no_comments(),
             ),
             splice_source_direct(
                 source,
@@ -6672,6 +7570,266 @@ mod tests {
         );
     }
 
+    /// The replacing splice's save of `source` with `written` as the paragraphs the serializer
+    /// wrote, in order, and those at `changed` rewritten.
+    fn replaced(source: &str, written: &[&str], changed: &[u32]) -> Option<String> {
+        let ordinals: Vec<u32> = (0..written.len() as u32).collect();
+        let mut recorded = RecordedParagraphs::default();
+        for (&ordinal, xml) in ordinals.iter().zip(written) {
+            recorded.written.insert(ordinal, (*xml).to_owned());
+            recorded.order.push(Some(ordinal));
+        }
+        let serialized = format!(
+            "{SERIALIZED_ROOT}<w:body>{}</w:body></w:document>",
+            written.concat()
+        );
+        let part: S13SplicedPart = serde_json::from_value(json!({
+            "part": "word/document.xml", "sha256": "",
+            "paragraphs": ordinals, "changed": changed
+        }))
+        .unwrap();
+        let none = BTreeMap::new();
+        replace_story_part(
+            source,
+            &serialized,
+            &recorded,
+            &part,
+            &none,
+            &none,
+            &mut Vec::new(),
+            no_comments(),
+        )
+    }
+
+    #[test]
+    fn replacing_a_paragraph_of_a_field_spanning_paragraphs_keeps_the_field_balanced() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let middle = "<w:p><w:r><w:t>Second entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Third entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{middle}{closing}{outside}"));
+        let written_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let written_closing = "<w:p><w:r><w:t>Third entry</w:t></w:r></w:p>";
+        let edited_closing = "<w:p><w:r><w:t>Third entry, edited</w:t></w:r></w:p>";
+        let carried_closing = "<w:p><w:r><w:t>Third entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        assert_eq!(
+            replaced(
+                &source,
+                &[written_opening, middle, edited_closing, outside],
+                &[2]
+            ),
+            Some(body(&format!(
+                "{opening}{middle}{carried_closing}{outside}"
+            )))
+        );
+        let edited_middle = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(
+                &source,
+                &[written_opening, edited_middle, written_closing, outside],
+                &[1]
+            ),
+            Some(body(&format!("{opening}{edited_middle}{closing}{outside}")))
+        );
+    }
+
+    #[test]
+    fn replacing_the_opening_paragraph_of_a_field_spanning_paragraphs_leaves_the_field_open() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let edited_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let left_open = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry, edited</w:t></w:r></w:p>";
+        let written_closing = "<w:p><w:r><w:t>Second entry</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[edited_opening, written_closing, outside], &[0]),
+            Some(body(&format!("{left_open}{closing}{outside}")))
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_with_text_after_the_field_end_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:t>After the end</w:t></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let edited_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r><w:r><w:t>After the end</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[opening, edited_closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_that_holds_the_field_separate_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF 1 = 1 </w:instrText></w:r></w:p>";
+        let closing = "<w:p><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let edited_closing = "<w:p><w:r><w:t>yes, edited</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[opening, edited_closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_a_middle_paragraph_that_holds_the_field_separate_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r></w:p>";
+        let middle = "<w:p><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{middle}{closing}{outside}"));
+        let edited_middle = "<w:p><w:r><w:t>First entry, edited</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[opening, edited_middle, closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_that_declares_the_prefix_of_its_field_end_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p xmlns:x=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:r><w:t>Second entry</w:t></w:r><x:r><x:fldChar w:fldCharType=\"end\"/></x:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let written_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let edited_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[written_opening, edited_closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stray_field_character_leaves_a_closing_paragraph_edit_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:t>After the end</w:t></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let edited_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r><w:r><w:t>After the end</w:t></w:r></w:p>";
+        for kind in ["separate", "begin", "end"] {
+            let stray = format!(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r><w:r><w:t>Stray</w:t></w:r></w:p>"
+            );
+            let source = body(&format!("{opening}{closing}{stray}{outside}"));
+            assert_eq!(
+                replaced(&source, &[opening, edited_closing, &stray, outside], &[1]),
+                None,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_an_opening_paragraph_that_ends_in_another_whole_field_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let edited_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let written_closing = "<w:p><w:r><w:t>Second entry</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[edited_opening, written_closing, outside], &[0]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_an_opening_paragraph_leaves_its_field_open_around_a_whole_inner_field() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let edited_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let left_open = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let written_closing = "<w:p><w:r><w:t>Second entry</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[edited_opening, written_closing, outside], &[0]),
+            Some(body(&format!("{left_open}{closing}{outside}")))
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_whose_field_end_precedes_a_bookmark_end_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"appendix\"/><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let written_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let edited_closing = "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"appendix\"/><w:r><w:t>Second entry, edited</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+        assert_eq!(
+            replaced(&source, &[written_opening, edited_closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_carries_its_field_end_with_the_run_properties() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{closing}{outside}"));
+        let written_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let edited_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r></w:p>";
+        let carried_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[written_opening, edited_closing, outside], &[1]),
+            Some(body(&format!("{opening}{carried_closing}{outside}")))
+        );
+    }
+
+    #[test]
+    fn replacing_a_closing_paragraph_whose_field_end_is_wrapped_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let written_opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let edited_closing = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r></w:p>";
+        for (open, close) in [
+            ("<w:hyperlink w:anchor=\"entry\">", "</w:hyperlink>"),
+            ("<w:ins w:id=\"1\" w:author=\"Editor\">", "</w:ins>"),
+            ("<w:del w:id=\"1\" w:author=\"Editor\">", "</w:del>"),
+            ("<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>"),
+        ] {
+            let closing = format!(
+                "<w:p><w:r><w:t>Second entry</w:t></w:r>{open}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{close}</w:p>"
+            );
+            let source = body(&format!("{opening}{closing}{outside}"));
+            assert_eq!(
+                replaced(&source, &[written_opening, edited_closing, outside], &[1]),
+                None,
+                "{open}"
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_a_paragraph_that_closes_one_spanning_field_and_opens_another_is_declined() {
+        let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>First entry</w:t></w:r></w:p>";
+        let middle = "<w:p><w:r><w:t>Second entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Next entry</w:t></w:r></w:p>";
+        let closing = "<w:p><w:r><w:t>Third entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{opening}{middle}{closing}{outside}"));
+        let edited_middle = "<w:p><w:r><w:t>Second entry, edited</w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Next entry</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[opening, edited_middle, closing, outside], &[1]),
+            None
+        );
+    }
+
+    #[test]
+    fn replacing_a_paragraph_of_a_part_whose_fields_never_balanced_is_written_in_place() {
+        let dangling =
+            "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:t>Dangling</w:t></w:r></w:p>";
+        let outside = "<w:p><w:r><w:t>Outside the field</w:t></w:r></w:p>";
+        let source = body(&format!("{dangling}{outside}"));
+        let edited = "<w:p><w:r><w:t>Edited</w:t></w:r></w:p>";
+        assert_eq!(
+            replaced(&source, &[edited, outside], &[0]),
+            Some(body(&format!("{edited}{outside}")))
+        );
+    }
+
     #[test]
     fn refuses_rewriting_a_paragraph_that_starts_inside_a_field() {
         let opening = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> IF 1 = 1 </w:instrText></w:r></w:p>";
@@ -7154,6 +8312,7 @@ mod tests {
                 &none,
                 &none,
                 &mut Vec::new(),
+                no_comments(),
             ),
             replace_story_part(
                 source,
@@ -7163,6 +8322,7 @@ mod tests {
                 &none,
                 &none,
                 &mut Vec::new(),
+                no_comments(),
             ),
             splice_source_direct(
                 source,

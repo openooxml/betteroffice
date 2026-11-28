@@ -19,7 +19,10 @@ use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
 use crate::ops::{Chunk, ChunkKind};
 use crate::queries::revision_parts;
-use crate::read_types::{block_control_id, control_metadata, inline_control_id, nested_control_id};
+use crate::read_types::{
+    block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
+    payload_str as any_str,
+};
 use crate::seed::{SourceMetadata, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
@@ -79,13 +82,6 @@ fn any_text(value: Option<&Any>) -> Option<String> {
         }
         Any::Number(value) => Some(value.to_string()),
         Any::BigInt(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn any_str(value: Option<&Any>) -> Option<&str> {
-    match present(value)? {
-        Any::String(value) => Some(value),
         _ => None,
     }
 }
@@ -3266,6 +3262,22 @@ impl<'a> Exporter<'a> {
             }
             "field" => self.field(ctx, payload, &base, depth),
             "image" => self.image(ctx, payload, &anchor, drawing_from_payload(payload, true)),
+            crate::seed::RAW_INLINE_KIND => {
+                let element =
+                    super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
+                let message = format!("An inline {element} is not represented in the export.");
+                self.note(
+                    DiagnosticCode::UnsupportedContent,
+                    Severity::Warning,
+                    Some(anchor.clone()),
+                    message,
+                );
+                InlineKind::Unsupported {
+                    element,
+                    alt_text: None,
+                    drawing: None,
+                }
+            }
             "opaqueDrawing" => {
                 let element =
                     super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
@@ -3305,7 +3317,7 @@ impl<'a> Exporter<'a> {
                     "shape" => {
                         let shape = any_str(payload.get("shapeJson"))
                             .filter(|json| self.fits(json.len()))
-                            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+                            .and_then(payload_json);
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3431,7 +3443,7 @@ impl<'a> Exporter<'a> {
                 locked: false,
             };
         }
-        let data = data.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        let data = data.and_then(payload_json);
         let has_nodes = |key: &str| {
             data.as_ref()
                 .and_then(|data| data.get(key))
@@ -3463,8 +3475,23 @@ impl<'a> Exporter<'a> {
         } else if !has_result {
             CachedResult::Missing
         } else if let Some(projected) = projected {
+            let entry_runs =
+                if any_str(payload.get("spanningFieldProjection")) == Some("unlinkedToc") {
+                    data.as_ref()
+                        .and_then(crate::seed::unlinked_toc_entry_runs)
+                        .map_or(0, |runs| runs.len())
+                } else {
+                    0
+                };
             CachedResult::Inline {
-                inlines: self.projected_result_inlines(ctx, &nodes, projected, &base.anchor, depth),
+                inlines: self.projected_result_inlines(
+                    ctx,
+                    &nodes,
+                    entry_runs,
+                    projected,
+                    &base.anchor,
+                    depth,
+                ),
             }
         } else if simple_result(&nodes) {
             CachedResult::Inline {
@@ -3516,13 +3543,12 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    /// The inlines of a field result whose hyperlinks and nested fields the stream holds before
-    /// the field: those come from the stream as they are now, the other result nodes from the
-    /// field's parsed content, in result order and anchored to the field.
+    /// A field's cached result with its live projected children in source order.
     fn projected_result_inlines(
         &mut self,
         ctx: &StoryCtx,
         nodes: &[Value],
+        entry_runs: usize,
         projected: Vec<(i64, Vec<Inline>)>,
         owner: &Anchor,
         depth: usize,
@@ -3535,7 +3561,7 @@ impl<'a> Exporter<'a> {
         let mut pending: Vec<Value> = Vec::new();
         for (index, node) in nodes.iter().enumerate() {
             let kind = node.get("type").and_then(Value::as_str);
-            if !matches!(kind, Some("hyperlink" | "simpleField")) {
+            if index >= entry_runs && !matches!(kind, Some("hyperlink" | "simpleField")) {
                 pending.push(node.clone());
                 continue;
             }

@@ -25,7 +25,7 @@ import "@betteroffice/docx-react/styles.css";
 `documentBuffer` accepts an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`.
 `file` and `fileName` are aliases of `documentBuffer` and `documentName`; when
 both names are set, `documentBuffer` and `documentName` win.
-`DocxEditor` reads asynchronously by default; deprecated `legacySyncApi` keeps the synchronous API and is removed in 0.6.0. `collaboration` runs on the default editor too. See [Migrating to 0.5](./migrating-to-0-5).
+`DocxEditor` reads asynchronously by default; deprecated `legacySyncApi` keeps the synchronous API and is removed in 0.7.0. `collaboration` runs on the default editor too. See [Migrating to 0.5](./migrating-to-0-5).
 Without `onSave`, File > Save downloads the edited bytes. Configure
 [fonts](./packages#fonts) before mounting the DOCX editor for consistent text
 measurement and pagination.
@@ -40,14 +40,15 @@ import { PptxEditor } from "@betteroffice/pptx-react";
 <PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
 ```
 
-`PptxEditor` requires at least one font face in `fonts` before it can lay out text.
+`fonts` is required and may be an empty array: by default `PptxEditor` loads bundled faces for
+the document families that `fonts` does not supply (`defaultFonts`, on unless you pass `false`).
 `onDocumentChange({ version })` fires
 alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
 `DocxEditor`, and a `collaboration.clientId` is generated when omitted.
 Both default to the worker-owned async editor, whose `onReady` API answers reads
 and exports with promises; deprecated `legacySyncApi` keeps the synchronous API
-and is removed in 0.6.0. See [Migrating to 0.5](./migrating-to-0-5).
+and is removed in 0.7.0. See [Migrating to 0.5](./migrating-to-0-5).
 
 ## Compose the DOCX toolbar
 
@@ -390,7 +391,7 @@ the set's `version`.
 rejects or answers `pending`. Only the default editor awaits reads: targets
 asked in one tick share one worker read, and `getAnchorGeometry` answers
 `pending` while a target's read is in flight. The `legacySyncApi` editor, removed in
-0.6.0, answers right away, and still `layout-unavailable` while its own reads
+0.7.0, answers right away, and still `layout-unavailable` while its own reads
 are in flight. A read the worker fails answers `read-failed` on both methods and
 renders overlays again once; only `readAnchorGeometries` reads that target
 again, so retry it with backoff. Answers come from the layout current when the
@@ -940,8 +941,7 @@ a batch against that version: every step commits in one transaction and one undo
 step, or the batch returns a typed refusal and nothing changes.
 
 ```ts
-import { repackDocx } from "@betteroffice/docx/docx";
-import { createYrsSession, yrsToDocument } from "@betteroffice/docx/yrs";
+import { createYrsSession, saveYrsDocx } from "@betteroffice/docx/yrs";
 
 const session = await createYrsSession();
 session.openDocx(bytes, true);
@@ -958,7 +958,7 @@ const result = session.applyEdits({
 });
 if (!result.ok) console.warn(result.failure.code);
 
-const saved = await repackDocx(yrsToDocument(session, session.materializeDocx()!));
+const { bytes: saved } = await saveYrsDocx(session);
 ```
 
 Offsets are UTF-16 positions in the paragraph text, where each inline atom (hard
@@ -1100,8 +1100,8 @@ formats and patch styles. Targets name a sheet id from the current catalog and a
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
-write one property twice. `findText` searches display text exactly and
-case-sensitively. Volatile functions see only `calculation.nowSerial`. Versions
+write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
+and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
 and sheet ids belong to one session. Batches do not insert or delete rows,
 columns or sheets, merge cells or move charts, and refuse writes to merged-cell
 followers, array-formula cells and locked cells of protected sheets. Formats on
