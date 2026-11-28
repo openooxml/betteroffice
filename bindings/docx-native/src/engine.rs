@@ -402,21 +402,6 @@ fn throw_nesting_depth(env: &Env, message: String) -> Error {
     }
 }
 
-fn map_parse_error(env: Env, error: docx_parse::ParseError) -> Error {
-    let message = error.to_string();
-    if matches!(
-        error,
-        docx_parse::ParseError::ResourceLimit {
-            kind: "nestingDepth",
-            ..
-        }
-    ) {
-        throw_nesting_depth(&env, message)
-    } else {
-        throw_message(&env, message)
-    }
-}
-
 fn map_error(env: Env, error: EngineError) -> Error {
     if error.kind == EngineErrorKind::Message
         && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
