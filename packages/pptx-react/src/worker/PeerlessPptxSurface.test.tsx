@@ -3101,7 +3101,10 @@ describe('peerless stage fit', () => {
         { kind: 'activateSlide', payload: { slideId: 'other' } },
         { kind: 'activateSlide', payload: { slideId: 'last' } },
       ]);
-      await flushStage(() => { value.client.ack(2, { ...value.client.state.frame, slideId: 'last', slideIndex: 2, coversThroughSeq: 2 }); });
+      await flushStage(() => {
+        value.client.state = { ...value.client.state, activeSlideId: 'last' };
+        value.client.ack(2, { ...value.client.state.frame, slideId: 'last', slideIndex: 2 });
+      });
       expect(last.getAttribute('aria-current')).toBe('page');
     } finally { view.unmount(); value.dispose(); }
   });
@@ -3159,7 +3162,10 @@ describe('peerless stage fit', () => {
       expect(value.client.sent).toHaveLength(0);
       fireEvent.keyDown(stage, { key: 'ArrowDown' });
       expect(value.client.sent[0]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'other' } });
-      await flushStage(() => { value.client.ack(1, { ...value.client.state.frame, slideId: 'other', slideIndex: 1, coversThroughSeq: 1 }); });
+      await flushStage(() => {
+        value.client.state = { ...value.client.state, activeSlideId: 'other' };
+        value.client.ack(1, { ...value.client.state.frame, slideId: 'other', slideIndex: 1 });
+      });
       fireEvent.keyDown(stage, { key: 'ArrowDown' });
       expect(value.client.sent).toHaveLength(1);
       fireEvent.keyDown(stage, { key: 'ArrowUp' });
