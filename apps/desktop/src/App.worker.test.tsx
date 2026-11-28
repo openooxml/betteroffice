@@ -34,7 +34,11 @@ function DelayedEditor(props: ComponentProps<typeof MountedEditor>) {
   useEffect(() => {
     delayedEdits.set(props.name, state.current);
     const api = {
-      serialize: async () => props.file.bytes,
+      async serialize(flushed?: () => void) {
+        await api.flushPendingInput();
+        flushed?.();
+        return props.file.bytes;
+      },
       whenReady: async () => {},
       encodeStateVector: async () => Uint8Array.of(0),
       hasPendingUpdates: () => state.current.pending,
@@ -395,6 +399,20 @@ test.each(["cancel", "discard"])("promotion asks again when the current document
     expect(native.active).toBe("2");
     await waitFor(() => expect(current.terminate).toHaveBeenCalledTimes(1));
   }
+});
+
+test("a save right after an edit marks the saved document clean once its acknowledgement lands", async () => {
+  delayAcknowledgements = true;
+  const native = nativeBridge();
+  const view = render(<App />);
+  await pick(1);
+  const input = await opened(view, "file-1.docx");
+  fireEvent.input(input, { target: { value: "undo pending" } });
+  expect(delayedEdits.get("file-1.docx")?.pending).toBe(true);
+  fireEvent.click(view.getByRole("button", { name: /^Save$/ }));
+  await waitFor(() => expect(native.messages.mock.calls.some(([message]) => message.type === "save")).toBe(true));
+  await waitFor(() => expect(view.container.querySelector(".document-name")?.textContent).toBe("file-1.docx"));
+  expect(native.dirty).toBe(false);
 });
 
 test("promotion confirms an acknowledgement-pending edit before unmounting the current document", async () => {
