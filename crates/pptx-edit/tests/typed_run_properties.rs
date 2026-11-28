@@ -1,6 +1,6 @@
 use pptx_edit::{
-    DeckSession, EditCtx, EditError, TextCaps, TextParagraphDraft, TextRunDraft, TextStyle,
-    TextStylePatch,
+    DeckSession, EditCtx, EditError, TableInsertPosition, TextCaps, TextParagraphDraft,
+    TextRunDraft, TextStyle, TextStylePatch,
 };
 
 const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
@@ -445,6 +445,131 @@ fn typing_in_unedited_east_asian_run_keeps_authored_ea_while_new_font_pick_sets_
         typed.contains(r#"<a:latin typeface="Microsoft YaHei"/>"#)
             && typed.contains(r#"<a:ea typeface="Microsoft YaHei"/>"#),
         "{typed}"
+    );
+}
+
+#[test]
+fn replacing_all_text_in_a_paragraph_keeps_its_authored_east_asian_typeface() {
+    let paragraphs = r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#;
+    let session = DeckSession::open(&deck(&slide(paragraphs)), 7114).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = &slide.shapes[0];
+    let story = &shape.text_stories[0];
+    let request: pptx_edit::EditRequest = serde_json::from_value(serde_json::json!({
+        "expectVersion": session.version(),
+        "steps": [{
+            "op": "replaceText",
+            "target": {
+                "kind": "range",
+                "slideId": slide.id,
+                "shapeId": shape.id,
+                "storyId": story.id,
+                "start": 0,
+                "end": 2
+            },
+            "text": "日本"
+        }]
+    }))
+    .unwrap();
+    assert!(session.apply_edits(&request).unwrap().unwrap().applied);
+
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(
+        runs(&saved),
+        [r#"<a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>日本</a:t>"#]
+    );
+}
+
+#[test]
+fn changing_only_latin_texts_font_in_a_paragraph_keeps_its_authored_east_asian_typeface() {
+    let paragraphs = concat!(
+        r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r>"#,
+        r#"<a:r><a:rPr><a:latin typeface="Georgia"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>Hello</a:t></a:r></a:p>"#,
+    );
+    let session = DeckSession::open(&deck(&slide(paragraphs)), 7116).unwrap();
+    let story_id = session.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
+        .id
+        .clone();
+    let context = EditCtx::local("font-pick");
+    let family = Some("Microsoft YaHei".to_owned());
+    session
+        .format_text(
+            &context,
+            &story_id,
+            0,
+            2,
+            &TextStylePatch {
+                font_family: family.clone(),
+                ..TextStylePatch::default()
+            },
+        )
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    let mut draft = [TextParagraphDraft {
+        alignment: None,
+        bullet: None,
+        runs: story.paragraphs[0]
+            .runs
+            .iter()
+            .map(|run| TextRunDraft {
+                text: run.text.clone(),
+                style: run.style.clone(),
+            })
+            .collect(),
+    }];
+    draft[0].runs[1].style.font_family = family;
+    session
+        .set_story_paragraphs(&context, &story_id, &draft)
+        .unwrap();
+
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(
+        runs(&saved),
+        [
+            r#"<a:rPr><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>中文</a:t>"#,
+            r#"<a:rPr><a:latin typeface="Microsoft YaHei"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>Hello</a:t>"#,
+        ]
+    );
+}
+
+#[test]
+fn typing_in_a_new_empty_table_cell_keeps_the_donor_east_asian_typeface() {
+    let source = format!(
+        r#"<p:sld {NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="300000"/></p:xfrm>
+<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="2000000"/></a:tblGrid>
+<a:tr h="300000"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr>
+</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"#
+    );
+    let session = DeckSession::open(&deck(&source), 7117).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let context = EditCtx::local("new-row");
+    session
+        .insert_table_row(
+            &context,
+            &slide.id,
+            &slide.shapes[0].id,
+            0,
+            TableInsertPosition::After,
+            &[],
+        )
+        .unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[1];
+    assert_eq!(story.plain_text(), "");
+    let style = &story.paragraphs[0].runs[0].style;
+    assert_eq!(style.font_family.as_deref(), Some("Arial"));
+    session
+        .insert_text(&context, &story.id, 0, "日本", style)
+        .unwrap();
+
+    let saved = slide_xml(&session.save().unwrap());
+    let row = saved.split("<a:tr ").nth(2).unwrap();
+    assert_eq!(
+        runs(row),
+        [r#"<a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>日本</a:t>"#]
     );
 }
 
