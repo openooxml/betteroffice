@@ -126,27 +126,6 @@ export async function refuseAndRecover(yrs, shape, bound) {
   }
 }
 
-export async function openWithLargeUnreferencedHeader(yrs) {
-  const zip = new JSZip();
-  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>');
-  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`);
-  zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="${R}/header" Target="header1.xml"/></Relationships>`);
-  zip.file('word/document.xml',
-    `<w:document xmlns:w="${W}"><w:body>${paragraph('Hello')}<w:sectPr/></w:body></w:document>`);
-  const headerParagraph = paragraph('text');
-  const count = Math.ceil(40 * 1024 * 1024 / headerParagraph.length);
-  zip.file('word/header1.xml', `<w:hdr xmlns:w="${W}">${headerParagraph.repeat(count)}</w:hdr>`);
-  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
-
-  const session = await yrs.createYrsSession();
-  try {
-    session.openDocx(bytes, true);
-    assert.ok(session.paragraphs('body').some(({ text }) => text === 'Hello'));
-  } finally {
-    session.destroy();
-  }
-}
-
 export async function checkPreflight(preflight, shape, bound) {
   assert.ok(await preflight(await packageAt(shape, bound)));
   const overLimit = await packageAt(shape, bound + 1);

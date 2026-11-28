@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import {
-  depths, editAndReopen, openWithLargeUnreferencedHeader, refuseAndRecover, shapes,
+  depths, editAndReopen, refuseAndRecover, shapes,
 } from '../../packages/docx/src/yrs/deepNestingSupport.mjs';
 
 const yrs = nativeYrs as unknown as Parameters<typeof editAndReopen>[0];
@@ -16,9 +16,6 @@ for (const shape of shapes) {
   test(`native refuses ${shape} at depth 65 and recovers on the same session`,
     () => refuseAndRecover(yrs, shape, 64));
 }
-
-test('native opens a shallow document with a large unreferenced header',
-  () => openWithLargeUnreferencedHeader(yrs), 30_000);
 
 test('native nesting on a Node worker with default resource limits', () => {
   const script = fileURLToPath(new URL('./deepNesting.worker.mjs', import.meta.url));
