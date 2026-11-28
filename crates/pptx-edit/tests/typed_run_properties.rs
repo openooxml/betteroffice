@@ -504,14 +504,18 @@ fn east_asian_font_pick_syncs_across_collaborative_peers_and_reopens() {
 fn remote_east_asian_font_marks_with_invalid_xml_characters_are_rejected() {
     use yrs::types::Attrs;
     use yrs::updates::decoder::Decode;
-    use yrs::{Any, Doc, Map, ReadTxn, Text, TextRef, Transact, Update};
+    use yrs::{
+        Any, ClientID, Doc, Map, OffsetKind, Options, ReadTxn, Text, TextRef, Transact, Update,
+    };
 
     let paragraphs = r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#;
     let session = DeckSession::open(&deck(&slide(paragraphs)), 7112).unwrap();
     let snapshot = session.snapshot().unwrap();
     let story_id = &snapshot.slides[0].shapes[0].text_stories[0].id;
     let before = session.encode_state_as_update_v1();
-    let peer = Doc::with_client_id(7113);
+    let mut options = Options::with_client_id(ClientID::new(7113));
+    options.offset_kind = OffsetKind::Utf16;
+    let peer = Doc::with_options(options);
     peer.transact_mut()
         .apply_update(Update::decode_v1(&before).unwrap())
         .unwrap();
