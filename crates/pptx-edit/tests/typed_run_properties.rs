@@ -234,7 +234,9 @@ fn bold_only_paragraph_replacement_preserves_east_asian_typefaces() {
     let saved = slide_xml(&session.save().unwrap());
     assert_eq!(
         runs(&saved),
-        [r#"<a:rPr b="1"><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t>"#]
+        [
+            r#"<a:rPr b="1"><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t>"#
+        ]
     );
 
     session
@@ -509,33 +511,31 @@ fn remote_east_asian_font_marks_with_invalid_xml_characters_are_rejected() {
     let snapshot = session.snapshot().unwrap();
     let story_id = &snapshot.slides[0].shapes[0].text_stories[0].id;
     let before = session.encode_state_as_update_v1();
-    for key in ["eastAsianFontFamily"] {
-        let peer = Doc::with_client_id(7113);
-        peer.transact_mut()
-            .apply_update(Update::decode_v1(&before).unwrap())
-            .unwrap();
-        let mut txn = peer.transact_mut();
-        let story = txn
-            .get_map("pptx:stories")
-            .unwrap()
-            .get(&txn, story_id)
-            .unwrap()
-            .cast::<TextRef>()
-            .unwrap();
-        story.format(
-            &mut txn,
-            0,
-            2,
-            Attrs::from([(key.into(), Any::from("Invalid\u{1}Font"))]),
-        );
-        let update = txn.encode_update_v1();
-        let error = session.apply_update_v1(&update).unwrap_err();
-        assert!(
-            matches!(&error, EditError::InvalidText(message) if message.contains("U+0001")),
-            "{key}: {error}"
-        );
-        assert_eq!(session.encode_state_as_update_v1(), before);
-    }
+    let peer = Doc::with_client_id(7113);
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&before).unwrap())
+        .unwrap();
+    let mut txn = peer.transact_mut();
+    let story = txn
+        .get_map("pptx:stories")
+        .unwrap()
+        .get(&txn, story_id)
+        .unwrap()
+        .cast::<TextRef>()
+        .unwrap();
+    story.format(
+        &mut txn,
+        0,
+        2,
+        Attrs::from([("eastAsianFontFamily".into(), Any::from("Invalid\u{1}Font"))]),
+    );
+    let update = txn.encode_update_v1();
+    let error = session.apply_update_v1(&update).unwrap_err();
+    assert!(
+        matches!(&error, EditError::InvalidText(message) if message.contains("U+0001")),
+        "{error}"
+    );
+    assert_eq!(session.encode_state_as_update_v1(), before);
 }
 
 #[test]

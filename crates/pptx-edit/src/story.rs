@@ -636,13 +636,7 @@ impl DeckSession {
                         TextInsertion::Replacement,
                         TextInsertion::ReplacementWithEastAsian,
                     );
-                    self.insert_text_with_style(
-                        context,
-                        story_id,
-                        offset,
-                        &text,
-                        (style, mode),
-                    )?;
+                    self.insert_text_with_style(context, story_id, offset, &text, (style, mode))?;
                     offset += text.encode_utf16().count() as u32;
                     cursor += count;
                 }
