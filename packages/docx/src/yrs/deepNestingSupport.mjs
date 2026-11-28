@@ -127,7 +127,5 @@ export async function refuseAndRecover(yrs, shape, bound) {
 }
 
 export async function checkPreflight(preflight, shape, bound) {
-  assert.ok(await preflight(await packageAt(shape, bound)));
-  const overLimit = await packageAt(shape, bound + 1);
-  await assert.rejects(async () => preflight(overLimit), nestingError);
+  assert.ok(await preflight(await packageAt(shape, bound + 1)));
 }

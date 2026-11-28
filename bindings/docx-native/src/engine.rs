@@ -85,24 +85,9 @@ fn effect_names(effects: Vec<SkippedEffect>) -> Vec<String> {
 #[napi(catch_unwind, js_name = "font_preflight")]
 pub fn font_preflight(env: Env, bytes: Uint8Array) -> napi::Result<String> {
     let _call = EngineCall::function(env);
-    use docx_parse::ParseError;
-    use ooxml_font_preflight::PreflightError;
-
-    ooxml_font_preflight::docx_font_preflight_with_errors(
-        &bytes,
-        |error| throw_message(&env, error.to_string()),
-        |error| match error {
-            ParseError::ResourceLimit {
-                kind: "nestingDepth",
-                ..
-            } => map_parse_error(env, error),
-            ParseError::ResourceLimit { .. } => {
-                throw_message(&env, PreflightError::Limit.to_string())
-            }
-            _ => throw_message(&env, PreflightError::Xml.to_string()),
-        },
-    )
-    .map(|result| result.to_json())
+    ooxml_font_preflight::docx_font_preflight(&bytes)
+        .map(|result| result.to_json())
+        .map_err(|error| throw_message(&env, error.to_string()))
 }
 
 fn throw_message(env: &Env, message: String) -> Error {

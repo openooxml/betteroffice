@@ -12,6 +12,6 @@ for (const shape of shapes) {
   }
   test(`refuses ${shape} at depth 65 and recovers on the same session`,
     () => refuseAndRecover(yrs, shape, 64));
-  test(`preflights ${shape} at depth 64 and refuses depth 65`,
+  test(`preflights ${shape} at depth 65`,
     () => checkPreflight(fontPreflight, shape, 64));
 }

@@ -69,12 +69,6 @@ impl Xml {
     pub fn parse(source: &str, namespaces: &BTreeMap<String, String>) -> Result<Self, Failure> {
         #[cfg(test)]
         super::work::add(source.len());
-        let limits = crate::ParseLimits {
-            max_nesting_depth: crate::nesting::MAX_NESTING_CEILING,
-            ..crate::ParseLimits::default()
-        };
-        crate::nesting::scan_xml_nesting(source.as_bytes(), "source paragraph", &limits, false)
-            .map_err(|error| Failure::structure(error.to_string()))?;
         let scanned = tags(source).ok_or_else(|| Failure::structure("malformed XML"))?;
         let mut nodes: Vec<Node> = Vec::new();
         let mut stack: Vec<(usize, BTreeMap<String, String>)> = Vec::new();

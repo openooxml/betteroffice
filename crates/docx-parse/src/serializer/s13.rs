@@ -182,13 +182,8 @@ pub fn write_docx_s13_parts_with_report(
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     let limits = save_limits();
-    let scanned = crate::nesting::scan_package(original_parts, &limits, true);
-    let depth = scanned
-        .as_ref()
-        .copied()
-        .unwrap_or(crate::nesting::MAX_NESTING_CEILING);
+    let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        scanned?;
         write_parts(request, original_parts, source, limits, depth)
     })
 }
@@ -207,8 +202,7 @@ pub(crate) fn write_json_with_report(
     let original_parts = ooxml_opc::unzip_parts(original_docx)
         .map_err(|error| ParseError::Container(error).to_string())?;
     let limits = save_limits();
-    let depth = crate::nesting::scan_package(&original_parts, &limits, true)
-        .map_err(|error| error.to_string())?;
+    let depth = crate::nesting::scan_package(&original_parts, true);
     crate::nesting::with_nesting_stack(depth, || {
         let request =
             crate::json::reparse_scanned_model(request_json, depth).map_err(

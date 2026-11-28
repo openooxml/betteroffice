@@ -549,7 +549,7 @@ fn parse_s9_package_impl(
     }
     let mut budget = ParseBudget::new(limits);
     let document_path = crate::relationships::office_document_path(parts, &mut budget)?;
-    let depth = scan_package(parts, limits, false)?;
+    let depth = scan_package(parts, false);
     with_nesting_stack(depth, || {
         parse_s9_package_inner(
             parts,

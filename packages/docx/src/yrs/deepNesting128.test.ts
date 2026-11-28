@@ -61,7 +61,7 @@ export const engineKind = 'wasm';`,
     }
     test(`refuses ${shape} at depth 129 and recovers on the same session`,
       () => refuseAndRecover(yrs, shape, 128));
-    test(`preflights ${shape} at depth 128 and refuses depth 129`,
+    test(`preflights ${shape} at depth 129`,
       () => checkPreflight(fontPreflight, shape, 128));
   }
 }

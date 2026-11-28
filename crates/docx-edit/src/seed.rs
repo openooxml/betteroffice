@@ -7723,11 +7723,7 @@ pub(crate) fn seed_parsed_docx_with(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
 ) -> Result<Vec<String>, String> {
-    let depth = parts
-        .map(SourceParts::package_depth)
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .unwrap_or_default();
+    let depth = parts.map(SourceParts::package_depth).unwrap_or_default();
     docx_parse::nesting::with_nesting_stack(depth, || {
         let mut lowered = lower_docx(envelope, parts, depth)?;
         lowered.script_fonts = None;

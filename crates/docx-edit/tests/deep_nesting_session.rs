@@ -205,14 +205,11 @@ fn refusal_keeps_the_session_usable() {
 }
 
 #[test]
-fn font_preflight_accepts_the_bound_and_refuses_the_next_level() {
-    use ooxml_font_preflight::{PreflightError, docx_font_preflight};
-
+fn font_preflight_accepts_a_level_past_the_bound() {
     for shape in source::SHAPES {
-        assert!(docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH)).is_ok());
-        assert_eq!(
-            docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH + 1)).unwrap_err(),
-            PreflightError::Limit,
+        assert!(
+            ooxml_font_preflight::docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH + 1))
+                .is_ok()
         );
     }
 }

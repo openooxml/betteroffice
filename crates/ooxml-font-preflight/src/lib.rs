@@ -266,45 +266,6 @@ fn uses_numbering(node: &Node, styles: &Styles, complete: &mut bool) -> bool {
 
 #[cfg(feature = "docx")]
 pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError> {
-    docx_font_preflight_with_errors(bytes, |error| error, parse_preflight_error)
-}
-
-#[cfg(feature = "docx")]
-fn parse_preflight_error(error: docx_parse::ParseError) -> PreflightError {
-    match error {
-        docx_parse::ParseError::ResourceLimit { .. } => PreflightError::Limit,
-        _ => PreflightError::Xml,
-    }
-}
-
-#[cfg(feature = "docx")]
-enum DocxPreflightError {
-    Preflight(PreflightError),
-    Parse(docx_parse::ParseError),
-}
-
-#[cfg(feature = "docx")]
-impl From<PreflightError> for DocxPreflightError {
-    fn from(error: PreflightError) -> Self {
-        Self::Preflight(error)
-    }
-}
-
-#[cfg(feature = "docx")]
-#[doc(hidden)]
-pub fn docx_font_preflight_with_errors<E>(
-    bytes: &[u8],
-    from_preflight: impl FnOnce(PreflightError) -> E,
-    from_parse: impl FnOnce(docx_parse::ParseError) -> E,
-) -> Result<FontPreflight, E> {
-    docx_font_preflight_inner(bytes).map_err(|error| match error {
-        DocxPreflightError::Preflight(error) => from_preflight(error),
-        DocxPreflightError::Parse(error) => from_parse(error),
-    })
-}
-
-#[cfg(feature = "docx")]
-fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPreflightError> {
     let mut parts = Parts {
         zip: Zip::new(bytes)?,
         nodes: xml::MAX_NODES,
@@ -324,7 +285,7 @@ fn docx_font_preflight_inner(bytes: &[u8]) -> Result<FontPreflight, DocxPrefligh
         .docx_story(document_path, &mut complete, &limits)?
         .ok_or(PreflightError::MissingDocument)?;
     if document.name != "w:document" || document.child("w:body").is_none() {
-        return Err(PreflightError::Xml.into());
+        return Err(PreflightError::Xml);
     }
     let (directory, name) = document_path
         .rsplit_once('/')
@@ -523,12 +484,11 @@ impl Parts<'_> {
         name: &str,
         complete: &mut bool,
         limits: &docx_parse::ParseLimits,
-    ) -> Result<Option<(Node, usize)>, DocxPreflightError> {
+    ) -> Result<Option<(Node, usize)>, PreflightError> {
         let Some(bytes) = self.zip.read(name)? else {
             return Ok(None);
         };
-        let (depth, _) = docx_parse::nesting::scan_story_nesting(&bytes, name, limits)
-            .map_err(DocxPreflightError::Parse)?;
+        let (depth, _) = docx_parse::nesting::scan_story_nesting(&bytes);
         let node = docx_parse::nesting::with_nesting_stack(depth, || {
             xml::parse_with_depth(&bytes, &mut self.nodes, limits.max_xml_depth)
         })?;
@@ -541,26 +501,9 @@ impl Parts<'_> {
 #[cfg(all(feature = "wasm", feature = "docx"))]
 #[wasm_bindgen]
 pub fn font_preflight(bytes: &[u8]) -> Result<String, JsValue> {
-    docx_font_preflight_with_errors(
-        bytes,
-        |error| JsValue::from_str(&error.to_string()),
-        |error| {
-            if matches!(
-                error,
-                docx_parse::ParseError::ResourceLimit {
-                    kind: "nestingDepth",
-                    ..
-                }
-            ) {
-                let value = js_sys::Error::new(&error.to_string());
-                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
-                value.into()
-            } else {
-                JsValue::from_str(&parse_preflight_error(error).to_string())
-            }
-        },
-    )
-    .map(|result| result.to_json())
+    docx_font_preflight(bytes)
+        .map(|result| result.to_json())
+        .map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
 #[cfg(feature = "docx")]

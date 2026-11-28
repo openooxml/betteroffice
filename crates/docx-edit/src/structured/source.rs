@@ -416,19 +416,14 @@ impl SourceParts {
         }
     }
 
-    pub(crate) fn package_depth(&self) -> Result<usize, docx_parse::ParseError> {
-        if let Some(depth) = self.scanned_depth {
-            return Ok(depth);
-        }
-        let limits = docx_parse::ParseLimits {
-            max_nesting_depth: docx_parse::nesting::MAX_NESTING_CEILING,
-            ..docx_parse::ParseLimits::default()
-        };
-        let mut depth = 0;
-        for (part, bytes) in &self.parts {
-            depth = depth.max(docx_parse::nesting::scan_story_nesting(bytes, part, &limits)?.0);
-        }
-        Ok(depth)
+    pub(crate) fn package_depth(&self) -> usize {
+        self.scanned_depth.unwrap_or_else(|| {
+            self.parts
+                .iter()
+                .map(|(_, bytes)| docx_parse::nesting::scan_story_nesting(bytes).0)
+                .max()
+                .unwrap_or(0)
+        })
     }
 
     fn part(&self, path: &str) -> Option<&[u8]> {
