@@ -767,6 +767,7 @@ fn enum_fields_round_trip_every_tag() {
         StyleProperty::HorizontalAlignment,
         StyleProperty::VerticalAlignment,
         StyleProperty::TextWrapping,
+        StyleProperty::Underline,
     ] {
         round_trip(value);
     }
