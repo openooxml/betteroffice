@@ -116,7 +116,7 @@ export async function loadImplicitFontAsset<T>(
   const base = state;
   const cooling = coolingFailure(base, target.href);
   if (cooling) throw cooling;
-  const lease = acquire(`implicit|${target.href}`);
+  const lease = acquire(`implicit|${target.href}`, base);
   try {
     const fail = (cause: unknown, invalidBytes = false): ImplicitFontCdnError => {
       const now = Date.now();

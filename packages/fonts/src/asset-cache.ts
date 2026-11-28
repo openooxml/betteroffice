@@ -7,11 +7,18 @@ interface Entry {
   leases: number;
 }
 
-const sharedKey = Symbol.for('betteroffice.fonts.assets.v4');
-type FontAssetScope = { [sharedKey]?: Map<string, Entry> };
-const assets = (globalThis as FontAssetScope)[sharedKey] ??= new Map<string, Entry>();
+const sharedKey = Symbol.for('betteroffice.fonts.assets.v5');
+type AssetRegistry = { unscoped: Map<string, Entry>; scoped: WeakMap<object, Map<string, Entry>> };
+type FontAssetScope = { [sharedKey]?: AssetRegistry };
+const registry: AssetRegistry = (globalThis as FontAssetScope)[sharedKey] ??= { unscoped: new Map(), scoped: new WeakMap() };
 
-export function acquire(key: string) {
+export function acquire(key: string, scope?: object) {
+  let assets = registry.unscoped;
+  if (scope !== undefined) {
+    const existing = registry.scoped.get(scope);
+    assets = existing ?? new Map();
+    if (!existing) registry.scoped.set(scope, assets);
+  }
   const entry = assets.get(key) ?? { state: undefined, leases: 0 };
   assets.set(key, entry);
   entry.leases++;
