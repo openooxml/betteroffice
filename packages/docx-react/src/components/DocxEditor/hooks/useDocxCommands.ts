@@ -9,7 +9,13 @@ import { createYrsSidebarProjection, yrsIdToNumericId } from '@betteroffice/docx
 import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
-import { sameYrsSelection, type YrsSession } from '@betteroffice/docx/yrs';
+import {
+  sameYrsSelection,
+  type YrsChangeTarget,
+  type YrsRevisionInfo,
+  type YrsSession,
+  type YrsStoryRange,
+} from '@betteroffice/docx/yrs';
 import {
   createDocxCommandController,
   DocxCommandAdmissionError,
@@ -19,11 +25,12 @@ import {
   type DocxDeferredCommand,
   type DocxDeferredTarget,
 } from '../../../commands/createDocxCommandStore';
-import type {
-  DocxCommandEnvironment,
-  DocxCommandControl,
-  DocxRevisionEnvironment,
-  DocxSelectionEnvironment,
+import {
+  contributedCommandGate,
+  type DocxCommandEnvironment,
+  type DocxCommandControl,
+  type DocxRevisionEnvironment,
+  type DocxSelectionEnvironment,
 } from '../../../commands/evaluate';
 import type {
   DocxCommandArgs,
@@ -301,6 +308,37 @@ function revisionIndex(session: YrsSession, version: string): RevisionIndex {
   return { session, version, ids, navigation, spans };
 }
 
+function fullReviewRange(
+  session: YrsSession,
+  story: string,
+  revisions: readonly YrsRevisionInfo[]
+): YrsStoryRange | null {
+  // Structural deletions can move paragraph boundaries or discard cell stories between accepts.
+  if (revisions.some(({ kind }) => kind === 'pPrDel' || kind === 'trDel' || kind === 'tableDel')) {
+    return null;
+  }
+  const paragraphs = session.paragraphSpans(story);
+  const first = paragraphs[0];
+  const last = paragraphs.at(-1);
+  if (!first || !last || (paragraphs.length === 1 && last.length === 0)) return null;
+  if (paragraphs.findIndex(({ paraId }) => paraId === last.paraId) !== paragraphs.length - 1) {
+    return null;
+  }
+  const length = paragraphs.reduce((total, paragraph) => total + paragraph.length + 1, 0);
+  if (length !== session.storyLength(story)) return null;
+  // The end offset reaches the final paragraph mark but cannot include it.
+  if (
+    revisions.some(({ kind, range }) =>
+      (kind === 'pPrIns' || kind === 'pPrChange') && range.start.paraId === last.paraId
+    )
+  ) return null;
+  return {
+    story,
+    start: { paraId: first.paraId, offset: 0 },
+    end: { paraId: last.paraId, offset: last.length },
+  };
+}
+
 function selectionEnvironment(
   toolbar: YrsToolbarSelection,
   inputs: DocxCommandInputs
@@ -351,7 +389,6 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
   latest.current = inputs;
   const documentVersion = useRef(0);
   const revisions = useRef<RevisionIndex | null>(null);
-  const batchedReviewAccepts = useRef(new WeakSet<NonNullable<DocxCommandArgs['reviewAccept']>>());
   const continuations = useRef(new Map<DocxCommandDialog, DocxDeferredCommand>());
   const openDialog = useRef((dialog: DocxCommandDialog): void => {
     const [id, args, target] = DIALOG_COMMANDS[dialog];
@@ -682,9 +719,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
           if (id === 'reviewAccept') session.acceptChange({ revisionId });
           else session.rejectChange({ revisionId });
           current.pagedEditorRef.current?.syncYrsInputState(true);
-          if (id !== 'reviewAccept' || !target || !batchedReviewAccepts.current.has(target)) {
-            current.refreshTrackedChanges(session);
-          }
+          current.refreshTrackedChanges(session);
           return executed(true);
         }
         case 'reviewPrevious':
@@ -953,28 +988,73 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
 
   return useMemo(() => {
     const acceptReviewChanges = async (revisionIds: readonly number[]) => {
-      const { pagedEditorRef, viewerSession } = latest.current;
-      const session = viewerSession ? null : pagedEditorRef.current?.getYrsSession();
-      if (!session) return;
+      const { session } = latest.current;
+      if (!session || binding.isViewer?.() || revisionIds.length === 0) return;
 
-      const sidebarIds = new Map<number, string>();
-      const pending: Promise<DocxCommandResult>[] = [];
       try {
-        for (const { revisionId } of session.listRevisions()) {
-          const sidebarId = yrsIdToNumericId(revisionId);
-          if (!sidebarIds.has(sidebarId)) sidebarIds.set(sidebarId, revisionId);
-        }
-        for (const sidebarId of revisionIds) {
-          const revisionId = sidebarIds.get(sidebarId);
-          if (revisionId === undefined) continue;
-          const args = { revisionId };
-          batchedReviewAccepts.current.add(args);
-          pending.push(controller.store.execute('reviewAccept', args));
-        }
-      } finally {
-        await Promise.allSettled(pending);
-        if (pagedEditorRef.current?.getYrsSession() === session) {
-          latest.current.refreshTrackedChanges(session);
+        await binding.admit(() => {
+          const current = latest.current;
+          const editor = current.pagedEditorRef.current;
+          if (
+            !editor || current.session !== session || editor.getYrsSession() !== session ||
+            binding.isViewer?.() || contributedCommandGate(true, binding.environment(true))
+          ) return;
+
+          const sidebarIds = new Map<number, string>();
+          const stories = new Map<string, YrsRevisionInfo[]>();
+          for (const revision of session.listRevisions()) {
+            const sidebarId = yrsIdToNumericId(revision.revisionId);
+            if (!sidebarIds.has(sidebarId)) sidebarIds.set(sidebarId, revision.revisionId);
+            const story = revision.range.story;
+            const listed = stories.get(story) ?? [];
+            listed.push(revision);
+            stories.set(story, listed);
+          }
+          const requested = new Set<string>();
+          for (const sidebarId of revisionIds) {
+            const revisionId = sidebarIds.get(sidebarId);
+            if (revisionId !== undefined) requested.add(revisionId);
+          }
+
+          let attempted = false;
+          const accept = (target: YrsChangeTarget) => {
+            attempted = true;
+            try {
+              session.acceptChange(target);
+              return true;
+            } catch (error) {
+              console.error('[docx commands] reviewAccept failed', error);
+              return false;
+            }
+          };
+          const byId = new Set<string>();
+          try {
+            for (const [story, listed] of stories) {
+              if (listed.every(({ revisionId }) => requested.has(revisionId))) {
+                const range = fullReviewRange(session, story, listed);
+                if (range && accept(range)) continue;
+              }
+              for (const { revisionId } of listed) byId.add(revisionId);
+            }
+            for (const revisionId of requested) {
+              if (byId.has(revisionId)) accept({ revisionId });
+            }
+          } finally {
+            const currentEditor = latest.current.pagedEditorRef.current;
+            if (attempted && currentEditor?.getYrsSession() === session) {
+              try {
+                currentEditor.syncYrsInputState(true);
+              } finally {
+                if (latest.current.pagedEditorRef.current?.getYrsSession() === session) {
+                  latest.current.refreshTrackedChanges(session);
+                }
+              }
+            }
+          }
+        });
+      } catch (error) {
+        if (!(error instanceof DocxCommandAdmissionError)) {
+          console.error('[docx commands] reviewAccept failed', error);
         }
       }
     };
@@ -990,5 +1070,5 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
       });
     };
     return { controller, open: openDialog, complete, acceptReviewChanges };
-  }, [controller, openDialog]);
+  }, [binding, controller, openDialog]);
 }
