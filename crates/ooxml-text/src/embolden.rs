@@ -1,14 +1,14 @@
 //! Synthetic bold — real contour widening for faces without a bold cut.
 //!
-//! The outline is flattened to polylines and offset with `i_overlay`:
-//! counter-clockwise (ink) contours grow outward, clockwise counters grow
-//! inward, and the per-contour offsets are unioned, so overlapping glyph
-//! components merge instead of showing seams.
+//! The outline is flattened and resolved under the non-zero fill rule before
+//! `i_overlay` widens the ink and shrinks the counters.
 //!
 //! Output coordinates stay in the input's font-unit space (including any
 //! advance widening) and are lines only — offsetting is a polygon operation,
 //! so the original curve commands cannot survive it.
 
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 
@@ -26,12 +26,13 @@ const FLATTEN_EM: f32 = 1.0 / 2048.0;
 const JOIN_STEP_RADIANS: f32 = 0.25;
 
 const MAX_FLATTEN_DEPTH: u8 = 10;
+const MAX_COORDINATE_EM: f32 = 256.0;
 
 /// Guard against hostile outlines fanning out into a huge polygon set.
 const MAX_FLATTENED_POINTS: usize = 16_384;
 
 /// A widened copy of `outline`'s glyph, or `None` when no widened geometry is
-/// available (blank glyph, non-finite coordinates, empty offset result).
+/// available.
 ///
 /// The result is in the same design-unit space as the input and fills solid
 /// under the non-zero rule; callers paint it instead of the crisp outline when
@@ -42,18 +43,16 @@ pub fn embolden_glyph_outline(outline: &GlyphOutline) -> Option<Vec<PathCmd>> {
     }
 
     let upem = f32::from(outline.upem);
-    let mut contours = flatten(outline, upem * FLATTEN_EM)?;
+    let contours = flatten(outline)?;
     if contours.is_empty() {
         return None;
     }
-    normalize_winding(&mut contours);
+    let shapes = contours.simplify_shape(FillRule::NonZero);
 
     let style = OutlineStyle::new(upem * EMBOLDEN_EM_PER_SIDE)
         .line_join(LineJoin::Round(JOIN_STEP_RADIANS));
-    let shapes = contours.outline(&style);
-
     let mut cmds = Vec::new();
-    for shape in shapes {
+    for shape in shapes.outline(&style) {
         for contour in shape {
             emit_contour(&contour, &mut cmds);
         }
@@ -64,35 +63,39 @@ pub fn embolden_glyph_outline(outline: &GlyphOutline) -> Option<Vec<PathCmd>> {
 
 /// Flattens the path into closed contours; curves are subdivided until they
 /// deviate from a chord by less than `tolerance`.
-fn flatten(outline: &GlyphOutline, tolerance: f32) -> Option<Vec<Vec<[f32; 2]>>> {
+fn flatten(outline: &GlyphOutline) -> Option<Vec<Vec<[f32; 2]>>> {
+    let upem = f32::from(outline.upem);
+    let tolerance = upem * FLATTEN_EM;
+    let bound = upem * MAX_COORDINATE_EM;
+    let point = |x: f32, y: f32| (x.abs() <= bound && y.abs() <= bound).then_some([x, y]);
     let mut contours = Vec::new();
-    let mut current: Vec<[f32; 2]> = Vec::new();
+    let mut current = ContourBuilder {
+        points: Vec::new(),
+        remaining: MAX_FLATTENED_POINTS,
+    };
 
     for cmd in &outline.cmds {
         match *cmd {
             PathCmd::MoveTo { x, y } => {
-                take_contour(&mut contours, &mut current);
-                current.push(finite(x, y)?);
+                current.finish(&mut contours);
+                current.push(point(x, y)?)?;
             }
             PathCmd::LineTo { x, y } => {
-                if current.is_empty() {
+                if current.points.is_empty() {
                     return None;
                 }
-                current.push(finite(x, y)?);
+                current.push(point(x, y)?)?;
             }
             PathCmd::QuadTo { cx, cy, x, y } => {
-                let start = *current.last()?;
+                let start = *current.points.last()?;
                 flatten_quad(
                     start,
-                    finite(cx, cy)?,
-                    finite(x, y)?,
+                    point(cx, cy)?,
+                    point(x, y)?,
                     tolerance,
                     0,
                     &mut current,
-                );
-                if current.len() > MAX_FLATTENED_POINTS {
-                    return None;
-                }
+                )?;
             }
             PathCmd::CubicTo {
                 c1x,
@@ -102,24 +105,21 @@ fn flatten(outline: &GlyphOutline, tolerance: f32) -> Option<Vec<Vec<[f32; 2]>>>
                 x,
                 y,
             } => {
-                let start = *current.last()?;
+                let start = *current.points.last()?;
                 flatten_cubic(
                     start,
-                    finite(c1x, c1y)?,
-                    finite(c2x, c2y)?,
-                    finite(x, y)?,
+                    point(c1x, c1y)?,
+                    point(c2x, c2y)?,
+                    point(x, y)?,
                     tolerance,
                     0,
                     &mut current,
-                );
-                if current.len() > MAX_FLATTENED_POINTS {
-                    return None;
-                }
+                )?;
             }
-            PathCmd::Close => take_contour(&mut contours, &mut current),
+            PathCmd::Close => current.finish(&mut contours),
         }
     }
-    take_contour(&mut contours, &mut current);
+    current.finish(&mut contours);
 
     Some(contours)
 }
@@ -130,18 +130,17 @@ fn flatten_quad(
     p1: [f32; 2],
     tolerance: f32,
     depth: u8,
-    out: &mut Vec<[f32; 2]>,
-) {
+    out: &mut ContourBuilder,
+) -> Option<()> {
     if depth >= MAX_FLATTEN_DEPTH || 0.25 * norm(sub(add(p0, p1), scale(control, 2.0))) <= tolerance
     {
-        out.push(p1);
-        return;
+        return out.push(p1);
     }
     let a = midpoint(p0, control);
     let b = midpoint(control, p1);
     let middle = midpoint(a, b);
-    flatten_quad(p0, a, middle, tolerance, depth + 1, out);
-    flatten_quad(middle, b, p1, tolerance, depth + 1, out);
+    flatten_quad(p0, a, middle, tolerance, depth + 1, out)?;
+    flatten_quad(middle, b, p1, tolerance, depth + 1, out)
 }
 
 fn flatten_cubic(
@@ -151,13 +150,12 @@ fn flatten_cubic(
     p1: [f32; 2],
     tolerance: f32,
     depth: u8,
-    out: &mut Vec<[f32; 2]>,
-) {
+    out: &mut ContourBuilder,
+) -> Option<()> {
     let deviation =
         0.75 * norm(sub(add(p0, c2), scale(c1, 2.0))).max(norm(sub(add(c1, p1), scale(c2, 2.0))));
     if depth >= MAX_FLATTEN_DEPTH || deviation <= tolerance {
-        out.push(p1);
-        return;
+        return out.push(p1);
     }
     let a = midpoint(p0, c1);
     let b = midpoint(c1, c2);
@@ -165,41 +163,8 @@ fn flatten_cubic(
     let ab = midpoint(a, b);
     let bc = midpoint(b, c);
     let middle = midpoint(ab, bc);
-    flatten_cubic(p0, a, ab, middle, tolerance, depth + 1, out);
-    flatten_cubic(middle, bc, c, p1, tolerance, depth + 1, out);
-}
-
-/// Outer contours must wind counter-clockwise for the offset to grow ink and
-/// shrink counters. TrueType (`glyf`) glyphs wind outers clockwise, CFF ones
-/// counter-clockwise; the largest contour is always an outer, so its sign
-/// identifies the convention for the whole glyph.
-fn normalize_winding(contours: &mut [Vec<[f32; 2]>]) {
-    let mut largest = 0.0_f64;
-    let mut largest_area = 0.0_f64;
-    for contour in contours.iter() {
-        let area = signed_area(contour);
-        if area.abs() > largest {
-            largest = area.abs();
-            largest_area = area;
-        }
-    }
-    if largest_area < 0.0 {
-        for contour in contours.iter_mut() {
-            contour.reverse();
-        }
-    }
-}
-
-fn signed_area(contour: &[[f32; 2]]) -> f64 {
-    if contour.len() < 3 {
-        return 0.0;
-    }
-    let mut area = 0.0_f64;
-    for (index, a) in contour.iter().enumerate() {
-        let b = contour[(index + 1) % contour.len()];
-        area += f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1]);
-    }
-    0.5 * area
+    flatten_cubic(p0, a, ab, middle, tolerance, depth + 1, out)?;
+    flatten_cubic(middle, bc, c, p1, tolerance, depth + 1, out)
 }
 
 fn emit_contour(contour: &[[f32; 2]], cmds: &mut Vec<PathCmd>) {
@@ -226,16 +191,25 @@ fn emit_contour(contour: &[[f32; 2]], cmds: &mut Vec<PathCmd>) {
     cmds.push(PathCmd::Close);
 }
 
-fn take_contour(contours: &mut Vec<Vec<[f32; 2]>>, current: &mut Vec<[f32; 2]>) {
-    if current.len() >= 3 {
-        contours.push(std::mem::take(current));
-    } else {
-        current.clear();
-    }
+struct ContourBuilder {
+    points: Vec<[f32; 2]>,
+    remaining: usize,
 }
 
-fn finite(x: f32, y: f32) -> Option<[f32; 2]> {
-    (x.is_finite() && y.is_finite()).then_some([x, y])
+impl ContourBuilder {
+    fn push(&mut self, point: [f32; 2]) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        self.points.push(point);
+        Some(())
+    }
+
+    fn finish(&mut self, contours: &mut Vec<Vec<[f32; 2]>>) {
+        if self.points.len() >= 3 {
+            contours.push(std::mem::take(&mut self.points));
+        } else {
+            self.points.clear();
+        }
+    }
 }
 
 fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
@@ -328,6 +302,89 @@ mod tests {
         // The two 600x600 squares union into one 1000x600 rectangle, so a
         // doubled offset would land far outside this analytic answer.
         assert_close("merged union", area, grown_out(1_000.0 * 600.0, 3_200.0, d));
+    }
+
+    #[test]
+    fn widens_disjoint_squares_with_opposite_winding() {
+        let mut reflected = square(400.0, 0.0, 200.0);
+        reflected.swap(1, 3);
+        let outline = GlyphOutline {
+            upem: 1000,
+            cmds: [square(0.0, 0.0, 200.0), reflected].concat(),
+        };
+
+        let widened = embolden_glyph_outline(&outline).unwrap_or_default();
+        let mut contours = sampled(&widened);
+        assert_eq!(contours.len(), 2);
+        contours.sort_by(|a, b| a[0][0].total_cmp(&b[0][0]));
+        for (contour, x) in contours.iter().zip([0.0, 400.0]) {
+            assert!(contour.iter().any(|p| p[0] < x));
+            assert!(contour.iter().any(|p| p[0] > x + 200.0));
+            assert!(contour.iter().any(|p| p[1] < 0.0));
+            assert!(contour.iter().any(|p| p[1] > 200.0));
+        }
+    }
+
+    #[test]
+    fn keeps_same_winding_nested_squares_filled() {
+        let mut reflected = square(600.0, 0.0, 600.0);
+        reflected.swap(1, 3);
+        for extra in [Vec::new(), reflected] {
+            let outline = GlyphOutline {
+                upem: 1000,
+                cmds: [square(0.0, 0.0, 400.0), square(100.0, 100.0, 200.0), extra].concat(),
+            };
+
+            let widened = embolden_glyph_outline(&outline).unwrap_or_default();
+            let contours: Vec<_> = sampled(&widened)
+                .into_iter()
+                .filter(|contour| contour[0][0] < 500.0)
+                .collect();
+            assert_eq!(contours.len(), 1, "nested squares form solid ink");
+            let d = f64::from(f32::from(outline.upem) * EMBOLDEN_EM_PER_SIDE);
+            assert_close(
+                "nested outer grows",
+                signed_area(&contours[0]),
+                grown_out(400.0 * 400.0, 1600.0, d),
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_line_contour_over_the_point_budget() {
+        let mut cmds = vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }];
+        cmds.extend((1..=MAX_FLATTENED_POINTS).map(|x| PathCmd::LineTo { x: x as f32, y: 0.0 }));
+        cmds.extend([
+            PathCmd::LineTo {
+                x: MAX_FLATTENED_POINTS as f32,
+                y: 600.0,
+            },
+            PathCmd::LineTo { x: 0.0, y: 600.0 },
+            PathCmd::Close,
+        ]);
+        let outline = GlyphOutline { upem: 1000, cmds };
+        assert!(embolden_glyph_outline(&outline).is_none());
+    }
+
+    #[test]
+    fn rejects_small_contours_over_the_total_point_budget() {
+        let outline = GlyphOutline {
+            upem: 1000,
+            cmds: (0..=MAX_FLATTENED_POINTS / 4)
+                .flat_map(|i| square((i % 64) as f32 * 80.0, (i / 64) as f32 * 80.0, 40.0))
+                .collect(),
+        };
+        assert!(embolden_glyph_outline(&outline).is_none());
+    }
+
+    #[test]
+    fn rejects_oversized_coordinates() {
+        let outline = GlyphOutline {
+            upem: 1000,
+            cmds: square(0.0, 0.0, 1e30),
+        };
+        let result = std::panic::catch_unwind(|| embolden_glyph_outline(&outline));
+        assert!(matches!(result, Ok(None)));
     }
 
     #[test]
@@ -479,6 +536,15 @@ mod tests {
             }
         }
         contours
+    }
+
+    fn signed_area(contour: &[[f32; 2]]) -> f64 {
+        let mut area = 0.0;
+        for (index, a) in contour.iter().enumerate() {
+            let b = contour[(index + 1) % contour.len()];
+            area += f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1]);
+        }
+        0.5 * area
     }
 
     fn perimeter(contour: &[[f32; 2]]) -> f64 {
