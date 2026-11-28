@@ -1,3 +1,4 @@
+import { acquire } from './asset-cache';
 import type { BundledFontFace } from './manifest';
 
 export class HttpFontError extends Error {
@@ -76,8 +77,19 @@ export async function readFontBytes(
   url: URL,
   timeoutMs?: number,
 ): Promise<ArrayBuffer> {
+  const href = url.href;
   const onDisk = readFileAsset(url);
   if (onDisk) return onDisk;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return fetchFontBytes(file, url, timeoutMs);
+  const lease = acquire(`bytes|${href}|${timeoutMs ?? ''}`);
+  try {
+    return await lease.read(() => fetchFontBytes(file, new URL(href), timeoutMs));
+  } finally {
+    lease.release();
+  }
+}
+
+async function fetchFontBytes(file: string, url: URL, timeoutMs?: number): Promise<ArrayBuffer> {
   const response = await fetch(
     url,
     timeoutMs === undefined
