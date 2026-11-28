@@ -314,6 +314,97 @@ test('a shift-click queued behind refused invokes with no selection is sent as a
   } finally { store.dispose(); }
 });
 
+test('a queued shift-click extends the selection from the preceding click', async () => {
+  const state = { ...initial(), selection: null };
+  const projection = createPresentationCommandProjection();
+  projection.initialize(state.version);
+  let deliver: (message: unknown) => void = () => {};
+  let acknowledgeNotes = () => {};
+  const sent: PresentationSharedEnvelope[] = [];
+  const transport: SessionTransport = {
+    post(message) {
+      if (!isClientMessage(message) || message.kind !== 'call') return;
+      const reply = (value: unknown) => deliver({ protocol: 1, kind: 'reply', id: message.id, ok: true, value });
+      if (message.method === 'openCommandEditor') reply({ ...state, shared: projection.ack(state) });
+      else if (message.method === 'edit') {
+        const command = message.args[0] as PresentationSharedEnvelope;
+        sent.push(command);
+        if (command.seq === 1) acknowledgeNotes = () => {
+          projection.commit('v1');
+          reply(projection.ack({ ...state, version: 'v1', throughSeq: 1, frame: undefined,
+            outcomes: [{ seq: 1, status: 'applied', committed: true }] }));
+        };
+      }
+    },
+    listen(listener) { deliver = listener; return () => {}; },
+    onError() { return () => {}; },
+    close() {},
+  };
+  const client = await createSharedPresentationCommandClient(new Uint8Array(),
+    { session: state.session, incarnation: state.incarnation }, transport);
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    const notes = store.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes', args: ['slide', 'n'],
+      inputTime: 1, undoGroup: 'notes' } });
+    void store.dispatch({ kind: 'selectAtPoint', payload: { frame: state.frame, x: 33, y: 53,
+      extend: false, inputTime: 2, undoGroup: 'pointer-1' } }).catch(() => {});
+    const at = peerlessInputReference(store, true)!;
+    void store.dispatch({ kind: 'selectAtPoint', payload: { frame: state.frame, x: 47, y: 53,
+      at, extend: true, inputTime: 3, undoGroup: 'pointer-2' } }).catch(() => {});
+    expect(sent.map(({ kind }) => kind)).toEqual(['invoke']);
+    expect(store.getSnapshot().waitingInputCount).toBe(2);
+    acknowledgeNotes();
+    await notes;
+    expect(sent[1]).toMatchObject({ kind: 'selectAtPoint', seq: 2 });
+    expect(sent[2]).toMatchObject({ kind: 'selectAtPoint', seq: 3, afterSeq: 2,
+      payload: { at: { source: 'afterSeq', seq: 2 } } });
+    expect(sent[2]?.payload).toMatchObject({ extend: true });
+  } finally { store.dispose(); await client.dispose(); projection.dispose(); }
+});
+
+test('a queued relative move keeps its selection reference after notes edits are refused', async () => {
+  const client = new FakeCommandClient();
+  client.state.selection = null;
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    const notesEdits = ['n', 'm'].map((notes) => store.dispatch({ kind: 'invoke', payload: {
+      method: 'setSlideNotes', args: ['slide', notes], inputTime: 1, undoGroup: 'notes',
+    } }));
+    const at = peerlessInputReference(store, true)!;
+    void store.dispatch({ kind: 'moveShape', payload: { frame: client.state.frame, shapeId: 'box',
+      at, delta: { x: 10, y: 0 }, inputTime: 2, undoGroup: 'shape' } }).catch(() => {});
+    expect(client.envelopes).toHaveLength(1);
+    for (const [index, edit] of notesEdits.entries()) {
+      const seq = index + 1;
+      client.ack(seq, { selection: null, outcomes: [{ seq, status: 'refused', reason: 'invalid-payload', committed: false }] });
+      await edit;
+    }
+    expect(client.envelopes[2]).toMatchObject({ kind: 'moveShape', seq: 3, payload: { at: { source: 'afterSeq', seq: 0 } } });
+  } finally { store.dispose(); }
+});
+
+test('a queued selection keeps the state unknown while it is in flight', async () => {
+  const client = new FakeCommandClient();
+  client.state.selection = null;
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    const notesEdits = ['n', 'm'].map((notes) => store.dispatch({ kind: 'invoke', payload: {
+      method: 'setSlideNotes', args: ['slide', notes], inputTime: 1, undoGroup: 'notes',
+    } }));
+    expect(peerlessKnownState(store)).toBe(false);
+    store.setSelection(selection(2));
+    for (const [index, edit] of notesEdits.entries()) {
+      const seq = index + 1;
+      client.ack(seq, { selection: null, outcomes: [{ seq, status: 'refused', reason: 'invalid-payload', committed: false }] });
+      await edit;
+    }
+    const sent = client.envelopes[2];
+    expect(sent).toMatchObject({ kind: 'setSelection', seq: 3, payload: { selection: selection(2) } });
+    expect(peerlessKnownState(store)).toBe(false);
+    expect(sent).toMatchObject({ payload: { at: { source: 'afterSeq', seq: 0 } } });
+  } finally { store.dispose(); }
+});
+
 test('insertText keeps an earlier selection reference from before store attachment', async () => {
   const client = new FakeCommandClient();
   for (const seq of [1, 2]) {
