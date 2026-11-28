@@ -566,11 +566,11 @@ fn write_margins(writer: &mut XmlWriter, margins: Option<&CellMargins>, element:
     };
     let values = [
         (margins.top.as_ref(), "w:top"),
-        (margins.start.as_ref(), "w:start"),
         (margins.left.as_ref(), "w:left"),
+        (margins.start.as_ref(), "w:start"),
         (margins.bottom.as_ref(), "w:bottom"),
-        (margins.end.as_ref(), "w:end"),
         (margins.right.as_ref(), "w:right"),
+        (margins.end.as_ref(), "w:end"),
     ];
     if !values.iter().any(|(value, _)| value.is_some()) {
         return;
@@ -773,6 +773,14 @@ mod tests {
                 {"type": "tableCell", "content": [], "formatting": {"margins": {
                     "start": {"value": 90, "type": "dxa"},
                     "end": {"value": 100, "type": "dxa"}
+                }}},
+                {"type": "tableCell", "content": [], "formatting": {"margins": {
+                    "top": {"value": 110, "type": "dxa"},
+                    "left": {"value": 120, "type": "dxa"},
+                    "start": {"value": 130, "type": "dxa"},
+                    "bottom": {"value": 140, "type": "dxa"},
+                    "right": {"value": 150, "type": "dxa"},
+                    "end": {"value": 160, "type": "dxa"}
                 }}}
             ]}]
         }))
@@ -797,6 +805,14 @@ mod tests {
         assert!(
             xml.contains(
                 "<w:tcMar><w:start w:w=\"90\" w:type=\"dxa\"/><w:end w:w=\"100\" w:type=\"dxa\"/></w:tcMar>"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                "<w:tcMar><w:top w:w=\"110\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/>\
+                 <w:start w:w=\"130\" w:type=\"dxa\"/><w:bottom w:w=\"140\" w:type=\"dxa\"/>\
+                 <w:right w:w=\"150\" w:type=\"dxa\"/><w:end w:w=\"160\" w:type=\"dxa\"/></w:tcMar>"
             ),
             "{xml}"
         );

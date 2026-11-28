@@ -14,6 +14,8 @@ const MARGINS =
   '<w:top w:w="80" w:type="dxa"/><w:start w:w="120" w:type="dxa"/>' +
   '<w:bottom w:w="80" w:type="dxa"/><w:end w:w="240" w:type="dxa"/>';
 
+const TABLE_MARGINS = '<w:start w:w="60" w:type="dxa"/><w:end w:w="90" w:type="dxa"/>';
+
 const cell = (text: string) =>
   `<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/><w:tcMar>${MARGINS}</w:tcMar><w:vAlign w:val="center"/></w:tcPr>` +
   `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`;
@@ -99,19 +101,24 @@ describe('logical cell margins survive a save after an edit', () => {
   describe.each(Object.keys(EDITS) as (keyof typeof EDITS)[])('after %s', (name) => {
     it('keeps w:start and w:end in cell and table margins, unswapped in a right-to-left table', async () => {
       const [text, replacement] = EDITS[name];
-      const saved = await saveAfterReplace(fixture(name.endsWith('rewrites the body')), text, replacement);
+      const rewritesBody = name === 'a body paragraph edit that rewrites the body';
+      const saved = await saveAfterReplace(fixture(rewritesBody), text, replacement);
       const xml = documentXml(saved);
       expect(xml).toContain(replacement);
+      if (rewritesBody) expect(xml).not.toContain('<!-- note -->');
       const written = tables(xml);
       expect(written).toHaveLength(2);
       for (const tbl of written) {
         expect(margins(tbl, 'tcMar')).toEqual([MARGINS, MARGINS]);
-        expect(margins(tbl, 'tblCellMar')).toEqual([
-          '<w:start w:w="60" w:type="dxa"/><w:end w:w="90" w:type="dxa"/>',
-        ]);
+        expect(margins(tbl, 'tblCellMar')).toEqual([TABLE_MARGINS]);
       }
       const reopened = documentXml(await saveAfterReplace(saved, replacement, text));
-      for (const tbl of tables(reopened)) expect(margins(tbl, 'tcMar')).toEqual([MARGINS, MARGINS]);
+      const reopenedTables = tables(reopened);
+      expect(reopenedTables).toHaveLength(2);
+      for (const tbl of reopenedTables) {
+        expect(margins(tbl, 'tcMar')).toEqual([MARGINS, MARGINS]);
+        expect(margins(tbl, 'tblCellMar')).toEqual([TABLE_MARGINS]);
+      }
     });
   });
 });
