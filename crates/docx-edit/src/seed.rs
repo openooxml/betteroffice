@@ -5027,6 +5027,7 @@ fn paragraph_units(
     let mut opaque_sequences = Vec::new();
     let mut comment_marks = Vec::new();
     let mut raw_marks = Vec::new();
+    let mut move_range_starts = HashMap::new();
     let mut boundaries = Some(Vec::new());
     let mut unit_counts = Vec::new();
     let style_formatting = paragraph_style_formatting(paragraph, styles, extra_run_formatting);
@@ -5051,11 +5052,13 @@ fn paragraph_units(
                     _ => "w:moveToRangeEnd",
                 };
                 if let Some(id) = field(Some(content), "id").and_then(Value::as_f64) {
+                    let range = (kind.starts_with("moveFrom"), js_number(id));
                     let mut writer = XmlWriter::with_capacity(80);
                     writer
                         .start_element(element)
-                        .attribute("w:id", &js_number(id));
+                        .attribute("w:id", &range.1);
                     let assoc = if kind.ends_with("Start") {
+                        move_range_starts.insert(range, start);
                         for (key, attribute) in [
                             ("author", "w:author"),
                             ("date", "w:date"),
@@ -5065,6 +5068,8 @@ fn paragraph_units(
                                 writer.attribute(attribute, value);
                             }
                         }
+                        Assoc::After
+                    } else if move_range_starts.get(&range) == Some(&start) {
                         Assoc::After
                     } else {
                         Assoc::Before

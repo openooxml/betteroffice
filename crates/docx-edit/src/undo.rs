@@ -252,6 +252,7 @@ impl DocUndoManager {
             .transact()
             .get_map(crate::RAW_INLINES)
             .expect("raw inlines root is declared");
+        inner.expand_scope(doc.yrs_doc(), &raw_inlines);
         let observe_anchors = |root: &MapRef| {
             let state = Arc::clone(&anchor_state);
             root.observe_deep(move |txn, _| {

@@ -1587,6 +1587,7 @@ function paragraphUnits(
   const opaqueSequences: string[] = [];
   const commentMarks: CommentMark[] = [];
   const rawMarks: RawMark[] = [];
+  const moveRangeStarts = new Map<string, number>();
   let boundaries: Attrs[] | undefined = [];
   const styleFormatting = paragraphStyleFormatting(paragraph, styleResolver, extraRunFormatting);
 
@@ -1594,13 +1595,19 @@ function paragraphUnits(
     const start = units.length;
     if (content.type === 'commentRangeStart' || content.type === 'commentRangeEnd') {
       commentMarks.push({ unit: start, start: content.type === 'commentRangeStart', id: content.id });
-    } else if (content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart') {
-      const attributes = moveRangeAttribute('id', String(content.id)) + moveRangeAttribute('author', content.author) +
-        moveRangeAttribute('date', content.date) + moveRangeAttribute('name', content.name);
-      rawMarks.push({ unit: start, assoc: 'after', xml: `<w:${content.type}${attributes}/>` });
-    } else if (content.type === 'moveFromRangeEnd' || content.type === 'moveToRangeEnd') {
-      const id = moveRangeAttribute('id', String(content.id));
-      rawMarks.push({ unit: start, assoc: 'before', xml: `<w:${content.type}${id}/>` });
+    } else if (
+      content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart' ||
+      content.type === 'moveFromRangeEnd' || content.type === 'moveToRangeEnd'
+    ) {
+      const range = `${content.type.startsWith('moveFrom')}:${content.id}`;
+      let attributes = moveRangeAttribute('id', String(content.id));
+      if (content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart') {
+        moveRangeStarts.set(range, start);
+        attributes += moveRangeAttribute('author', content.author) + moveRangeAttribute('date', content.date) +
+          moveRangeAttribute('name', content.name);
+      }
+      const assoc = moveRangeStarts.get(range) === start ? 'after' : 'before';
+      rawMarks.push({ unit: start, assoc, xml: `<w:${content.type}${attributes}/>` });
     } else if (content.type === 'run') {
       const boundary = runBoundary(content, styleFormatting, styleResolver);
       if (boundary && boundaries) boundaries.push(boundary);

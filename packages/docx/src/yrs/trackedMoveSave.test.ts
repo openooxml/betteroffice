@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseDocx } from '../docx';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -18,6 +19,7 @@ const BETWEEN = '<w:p><w:r><w:t>Paragraph between the move ends.</w:t></w:r></w:
 const MOVE_TO = `<w:p><w:moveToRangeStart w:id="63" ${STAMP} w:name="move1"/><w:moveTo w:id="64" ${STAMP}><w:r><w:t>${MOVED}</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="63"/></w:p>`;
 const EDITED = '<w:p><w:r><w:t>The annual fee covers support.</w:t></w:r></w:p>';
 const SECTION = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>';
+const EMPTY_MOVE_FROM = `<w:moveFromRangeStart w:id="65" ${STAMP} w:name="empty"/><w:moveFromRangeEnd w:id="65"/>`;
 
 function docx(body: string): Uint8Array {
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
@@ -93,12 +95,87 @@ describe('a tracked move', () => {
     expectMove(saved, firstEdit);
 
     const reopened = await newSession();
-    const { document } = reopened.openDocx(saved, true);
+    reopened.openDocx(saved, true);
     const projected = await newSession();
-    documentToYrs(projected, document);
+    documentToYrs(projected, await parseDocx(saved.buffer as ArrayBuffer, { preloadFonts: false }));
     const rangeMarks = reopened.resolveRawMarks();
     expect(rangeMarks).toHaveLength(4);
     expect(projected.resolveRawMarks()).toEqual(rangeMarks);
     expectMove(await replacedAndSaved(reopened, firstEdit, secondEdit), secondEdit);
+  });
+
+  for (const seeder of ['Rust', 'TypeScript']) {
+    it(`keeps an empty move range in order after typing at its offset (${seeder} seeder)`, async () => {
+      const bytes = docx(`<w:p>${EMPTY_MOVE_FROM}</w:p>`);
+      const session = await newSession();
+      session.openDocx(bytes, seeder === 'Rust');
+      if (seeder === 'TypeScript') {
+        documentToYrs(session, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
+      }
+      const { paraId } = session.paragraphs('body')[0]!;
+      session.insertText({ story: 'body', paraId, offset: 0 }, 'Typed into the empty paragraph.');
+      expect(session.resolveRawMarks().map(mark => mark.xml).join('')).toBe(EMPTY_MOVE_FROM);
+      const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+      expect(xml).toContain('Typed into the empty paragraph.');
+      expect(xml).toContain(EMPTY_MOVE_FROM);
+    });
+  }
+
+  for (const [tag, moveId] of [['ins', '64'], ['del', '62']] as const) {
+    it(`gives a same-author w:${tag} adjacent to a move its own id and plain stamp`, async () => {
+      const session = await newSession();
+      const source = tag === 'ins' ? MOVE_TO : MOVE_FROM.replace('<w:p>', '<w:p><w:r><w:t>X</w:t></w:r>');
+      session.openDocx(docx(source), true);
+      const { paraId } = session.paragraphs('body')[0]!;
+      const author = { name: 'Alice Editor', date: '2026-06-01T09:30:00Z' };
+      const start = { paraId, offset: 0 };
+      const receipt = tag === 'ins'
+        ? session.insertText({ story: 'body', ...start }, 'X', author)
+        : session.deleteRange({ story: 'body', start, end: { paraId, offset: 1 } }, author);
+      expect(receipt.revisionId).not.toBeNull();
+      expect(receipt.revisionId).not.toBe(moveId);
+      const edited = session.storySegments('body').find(segment => segment.kind === 'text' && segment.text === 'X');
+      expect(edited?.attributes[tag]).toMatchObject({ id: receipt.revisionId, author: author.name });
+      expect(edited?.attributes[tag]).not.toHaveProperty('isMovePair');
+      const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+      const savedId = xml.match(new RegExp(`<w:${tag}\\b[^>]*w:id="([^"]+)"`))?.[1];
+      expect(savedId).toBeDefined();
+      expect(savedId).not.toBe(moveId);
+      expect(xml).toContain(`<w:${tag === 'ins' ? 'moveTo' : 'moveFrom'} w:id="${moveId}"`);
+    });
+  }
+
+  for (const resolution of ['acceptChange', 'rejectChange'] as const) {
+    it(`removes both move ranges on ${resolution} and restores them on undo`, async () => {
+      const session = await newSession();
+      session.openDocx(docx(`${MOVE_FROM}${BETWEEN}${MOVE_TO}<w:p>${EMPTY_MOVE_FROM}</w:p>`), true);
+      session.beginUndoCapture();
+      const paragraphs = session.paragraphs('body');
+      const range = {
+        story: 'body',
+        start: { paraId: paragraphs[0]!.paraId, offset: 0 },
+        end: { paraId: paragraphs[2]!.paraId, offset: MOVED.length },
+      };
+      expect(session[resolution](range).revisionIds.sort()).toEqual(['62', '64']);
+      const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+      expect(xml).not.toMatch(/<w:move(?:From|To)(?:Range(?:Start|End))?\b[^>]*w:id="6[1-4]"/);
+      expect(xml).toContain(EMPTY_MOVE_FROM);
+      expect(xml.split(MOVED)).toHaveLength(2);
+      expect(xml.indexOf(MOVED) > xml.indexOf(BETWEEN)).toBe(resolution === 'acceptChange');
+      expect(session.undo()).toBe(true);
+      expect(session.resolveRawMarks()).toHaveLength(6);
+    });
+  }
+
+  it('keeps a partly resolved range until its remaining move content is accepted by id', async () => {
+    const session = await newSession();
+    session.openDocx(docx(`${MOVE_FROM}${MOVE_TO}`), true);
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.acceptChange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 1 } });
+    expect(session.resolveRawMarks()).toHaveLength(4);
+    session.acceptChange({ revisionId: '62' });
+    const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+    expect(xml).not.toMatch(/<w:moveFromRange(?:Start|End)\b/);
+    expect(xml).toContain(MOVE_TO);
   });
 });
