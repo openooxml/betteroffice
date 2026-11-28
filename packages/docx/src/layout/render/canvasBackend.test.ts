@@ -643,7 +643,7 @@ describe('Canvas substitute widths', () => {
 
     for (const fillEnabled of [true, false]) {
       const { ctx } = recordingContext(new Map());
-      const stroke = mock((_path: Path2D) => {});
+      const stroke = mock((_path?: Path2D) => {});
       ctx.stroke = stroke;
       const fill = spyOn(ctx, 'fill');
 
