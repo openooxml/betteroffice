@@ -1,13 +1,17 @@
 import { textChunks } from './slices';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
 import pack from '../../fonts-cjk/assets/manifest.json';
 import { createFontProvider as cdn } from './cdn';
 import { decodeFontFace, type FontDecoder } from './decode';
+import { loadImplicitFontAsset } from './fontCdn';
+import { spyOnFontFetch } from './fontFetch.test-support';
 import { createFontProvider } from './index';
 import { openProgressiveFace, sliceSourceOf, type SliceLocation, type SliceRef, type SliceTransport } from './progressive';
 import { openSlicedFace } from './progressive-entry';
 import { chunkEntries, parseSkeleton } from './slices';
+import { fontAssetResponse } from './test-assets';
 
 const assets = new URL('../../fonts-cjk/assets/', import.meta.url);
 const sha = (bytes: ArrayBuffer) => createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
@@ -55,6 +59,126 @@ function flipping(file: string): SliceTransport {
 
 const jp = pack.faces.find((face) => face.file === 'NotoSansJP-Regular.otf.zst')!;
 const jpRef = jp.slices as SliceRef;
+
+function deferred<T>() {
+  return Promise.withResolvers<T>();
+}
+
+function beforeFontLoadFinishes<T>(event: Promise<T>, load: Promise<unknown>, description: string): Promise<T> {
+  return withinTestBudget(Promise.race([event, load.then(() => {
+    throw new Error(`Font load finished before ${description}`);
+  })]), description);
+}
+
+test.each(['implicit', 'configured'] as const)('count proof: three %s progressive readers fetch each slice once and own their buffers', async (mode) => {
+  const base = 'https://concurrent-slices.example/assets/';
+  const implicit = mode === 'implicit';
+  const { skeleton, core, chunks } = JSON.parse(new TextDecoder().decode(await read(jpRef.index))) as Index;
+  const chunk = chunks[0]!;
+  const layout = parseSkeleton(await decode(skeleton.file));
+  let glyph = 0;
+  while (glyph < layout.numGlyphs && layout.chunkOfGlyph(glyph) !== chunk.id) glyph++;
+  expect(glyph).toBeLessThan(layout.numGlyphs);
+  const files = [jpRef.index, skeleton.file, core.file, chunk.file];
+  const assets = new Map(await Promise.all(files.map(async (file) => [
+    file, { bytes: await read(file), arrivals: 0, requests: 0, ready: deferred<void>() },
+  ] as const)));
+  const inputs = Array.from({ length: 3 }, (): ArrayBuffer[] => []);
+  const fetch = spyOnFontFetch(async (input) => {
+    const href = String(input);
+    if (!href.startsWith(base)) return fontAssetResponse(input);
+    const asset = assets.get(href.slice(base.length))!;
+    asset.requests++;
+    await asset.ready.promise;
+    return new Response(asset.bytes);
+  });
+  const openings = inputs.map((encoded) => {
+    let resolvingOpen = implicit;
+    const url = Object.assign(async (file: string) => {
+      if (resolvingOpen) {
+        resolvingOpen = false;
+      } else {
+        const asset = assets.get(file)!;
+        if (++asset.arrivals === inputs.length) asset.ready.resolve();
+      }
+      return new URL(file, base);
+    }, { implicitCdn: () => implicit });
+    const decoder: FontDecoder = (bytes, options) => decodeFontFace(bytes, options.dict, options);
+    return openSlicedFace({
+      ref: jpRef, base, url, decoder, retain: false, timeoutMs: implicit ? undefined : 30_000,
+      decode: async (bytes, maxOutput) => {
+        encoded.push(bytes);
+        return (await decoder(bytes, { codec: 'zstd', maxOutput })).font;
+      },
+    });
+  });
+  let glyphLoads: Promise<number>[] = [];
+  try {
+    const faces = await withinTestBudget(Promise.all(openings), 'three progressive faces opening');
+    expect(new Set(faces).size).toBe(3);
+    glyphLoads = faces.map((face) => face.ensureGlyphs([glyph]));
+    await withinTestBudget(Promise.all(glyphLoads), 'three progressive glyph loads');
+    expect([...assets.values()].map(({ requests }) => requests)).toEqual([1, 1, 1, 1]);
+    expect(new Set(inputs.flat()).size).toBe(9);
+    const expected = files.slice(1).map((file) => sha(assets.get(file)!.bytes)).sort();
+    expect(inputs.map((encoded) => encoded.map(sha).sort())).toEqual([expected, expected, expected]);
+    new Uint8Array(inputs[0]![0]!)[0] ^= 1;
+    expect(inputs.slice(1).map((encoded) => encoded.map(sha).sort())).toEqual([expected, expected]);
+  } finally {
+    for (const asset of assets.values()) asset.ready.resolve();
+    await Promise.allSettled([...openings, ...glyphLoads]);
+    fetch.mockRestore();
+  }
+});
+
+test('caller mutates its URL object after calling: a queued progressive index checks cooldown for the original URL', async () => {
+  const base = 'https://slice-cooldown.example/assets/';
+  const indexUrl = new URL(jpRef.index, base);
+  const { chunks } = JSON.parse(new TextDecoder().decode(await read(jpRef.index))) as Index;
+  const chunk = chunks[0]!;
+  const chunkUrl = new URL(chunk.file, base);
+  const started = deferred<void>();
+  const reply = deferred<void>();
+  const indexReady = deferred<URL>();
+  const requests: string[] = [];
+  const url = Object.assign((file: string) => file === jpRef.index ? indexReady.promise : Promise.resolve(new URL(file, base)), {
+    implicitCdn: () => true,
+  });
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = spyOnFontFetch(async (input) => {
+    const href = String(input);
+    requests.push(href);
+    if (href === chunkUrl.href) {
+      started.resolve();
+      await reply.promise;
+      return new Response(null, { status: 404 });
+    }
+    return new Response(await read(href.slice(base.length)));
+  });
+  const chunkRead = loadImplicitFontAsset(chunk.file, chunkUrl, 'cjk', async (bytes) => bytes);
+  try {
+    await beforeFontLoadFinishes(started.promise, chunkRead, 'the chunk request ahead of the index');
+    const opening = openProgressiveFace(jpRef, { ...transport([]), url });
+    const results = Promise.allSettled([chunkRead, opening]);
+    indexReady.resolve(indexUrl);
+    await indexReady.promise;
+    indexUrl.href = new URL('NotoSansKR-Regular/slices.json', base).href;
+    reply.resolve();
+
+    const [chunkResult, openResult] = await results;
+    expect(chunkResult).toMatchObject({ status: 'rejected', reason: { cause: { status: 404 } } });
+    expect(openResult).toHaveProperty('status', 'rejected');
+    if (chunkResult.status === 'rejected' && openResult.status === 'rejected') {
+      expect(openResult.reason).toBe(chunkResult.reason);
+    }
+    expect(requests).toEqual([chunkUrl.href]);
+  } finally {
+    reply.resolve();
+    await Promise.allSettled([chunkRead]);
+    fetch.mockRestore();
+    warning.mockRestore();
+  }
+});
 
 test('every sliced face reassembles from all its chunks to its recorded SHA-256 with the whole face tables', async () => {
   for (const face of pack.faces) {
