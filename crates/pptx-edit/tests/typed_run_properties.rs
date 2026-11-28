@@ -625,7 +625,9 @@ fn changing_a_paragraph_font_keeps_east_asian_text_and_quotes_in_one_run() {
     let saved = slide_xml(&session.save().unwrap());
     assert_eq!(
         runs(&saved),
-        [r#"<a:rPr><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>中文“日本”</a:t>"#]
+        [
+            r#"<a:rPr><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>中文“日本”</a:t>"#
+        ]
     );
 }
 
