@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
@@ -446,15 +447,20 @@ impl PendingSplice {
         indexed: Option<&IndexedStory>,
         inheriting: bool,
     ) -> Option<Self> {
+        let work = &doc.work_counts;
+        work.provenance_captures.fetch_add(1, Ordering::Relaxed);
         let seed_identity = doc.source_metadata()?.seed_identity(story_id)?;
         let generation = generation(txn)?;
-        let bounds = indexed
-            .and_then(|index| index.bounds_at(txn, start))
-            .or_else(|| {
-                crate::op::para_bounds(story, txn)
-                    .into_iter()
-                    .find(|bounds| bounds.start <= start && start <= bounds.pilcrow)
-            });
+        let bounds = if let Some(index) = indexed {
+            index
+                .bounds_at(txn, start)
+                .filter(|bounds| bounds.start <= start && start <= bounds.pilcrow)
+        } else {
+            work.provenance_story_scans.fetch_add(1, Ordering::Relaxed);
+            crate::op::para_bounds(story, txn)
+                .into_iter()
+                .find(|bounds| bounds.start <= start && start <= bounds.pilcrow)
+        };
         let mut bounds = bounds?;
         bounds.start = crate::ops::past_leading_blocks_indexed(story, txn, bounds.start, indexed);
         if !inheriting || end > bounds.pilcrow || start < bounds.start || end < start {
@@ -463,7 +469,12 @@ impl PendingSplice {
             } else {
                 end.saturating_sub(1).max(start)
             };
-            doc.mark_provenance_range(txn, story, start, to);
+            if indexed.is_some() && to <= bounds.pilcrow {
+                doc.mark_provenance_key(txn, &bounds.para_id);
+            } else {
+                work.provenance_story_scans.fetch_add(1, Ordering::Relaxed);
+                doc.mark_provenance_range(txn, story, start, to);
+            }
             return None;
         }
         let recorded = {

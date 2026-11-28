@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use serde_json::{Value, json};
 use yrs::{ReadTxn, Transact};
 
@@ -339,6 +341,32 @@ impl EditSessionCore {
             .story_segments(story)
             .map_err(EngineError::message)?;
         crate::segment_json::segments_json_string(&segments).map_err(EngineError::message)
+    }
+
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> EngineResult<String> {
+        match self
+            .engine
+            .doc()
+            .paragraph_segments(story, para_id)
+            .map_err(EngineError::message)?
+        {
+            Some(segments) => {
+                crate::segment_json::segments_json_string(&segments).map_err(EngineError::message)
+            }
+            None => Ok("null".to_owned()),
+        }
+    }
+
+    pub fn work_counts(&self) -> String {
+        let work = &self.engine.doc().work_counts;
+        json!({
+            "wholeStoryReads": work.whole_story_reads.load(Ordering::Relaxed),
+            "paragraphReads": work.paragraph_reads.load(Ordering::Relaxed),
+            "storyIndexBuilds": work.story_index_builds.load(Ordering::Relaxed),
+            "provenanceCaptures": work.provenance_captures.load(Ordering::Relaxed),
+            "provenanceStoryScans": work.provenance_story_scans.load(Ordering::Relaxed),
+        })
+        .to_string()
     }
 
     /// `story_segments` split after each pilcrow into units, as one hex digest
