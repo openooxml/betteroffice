@@ -5,7 +5,7 @@ import type { LocaleStrings, Translations } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import { captureInlinePositionEmuFromDisplayList } from '@betteroffice/docx/layout/render';
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
-import { createYrsSidebarProjection } from '@betteroffice/docx/layout/render';
+import { createYrsSidebarProjection, yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
@@ -340,13 +340,18 @@ export interface DocxCommandsHandle {
   ): Promise<DocxCommandResult>;
 }
 
+interface DocxCommandBindingHandle extends DocxCommandsHandle {
+  acceptReviewChanges(revisionIds: readonly number[]): Promise<void>;
+}
+
 /** Creates the editor's command store and binds it to live editor state. */
-export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHandle {
+export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBindingHandle {
   const [controller] = useState(createDocxCommandController);
   const latest = useRef(inputs);
   latest.current = inputs;
   const documentVersion = useRef(0);
   const revisions = useRef<RevisionIndex | null>(null);
+  const batchedReviewAccepts = useRef(new WeakSet<NonNullable<DocxCommandArgs['reviewAccept']>>());
   const continuations = useRef(new Map<DocxCommandDialog, DocxDeferredCommand>());
   const openDialog = useRef((dialog: DocxCommandDialog): void => {
     const [id, args, target] = DIALOG_COMMANDS[dialog];
@@ -677,7 +682,9 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
           if (id === 'reviewAccept') session.acceptChange({ revisionId });
           else session.rejectChange({ revisionId });
           current.pagedEditorRef.current?.syncYrsInputState(true);
-          current.refreshTrackedChanges(session);
+          if (id !== 'reviewAccept' || !target || !batchedReviewAccepts.current.has(target)) {
+            current.refreshTrackedChanges(session);
+          }
           return executed(true);
         }
         case 'reviewPrevious':
@@ -945,6 +952,32 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
   );
 
   return useMemo(() => {
+    const acceptReviewChanges = async (revisionIds: readonly number[]) => {
+      const { pagedEditorRef, viewerSession } = latest.current;
+      const session = viewerSession ? null : pagedEditorRef.current?.getYrsSession();
+      if (!session) return;
+
+      const sidebarIds = new Map<number, string>();
+      const pending: Promise<DocxCommandResult>[] = [];
+      try {
+        for (const { revisionId } of session.listRevisions()) {
+          const sidebarId = yrsIdToNumericId(revisionId);
+          if (!sidebarIds.has(sidebarId)) sidebarIds.set(sidebarId, revisionId);
+        }
+        for (const sidebarId of revisionIds) {
+          const revisionId = sidebarIds.get(sidebarId);
+          if (revisionId === undefined) continue;
+          const args = { revisionId };
+          batchedReviewAccepts.current.add(args);
+          pending.push(controller.store.execute('reviewAccept', args));
+        }
+      } finally {
+        await Promise.allSettled(pending);
+        if (pagedEditorRef.current?.getYrsSession() === session) {
+          latest.current.refreshTrackedChanges(session);
+        }
+      }
+    };
     const complete: DocxCommandsHandle['complete'] = (dialog, write) => {
       const continuation = continuations.current.get(dialog);
       if (continuation) return continuation.complete(write);
@@ -956,6 +989,6 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
         },
       });
     };
-    return { controller, open: openDialog, complete };
+    return { controller, open: openDialog, complete, acceptReviewChanges };
   }, [controller, openDialog]);
 }

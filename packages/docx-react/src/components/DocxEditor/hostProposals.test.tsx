@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { LEGACY_SYNC_API_PROP } from './peerless/contracts';
-import { afterAll, afterEach, beforeAll, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
@@ -10,6 +10,7 @@ if (ownsDom) GlobalRegistrator.register();
 
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
+import * as sidebarProjection from '@betteroffice/docx/layout/render';
 import type { DocxProposalRequest, YrsRevisionInfo } from '@betteroffice/docx/yrs';
 import {
   DocxEditor,
@@ -61,7 +62,7 @@ async function until(done: () => boolean) {
   expect(done()).toBe(true);
 }
 
-function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayBuffer {
+function documentWithBody(body: string): ArrayBuffer {
   const parts = new Map<string, Uint8Array>();
   parts.set(
     '[Content_Types].xml',
@@ -81,6 +82,17 @@ function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayB
         '</Relationships>'
     )
   );
+  parts.set(
+    'word/document.xml',
+    toBytes(
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">' +
+        `<w:body>${body}<w:sectPr/></w:body></w:document>`
+    )
+  );
+  return rezipPartsToArrayBuffer(parts);
+}
+
+function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayBuffer {
   const insertion =
     tracked === 'replacement'
       ? '<w:del w:id="1" w:author="Reviewer" w:date="2026-09-29T00:00:00Z"><w:r><w:delText>Original</w:delText></w:r></w:del>' +
@@ -88,14 +100,19 @@ function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayB
       : tracked
         ? '<w:ins w:id="1" w:author="Reviewer" w:date="2026-09-29T00:00:00Z"><w:r><w:t>Reviewed</w:t></w:r></w:ins>'
         : '';
-  parts.set(
-    'word/document.xml',
-    toBytes(
-      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">' +
-        `<w:body><w:p w14:paraId="00000001"><w:r><w:t>${text}</w:t></w:r>${insertion}</w:p><w:sectPr/></w:body></w:document>`
-    )
+  return documentWithBody(
+    `<w:p w14:paraId="00000001"><w:r><w:t>${text}</w:t></w:r>${insertion}</w:p>`
   );
-  return rezipPartsToArrayBuffer(parts);
+}
+
+function reviewDocument(paragraphCount: number): ArrayBuffer {
+  const paragraphs = Array.from({ length: paragraphCount }, (_, index) =>
+    `<w:p><w:r><w:t>Paragraph ${index + 1}</w:t></w:r>` +
+    `<w:ins w:id="${2 * index + 1}" w:author="Reviewer"><w:r><w:t xml:space="preserve"> added</w:t></w:r></w:ins>` +
+    '<w:r><w:t xml:space="preserve"> and kept</w:t></w:r>' +
+    `<w:del w:id="${2 * index + 2}" w:author="Reviewer"><w:r><w:delText xml:space="preserve"> removed</w:delText></w:r></w:del></w:p>`
+  );
+  return documentWithBody(paragraphs.join(''));
 }
 
 async function selectRevisionText(
@@ -280,6 +297,85 @@ test('native revisions still open the sidebar with host proposals enabled', asyn
   });
   expect(sidebar).toHaveBeenCalledWith(true);
   expect(view.container.querySelectorAll('.docx-tracked-change-card')).toHaveLength(1);
+});
+
+for (const paragraphCount of [3, 8]) {
+  test(`Accept All maps and refreshes the sidebar once for ${paragraphCount * 2} revisions`, async () => {
+    const ref = createRef<DocxEditorRef>();
+    const view = render(
+      <DocxEditor
+        experimentalWorkerOpen={false}
+        ref={ref}
+        documentBuffer={reviewDocument(paragraphCount)}
+        commentsSidebarOpen
+        showToolbar={false}
+      />
+    );
+    const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+    const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
+    await until(() => acceptAll() !== null && cards().length === paragraphCount * 2);
+    const editor = ref.current!.getEditorRef()!;
+    const session = editor.getYrsSession()!;
+    const listRevisions = spyOn(session, 'listRevisions');
+    const accept = spyOn(session, 'acceptChange');
+    const refreshSidebar = spyOn(sidebarProjection, 'extractTrackedChangesFromYrs');
+    try {
+      await act(async () => {
+        const beforeMapping = session.workCounts().storyDiffs;
+        acceptAll()!.click();
+        expect(listRevisions).toHaveBeenCalledTimes(1);
+        expect(accept).not.toHaveBeenCalled();
+        expect(session.workCounts().storyDiffs - beforeMapping).toBeLessThanOrEqual(1);
+        await editor.flushPendingInput();
+      });
+      await until(() => cards().length === 0 && acceptAll() === null);
+      expect(accept.mock.calls).toEqual(
+        Array.from({ length: paragraphCount * 2 }, (_, index) => [{ revisionId: String(index + 1) }])
+      );
+      expect(refreshSidebar.mock.calls.map(([revisions]) => revisions.length)).toEqual([0]);
+      expect(session.listRevisions()).toEqual([]);
+      expect(session.paragraphs('body').map(({ text }) => text)).toEqual(
+        Array.from({ length: paragraphCount }, (_, index) => `Paragraph ${index + 1} added and kept`)
+      );
+    } finally {
+      refreshSidebar.mockRestore();
+      accept.mockRestore();
+      listRevisions.mockRestore();
+    }
+  });
+}
+
+test('accepting a single sidebar card refreshes the remaining revisions', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      documentBuffer={reviewDocument(1)}
+      commentsSidebarOpen
+      showToolbar={false}
+    />
+  );
+  const insertion = () => view.container.querySelector<HTMLButtonElement>(
+    '.docx-tracked-change-card[data-revision-id="1"] button[title="Accept change"]'
+  );
+  await until(() => insertion() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const refreshSidebar = spyOn(sidebarProjection, 'extractTrackedChangesFromYrs');
+  try {
+    await act(async () => {
+      insertion()!.click();
+      await editor.flushPendingInput();
+      expect(refreshSidebar.mock.calls.map(([revisions]) => revisions.map(({ revisionId }) => revisionId)))
+        .toEqual([['2']]);
+    });
+  } finally {
+    refreshSidebar.mockRestore();
+  }
+  await until(() => insertion() === null);
+  const cards = view.container.querySelectorAll('.docx-tracked-change-card');
+  expect([...cards].map((card) => card.getAttribute('data-revision-id'))).toEqual(['2']);
+  expect(editor.getYrsSession()!.listRevisions().map(({ revisionId }) => revisionId)).toEqual(['2']);
 });
 
 test('allowHostProposals admits only the proposal methods in a read-only editor', async () => {
