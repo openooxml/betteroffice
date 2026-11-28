@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::block::{BlockContent, is_bookmark_block, story_block_elements, table_part_elements};
 use crate::inline::{ComplexField, InlineNode, RunContent, parse_run};
+use crate::notes::{Note, parse_note_type};
 use crate::paragraph::{Paragraph, ParagraphContent, TrackedInline, parse_tracked_change_info};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::paragraph_patch::{DonorV1, ParagraphPatchV1};
@@ -28,6 +29,19 @@ pub(super) struct FieldParagraph {
 struct SourceEdits<'a> {
     removed: HashSet<u32>,
     patches: HashMap<u32, &'a ParagraphPatchV1>,
+}
+
+impl<'a> SourceEdits<'a> {
+    fn new(part: Option<&'a S13SplicedPart>) -> Self {
+        part.map_or_else(Self::default, |part| Self {
+            removed: part.removed.iter().copied().collect(),
+            patches: part
+                .paragraph_patches
+                .iter()
+                .map(|patch| (patch.ordinal, patch))
+                .collect(),
+        })
+    }
 }
 
 pub(super) fn paragraph_key(paragraph: &Paragraph) -> usize {
@@ -516,17 +530,20 @@ fn opening_field<'a>(
         })
 }
 
-fn table_closing_run(table: &XmlElement) -> Option<(&XmlElement, &XmlElement)> {
+fn table_closing_run<'a>(
+    table: &'a XmlElement,
+    target: Option<&XmlElement>,
+) -> Option<(&'a XmlElement, &'a XmlElement)> {
     let mut stack = vec![(table, None, None)];
     let mut depth = 0;
     let mut closing = None;
     while let Some((element, cell, parent)) = stack.pop() {
-        let cell = if element.local_name() == "tc" {
-            Some(element)
-        } else {
-            cell
-        };
-        if element.local_name() == "fldChar" {
+        let cell = cell.or_else(|| (element.local_name() == "tc").then_some(element));
+        if let Some(target) = target {
+            if std::ptr::eq(element, target) {
+                return Some((cell?, element));
+            }
+        } else if element.local_name() == "fldChar" {
             match element.attribute(Some("w"), "fldCharType") {
                 Some("begin") => depth += 1,
                 Some("end") if depth > 0 => depth -= 1,
@@ -947,18 +964,10 @@ impl FieldSpans {
             _ => None,
         });
         if let Some(story) = story {
-            let edits = part.map_or_else(SourceEdits::default, |part| SourceEdits {
-                removed: part.removed.iter().copied().collect(),
-                patches: part
-                    .paragraph_patches
-                    .iter()
-                    .map(|patch| (patch.ordinal, patch))
-                    .collect(),
-            });
             plan.plan_story(
                 &story_block_elements(story),
                 model,
-                &edits,
+                &SourceEdits::new(part),
                 &selected,
                 if story.local_name() == "body" {
                     StoryBoundary::Body
@@ -966,6 +975,55 @@ impl FieldSpans {
                     StoryBoundary::Independent
                 },
             );
+        }
+        plan
+    }
+
+    pub(super) fn from_notes(
+        source: &str,
+        path: &str,
+        notes: &[Note],
+        part: Option<&S13SplicedPart>,
+    ) -> Self {
+        let mut plan = Self::default();
+        let mut notes = notes
+            .iter()
+            .filter(|note| {
+                !note.is_separator() && note.verbatim_xml.is_none() && story_has_span(&note.content)
+            })
+            .peekable();
+        if !source.contains("fldChar") || notes.peek().is_none() {
+            return plan;
+        }
+        let limits = ParseLimits::default();
+        let Ok(xml) = parse_xml(source.as_bytes(), path, &mut ParseBudget::new(&limits)) else {
+            return plan;
+        };
+        let Some(root) = xml.root() else { return plan };
+        let note_name = match root.local_name() {
+            "footnotes" => "footnote",
+            "endnotes" => "endnote",
+            _ => return plan,
+        };
+        let source_notes: Vec<_> = root
+            .children_named("w", note_name)
+            .filter(|note| parse_note_type(note.attribute(Some("w"), "type")) == "normal")
+            .collect();
+        let ids = unique(source_notes.iter().map(|note| {
+            note.parse_numeric_attribute(Some("w"), "id", 1.0)
+                .map(f64::to_bits)
+        }));
+        let edits = SourceEdits::new(part);
+        for note in notes {
+            if let Some(index) = ids.get(&note.id.to_bits()).copied().flatten() {
+                plan.plan_story(
+                    &story_block_elements(source_notes[index]),
+                    &note.content,
+                    &edits,
+                    &|_, _| true,
+                    StoryBoundary::Independent,
+                );
+            }
         }
         plan
     }
@@ -995,12 +1053,14 @@ impl FieldSpans {
         edits: &SourceEdits<'_>,
         selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
         opener: Option<ProjectedOpening<'_>>,
+        target: Option<&XmlElement>,
     ) {
         let rows = table_part_elements(source, "tr");
         if rows.len() != table.rows.len() {
             return;
         }
-        let closing = opener.and_then(|opener| table_closing_run(source).map(|run| (opener, run)));
+        let closing =
+            opener.and_then(|opener| table_closing_run(source, target).map(|run| (opener, run)));
         for ((_, source_row), row) in rows.into_iter().zip(&table.rows) {
             let cells = table_part_elements(source_row, "tc");
             if cells.len() != row.cells.len() {
@@ -1093,7 +1153,13 @@ impl FieldSpans {
                                         && !crosses_inline_bookmark(&source[opening.block..end]))
                                         .then_some((source[opening.block].1, opener, field_index))
                                 });
-                            self.plan_table(element, table, edits, selected, opener);
+                            let (opener, target) = match boundary {
+                                StoryBoundary::TableClosing(opener, target) => {
+                                    (Some(opener), Some(target))
+                                }
+                                _ => (opener, None),
+                            };
+                            self.plan_table(element, table, edits, selected, opener, target);
                         }
                         _ => {}
                     }

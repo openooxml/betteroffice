@@ -162,15 +162,20 @@ fn package_with_story(
     let mut parts = vec![("_rels/.rels".to_owned(), ROOT_RELS.as_bytes().to_vec())];
     if let Some((kind, root, content)) = story {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        section = format!(
-            r#"<w:sectPr><w:{kind}Reference xmlns:r="{rel}" w:type="default" r:id="rIdStory"/></w:sectPr>"#
-        );
+        let target = if matches!(kind, "header" | "footer") {
+            section = format!(
+                r#"<w:sectPr><w:{kind}Reference xmlns:r="{rel}" w:type="default" r:id="rIdStory"/></w:sectPr>"#
+            );
+            format!("{kind}1.xml")
+        } else {
+            format!("{kind}.xml")
+        };
         content_types.truncate(CONTENT_TYPES.len() - "</Types>".len());
         content_types.push_str(&format!(
-            r#"<Override PartName="/word/{kind}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
+            r#"<Override PartName="/word/{target}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
         ));
         let relationships = format!(
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStory" Type="{rel}/{kind}" Target="{kind}1.xml"/></Relationships>"#
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStory" Type="{rel}/{kind}" Target="{target}"/></Relationships>"#
         );
         parts.push((
             "word/_rels/document.xml.rels".to_owned(),
@@ -179,7 +184,7 @@ fn package_with_story(
         let story_xml = format!(
             r#"<w:{root} xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{content}</w:{root}>"#
         );
-        parts.push((format!("word/{kind}1.xml"), story_xml.into_bytes()));
+        parts.push((format!("word/{target}"), story_xml.into_bytes()));
     }
     let document = format!(
         r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}{section}</w:body></w:document>"#
@@ -397,6 +402,11 @@ fn save_request(source: &[u8], source_ordinals: bool) -> Result<Value, Box<dyn E
         if let Some(entries) = package.get(key) {
             request[key] = entries.clone();
             request["relationshipEntries"] = package["relationshipEntries"].clone();
+        }
+    }
+    for key in ["footnotes", "endnotes", "footnoteSeparators", "endnoteSeparators"] {
+        if let Some(notes) = package.get(key) {
+            request[key] = notes.clone();
         }
     }
     Ok(request)
@@ -1580,7 +1590,7 @@ fn nested_spanning_opens_keep_the_legacy_full_write() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn cross_container_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<dyn Error>> {
+fn text_box_and_block_sdt_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<dyn Error>> {
     let end = field_char("end");
     let opener = field_start("QUOTE OUTER") + &text_run("OUTER");
     let nested = field_start("QUOTE LOCAL") + &text_run("LOCAL") + &end;
@@ -1588,10 +1598,6 @@ fn cross_container_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<
     let box_paragraph = paragraph(2, &end);
     for container in [
         block_sdt(&box_paragraph),
-        format!(
-            "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
-            paragraph(2, &end)
-        ),
         paragraph(
             1,
             &format!(
@@ -1661,6 +1667,64 @@ fn a_body_field_keeps_its_end_in_a_table_cell() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn an_outer_field_closes_in_a_cell_after_a_complete_nested_field() -> Result<(), Box<dyn Error>> {
+    let end = field_char("end");
+    let outer = field_start("QUOTE OUTER") + &text_run("OUTER");
+    let nested = field_start("QUOTE LOCAL") + &text_run("LOCAL") + &end;
+    let first = paragraph(0, &format!("{outer}{nested}"));
+    let last = paragraph(1, &format!("{end}{}", text_run("CELL")));
+    let after = paragraph(2, &text_run("AFTER")) + &paragraph(3, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>{after}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(2, 1), (0, 1), (0, 0), (0, 0)]);
+        let (_, cell) = xml.split_once("<w:tc>").ok_or("missing table cell")?;
+        let (cell, _) = cell.split_once("</w:tc>").ok_or("missing table cell end")?;
+        assert_eq!(field_marker_counts(cell), [(0, 1)]);
+        let story = inspect(&xml);
+        assert_eq!(story.fields[0].end, Some(1));
+        assert_eq!(story.fields[1].end, Some(0));
+        assert_eq!(
+            story.paragraphs[1..],
+            ["CELL", "AFTER", &format!("{BODY_NEXT} edited")]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_field_keeps_its_end_in_a_nested_table_cell() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        0,
+        &(field_start(r#"TOC \o "1-3" \h"#) + &text_run("Chapter One entry\t4")),
+    );
+    let last = paragraph(
+        1,
+        &(text_run("Chapter Three entry\t14") + &field_char("end")),
+    );
+    let nested = format!("<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>");
+    let outer = paragraph(2, &text_run("Outer cell"));
+    let body = paragraph(3, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{nested}{outer}</w:tc></w:tr></w:tbl>{body}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(1, 0), (0, 1), (0, 0), (0, 0)]);
+        let (before, _) = xml.split_once("</w:tc>").ok_or("missing table cell end")?;
+        let cells: Vec<_> = before.split("<w:tc>").collect();
+        assert_eq!(cells.len(), 3);
+        assert_eq!(field_marker_counts(cells[2]), [(0, 1)]);
+        assert_eq!(inspect(&xml).paragraphs[3], format!("{BODY_NEXT} edited"));
+    }
+    Ok(())
+}
+
+#[test]
 fn header_and_footer_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
     let first = paragraph(
         1,
@@ -1684,6 +1748,48 @@ fn header_and_footer_fields_keep_their_closing_paragraphs() -> Result<(), Box<dy
             assert_eq!(
                 inspect(&document).paragraphs,
                 [format!("{BODY_NEXT} edited")]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn footnote_and_endnote_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(2, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(3, &(text_run("Note two") + &field_char("end")));
+    let other = paragraph(4, &text_run("Other note"));
+    for kind in ["footnote", "endnote"] {
+        let root = format!("{kind}s");
+        let separator = format!(
+            r#"<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>"#
+        );
+        let continuation = format!(
+            r#"<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>"#
+        );
+        let content = format!(
+            r#"{separator}{continuation}<w:{kind} w:id="2">{other}</w:{kind}><w:{kind} w:id="1">{first}{last}</w:{kind}>"#
+        );
+        let anchor = paragraph(
+            0,
+            &format!(
+                r#"{}<w:r><w:{kind}Reference w:id="1"/></w:r>"#,
+                text_run("Note anchor")
+            ),
+        );
+        let body = anchor + &paragraph(1, &text_run(BODY_NEXT));
+        let source = package_with_story(&body, Some((&root, &root, &content)))?;
+        for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+            let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+            let xml = part_xml(&saved, &format!("word/{root}.xml"))?;
+            assert_eq!(
+                field_marker_counts(&xml),
+                [(0, 0), (0, 0), (0, 0), (1, 0), (0, 1)],
+                "{kind} {route:?}"
+            );
+            assert_eq!(
+                inspect(&document_xml(&saved)?).paragraphs,
+                ["Note anchor".to_owned(), format!("{BODY_NEXT} edited")]
             );
         }
     }

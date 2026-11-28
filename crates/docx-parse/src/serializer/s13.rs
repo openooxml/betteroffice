@@ -650,25 +650,42 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     if request.selective.is_none() {
-        let mut footnotes = request.footnote_separators;
-        footnotes.extend(request.footnotes);
-        if let Some(bytes) = patched_parts.remove("word/footnotes.xml") {
-            package.set("word/footnotes.xml", bytes);
-        } else if !footnotes.is_empty() {
-            let xml = stories.write(&package, "word/footnotes.xml", &mut context, |context| {
-                serialize_footnotes_part(&footnotes, context)
-            })?;
-            package.set_text("word/footnotes.xml", xml);
-        }
-        let mut endnotes = request.endnote_separators;
-        endnotes.extend(request.endnotes);
-        if let Some(bytes) = patched_parts.remove("word/endnotes.xml") {
-            package.set("word/endnotes.xml", bytes);
-        } else if !endnotes.is_empty() {
-            let xml = stories.write(&package, "word/endnotes.xml", &mut context, |context| {
-                serialize_endnotes_part(&endnotes, context)
-            })?;
-            package.set_text("word/endnotes.xml", xml);
+        for (path, mut notes, content, serialize) in [
+            (
+                "word/footnotes.xml",
+                request.footnote_separators,
+                request.footnotes,
+                serialize_footnotes_part
+                    as fn(&[Note], &mut SerializerContext) -> Result<String, ParseError>,
+            ),
+            (
+                "word/endnotes.xml",
+                request.endnote_separators,
+                request.endnotes,
+                serialize_endnotes_part,
+            ),
+        ] {
+            notes.extend(content);
+            if let Some(bytes) = patched_parts.remove(path) {
+                package.set(path, bytes);
+            } else if !notes.is_empty() {
+                if let Some(source) = package
+                    .original_bytes(path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                {
+                    context.field_spans = FieldSpans::from_notes(
+                        source,
+                        path,
+                        &notes,
+                        stories.spliced.get(path).copied(),
+                    );
+                }
+                let xml = stories.write(&package, path, &mut context, |context| {
+                    serialize(&notes, context)
+                });
+                context.field_spans = FieldSpans::default();
+                package.set_text(path, xml?);
+            }
         }
     }
 
