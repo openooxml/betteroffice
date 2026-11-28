@@ -214,6 +214,9 @@ jobs:
       - name: Import every package entry in plain Node
         run: node scripts/check-node-import.mjs
 
+      - name: Load the core package entries by require and import
+        run: node scripts/check-node-require.mjs packages/docx packages/xlsx packages/pptx
+
       - name: Resolve every package entry with webpack
         run: node scripts/check-webpack-exports.mjs
 
@@ -723,6 +726,16 @@ jobs:
           bun test bindings/engine-parity/docx-crate-save.test.ts
           cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
 
+      - name: Check native DOCX revision IDs against the product save
+        env:
+          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
+        run: |
+          bun_status=0
+          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
+          cargo_status=0
+          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
+          exit $(( bun_status || cargo_status ))
+
       - name: Check generated declarations
         run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
 
@@ -739,6 +752,10 @@ jobs:
           bun scripts/worker-bundling-smoke.mjs
           # shellcheck disable=SC2046 # repository paths contain no spaces
           node scripts/check-webpack-exports.mjs --node-import $(node scripts/native-bindings.mjs --paths)
+          # shellcheck disable=SC2046 # repository paths contain no spaces
+          node scripts/check-node-require.mjs $(node scripts/native-bindings.mjs --paths)
+          # shellcheck disable=SC2046 # repository paths contain no spaces
+          node scripts/check-packed-license.mjs $(node scripts/native-bindings.mjs --paths)
           bun scripts/native-bindings-smoke.mjs
           smoke_dir=$(mktemp -d)
           trap 'rm -rf "$smoke_dir"' EXIT

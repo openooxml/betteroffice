@@ -19,6 +19,7 @@ import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { savedCommentIds } from './residentCommentProjection';
+import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
 import { sessionMaterializedSource, sessionSourceNoteSeparators, sessionSourcePackage } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
@@ -31,7 +32,7 @@ import {
   assertCommentBookmarkReplacement, projectedSessionKey, restoreBlockBookmarks, yrsToDocument,
 } from './yrsToDocument';
 import {
-  savedListDefinitions, withCreatedListIds, writeListDefinitionParts,
+  createdListReferences, plannedListDefinitions, RelationshipTargetError, withCreatedListIds, writeListDefinitionParts,
 } from './listDefinitionSave';
 
 /** A saved paragraph's session anchor and the persisted anchor that resolves to it once reopened. */
@@ -110,6 +111,8 @@ export interface DocxCommentSaveBaseline {
 }
 
 export interface DocxSaveOptions extends RepackOptions {
+  /** @internal */
+  useLocalProvenance?: boolean;
   /** @internal */
   commentIdentities?: ReadonlyMap<string, DocxCommentSaveIdentity>;
   /** @internal */
@@ -409,8 +412,16 @@ export function captureSessionSave(
   session: YrsSession,
   identities: DocxParagraphIdentitySnapshot = session.paragraphIdentities()
 ): DocxSessionSave {
+  return captureSessionSaveInternal(session, false, identities);
+}
+
+function captureSessionSaveInternal(
+  session: YrsSession,
+  useLocalProvenance = false,
+  identities: DocxParagraphIdentitySnapshot = session.paragraphIdentities()
+): DocxSessionSave {
   engineProgress();
-  const plan = session.paragraphSavePlan();
+  const plan = useLocalProvenance ? session.paragraphSavePlanWithLocalProvenance() : session.paragraphSavePlan();
   engineProgress();
   return { identities, plan };
 }
@@ -457,9 +468,15 @@ function sectionsModeled(xml: string): boolean {
  * paragraphs the model does not list, which the ordinary save would rewrite.
  * Undefined when the session changed no section.
  */
-async function sectionSavePlan(session: YrsSession, output: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer): Promise<{ plan?: NonNullable<RustParagraphIds['sectionEdits']>; lossy: boolean; strict?: boolean } | undefined> {
+async function sectionSavePlan(
+  session: YrsSession, output: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer,
+  observeInput?: SectionPlanInputObserver
+): Promise<{ plan?: NonNullable<RustParagraphIds['sectionEdits']>; lossy: boolean; strict?: boolean } | undefined> {
   const source = sessionMaterializedSource(session);
-  if (!source) return undefined;
+  if (!source) {
+    observeInput?.(source, []);
+    return undefined;
+  }
   const plannedSplices = [...(capture.plan.splicedParts ?? []), ...(capture.plan.sectionSplicedParts ?? [])];
   const sourceParagraphs: Paragraph[] = [];
   const outputParagraphs: Paragraph[] = [];
@@ -478,12 +495,16 @@ async function sectionSavePlan(session: YrsSession, output: Document, capture: D
   const structural = plannedSplices.some(part => part.inserted?.length || part.removed?.length);
   const contiguous = sourceParagraphs.every((paragraph, index) => (paragraph.sourceOrdinal ?? index) === index);
   const originalByKey = new Map(capture.identities.paragraphs.flatMap(identity => identity.session && identity.source && identity.session.story === 'body' ? [[identity.session.paraId, identity.source.paragraphOrdinal] as const] : []));
-  const sectionChanges = session.listSections?.().some(section => {
+  const sections = session.listSections?.() ?? [];
+  const sectionChanges = sections.some(section => {
     const before = section.closingParagraphId === 'final' ? source.package.document.finalSectionProperties ?? {}
       : byOrdinal.get(originalByKey.get(section.closingParagraphId) ?? -1)?.sectionProperties;
     return !sectionPropertiesEqual(before, section.authored);
   });
-  if (!sectionChanges) return undefined;
+  if (!sectionChanges) {
+    observeInput?.(source, sections);
+    return undefined;
+  }
   const edits: NonNullable<RustParagraphIds['sectionEdits']>['edits'] = [];
   const bodyParagraphs = output.package.document.content.filter(block => block.type === 'paragraph');
   const sourcePositions = new Map<object, number>();
@@ -493,6 +514,7 @@ async function sectionSavePlan(session: YrsSession, output: Document, capture: D
   const part = partUri?.replace(/^\//, '') ?? 'word/document.xml';
   await preloadOpcWasm();
   const bytes = unzipContainer(new Uint8Array(originalBuffer))[part];
+  observeInput?.(source, sections, bytes);
   const lossy = () => addedBoundary && !(bytes instanceof Uint8Array && sectionsModeled(new TextDecoder().decode(bytes)));
   const ordinary = (message: string) => {
     if (lossy()) throw new DocxSectionError('unsupported', message);
@@ -555,6 +577,10 @@ async function sectionSavePlan(session: YrsSession, output: Document, capture: D
   return { plan: { onlySections, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''), edits: placed }, lossy: lossy(), strict: structural && !contiguous && edits.some(edit => edit.paragraph !== null) };
 }
 
+sectionSavePlanTestSeam.reference = {
+  plan: sectionSavePlan, metadata: sectionSaveMetadata, withoutSynthetic: withoutSyntheticParagraphs,
+};
+
 /**
  * Writes `document`, projected from `session` when `capture` was taken, and
  * records the Word paragraph IDs the bytes hold as saved. `patches` selects
@@ -580,7 +606,8 @@ export async function writeSessionSave(
   engineProgress();
   const output = withoutSyntheticParagraphs(document, capture.identities);
   engineProgress();
-  const sourceBuffer = sessionSourcePackage(session)?.buffer ?? originalBuffer;
+  const openedBuffer = sessionSourcePackage(session)?.buffer;
+  const sourceBuffer = openedBuffer ?? originalBuffer;
   const bodyPart = capture.identities.paragraphs.find(identity => identity.session?.story === 'body' && identity.source)?.source?.partUri.replace(/^\//, '') ?? 'word/document.xml';
   const separators = noteSeparatorKeys(document);
   let sourceSeparators: ReturnType<typeof noteSeparatorKeys> | null | undefined;
@@ -606,12 +633,20 @@ export async function writeSessionSave(
     [...(capture.plan.splicedParts ?? []), ...(edits ? capture.plan.sectionSplicedParts ?? [] : [])].filter(({ part, sha256 }) =>
       (splices(part) && !rewritten(part)) || (edits && part === bodyPart && sha256 === edits.sha256)
     );
-  const sectionPlan = options.commentDeletion ? undefined : await sectionSavePlan(session, output, capture, sourceBuffer);
+  const sectionPlan = options.commentDeletion ? undefined : await (
+    sectionSavePlanTestSeam.hook?.check(session, output, capture, sourceBuffer)
+    ?? sectionSavePlan(session, output, capture, sourceBuffer)
+  );
   if (yieldSave) await yieldSave();
   engineProgress();
   const refuse = (message: string) => new DocxSectionError('unsupported', message);
-  const created = session.createdListDefinitions?.() ?? [];
-  if (created.length) await preloadOpcWasm();
+  const defined = session.createdListDefinitions?.() ?? [];
+  const references = defined.length ? createdListReferences(output) : undefined;
+  const inUse = references
+    ? new Set([...(session.listDefinitionKeysInUse?.() ?? defined.map(definition => definition.key)), ...references.keys])
+    : undefined;
+  const created = defined.filter(definition => inUse?.has(definition.key));
+  if (created.length) await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
   const write = async (sectionEdits: RustParagraphIds['sectionEdits']) => {
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
@@ -652,9 +687,13 @@ export async function writeSessionSave(
     const source = options.commentDeletion && options.commentBaseline ? Uint8Array.from(options.commentBaseline.bytes).buffer
       : options.commentBaseline ? commentSourceBuffer(sectionEdits ? sourceBuffer : originalBuffer, options.commentBaseline.bytes)
         : sectionEdits ? sourceBuffer : originalBuffer;
-    const lists = created.length
-      ? savedListDefinitions(session, created, unzipContainer(new Uint8Array(source)), sessionMaterializedSource(session)?.package.numbering)
-      : [];
+    const listPlan = created.length
+      ? plannedListDefinitions(
+        session, created, unzipContainer(new Uint8Array(source)), sessionMaterializedSource(session)?.package.numbering,
+        references?.numIds, () => (openedBuffer === undefined ? undefined : unzipContainer(new Uint8Array(openedBuffer)))
+      )
+      : undefined;
+    const lists = listPlan?.definitions ?? [];
     const modelled = withSourceOrdinals(output, spliced);
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
     const { buffer, warnings } = await writeDocumentWithRust(
@@ -679,7 +718,7 @@ export async function writeSessionSave(
         console.warn(warning);
       }
     }
-    return { buffer, plan, structure, keptParagraphs, structureDropped, lists };
+    return { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan };
   };
   let sectionEdits = sectionPlan?.plan;
   if (sectionEdits && !sectionEdits.onlySections && !splicesFor(sectionEdits).some(({ part }) => part === bodyPart)) {
@@ -690,12 +729,12 @@ export async function writeSessionSave(
   try {
     result = await write(sectionEdits);
   } catch (error) {
-    if (!sectionEdits) throw error;
+    if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
     if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
     if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
     result = await write(undefined);
   }
-  const { buffer, plan, structure, keptParagraphs, structureDropped, lists } = result;
+  const { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan } = result;
   if (yieldSave) await yieldSave();
   const paragraphs = savedParagraphs(output, capture.identities);
   let bytes: Uint8Array = new Uint8Array(buffer);
@@ -733,6 +772,7 @@ export async function writeSessionSave(
   );
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
+  listPlan?.commit();
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),
@@ -763,7 +803,7 @@ export async function saveYrsDocx(
     throw new Error('saveYrsDocx requires a session opened from DOCX bytes');
   }
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
-  let capture = captureSessionSave(session);
+  let capture = captureSessionSaveInternal(session, options.useLocalProvenance);
   if (options.commentBaseline) {
     await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
     const source = options.commentDeletion ? Uint8Array.from(options.commentBaseline.bytes).buffer

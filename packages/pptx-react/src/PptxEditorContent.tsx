@@ -112,6 +112,7 @@ import type { EditablePresentation } from './worker/useEditableSessionPresentati
 import { createWorkerInputCoordinator, type WorkerInputCoordinator } from './commands/workerInputCoordinator';
 import { currentContext, frameImages } from './viewer/sessionPaint';
 import { initialPptxZoom } from './initialPptxZoom';
+import { usePptxPinchZoom } from './usePptxPinchZoom';
 import { PresentationFailure } from './components/PresentationFailure';
 import { notesStyles } from './components/editorChromeStyles';
 import type {
@@ -1237,6 +1238,7 @@ export function PptxEditorContent({
     );
   }, [model?.frame, viewport]);
   const scale = zoom === 'fit' ? fitScale : zoom;
+  usePptxPinchZoom(canvasHostRef, canvasRef, scale, setZoom, file);
   const worker = backend ? workerRef.current : null;
   const workerFrame = worker?.frame(worker.active);
   const workerNavigation = worker?.navigation;
@@ -3638,7 +3640,7 @@ const styles: Record<string, CSSProperties> = {
   textEditOutline: {
     position: 'absolute',
     zIndex: 3,
-    border: '2px dashed #6b7280',
+    border: '1px solid #6b7280',
     boxSizing: 'border-box',
     boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
     pointerEvents: 'none',

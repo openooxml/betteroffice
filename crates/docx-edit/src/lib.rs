@@ -91,6 +91,7 @@ mod header_footer;
 mod heading;
 mod identity;
 mod inline_content;
+mod json_tree;
 pub mod layout_request;
 mod list_definitions;
 mod list_marker;
@@ -109,12 +110,17 @@ mod part_metadata;
 mod peer_bootstrap;
 mod policy;
 mod presence;
+#[doc(hidden)]
+pub mod projection;
+mod provenance;
 mod queries;
 mod raw;
 mod read_state;
 pub mod read_types;
 mod remote_cleanup;
 mod repeating_controls;
+#[doc(hidden)]
+pub mod save;
 mod script_fonts;
 mod search;
 mod section_margins;
@@ -187,7 +193,7 @@ pub use raw::RawOp;
 pub use read_state::{RevisionInfo, SelectionContextInfo, TriState};
 pub use search::{TextSearchError, TextSearchMatch};
 pub use seed::{
-    OPAQUE_SEED_BUDGET_BYTES, StyleResolver, is_opaque_seed_budget_error,
+    OPAQUE_SEED_BUDGET_BYTES, StyleResolver, field_run_digest, is_opaque_seed_budget_error,
     opaque_seed_budget_exceeded, seed_docx_preview, seed_from_docx, seed_from_docx_with_generation,
 };
 // Used by betteroffice-docx; not part of the stable API.
@@ -213,6 +219,8 @@ pub mod wasm_memory;
 const STORIES: &str = "stories";
 const REMOVED_STORIES: &str = "removed_stories";
 const COMMENTS: &str = "comments";
+/// Kept empty inline elements of the source, each by a sticky anchor into its story.
+const RAW_INLINES: &str = "rawInlines";
 const PILCROW_KIND: &str = "pilcrow";
 const KIND_KEY: &str = "_kind";
 const PARA_ID: &str = "paraId";
@@ -547,6 +555,16 @@ pub struct ResolvedCommentAnchor {
     pub end: u32,
 }
 
+/// A kept empty inline element of the source where its anchor now sits: `offset` in story units,
+/// `ordinal` its order among the story's kept elements in the source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedRawMark {
+    pub story: StoryId,
+    pub offset: u32,
+    pub ordinal: u32,
+    pub xml: String,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EditError {
     StoryExists(String),
@@ -636,6 +654,9 @@ struct StoryRevisions {
     geometry: u64,
     sections: u64,
     stamped: HashMap<Arc<str>, u64>,
+    projection_roots: HashMap<String, u64>,
+    live_projection_roots: HashMap<String, HashSet<Arc<str>>>,
+    projection_membership: u64,
     /// The revision that last changed each story by more than inserting plain
     /// text: deleting, formatting, embedding, a tracked change or its entry.
     /// Text inserted without revision marks leaves the story's paragraphs,
@@ -664,6 +685,12 @@ fn inserts_plain_text(txn: &yrs::TransactionMut, event: &yrs::types::Event) -> b
 }
 
 impl StoryRevisions {
+    fn stamp_projection_root(&mut self, story: &Arc<str>) {
+        if let Some(root) = projection::projection_root(story) {
+            self.projection_roots.insert(root.to_owned(), self.current);
+        }
+    }
+
     fn stamp(&mut self, txn: &yrs::TransactionMut, events: &yrs::types::Events) {
         self.current += 1;
         if events.iter().any(|event| matches!(event, yrs::types::Event::Map(event)
@@ -720,6 +747,7 @@ impl StoryRevisions {
             match event.path().front() {
                 Some(yrs::types::PathSegment::Key(story)) => {
                     self.stamped.insert(Arc::clone(story), self.current);
+                    self.stamp_projection_root(story);
                     if !inserts_plain_text(txn, event) {
                         self.marked.insert(Arc::clone(story), self.current);
                     }
@@ -729,6 +757,31 @@ impl StoryRevisions {
                     if let yrs::types::Event::Map(entries) = event {
                         for story in entries.keys(txn).keys() {
                             self.stamped.insert(Arc::clone(story), self.current);
+                            self.stamp_projection_root(story);
+                            if let Some(root) = projection::projection_root(story) {
+                                let live = txn.get_map(STORIES).is_some_and(|stories| {
+                                    stories.contains_key(txn, story)
+                                        && !story_is_removed(txn, story)
+                                });
+                                if live {
+                                    let members = self
+                                        .live_projection_roots
+                                        .entry(root.to_owned())
+                                        .or_default();
+                                    if members.is_empty() {
+                                        self.projection_membership += 1;
+                                    }
+                                    members.insert(Arc::clone(story));
+                                } else if let Some(members) =
+                                    self.live_projection_roots.get_mut(root)
+                                {
+                                    members.remove(story);
+                                    if members.is_empty() {
+                                        self.live_projection_roots.remove(root);
+                                        self.projection_membership += 1;
+                                    }
+                                }
+                            }
                             self.marked.insert(Arc::clone(story), self.current);
                         }
                     }
@@ -827,6 +880,7 @@ pub struct EditingDoc {
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     save_story_states: Arc<Mutex<identity::StoryStateCache>>,
+    provenance: Arc<Mutex<provenance::Provenance>>,
     /// A save seed state prime in progress; see [`EditingDoc::prime_save_seed_states_slice`].
     prime_progress: Mutex<Option<identity::PrimeProgress>>,
     prime_last_slice_cost: AtomicU64,
@@ -845,6 +899,8 @@ pub struct EditingDoc {
     story_views: Mutex<EpochCache<target::StoryView>>,
     paragraph_facts: Mutex<paragraph_facts::FactsCache>,
     source: Arc<Mutex<Option<identity::SourcePackage>>>,
+    projection: Mutex<Box<projection::ProjectionCache>>,
+    projection_markers: Arc<Mutex<projection::MarkerIndex>>,
     media: Mutex<Option<Arc<docx_parse::media::MediaTable>>>,
     media_sources: Mutex<media::MediaSources>,
     source_note_separators: Mutex<Option<SourceNoteSeparators>>,
@@ -857,6 +913,7 @@ pub struct EditingDoc {
     commit_hooks: Rc<RefCell<CommitHooks>>,
     _update_sub: Subscription,
     _story_revision_subs: [Subscription; 2],
+    _projection_marker_subs: [Subscription; 2],
     _seen_subs: Vec<Subscription>,
 }
 
@@ -877,6 +934,7 @@ impl EditingDoc {
         doc.get_or_insert_map(STORIES);
         doc.get_or_insert_map(REMOVED_STORIES);
         doc.get_or_insert_map(COMMENTS);
+        doc.get_or_insert_map(RAW_INLINES);
         doc.get_or_insert_map(part_metadata::PART_METADATA);
         doc.get_or_insert_map(shape_styles::SHAPE_STYLES);
         doc.get_or_insert_map(document_properties::DOCUMENT_PROPERTIES);
@@ -927,6 +985,7 @@ impl EditingDoc {
                     stamped.lock().unwrap().stamp(txn, events);
                     identity::StoryStateCache::evict_root_changes(&cached, txn, events);
                 });
+        let (projection_markers, projection_marker_subs) = projection::MarkerIndex::watch(&doc);
         let seen = identity::SeenCell::default();
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
@@ -945,6 +1004,7 @@ impl EditingDoc {
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
             save_story_states,
+            provenance: Arc::default(),
             prime_progress: Mutex::new(None),
             prime_last_slice_cost: AtomicU64::new(0),
             #[cfg(test)]
@@ -960,6 +1020,8 @@ impl EditingDoc {
             story_views: Mutex::default(),
             paragraph_facts: Mutex::default(),
             source: Arc::new(Mutex::new(None)),
+            projection: Mutex::default(),
+            projection_markers,
             media: Mutex::new(None),
             media_sources: Mutex::default(),
             source_note_separators: Mutex::default(),
@@ -972,6 +1034,7 @@ impl EditingDoc {
             commit_hooks,
             _update_sub: update_sub,
             _story_revision_subs: [story_revision_sub, removed_story_sub],
+            _projection_marker_subs: projection_marker_subs,
             _seen_subs: seen_subs,
         }
     }
@@ -1007,6 +1070,20 @@ impl EditingDoc {
         self.keeps_deleted.store(true, Ordering::Relaxed);
     }
 
+    fn with_retained_deleted<T>(&self, load: impl FnOnce() -> T) -> T {
+        struct ResumeCollection<'a>(&'a AtomicBool);
+
+        impl Drop for ResumeCollection<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+
+        let _resume = (!self.keeps_deleted.swap(true, Ordering::Relaxed))
+            .then(|| ResumeCollection(&self.keeps_deleted));
+        load()
+    }
+
     #[doc(hidden)]
     pub fn set_direct_batches(&self, on: bool) {
         self.direct_batches.store(on, Ordering::Relaxed);
@@ -1040,7 +1117,9 @@ impl EditingDoc {
 
     /// Retains the opened package's style and structure context and rotates the version.
     pub(crate) fn install_source(&self, source: seed::SourceMetadata, entropy: u64) {
+        let mut projection = self.projection.lock().unwrap();
         *self.metadata.lock().unwrap() = Some(Arc::new(source));
+        projection.invalidate_stories();
         // Story projections read the source, so none built before it is served again.
         self.epoch.fetch_add(1, Ordering::Relaxed);
         self.rotate_version(entropy);
@@ -1092,6 +1171,7 @@ impl EditingDoc {
     #[allow(dead_code)]
     pub(crate) fn invalidate_projections(&self) {
         self.save_story_states.lock().unwrap().clear();
+        self.projection.lock().unwrap().invalidate_stories();
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -1342,6 +1422,8 @@ impl EditingDoc {
 
     /// Retains the package the stories were, or will be, seeded from.
     pub(crate) fn retain_source(&self, source: identity::SourcePackage) {
+        let mut projection = self.projection.lock().unwrap();
+        **projection = projection::ProjectionCache::default();
         self.save_story_states.lock().unwrap().clear();
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch.store(u64::MAX, Ordering::Relaxed);
@@ -1378,8 +1460,10 @@ impl EditingDoc {
     /// Keeps `media`, read from the retained package, as the table the
     /// stories' `media:{n}` image sources name.
     pub(crate) fn install_media(&self, media: docx_parse::media::MediaTable) {
+        let mut projection = self.projection.lock().unwrap();
         self.save_story_states.lock().unwrap().clear();
         *self.media.lock().unwrap() = Some(Arc::new(media));
+        projection.reset_opening();
     }
 
     /// The fingerprints of the `data:` image sources seeding wrote in place
@@ -1661,7 +1745,8 @@ impl EditingDoc {
     /// Removes one complete story from the document.
     pub fn delete_story(&self, story_id: &str) -> EditResult<()> {
         let mut txn = self.doc.transact_mut_with(self.client_id);
-        story_ref(&txn, story_id)?;
+        let story = story_ref(&txn, story_id)?;
+        self.mark_provenance_range(&txn, &story, 0, story.len(&txn));
         if self.keeps_deleted() {
             mark_story_removed(&mut txn, story_id);
         } else {
@@ -1862,14 +1947,22 @@ impl EditingDoc {
 
     pub fn comment_anchors(&self, comment_id: &str) -> EditResult<Vec<CommentAnchor>> {
         let txn = self.doc.transact();
+        self.comment_anchors_in(&txn, comment_id)
+    }
+
+    pub(crate) fn comment_anchors_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        comment_id: &str,
+    ) -> EditResult<Vec<CommentAnchor>> {
         let comments = txn
             .get_map(COMMENTS)
             .expect("comments root is declared by EditingDoc::new");
         let comment = comments
-            .get(&txn, comment_id)
+            .get(txn, comment_id)
             .and_then(|value| value.cast::<MapRef>().ok())
             .ok_or_else(|| EditError::CommentNotFound(comment_id.to_owned()))?;
-        let anchors = match comment.get(&txn, "anchors") {
+        let anchors = match comment.get(txn, "anchors") {
             Some(Out::Any(Any::Array(values))) => values,
             _ => {
                 return Err(EditError::InvalidComment("anchors must be an array".into()));
@@ -1915,6 +2008,56 @@ impl EditingDoc {
                 })
             })
             .collect()
+    }
+
+    /// Where each kept empty inline element of a live story sits now, by story, offset and source
+    /// order. A deletion across one leaves it at the cut; undo follows its anchor to the restored
+    /// content.
+    pub fn resolve_raw_marks(&self) -> Vec<ResolvedRawMark> {
+        let txn = self.doc.transact();
+        self.resolve_raw_marks_in(&txn)
+    }
+
+    pub(crate) fn resolve_raw_marks_in<T: ReadTxn>(&self, txn: &T) -> Vec<ResolvedRawMark> {
+        let Some(marks) = txn.get_map(RAW_INLINES) else {
+            return Vec::new();
+        };
+        let mut resolved: Vec<ResolvedRawMark> = marks
+            .iter(txn)
+            .filter_map(|(_, value)| {
+                let Out::Any(Any::Map(mark)) = value else {
+                    return None;
+                };
+                let text = |key: &str| match mark.get(key) {
+                    Some(Any::String(value)) => Some(value.to_string()),
+                    _ => None,
+                };
+                let story = text("story")?;
+                let xml = text("xml")?;
+                let Some(Any::Buffer(at)) = mark.get("at") else {
+                    return None;
+                };
+                let Some(Any::Number(ordinal)) = mark.get("ordinal") else {
+                    return None;
+                };
+                story_ref(txn, &story).ok()?;
+                let offset = sticky_offset(&StickyIndex::decode_v1(at).ok()?, txn)?.index;
+                Some(ResolvedRawMark {
+                    story,
+                    offset,
+                    ordinal: *ordinal as u32,
+                    xml,
+                })
+            })
+            .collect();
+        resolved.sort_by(|left, right| {
+            (&left.story, left.offset, left.ordinal).cmp(&(
+                &right.story,
+                right.offset,
+                right.ordinal,
+            ))
+        });
+        resolved
     }
 
     pub fn story_len(&self, story_id: &str) -> EditResult<u32> {
@@ -2106,10 +2249,10 @@ impl EditingDoc {
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> EditResult<Vec<u8>> {
         let state_vector = StateVector::decode_v1(remote_state_vector)
             .map_err(|error| EditError::InvalidStateVector(error.to_string()))?;
-        Ok(deterministic::encode_diff_v1(
-            &self.doc.transact(),
-            &state_vector,
-        ))
+        let txn = self.doc.transact();
+        let update = deterministic::encode_diff_v1(&txn, &state_vector);
+        self.bind_edit_provenance(&state_vector, &update);
+        Ok(update)
     }
 
     /// [`Self::encode_diff_v1`] as ordered updates for a sync that must travel in bounded
@@ -2156,7 +2299,8 @@ impl EditingDoc {
         let update = Update::decode_v1(bytes)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.save_story_states.lock().unwrap().clear();
-        self.integrate_update(update, UpdateOrigin::Remote)
+        self.clear_edit_provenance();
+        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
     }
 
     /// Applies an update, then repairs any paragraph identities it duplicated.
@@ -2167,6 +2311,15 @@ impl EditingDoc {
     /// Applies updates in order in one transaction, then repairs any paragraph identities
     /// they duplicated.
     fn integrate_updates(&self, updates: Vec<Update>, origin: UpdateOrigin) -> EditResult<()> {
+        let _watch = self.watch_provenance(provenance::WatchKind::Unpaired);
+        self.integrate_updates_inner(updates, origin)
+    }
+
+    fn integrate_updates_inner(
+        &self,
+        updates: Vec<Update>,
+        origin: UpdateOrigin,
+    ) -> EditResult<()> {
         let _host_edit = matches!(origin, UpdateOrigin::Host)
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
         let watch = identity::IdentityWatch::new(self.yrs_doc());
@@ -2231,6 +2384,7 @@ impl EditingDoc {
     pub(crate) fn apply_verbatim_v1(&self, bytes: &[u8]) -> EditResult<()> {
         let update = Update::decode_v1(bytes)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        let _watch = self.watch_provenance(provenance::WatchKind::Recorded);
         let own_clock = self.own_clock();
         self.doc
             .transact_mut()
@@ -2250,6 +2404,7 @@ impl EditingDoc {
     pub(crate) fn fork(&self, state: &[u8]) -> EditResult<Self> {
         let fork = Self::build(self.client_id, self.keeps_deleted());
         fork.apply_verbatim_v1(state)?;
+        self.invalidate_fork_provenance(&fork);
         fork.ids.adopt(&self.ids);
         if let Some(index) = self.source_index() {
             fork.retain_source(identity::SourcePackage::Ready(index));
@@ -2547,6 +2702,15 @@ fn anchor_value(story: &str, start: &StickyIndex, end: &StickyIndex) -> Any {
         ("story".into(), Any::from(story)),
         ("start".into(), Any::from(start.encode_v1())),
         ("end".into(), Any::from(end.encode_v1())),
+    ])))
+}
+
+fn raw_mark_value(story: &str, at: &StickyIndex, ordinal: u32, xml: &str) -> Any {
+    Any::Map(Arc::new(HashMap::from([
+        ("story".into(), Any::from(story)),
+        ("at".into(), Any::from(at.encode_v1())),
+        ("ordinal".into(), Any::Number(f64::from(ordinal))),
+        ("xml".into(), Any::from(xml)),
     ])))
 }
 

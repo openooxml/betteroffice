@@ -8,6 +8,7 @@ import { LocaleProvider, useTranslation } from './i18n';
 import type { PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
+import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
 import type { PptxEditorPluginProps, PptxPlugin } from './plugins/types';
 import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
 import type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -212,11 +213,11 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-/** @deprecated Removed in 0.6.0. Use PptxAsyncEditorProps. */
+/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
 export type PptxWorkerViewerProps = Omit<
   PptxInThreadEditorProps, 'onReady' | 'readOnly' | 'experimentalWorkerOpen' | 'collaboration' | 'plugins' | 'onChange'
 > & {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
   collaboration?: undefined;
   plugins?: readonly [];
@@ -250,8 +251,8 @@ export interface PptxAsyncPresentationProps {
    */
   defaultFonts?: boolean;
   /**
-   * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them, instead of whole, in Chromium and
-   * Firefox. Defaults to false.
+   * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them.
+   * On by default in Chromium and Firefox with worker rendering. Pass false to load whole faces.
    * @experimental
    */
   experimentalSlicedFonts?: boolean;
@@ -260,7 +261,7 @@ export interface PptxAsyncPresentationProps {
 export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & PptxAsyncPresentationProps & {
   file?: Uint8Array | ArrayBuffer;
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
@@ -270,9 +271,9 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
 
 export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & { file?: Uint8Array };
 
-/** @deprecated Removed in 0.6.0. Use PptxAsyncEditorProps. */
+/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
 };
 
@@ -308,12 +309,15 @@ export function PptxEditor(props:
   CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps): JSX.Element {
   const legacy = props[LEGACY_SYNC_API] === true;
   const descriptors = props.fonts.some((font) => 'face' in font);
+  const experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
+    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts);
+  const editorProps = { ...props, experimentalSlicedFonts };
   return (
     <LocaleProvider i18n={props.i18n}>
-      {descriptors ? <PptxBundledFontsEditor {...props} legacy={legacy} /> : legacy ? (
+      {descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
         <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
       ) : (
-        <PptxAsyncEditorRoot {...props as ResolvedFontProps<PptxAsyncEditorProps>} />
+        <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
       )}
     </LocaleProvider>
   );
