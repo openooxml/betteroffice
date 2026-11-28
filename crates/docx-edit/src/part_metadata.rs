@@ -68,6 +68,7 @@ impl EditingDoc {
             return Err("part is still referenced".to_owned());
         }
         let json = value.to_string();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let root = txn
             .get_map(PART_METADATA)
@@ -124,13 +125,8 @@ impl EditingDoc {
                     MapPrelim::default(),
                     crate::insertion_attrs(None, None),
                 );
-                crate::write_pilcrow_properties(
-                    &pilcrow,
-                    &mut txn,
-                    &self.next_id(),
-                    "Normal",
-                    "left",
-                );
+                let para_id = self.next_id(&txn);
+                crate::write_pilcrow_properties(&pilcrow, &mut txn, &para_id, "Normal", "left");
             }
         }
         let deleted: Vec<_> = crate::live_stories(&stories, &txn)

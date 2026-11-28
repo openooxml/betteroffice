@@ -1,11 +1,16 @@
-import { afterAll, beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, spyOn, test } from 'bun:test';
+import { configureFontCdn } from '@betteroffice/fonts';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { readFileSync } from 'node:fs';
+import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { decodeFontFace } from '../../../fonts/src/decode';
 import {
   NATIVE_ENGINE_OBJECT_FAILED,
   NATIVE_MEMORY_BUDGET_EXCEEDED,
   NATIVE_PANIC_CODE,
 } from '../../../../shared/office-session/trap';
+import { createRustMeasureSource, type ResidentFontRequirement } from '../layout/measure/rustMeasureSource';
+import * as wasm from '../layout/wasm';
 import { glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec } from './residentProgressiveFonts';
 
 const assets = new URL('../../../fonts-cjk/assets/', import.meta.url);
@@ -116,26 +121,28 @@ test('a frame stops waiting at the guard, logs once, and repaints when the outli
   expect([chunkFile(50), chunkFile(51)].map((file) => hits.get(file))).toEqual([1, 1]);
 });
 
-test('frames arriving during the progressive module import install after their guards and repaint', async () => {
+test('frames arriving during the progressive module import share it before waiting for outlines', async () => {
   const module = await import('@betteroffice/fonts/progressive');
   let arrive!: (value: typeof module) => void;
   const imported = new Promise<typeof module>((resolve) => { arrive = resolve; });
   let loads = 0;
   let updates = 0;
-  let repaints = 0;
+  let framesFinished = 0;
   const resident = new ResidentProgressiveFonts([spec], [10, 11], [undefined, 0], {
     updateFontOutlines() { updates++; },
   }, decode, () => {}, () => { loads++; return imported; });
-  resident.onLateInstall(() => { repaints++; });
   try {
-    expect(await resident.ensure(new Map([[10, new Set([glyphIn(41)])]]), 10)).toEqual(new Set());
-    expect(await resident.ensure(new Map([[11, new Set([glyphIn(42)])]]), 10)).toEqual(new Set());
+    const frames = [resident.ensure(new Map([[10, new Set([glyphIn(41)])]]), 10),
+      resident.ensure(new Map([[11, new Set([glyphIn(42)])]]), 10)]
+      .map((frame) => frame.then(() => { framesFinished++; }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(framesFinished).toBe(0);
     expect(loads).toBe(1);
     expect(updates).toBe(0);
     arrive(module);
+    await Promise.all(frames);
     await resident.whenInstalled();
     expect(updates).toBeGreaterThanOrEqual(1);
-    expect(repaints).toBeGreaterThanOrEqual(1);
     expect([ref.index, chunkFile(41), chunkFile(42)].map((file) => hits.get(file))).toEqual([1, 1, 1]);
     expect(loads).toBe(1);
   } finally { resident.dispose(); }
@@ -148,6 +155,55 @@ test('a chunk that fails to load is fetched again', async () => {
   expect(hits.get(chunkFile(60))).toBe(2);
   expect(updates).toHaveLength(1);
   expect(logs).toEqual([]);
+});
+
+test('resident outlines retry after an implicit CDN failure without refusing the face', async () => {
+  const previous = getFontCdnConfiguration();
+  configureFontCdn({ baseUrl: false });
+  const base = 'https://docx-cooldown.example/npm/@betteroffice/fonts-cjk@1/assets/';
+  const urls = Object.fromEntries(files.map((file) => [file, new URL(file, base).href]));
+  const source = { ref, urls, implicitCdnFiles: files };
+  const { resident, updates } = fonts(undefined, [{ slot: 0, source }]);
+  const now = Date.now();
+  const clock = spyOn(Date, 'now').mockReturnValue(now);
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  let offline = true;
+  let requests = 0;
+  const file = chunkFile(60);
+  const fetch = spyOnFontFetch(async (input) => {
+    const path = String(input).slice(base.length);
+    if (path === file) {
+      requests += 1;
+      if (offline) throw new TypeError('Offline');
+    }
+    return new Response(Bun.file(new URL(path, assets)));
+  });
+  const refused: number[] = [];
+  resident.onRefused((id) => refused.push(id));
+  const wanted = new Map([[10, new Set([glyphIn(60)])]]);
+  try {
+    expect(await resident.ensure(wanted)).toEqual(new Set());
+    await resident.whenInstalled();
+    expect(requests).toBe(1);
+    expect(refused).toEqual([]);
+    expect(await resident.ensure(wanted)).toEqual(new Set());
+    await resident.whenInstalled();
+    expect(requests).toBe(1);
+
+    offline = false;
+    clock.mockReturnValue(now + 60_000);
+    await resident.ensure(wanted);
+    await resident.whenInstalled();
+    expect(requests).toBe(2);
+    expect(updates).toHaveLength(1);
+  } finally {
+    resident.dispose();
+    fetch.mockRestore();
+    warn.mockRestore();
+    clock.mockRestore();
+    configureFontCdn({ baseUrl: false });
+    setFontCdnConfiguration(previous);
+  }
 });
 
 test('an engine refusal is reported for a whole-face reload and is never retried with sliced outlines', async () => {
@@ -238,4 +294,62 @@ test('a worker that cannot load the progressive module has the face reloaded who
   expect(loads).toBe(1);
   expect(hits.size).toBe(0);
   expect(logs.filter((message) => message.includes('progressive font module is unavailable'))).toHaveLength(1);
+});
+
+test('a tracked paragraph mark in Japanese text with no default face fetches no outline chunk and draws as text', async () => {
+  await wasm.preloadLayoutWasm();
+  const slices = { ref, base: server.url.href, url: async (file: string) => new URL(file, server.url), decode, timeoutMs: 5_000 };
+  const loader = Object.assign(async (): Promise<ArrayBuffer> => {
+    throw new Error('the whole face was requested');
+  }, { slices });
+  const source = createRustMeasureSource({
+    engine: { registerFont: wasm.registerMeasureFont, registerSubstituteFont: wasm.registerSubstituteMeasureFont, clearFonts() {} },
+    bundled: { resolve: () => undefined, resolveScriptFallback: (script) => script === 'cjk-jp' ? loader : undefined },
+    progressive: true,
+  });
+  const text = 'あいう';
+  const requirements: ResidentFontRequirement[] = [{
+    key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false, scripts: ['cjk-jp'], characters: [...text],
+  }];
+  const warn = console.warn;
+  console.warn = () => {};
+  try { await source.prepareFontRequirements(requirements); } finally { console.warn = warn; }
+  const config = source.measurementConfigForRequirements(requirements)!;
+  const specs = await source.progressiveFonts!();
+  expect(specs).toHaveLength(1);
+  const block = (marked: boolean) => ({
+    kind: 'paragraph', id: 'japanese', runs: [{ kind: 'text', text, pmStart: 1, pmEnd: 4 }],
+    ...(marked ? { attrs: { pPrIns: { revisionId: 1, author: 'Ada', date: '2026-01-01T00:00:00Z' } } } : {}),
+  });
+  const drawn = async (marked: boolean) => {
+    const measure = JSON.parse(wasm.measureParagraphJson(JSON.stringify({ ...config, block: block(marked), maxWidth: 400 })));
+    const page = JSON.parse(wasm.buildDisplayListJson(JSON.stringify({
+      measured: [{ block: block(marked), measure }],
+      fontChains: config.fontChains,
+      options: {},
+      layout: { pages: [{
+        size: { w: 816, h: 1056 }, margins: { top: 96, right: 96, bottom: 96, left: 96 }, number: 1,
+        fragments: [{ kind: 'paragraph', blockId: 'japanese', x: 96, y: 96, width: 624, height: measure.totalHeight,
+          fromLine: 0, toLine: measure.lines.length }],
+      }] },
+    }))).pages[0] as { primitives: Array<{ kind: string; text?: string; structuralRevision?: { scope?: string } }> };
+    const ids = Array.from({ length: Math.max(...specs.map((spec) => spec.slot)) + 1 }, (_, id) => id);
+    const resident = new ResidentProgressiveFonts(specs, ids, [], { updateFontOutlines() {} }, decode, () => {});
+    hits.clear();
+    try {
+      await resident.ensure(glyphsByFont(page));
+      await resident.whenInstalled();
+    } finally { resident.dispose(); }
+    return { page, chunks: index.chunks.map((chunk) => chunk.file).filter((file) => hits.has(file)) };
+  };
+  const plain = await drawn(false);
+  const marked = await drawn(true);
+  const marks = marked.page.primitives.filter((primitive) => primitive.structuralRevision?.scope === 'pmark');
+
+  expect(marks.filter((primitive) => primitive.kind === 'glyphRun'),
+    'the guard: no glyph run for the mark, so its outline is never requested, whatever chunk holds it').toEqual([]);
+  expect(marks.filter((primitive) => primitive.kind === 'text' && primitive.text === '¶'),
+    'the guard: the mark is still drawn, as a text item').toHaveLength(1);
+  expect(glyphsByFont(marked.page)).toEqual(glyphsByFont(plain.page));
+  expect(marked.chunks, 'catches a fetch only when the pilcrow lies outside the core').toEqual(plain.chunks);
 });

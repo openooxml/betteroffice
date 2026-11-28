@@ -20,6 +20,7 @@ import {
 import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
+import { settledDisplayListJson } from './settledFrame';
 import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
@@ -296,7 +297,7 @@ export function createWorkbookSessionHost(
           const result = applyWorkbookReplayOp(speculative, op);
           if (workbookReplayRefused(result)) throw new WorkbookPreviewRefusal(result);
         }
-        const buffer = encoder.encode(workbookDisplayListJson(speculative, viewport, sheet)).buffer;
+        const buffer = encoder.encode(settledDisplayListJson(() => workbookDisplayListJson(speculative, viewport, sheet))).buffer;
         return transferable({ displayList: buffer, version: speculative.version(), epoch: 0,
           sequence, sheet, viewport, mergedRanges: speculative.visibleMergedRanges(sheet, viewport) }, [buffer]);
       } finally { speculative.dispose(); }
@@ -386,7 +387,7 @@ export function createWorkbookSessionHost(
       if (checkpoint.epoch !== recovery.epoch || checkpoint.version !== recovery.revision ||
         checkpoint.throughSeq !== recovery.throughSeq) throw new TypeError('Workbook recovery envelope mismatch');
       if (isCollaborativeWorkbookRecovery(recovery.engine)) throw new Error('Recovery is unavailable for collaborative workbooks');
-      if (input.fontCdn) setFontCdnConfiguration(input.fontCdn);
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(input.wasm, { png: input.png });
       if (disposed) throw new Error('Workbook session is disposed');
@@ -426,7 +427,7 @@ export function createWorkbookSessionHost(
       retainedHydration = retainPeerHydration;
       let wasm = input.wasm;
       if (retainPeerHydration && wasm instanceof ArrayBuffer) wasm = await WebAssembly.compile(wasm);
-      if (input.fontCdn) setFontCdnConfiguration(input.fontCdn);
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(wasm, { png: input.png });
       wasm ??= options.wasmModule?.();

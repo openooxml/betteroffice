@@ -2,11 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::inline::DirectionScope;
 use crate::paragraph::HexIdAllocator;
 use crate::paragraph_identity::{allocate_paragraph_id, format_paragraph_id};
 use crate::xml::ParseError;
 
+use super::paragraph::is_safe_attribute_name;
 use super::s10::SerializerDeterminism;
+use super::xml_writer::escape_xml;
 
 /// The most kept paragraphs one save describes; its count covers them all.
 const KEPT_PARAGRAPH_LIMIT: usize = 200;
@@ -57,6 +60,110 @@ pub struct S13SaveReport {
     pub structure_dropped: Vec<DroppedStructure>,
 }
 
+/// The `w:dir` and `w:bdo` elements open where a paragraph is being written, and how many of
+/// them enclose the wrapper element being written.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DirectionScopes {
+    open: Vec<DirectionScope>,
+    base: usize,
+    /// How many open scopes the next node with width keeps open, as noted before a node without.
+    kept: Option<usize>,
+}
+
+pub(crate) fn shared_direction_prefix(left: &[DirectionScope], right: &[DirectionScope]) -> usize {
+    left.iter().zip(right).take_while(|(a, b)| a == b).count()
+}
+
+impl DirectionScopes {
+    fn close_to(&mut self, len: usize) -> String {
+        self.kept = None;
+        let mut xml = String::new();
+        let at = len.min(self.open.len());
+        for scope in self.open.drain(at..).rev() {
+            xml.push_str("</");
+            xml.push_str(scope.kind.element());
+            xml.push('>');
+        }
+        xml
+    }
+
+    /// The tags that leave exactly the scopes of `target` open for a run, never closing one
+    /// opened outside the wrapper element being written.
+    pub(crate) fn transition(&mut self, target: &[DirectionScope]) -> String {
+        let shared = shared_direction_prefix(&self.open, target);
+        let mut xml = self.close_to(shared.max(self.base));
+        for scope in &target[shared..] {
+            if self
+                .open
+                .iter()
+                .any(|open| open.kind == scope.kind && open.id == scope.id)
+            {
+                continue;
+            }
+            xml.push('<');
+            xml.push_str(scope.kind.element());
+            if let Some(val) = &scope.val {
+                xml.push_str(" w:val=\"");
+                xml.push_str(&escape_xml(val));
+                xml.push('"');
+            }
+            for attribute in &scope.extra {
+                if is_safe_attribute_name(&attribute.name) {
+                    xml.push(' ');
+                    xml.push_str(&attribute.name);
+                    xml.push_str("=\"");
+                    xml.push_str(&escape_xml(&attribute.value));
+                    xml.push('"');
+                }
+            }
+            xml.push('>');
+            self.open.push(scope.clone());
+        }
+        xml
+    }
+
+    /// Whether a scope opened inside the wrapper element being written is open, so the next node
+    /// with width decides which of them a node without width stays inside.
+    pub(crate) fn any_open(&self) -> bool {
+        self.open.len() > self.base
+    }
+
+    /// Notes, before a node without width, the scopes the next node with width keeps open where
+    /// it starts; `None` when no such node follows inside the wrapper element being written.
+    pub(crate) fn look_ahead(&mut self, next: Option<&[DirectionScope]>) {
+        self.kept = next.map(|next| shared_direction_prefix(&self.open, next));
+    }
+
+    /// The tags closing, before a node that carries no scope, each scope opened inside the
+    /// wrapper element being written: before a node without width, only those the next node
+    /// with width does not keep open, as [`Self::look_ahead`] noted.
+    pub(crate) fn unscoped(&mut self, zero_width: bool) -> String {
+        let kept = self.kept.take().filter(|_| zero_width).unwrap_or_default();
+        self.close_to(kept.max(self.base))
+    }
+
+    /// Enters a wrapper element whose runs share `scopes`: closes, before it, each open scope
+    /// they do not share, every one for a wrapper without runs, and keeps the others outside it.
+    pub(crate) fn enter_wrapper(&mut self, scopes: Option<&[DirectionScope]>) -> (String, usize) {
+        let shared = shared_direction_prefix(&self.open, scopes.unwrap_or_default());
+        let xml = self.close_to(shared.max(self.base));
+        let base = std::mem::replace(&mut self.base, self.open.len());
+        (xml, base)
+    }
+
+    /// The tags closing the scopes opened inside the wrapper element being left.
+    pub(crate) fn leave_wrapper(&mut self, base: usize) -> String {
+        let xml = self.close_to(self.base);
+        self.base = base;
+        xml
+    }
+
+    pub(crate) fn close_all(&mut self) -> String {
+        self.base = 0;
+        self.close_to(0)
+    }
+}
+
 /// Per-serialization state. Generated identities are taken only from the
 /// injected seed; serializers never consult ambient randomness or a clock.
 #[derive(Clone, Debug)]
@@ -74,8 +181,11 @@ pub struct SerializerContext {
     paragraph_ids: BTreeSet<u32>,
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
+    pub(super) field_spans: super::field_spans::FieldSpans,
+    pub(super) in_spanning_result: bool,
     pub(crate) in_revision: bool,
     pub(crate) vmerge_continuation: u32,
+    pub(crate) direction: DirectionScopes,
     splice: Option<SpliceRecorder>,
     document_root: Option<String>,
     form_data_token: Option<String>,
@@ -114,6 +224,9 @@ pub(crate) struct RecordedParagraphs {
     /// `sourceOrdinal` the part does not address was written; only the first is recorded.
     pub(crate) conflict: bool,
     pub(crate) token_prefix: Option<String>,
+    pub(super) paired_fields: BTreeSet<u32>,
+    pub(super) moved_field_ends: BTreeSet<u32>,
+    pub(super) carried_field_ends: BTreeSet<u32>,
     /// The empty paragraph written for each table cell without content, as the number of
     /// `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
@@ -136,8 +249,11 @@ impl SerializerContext {
             paragraph_ids: BTreeSet::new(),
             deletion: false,
             in_control: false,
+            field_spans: super::field_spans::FieldSpans::default(),
+            in_spanning_result: false,
             in_revision: false,
             vmerge_continuation: 0,
+            direction: DirectionScopes::default(),
             splice: None,
             document_root: None,
             form_data_token: None,
@@ -334,6 +450,9 @@ impl SerializerContext {
             expected: expected.into_iter().collect(),
             recorded: RecordedParagraphs {
                 token_prefix,
+                paired_fields: self.field_spans.paired.clone(),
+                moved_field_ends: self.field_spans.moved.clone(),
+                carried_field_ends: self.field_spans.carried.clone(),
                 ..RecordedParagraphs::default()
             },
             ..SpliceRecorder::default()

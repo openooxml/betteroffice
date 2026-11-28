@@ -9,11 +9,13 @@ Rust/WebAssembly. Use it for document processing or a custom editor adapter.
 bun add @betteroffice/docx
 ```
 
-`@betteroffice/fonts` is an optional peer dependency for font assets.
+No peer dependencies. `@betteroffice/fonts` is installed with it as a dependency; the CJK and international font packs are optional.
 
 ## Usage
 
-Parse a DOCX and save it while preserving untouched package parts:
+An unchanged model saves byte for byte when the writer leaves the core properties unchanged.
+To save without stamping, set `updateModifiedDate: false` and leave `modifiedBy` unset.
+To keep unchanged content while editing, use `createYrsSession`, `seedFromDocx` and `saveYrsDocx`.
 
 ```ts
 import { readFile, writeFile } from 'node:fs/promises';
@@ -22,7 +24,7 @@ import { parseDocx, repackDocx } from '@betteroffice/docx';
 const document = await parseDocx(await readFile('input.docx'));
 // document.package.document.content: the body's paragraphs and tables
 // document.package also holds styles, numbering, theme, media, headers and footers
-const bytes = await repackDocx(document);
+const bytes = await repackDocx(document, { updateModifiedDate: false });
 await writeFile('output.docx', new Uint8Array(bytes));
 ```
 
@@ -52,7 +54,7 @@ edits, and exports. Release a direct session with `session.destroy()` when finis
 
 ## Worker sessions
 
-Node.js >= 20.16 / 22.3 runs worker sessions on `worker_threads`, keeping the process alive until the session is disposed. Outside browsers the DOCX worker opens, reads and saves documents; for headless editing use the in-thread edit session (`openDocx` / `EditSession`), which is fully supported, because the worker editor session paints frames and needs `OffscreenCanvas`.
+Node.js >= 20.16 / 22.3 runs worker sessions on `worker_threads`, keeping the process alive until the session is disposed. Outside browsers the DOCX worker opens, reads and saves documents; for headless editing use the in-thread edit session (`createYrsSession` from `@betteroffice/docx/yrs`, then `session.openDocx`), which is fully supported, because the worker editor session paints frames and needs `OffscreenCanvas`.
 
 ## Page PNGs
 
@@ -165,7 +167,7 @@ Deprecated: `EditorPluginCore`, `PluginPanelProps`, `PanelConfig`, and `SidebarI
 
 ## Fonts for custom adapters
 
-See [font setup](https://docs.betteroffice.dev/docs/packages#fonts) for optional measurement assets.
+See [font setup](https://docs.betteroffice.dev/docs/packages#fonts) for the font packages and the optional packs.
 For browser font loading, `createFontLoadScope()` from `@betteroffice/docx/utils` isolates each
 editor's load notifications. `registerDocumentFaces(faces, scope)` registers embedded faces and
 returns their CSS family aliases when documents use different bytes under the same family name.

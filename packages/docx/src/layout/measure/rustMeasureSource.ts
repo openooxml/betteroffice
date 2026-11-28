@@ -1,6 +1,7 @@
 import type { ProgressiveFontSpec } from '../../yrs/residentProgressiveFonts';
 import type { CompatibilityFlags } from '../../docx/settingsParser';
 import type { FontDecoder } from '../../../../../shared/office-session/fontDecoder';
+import { importProgressiveFonts } from '../../../../../shared/office-session/fontModules';
 import { baseLatinAlias, baseLatinCandidate, charactersFromBits, symbolFamily, type FontCoverage } from './fontCoverage';
 import {
   excludeHostedFontFamilies,
@@ -8,6 +9,7 @@ import {
   IMPLICIT_FONT_COVERAGE,
   IMPLICIT_SYMBOL_SHAPING,
   isImplicitFontProvider,
+  PARAGRAPH_MARK_FACE,
   resolveDefaultFontProvider,
   baseLatinFontState,
 } from './defaultFontProvider';
@@ -45,6 +47,9 @@ export function fontRequirementCharacters(requirement: ResidentFontRequirement):
   return [...new Set([...(requirement.characters ?? []), ...charactersFromBits(requirement.characterBits)])];
 }
 
+/** The requirement of the regular default family, the one layout draws the tracked paragraph mark in. */
+const PARAGRAPH_MARK_KEY = 'calibri|0|0';
+
 function mergeRequirements(requirements: ResidentFontRequirement[]): ResidentFontRequirement[] {
   const merged = new Map<string, ResidentFontRequirement>();
   for (const requirement of requirements) {
@@ -76,8 +81,10 @@ export interface RustMeasureSource {
   prepareFontRequirements(
     requirements: ResidentFontRequirement[],
   ): Promise<boolean>;
+  /** Names the face of the tracked paragraph mark when `own`, the document's own requirements (by default `requirements`), name the default family. */
   measurementConfigForRequirements(
     requirements: ResidentFontRequirement[],
+    own?: readonly ResidentFontRequirement[],
   ): ResidentMeasurementConfig | undefined;
   /** @internal Whether later requirements need no face the prepared chains lack (characters the base Latin tier settled count as covered); holds no font bytes, so it outlives `clear()`. */
   coverageCheck(
@@ -111,6 +118,7 @@ export function createRustMeasureSource(options: {
   progressive?: boolean;
   /** With the default provider, give families it doesn't carry the last-resort face. On unless `false`. */
   standIns?: boolean;
+  baseLatinStandIn?: boolean;
 }): RustMeasureSource {
   const engine = options.engine;
   const standIns = options.standIns !== false;
@@ -133,8 +141,8 @@ export function createRustMeasureSource(options: {
       const provider = excludeHostedFontFamilies(await resolveDefaultFontProvider(options.runtime, standIns), hosted);
       if (current === generation) implicit = isImplicitFontProvider(provider);
       return provider;
-    }), standInTail: options.standIns === true, progressive: options.progressive
-      ? async (slices) => import('@betteroffice/fonts/progressive').then(async ({ openSlicedFace, sliceSourceOf }) => {
+    }), standInTail: options.standIns === true, baseLatinStandIn: options.baseLatinStandIn, progressive: options.progressive
+      ? async (slices) => importProgressiveFonts().then(async ({ openSlicedFace, sliceSourceOf }) => {
         const face = await openSlicedFace(slices as Parameters<typeof openSlicedFace>[0]);
         if (!sliceSourceOf(face)) throw new Error('A sliced face opened without file URLs cannot load its outlines in the worker');
         return face;
@@ -147,7 +155,7 @@ export function createRustMeasureSource(options: {
     async progressiveFonts() {
       const specs: ProgressiveFontSpec[] = [];
       if (registry.progressiveFaces().size === 0) return specs;
-      const { sliceSourceOf } = await import('@betteroffice/fonts/progressive');
+      const { sliceSourceOf } = await importProgressiveFonts();
       for (const [slot, face] of registry.progressiveFaces()) {
         const source = await sliceSourceOf(face as Parameters<typeof sliceSourceOf>[0]);
         if (source) specs.push({ slot, source });
@@ -221,7 +229,9 @@ export function createRustMeasureSource(options: {
 
     measurementConfigForRequirements(
       requirements,
+      own = requirements,
     ): ResidentMeasurementConfig | undefined {
+      const marked = own.some((requirement) => requirement.key === PARAGRAPH_MARK_KEY);
       requirements = mergeRequirements(requirements);
       const settled = requirements.map((requirement) => ({
         requirement,
@@ -248,6 +258,7 @@ export function createRustMeasureSource(options: {
       )
         return undefined;
       const fontChains: Record<string, number[]> = {};
+      let markFace: number | undefined;
       for (const { requirement } of settled) {
         const familyIds = registry.getCachedFontIdChain(
           requirement.family,
@@ -272,12 +283,17 @@ export function createRustMeasureSource(options: {
           if (!chain.includes(id)) chain.push(id);
         }
         if (chain.length > 0) fontChains[requirement.key] = chain;
+        const head = chain[0];
+        if (marked && requirement.key === PARAGRAPH_MARK_KEY && head !== undefined &&
+          head === registry.getCachedFamilyFace(requirement.family, requirement.bold, requirement.italic) &&
+          !registry.isProgressive(head) && !scriptIds.includes(head) && !backstopIds.includes(head)) markFace = head;
       }
       if (implicit) {
         const ids = [...new Set(Object.values(fontChains).flat())];
         if (ids.length > 0) fontChains[IMPLICIT_FONT_COVERAGE] = ids;
         if (ids.length > 0 && options.standIns === true) fontChains[IMPLICIT_SYMBOL_SHAPING] = ids;
       }
+      if (markFace !== undefined) fontChains[PARAGRAPH_MARK_FACE] = [markFace];
       return {
         fontChains,
         defaults: { fontSize: 11, fontFamily: 'Calibri' },
