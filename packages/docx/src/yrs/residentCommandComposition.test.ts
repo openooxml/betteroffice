@@ -185,7 +185,7 @@ test('a_composition_step_is_refused_and_writes_nothing_when_a_collaborator_delet
   expect(snapshot(arm)).toEqual(before);
 }, TIMEOUT);
 
-test('a_composition_step_is_refused_when_a_collaborator_typed_inside_the_composed_text', async () => {
+test('a_composition_step_types_over_its_own_text_and_keeps_what_a_collaborator_typed_inside_it', async () => {
   const { arm, peer, id, sync } = await collaborators(['abc']);
   execute(arm, command(arm, 'select', { selection: selection(id, 3) }));
   expect(step(arm, 'か').status).toBe('applied');
@@ -194,9 +194,9 @@ test('a_composition_step_is_refused_when_a_collaborator_typed_inside_the_compose
   peer.engine.insertText({ story: 'body', paraId: id, offset: 4 }, 'X');
   sync(arm, peer);
   expect(texts(arm)).toEqual(['abcかXん']);
-  const before = snapshot(arm);
-  expect(step(arm, 'かんじ', 'かん')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
-  expect(snapshot(arm)).toEqual(before);
+  expect(step(arm, 'かんじ', 'かん').status).toBe('applied');
+  sync(peer, arm);
+  expect([texts(arm), texts(peer)]).toEqual([['abcかんじX'], ['abcかんじX']]);
 }, TIMEOUT);
 
 test('a_composition_types_over_its_text_after_a_collaborator_formats_it', async () => {
