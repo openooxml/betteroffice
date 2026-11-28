@@ -14,6 +14,7 @@ mod formula_entry;
 mod geometry;
 #[cfg(test)]
 mod graph_reuse_tests;
+pub(crate) mod hidden_sizes;
 mod preserved_fragments;
 mod proposals;
 pub(crate) mod reads;
@@ -29,6 +30,10 @@ pub(crate) mod target;
 #[cfg(test)]
 mod update_tests;
 
+use self::hidden_sizes::{
+    AuthoredDimensions, HiddenSizes, LocalDimensions, adopt_authored_sizes,
+    derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
+};
 use self::proposals::proposal_edit_is_stale;
 
 use std::borrow::Cow;
@@ -68,9 +73,10 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry, build_print_display_list_with_charts,
-    chart_at_point, display_text, display_viewport_with_geometry, moved_chart_anchor,
-    resized_chart_anchor, resolve_chart_anchor, visible_merged_ranges_with_geometry,
+    Viewport, build_display_list_with_geometry_and_formats,
+    build_print_display_list_with_text_runs, chart_at_point, display_text,
+    display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
+    visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -81,6 +87,7 @@ use crate::authority::{
     WorkbookStructure, is_collaborative_local_layout_op, is_structural_op,
     validate_hyperlink_edit_baseline,
 };
+use crate::conditional::Budget;
 use crate::move_range::{move_range_ops, preserved_move_unsupported_part};
 use crate::sheet_json::{
     MAX_CHART_ANCHORS_PER_DRAWING, MAX_CHART_FIELD_BYTES, MAX_CHART_REFS_PER_CHART,
@@ -512,6 +519,9 @@ pub struct Workbook {
     graph: Option<DepGraph>,
     graph_reuse: GraphReuse,
     rand_seed: Option<u32>,
+    /// The clock the last recalculation gave TODAY and NOW, which conditional
+    /// rules reading them are decided with; `None` until a recalculation with one.
+    calculated_now: Option<f64>,
     proposals: ProposalSet,
     last_calculation: CalculationResult,
     update_observers: Arc<Mutex<UpdateObservers>>,
@@ -529,6 +539,7 @@ pub struct Workbook {
     committed_changes: u64,
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
+    conditional_cache: Mutex<crate::conditional::Cache>,
     /// SHA-256 of retained source parts that exports have cited.
     source_part_hashes: Mutex<BTreeMap<String, String>>,
 }
@@ -538,6 +549,12 @@ pub struct Workbook {
 struct AuthoritySlot {
     built: OnceLock<WorkbookAuthority>,
     deferred: Option<Box<DeferredAuthority>>,
+}
+
+enum AuthorityBuild {
+    Eager,
+    Deferred,
+    RecoverySource,
 }
 
 struct DeferredAuthority {
@@ -859,6 +876,15 @@ impl Workbook {
     }
 
     fn open_internal(bytes: &[u8], build_graph: bool, client_id: Option<u64>) -> Result<Self> {
+        Self::open_source(bytes, build_graph, client_id, AuthorityBuild::Deferred)
+    }
+
+    fn open_source(
+        bytes: &[u8],
+        build_graph: bool,
+        client_id: Option<u64>,
+        authority_build: AuthorityBuild,
+    ) -> Result<Self> {
         xlsx_model::open_timing! {
             let timing_parse = xlsx_model::open_timing::span("package_parse");
         }
@@ -879,7 +905,11 @@ impl Workbook {
             client_id,
             &parsed.legacy_dimensions,
             (parsed.legacy_styles.as_ref(), &[]),
-            client_id.is_none() && !eager_authority(),
+            if client_id.is_some() || eager_authority() {
+                AuthorityBuild::Eager
+            } else {
+                authority_build
+            },
         )?;
         workbook.source_container = Some(ooxml_opc::SourceContainer::new(bytes.to_vec()));
         Ok(workbook)
@@ -997,12 +1027,10 @@ impl Workbook {
             client_id,
             legacy_dimensions,
             legacy_styles,
-            false,
+            AuthorityBuild::Eager,
         )
     }
 
-    /// `defer` leaves the authority to be built from `source_package`'s parsed model, which
-    /// must be `model`.
     #[allow(clippy::too_many_arguments)]
     fn from_source_deferring(
         mut model: WorkbookModel,
@@ -1012,7 +1040,7 @@ impl Workbook {
         client_id: Option<u64>,
         legacy_dimensions: &[xlsx_parse::LegacySheetDimensions],
         legacy_styles: (Option<&Stylesheet>, &[Stylesheet]),
-        defer: bool,
+        authority_build: AuthorityBuild,
     ) -> Result<Self> {
         model.styles.read_declared_number_formats();
         validate_model(&model)?;
@@ -1025,9 +1053,16 @@ impl Workbook {
         if let Some(client_id) = client_id {
             validate_collaboration_client_id(client_id)?;
         }
-        let deferred =
-            defer && client_id.is_none() && source_package.is_some() && legacy_styles.1.is_empty();
-        let (authority, model, structure) = if deferred {
+        let deferred_source = source_package.as_ref().filter(|_| {
+            !matches!(authority_build, AuthorityBuild::Eager)
+                && client_id.is_none()
+                && legacy_styles.1.is_empty()
+        });
+        let (authority, model, structure) = if let Some(package) = deferred_source {
+            if matches!(authority_build, AuthorityBuild::Deferred) {
+                WorkbookAuthority::check_source_admission(package.original_workbook())
+                    .map_err(Error::CollaborativeState)?;
+            }
             let slot = AuthoritySlot {
                 built: OnceLock::new(),
                 deferred: Some(Box::new(DeferredAuthority {
@@ -1059,6 +1094,8 @@ impl Workbook {
                     target.hidden_col_widths = source.hidden_col_widths.clone();
                     target.hidden_row_heights = source.hidden_row_heights.clone();
                 }
+            } else {
+                derive_source_hidden_sizes(&mut projected, &structure.sheet_keys, Some(&model));
             }
             validate_model(&projected)?;
             (AuthoritySlot::built(authority), projected, Some(structure))
@@ -1119,6 +1156,7 @@ impl Workbook {
             graph,
             graph_reuse: GraphReuse::default(),
             rand_seed: None,
+            calculated_now: None,
             proposals: ProposalSet::new(),
             last_calculation: CalculationResult::default(),
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
@@ -1129,6 +1167,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]
             font_manager: betteroffice_fonts::FontManager::new(
@@ -1310,7 +1349,7 @@ impl Workbook {
         {
             self.pending_remote_updates.remove(index);
         }
-        let before = self.model.clone();
+        let before = self.with_staged_model(WorkbookModel::clone);
         if self.restore_snapshot(update, options)? {
             return Ok(self.remote_mutation_result(&before, true));
         }
@@ -1375,6 +1414,7 @@ impl Workbook {
         }
         let mut model = candidate.materialize().map_err(authority_error)?;
         retain_array_formulas(&self.model, &mut model);
+        self.ensure_shared_table_headers_unchanged(&model)?;
         let dormant = candidate
             .dormant_defined_names(&structure.sheet_keys)
             .map_err(authority_error)?;
@@ -1392,12 +1432,14 @@ impl Workbook {
         calculation.changed = changed_cells_between(&self.model, &model);
         self.authority = AuthoritySlot::built(candidate);
         self.preserved.resize(frozen.sheet_keys.len());
+        self.derive_replica_hidden_sizes(&mut model, &structure, None);
         self.install_model(model)?;
         self.rebase_sheet_positions(&frozen.sheet_keys, &structure.sheet_keys);
         self.invalidate_sheet_info();
         self.graph = Some(graph);
         self.mark_graph_current();
         self.last_calculation = calculation;
+        self.calculated_now = options.now_serial;
         self.mode = WorkbookMode::Collaborative {
             structure: Box::new(structure),
         };
@@ -1434,9 +1476,21 @@ impl Workbook {
         if !frozen.allows_transition(&staged.structure) {
             return Err(Error::CollaborativeStructureChanged);
         }
+        self.ensure_shared_table_headers_unchanged(&staged.model)?;
         self.gate_incoming(&staged.model, &staged.dormant_names)
             .map_err(|error| Error::CollaborativeState(error.to_string()))?;
         Ok(staged)
+    }
+
+    fn ensure_shared_table_headers_unchanged(&self, staged: &WorkbookModel) -> Result<()> {
+        if !self
+            .authority()?
+            .keeps_table_headers(staged)
+            .map_err(Error::CollaborativeState)?
+        {
+            return Err(shared_table_header_edit());
+        }
+        Ok(())
     }
 
     /// Everything a model arriving from outside must satisfy before this
@@ -1496,7 +1550,11 @@ impl Workbook {
                 .iter()
                 .all(|original| original.formula != name.formula)
             {
-                xlsx_ops::validate_defined_name_formula(&name.formula)?;
+                xlsx_ops::validate_defined_name_formula_in(
+                    staged,
+                    name.local_sheet,
+                    &name.formula,
+                )?;
             }
         }
         if let Some(package) = &self.source_package {
@@ -1664,6 +1722,7 @@ impl Workbook {
             .get_mut()?
             .apply_staged_update_v1(&commit_update)
             .map_err(authority_error)?;
+        self.derive_replica_hidden_sizes(&mut model, &new_structure, None);
         self.install_model(model)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
         self.mode = WorkbookMode::Collaborative {
@@ -1673,6 +1732,7 @@ impl Workbook {
         self.graph = Some(graph);
         self.mark_graph_current();
         self.last_calculation = calculation.clone();
+        self.calculated_now = options.now_serial;
         self.undo.clear();
         self.preserved_undo.clear();
         self.preserved_redo.clear();
@@ -1763,12 +1823,6 @@ impl Workbook {
         match &self.source_package {
             Some(package) => {
                 let package = package.materialize()?;
-                let recalculated =
-                    self.recalculated_since_open
-                        && package.requests_full_calculation()
-                        && self.model.sheets.iter().any(|sheet| {
-                            sheet.iter_cells().any(|(_, cell)| cell.formula.is_some())
-                        });
                 let parts = xlsx_parse::serialize_workbook_with_package_and_origins_after_edits_and_active_sheet_with_axes(
                     &self.model,
                     package,
@@ -1776,7 +1830,7 @@ impl Workbook {
                     &self.preserved.shared_string_cells,
                     &self.preserved.axes,
                     xlsx_parse::SaveEdits {
-                        changed: self.edited_since_open || recalculated,
+                        changed: self.edited_since_open,
                         moved_references: self.moved_references_since_open,
                     },
                     self.active_sheet,
@@ -1917,6 +1971,11 @@ impl Workbook {
 
     pub fn sheet_count(&self) -> usize {
         self.model.sheets.len()
+    }
+
+    /// The `sheet_ids` of [`Workbook::sheet_info`], without computing the rest of it.
+    pub fn sheet_ids(&self) -> Vec<String> {
+        self.sheet_keys()
     }
 
     pub fn sheet_id(&self, name: &str) -> Option<SheetId> {
@@ -2464,10 +2523,9 @@ impl Workbook {
         let (mut state, format) =
             edit_cell_state(&self.model, &names, sheet, cell, input, options.now_serial);
         state.formula = entered_formula(&self.model, sheet, cell, state.formula)?;
-        validate_cell_state(&state)?;
-        if format.is_none()
-            && cell_states_semantically_equal(&current_cell_state(&self.model, sheet, cell), &state)
-        {
+        let header = xlsx_ops::table_header_at(&self.model.tables, sheet, cell).is_some();
+        validate_cell_input_state(&state, header)?;
+        if format.is_none() && cell_write_is_unchanged(&self.model, sheet, cell, &state)? {
             return Ok(MutationResult::default());
         }
         mark(EditStage::Validated);
@@ -2480,23 +2538,34 @@ impl Workbook {
             cell: state,
         }];
         ops.extend(format);
-        let update = self.commit_user(&ops)?;
-        self.graph.as_mut().expect("graph initialized").set_formula(
-            sheet,
-            cell,
-            formula.as_deref(),
-        );
+        let (update, tables_changed) = if header {
+            self.ensure_table_header_write(&self.model, &self.preserved.origins, &ops[0])?;
+            let mut preview = self.model.clone();
+            let inverse = xlsx_ops::apply_in_place(&mut preview, &ops[0])?.0;
+            let prepared = self.prepare_commit(
+                ops,
+                StagedApply::new(preview, inverse),
+                SyncOrigin::User,
+                CommitHistory::Separate,
+                None,
+            )?;
+            let tables_changed = self.model.tables != prepared.model.tables;
+            let update = self.commit_prepared_cell_inputs(prepared)?;
+            (update, tables_changed)
+        } else {
+            (self.commit_user(&ops)?, false)
+        };
         mark(EditStage::Applied);
         let seeds = [(sheet, cell)];
-        let result = recalc_after_with_seed(
-            &mut self.model,
-            self.graph.as_mut().expect("graph initialized"),
+        let result = self.recalculate_cell_inputs(
+            &[(sheet, cell, formula)],
             &seeds,
-            options.now_serial,
-            self.rand_seed,
+            tables_changed,
+            options,
         );
         mark(EditStage::Recalculated);
         let result = self.mutation_result(true, result, &seeds);
+        self.calculated_now = options.now_serial;
         self.publish(update);
         if keeps_graph {
             self.mark_graph_current();
@@ -2569,7 +2638,7 @@ impl Workbook {
         self.ensure_cells_writable(sheet, edits.iter().map(|edit| edit.cell), protection)?;
         let mut touched = Vec::with_capacity(edits.len());
         let mut ops = Vec::with_capacity(edits.len());
-        let mut preview = self.model.clone();
+        let mut preview = self.with_staged_model(WorkbookModel::clone);
         let names = DefinedFunctionNames::new(&preview.defined_names);
         let mut per_op = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
@@ -2584,9 +2653,9 @@ impl Workbook {
             if !copied.get(index).copied().unwrap_or(false) {
                 state.formula = entered_formula(&preview, sheet, edit.cell, state.formula)?;
             }
-            validate_cell_state(&state)?;
-            let old = current_cell_state(&preview, sheet, edit.cell);
-            if format.is_none() && cell_states_semantically_equal(&old, &state) {
+            let header = xlsx_ops::table_header_at(&preview.tables, sheet, edit.cell).is_some();
+            validate_cell_input_state(&state, header)?;
+            if format.is_none() && cell_write_is_unchanged(&preview, sheet, edit.cell, &state)? {
                 continue;
             }
             touched.push((sheet, edit.cell, state.formula.clone()));
@@ -2595,14 +2664,18 @@ impl Workbook {
                 at: edit.cell,
                 cell: state,
             };
-            per_op.push(xlsx_ops::apply_in_place(&mut preview, &op)?.0);
+            self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
+            let inverse = xlsx_ops::apply_in_place(&mut preview, &op)?.0;
+            per_op.push(inverse);
             ops.push(op);
             if let Some(format) = format {
                 per_op.push(xlsx_ops::apply_in_place(&mut preview, &format)?.0);
                 ops.push(format);
             }
         }
-        if ops.is_empty() || models_semantically_equal(&preview, &self.model) {
+        if ops.is_empty()
+            || self.with_staged_model(|model| models_semantically_equal(&preview, model))
+        {
             return Ok(MutationResult::default());
         }
         let mut inverse = Vec::new();
@@ -2618,26 +2691,16 @@ impl Workbook {
             CommitHistory::Separate,
             None,
         )?;
-        let update = self.commit_prepared(prepared)?;
-        for (sheet, cell, formula) in &touched {
-            self.graph.as_mut().expect("graph initialized").set_formula(
-                *sheet,
-                *cell,
-                formula.as_deref(),
-            );
-        }
+        let tables_changed =
+            prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
+        let update = self.commit_prepared_cell_inputs(prepared)?;
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
             .collect();
-        let result = recalc_after_with_seed(
-            &mut self.model,
-            self.graph.as_mut().expect("graph initialized"),
-            &seeds,
-            options.now_serial,
-            self.rand_seed,
-        );
+        let result = self.recalculate_cell_inputs(&touched, &seeds, tables_changed, options);
         let result = self.mutation_result(true, result, &seeds);
+        self.calculated_now = options.now_serial;
         self.publish(update);
         if keeps_graph {
             self.mark_graph_current();
@@ -2841,13 +2904,15 @@ impl Workbook {
         for op in &ops {
             xlsx_ops::ensure_op_available(op)?;
         }
-        if self.is_collaborative() {
+        let collaborative = self.is_collaborative();
+        if collaborative {
             refuse_collaborative_structure(&ops, self.model.sheets.len())?;
         }
-        let mut preview = self.model.clone();
+        let mut preview = self.with_staged_model(WorkbookModel::clone);
         let mut origins = self.preserved.origins.clone();
         let mut axes = self.preserved.axes.clone();
         let mut drawings_move = false;
+        let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
@@ -2855,6 +2920,7 @@ impl Workbook {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
+                && cell.formula.as_deref() != stored_formula(batch.workbook(), *sheet, *at)
             {
                 cell.formula = entered_formula(batch.workbook(), *sheet, *at, cell.formula.take())?;
             }
@@ -2866,9 +2932,19 @@ impl Workbook {
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
+            self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            batch.apply(op)?;
+            batch.apply_with_inverse(op, |inverse| {
+                rewrote_table_names |= matches!(op, Op::SetCell { .. })
+                    && inverse.iter().any(|op| {
+                        matches!(
+                            op,
+                            Op::RestoreTableColumn { defined_names, .. }
+                                if !defined_names.is_empty()
+                        )
+                    });
+            })?;
             match *op {
                 Op::AddSheet { index, .. } => {
                     origins.insert(index, None);
@@ -2920,18 +2996,55 @@ impl Workbook {
         if preview.defined_names != self.model.defined_names
             && let Some(package) = &self.source_package
         {
-            xlsx_parse::validate_defined_name_edits(&preview, package.materialize()?, &origins)?;
+            let validation =
+                xlsx_parse::validate_defined_name_edits(&preview, package.materialize()?, &origins);
+            if let Err(error) = validation {
+                return Err(if rewrote_table_names {
+                    xlsx_ops::OpError::TableHeaderUnsupported(error.to_string()).into()
+                } else {
+                    error.into()
+                });
+            }
         }
         let proposals_changed = self
             .rebased_proposals(&ops)
             .is_some_and(|proposals| proposals != self.proposals.list());
-        if preview == self.model && !proposals_changed && !drawings_move {
+        if !proposals_changed
+            && !drawings_move
+            && self.with_staged_model(|baseline| *baseline == preview)
+        {
+            if collaborative {
+                let dimensions = dimension_changes(&ops);
+                if !dimensions.is_empty() {
+                    for &index in dimensions.keys() {
+                        let prior = &self.model.sheets[index];
+                        let sheet = &mut preview.sheets[index];
+                        sheet
+                            .hidden_row_heights
+                            .clone_from(&prior.hidden_row_heights);
+                        sheet.hidden_col_widths.clone_from(&prior.hidden_col_widths);
+                    }
+                    let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut preview);
+                    for op in &ops {
+                        batch.apply(op)?;
+                    }
+                    for (index, changes) in dimensions {
+                        adopt_authored_sizes(
+                            &mut self.model.sheets[index],
+                            AuthoredDimensions {
+                                sizes: HiddenSizes::take(&mut preview.sheets[index]),
+                                changes,
+                            },
+                        );
+                    }
+                }
+            }
             return Ok(MutationResult::default());
         }
         mark(EditStage::Validated);
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
-        let scope = if self.is_collaborative() {
+        let scope = if collaborative {
             CalculationScope::Full
         } else {
             CalculationScope::of(&self.model, &ops)
@@ -2968,10 +3081,9 @@ impl Workbook {
     /// or, on the first calculation, formulas the file stored no result for. One that moves
     /// none of these leaves it. Such a recalculation also notifies observers with an empty
     /// [`UpdateOrigin::Recalculation`] event. It counts as an edit, so the next save writes
-    /// the recalculated values. The recalculation at open does not, except that a file
-    /// asking for a full calculation on load (`calcPr` `fullCalcOnLoad` or `forceFullCalc`)
-    /// saves the values it produced when it holds any formula; formulas the engine
-    /// cannot evaluate keep their cached results either way.
+    /// the recalculated values. The recalculation at open does not: a save with no edit
+    /// since open, while the active sheet is the one the file stores, returns the source
+    /// file unchanged when its archive can be reused as read.
     pub fn recalculate_all(&mut self, options: CalculationOptions) -> CalculationResult {
         let result = self.recalculate(options);
         self.edited_since_open = true;
@@ -3035,12 +3147,17 @@ impl Workbook {
         let Some(ops) = self.undo.next_undo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        self.ensure_table_header_history(
+            &ops,
+            self.preserved_undo.last().map(|entry| &entry.before),
+        )?;
         let active_sheet = self.active_sheet_after_ops(&ops);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
             .then(|| CalculationInputs::of(&self.model, &reached).into_owned());
-        let update = if self.defers_staging() {
+        let deferred = self.defers_staging();
+        let update = if deferred {
             self.defer_apply(&ops, SyncOrigin::Undo)?;
             None
         } else {
@@ -3054,7 +3171,7 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(|undo, model| undo.undo(model))?;
+        self.apply_model_history(deferred, |undo, model| undo.undo(model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -3099,12 +3216,17 @@ impl Workbook {
         let Some(ops) = self.undo.next_redo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        self.ensure_table_header_history(
+            &ops,
+            self.preserved_redo.last().map(|entry| &entry.after),
+        )?;
         let active_sheet = self.active_sheet_after_ops(&ops);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
             .then(|| CalculationInputs::of(&self.model, &reached).into_owned());
-        let update = if self.defers_staging() {
+        let deferred = self.defers_staging();
+        let update = if deferred {
             self.defer_apply(&ops, SyncOrigin::Redo)?;
             None
         } else {
@@ -3118,7 +3240,7 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(|undo, model| undo.redo(model))?;
+        self.apply_model_history(deferred, |undo, model| undo.redo(model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -3210,9 +3332,10 @@ impl Workbook {
         }
         let new_structure = history.structure;
         let previous_keys = structure.sheet_keys.clone();
-        let before = self.model.clone();
+        let before = self.with_staged_model(WorkbookModel::clone);
         let mut restored = history.model;
         retain_array_formulas(&self.model, &mut restored);
+        self.derive_replica_hidden_sizes(&mut restored, &new_structure, None);
         self.install_model(restored)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
         self.mode = WorkbookMode::Collaborative {
@@ -3255,17 +3378,19 @@ impl Workbook {
                 options.now_serial,
             );
             state.formula = entered_formula(&preview, edit.sheet, edit.cell, state.formula)?;
-            validate_cell_state(&state)?;
+            let header =
+                xlsx_ops::table_header_at(&preview.tables, edit.sheet, edit.cell).is_some();
+            validate_cell_input_state(&state, header)?;
             if format.is_some()
-                || !cell_states_semantically_equal(
-                    &current_cell_state(&preview, edit.sheet, edit.cell),
-                    &state,
-                )
+                || !cell_write_is_unchanged(&preview, edit.sheet, edit.cell, &state)?
             {
-                preview
-                    .sheet_mut(edit.sheet)
-                    .ok_or(Error::SheetOutOfRange(edit.sheet))?
-                    .set_cell(edit.cell, state.into());
+                let op = Op::SetCell {
+                    sheet: edit.sheet,
+                    at: edit.cell,
+                    cell: state,
+                };
+                self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
+                xlsx_ops::apply_in_place(&mut preview, &op)?;
             }
             if let Some(format) = format {
                 xlsx_ops::apply_in_place(&mut preview, &format)?;
@@ -3353,7 +3478,7 @@ impl Workbook {
         let mut touched = Vec::with_capacity(proposal.edits.len());
         let mut ops = Vec::with_capacity(proposal.edits.len());
         let mut per_op = Vec::with_capacity(proposal.edits.len());
-        let mut preview = self.model.clone();
+        let mut preview = self.with_staged_model(WorkbookModel::clone);
         let names = DefinedFunctionNames::new(&preview.defined_names);
         for edit in &proposal.edits {
             let sheet = SheetId(edit.sheet);
@@ -3372,15 +3497,18 @@ impl Workbook {
                 options.now_serial,
             );
             state.formula = entered_formula(&preview, sheet, cell, state.formula)?;
-            validate_cell_state(&state)?;
-            if !cell_states_semantically_equal(&current_cell_state(&preview, sheet, cell), &state) {
+            let header = xlsx_ops::table_header_at(&preview.tables, sheet, cell).is_some();
+            validate_cell_input_state(&state, header)?;
+            if !cell_write_is_unchanged(&preview, sheet, cell, &state)? {
                 touched.push((sheet, cell, state.formula.clone()));
                 let op = Op::SetCell {
                     sheet,
                     at: cell,
                     cell: state,
                 };
-                per_op.push(xlsx_ops::apply_in_place(&mut preview, &op)?.0);
+                self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
+                let inverse = xlsx_ops::apply_in_place(&mut preview, &op)?.0;
+                per_op.push(inverse);
                 ops.push(op);
             }
             if let Some(format) = format {
@@ -3397,7 +3525,9 @@ impl Workbook {
                 ops.push(op);
             }
         }
-        if ops.is_empty() || models_semantically_equal(&preview, &self.model) {
+        if ops.is_empty()
+            || self.with_staged_model(|model| models_semantically_equal(&preview, model))
+        {
             self.proposals.remove(id);
             return Ok(ProposalAcceptance {
                 proposal_id: id.to_string(),
@@ -3442,26 +3572,16 @@ impl Workbook {
             CommitHistory::Separate,
             None,
         )?;
+        let tables_changed =
+            prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared(prepared)?;
-        for (sheet, cell, formula) in &touched {
-            self.graph.as_mut().expect("graph initialized").set_formula(
-                *sheet,
-                *cell,
-                formula.as_deref(),
-            );
-        }
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
             .collect();
-        let result = recalc_after_with_seed(
-            &mut self.model,
-            self.graph.as_mut().expect("graph initialized"),
-            &seeds,
-            options.now_serial,
-            self.rand_seed,
-        );
+        let result = self.recalculate_cell_inputs(&touched, &seeds, tables_changed, options);
         let mutation = self.mutation_result(true, result, &seeds);
+        self.calculated_now = options.now_serial;
         self.proposals.remove(id);
         self.publish(update);
         if keeps_graph {
@@ -3505,13 +3625,14 @@ impl Workbook {
             visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
             visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
         )?;
-        let mut frame = build_print_display_list_with_charts(
+        let mut frame = build_print_display_list_with_text_runs(
             &self.model,
             sheet,
             &viewport,
             metrics,
             gridlines,
             &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),
         )
         .map_err(Error::from)?;
@@ -3529,6 +3650,41 @@ impl Workbook {
     /// display list for `sheet` with ghost pairs for pending proposals; a
     /// proposal cell whose base drifted paints its committed text instead.
     pub fn display_list_for(&self, sheet: SheetId, viewport: &Viewport) -> Result<DisplayList> {
+        self.display_list_within(sheet, viewport, Budget::Complete)
+            .map(|(display_list, _)| display_list)
+    }
+
+    /// [`Self::display_list_for`] for a frame on screen, and how many visible
+    /// cells its conditional formats left undecided: a frame spends one
+    /// frame's budget and later frames decide the rest. Until then an
+    /// undecided cell paints its result from before the last direct edit of
+    /// one cell or recalculation when it has one, and no conditional format
+    /// otherwise.
+    pub fn display_list_frame_for(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+    ) -> Result<(DisplayList, u32)> {
+        self.display_list_within(sheet, viewport, Budget::Frame(None))
+    }
+
+    /// [`Self::display_list_frame_for`] with the frame's conditional formats
+    /// also stopped once `clock` passes [`crate::CONDITIONAL_FRAME_MS`].
+    pub fn display_list_frame_timed(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        clock: &dyn crate::FrameClock,
+    ) -> Result<(DisplayList, u32)> {
+        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)))
+    }
+
+    fn display_list_within(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        budget: Budget<'_>,
+    ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
         let geometry = self.sheet_geometry(sheet)?;
@@ -3570,7 +3726,8 @@ impl Workbook {
         }
         let ghosts: Vec<GhostEdit> = ghosts.into_values().collect();
         let owner = sheet_ref.name.clone();
-        build_display_list_with_geometry(
+        let mut pending = 0;
+        let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
             sheet,
             viewport,
@@ -3578,9 +3735,15 @@ impl Workbook {
             &geometry,
             Some(MAX_DISPLAY_CELLS),
             &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&owner, chart),
-        )
-        .map_err(Error::from)
+            |rows, cols| {
+                let (formats, undecided) = self.conditional_effects(sheet, rows, cols, budget);
+                pending = undecided;
+                formats
+            },
+        )?;
+        Ok((display_list, pending))
     }
 
     /// The chart under a viewport-local point on the active sheet, resolved
@@ -3927,7 +4090,7 @@ impl Workbook {
         validate_render_size(width, height)?;
         validate_display_region(sheet_ref, &geometry, &viewport)?;
         let owner = sheet_ref.name.clone();
-        let display_list = build_display_list_with_geometry(
+        let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
             sheet,
             &viewport,
@@ -3935,7 +4098,12 @@ impl Workbook {
             &geometry,
             None,
             &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&owner, chart),
+            |rows, cols| {
+                self.conditional_effects(sheet, rows, cols, Budget::Complete)
+                    .0
+            },
         )?;
         let display_list = if options.scale == 1.0 {
             display_list
@@ -4269,6 +4437,185 @@ impl Workbook {
         Ok(())
     }
 
+    fn ensure_table_header_write(
+        &self,
+        model: &WorkbookModel,
+        origins: &[Option<usize>],
+        op: &Op,
+    ) -> Result<()> {
+        let (sheet, at, table, column, name) = match op {
+            Op::SetCell { sheet, at, cell } => {
+                if self.is_collaborative()
+                    && xlsx_ops::table_header_write_at(model, *sheet, *at, cell).is_some()
+                {
+                    return Err(shared_table_header_edit());
+                }
+                let Some((table, column, name)) =
+                    xlsx_ops::normalize_table_header(model, *sheet, *at, cell)?
+                else {
+                    return Ok(());
+                };
+                (*sheet, *at, table, column, Cow::Owned(name))
+            }
+            Op::RestoreTableColumn {
+                sheet,
+                at,
+                table,
+                caption,
+                ..
+            } => {
+                let Some((index, column)) = xlsx_ops::table_header_at(&model.tables, *sheet, *at)
+                    .filter(|(index, column)| {
+                        let found = &model.tables[*index];
+                        found.name == *table && *column < found.columns.len()
+                    })
+                else {
+                    return Ok(());
+                };
+                (*sheet, *at, index, column, Cow::Borrowed(caption.as_str()))
+            }
+            _ => return Ok(()),
+        };
+        let Some(package) = &self.source_package else {
+            return Ok(());
+        };
+        let unsupported = |error: xlsx_parse::ParseError| {
+            xlsx_ops::OpError::TableHeaderUnsupported(error.to_string())
+        };
+        let package = package
+            .materialize()
+            .map_err(|error| xlsx_ops::OpError::TableHeaderUnsupported(error.to_string()))?;
+        let origin = origins.get(sheet.0 as usize).copied().flatten();
+        if let Some(origin) = origin {
+            package
+                .validate_table_header_cell(origin, at)
+                .map_err(unsupported)?;
+        }
+        let table = &model.tables[table];
+        let old = &table.columns[column];
+        if old == name.as_ref() {
+            return Ok(());
+        }
+        package
+            .validate_table_column_rename(model, origins, table, column, &name)
+            .map_err(unsupported)?;
+        if old.to_lowercase() == name.to_lowercase() {
+            return Ok(());
+        }
+        let source_sheet = origin
+            .and_then(|index| package.source_sheet_name(index))
+            .unwrap_or(&model.sheets[sheet.0 as usize].name);
+        let source_range = package
+            .original_workbook()
+            .table(&table.name)
+            .map_or(table.range, |table| table.range);
+        let table_sheet = &model.sheets[sheet.0 as usize].name;
+        let references = |formula: &str, sheet_name: &str, local| {
+            xlsx_ops::references_table_column(formula, &table.name, sheet_name, local, old)
+        };
+        let location = package
+            .table_header_reference(
+                origin,
+                source_range,
+                |formula, local| references(formula, source_sheet, local),
+                |index| {
+                    let Some(current) = origins.iter().position(|origin| *origin == Some(index))
+                    else {
+                        return false;
+                    };
+                    let is_table_sheet = current == sheet.0 as usize;
+                    model.sheets[current].iter_cells().any(|(cell_ref, cell)| {
+                        let local = is_table_sheet && table.range.contains(cell_ref);
+                        !(is_table_sheet && cell_ref == at)
+                            && cell
+                                .formula
+                                .as_deref()
+                                .is_some_and(|formula| references(formula, table_sheet, local))
+                    })
+                },
+            )
+            .map_err(unsupported)?;
+        if let Some(location) = location {
+            return Err(xlsx_ops::OpError::TableHeaderUnsupported(format!(
+                "cannot rename table {} column {old}: a reference in {location} \
+                 cannot be safely rewritten",
+                table.name
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    fn ensure_table_header_history(
+        &self,
+        ops: &[Op],
+        target: Option<&PreservedSheetState>,
+    ) -> Result<()> {
+        if !ops
+            .iter()
+            .any(|op| matches!(op, Op::RestoreTableColumn { .. }))
+        {
+            return Ok(());
+        }
+        let mut restored_origins = Vec::new();
+        if let Some(target) = target
+            && ops.iter().any(|op| matches!(op, Op::AddSheet { .. }))
+        {
+            let mut target_origins = target.origins.clone();
+            for op in ops.iter().rev() {
+                let len = target_origins.len();
+                match *op {
+                    Op::AddSheet { index, .. } if index < len => {
+                        restored_origins.push(target_origins.remove(index));
+                    }
+                    Op::RemoveSheet { index } if index <= len => {
+                        target_origins.insert(index, None);
+                    }
+                    Op::MoveSheet { from, to } if from < len && to < len => {
+                        let origin = target_origins.remove(to);
+                        target_origins.insert(from, origin);
+                    }
+                    Op::AddSheet { .. } | Op::RemoveSheet { .. } | Op::MoveSheet { .. } => {
+                        return Err(Error::InvalidOperation(
+                            "sheet history index out of range".into(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut preview = self.model.clone();
+        let mut origins = self.preserved.origins.clone();
+        let mut batch =
+            xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
+        for op in ops {
+            if matches!(op, Op::RestoreTableColumn { .. }) {
+                self.ensure_table_header_write(batch.workbook(), &origins, op)?;
+            }
+            batch.apply(op)?;
+            match *op {
+                Op::AddSheet { index, .. } => {
+                    origins.insert(index.min(origins.len()), restored_origins.pop().flatten());
+                }
+                Op::RemoveSheet { index } => {
+                    origins.remove(index);
+                }
+                Op::MoveSheet { from, to } => {
+                    let origin = origins.remove(from);
+                    origins.insert(to, origin);
+                }
+                _ => {}
+            }
+        }
+        if preview.defined_names != self.model.defined_names
+            && let Some(package) = &self.source_package
+        {
+            xlsx_parse::validate_defined_name_edits(&preview, package.materialize()?, &origins)
+                .map_err(|error| xlsx_ops::OpError::TableHeaderUnsupported(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Commits a single-cell edit without staging a copy of the authority. Returns the update
     /// to publish once the caller has recalculated.
     fn commit_user(&mut self, ops: &[Op]) -> Result<Option<Vec<u8>>> {
@@ -4286,14 +4633,16 @@ impl Workbook {
             let mut model = staged.model;
             retain_formula_caches(&self.model, &mut model);
             retain_array_formulas(&self.model, &mut model);
-            self.install_model_with_ops(model, ops)?;
+            self.derive_replica_hidden_sizes(&mut model, &new_structure, Some(staged.hidden_sizes));
+            self.install_model_with_ops(model, ops, false)?;
             self.mode = WorkbookMode::Collaborative {
                 structure: Box::new(new_structure),
             };
             self.update_sheet_info_cache(ops, &prior_styles);
             Some(staged.update)
         } else {
-            let update = if self.defers_staging() {
+            let deferred = self.defers_staging();
+            let update = if deferred {
                 self.defer_apply(ops, SyncOrigin::User)?;
                 None
             } else {
@@ -4305,8 +4654,8 @@ impl Workbook {
                     .map_err(authority_error)?
             };
             let transaction = Transaction::new(ops.to_vec(), Provenance::User);
-            self.apply_model_history(|undo, model| undo.commit(model, &transaction))?;
-            self.bump_model_epoch();
+            self.apply_model_history(deferred, |undo, model| undo.commit(model, &transaction))?;
+            self.bump_model_epoch_keeping_results();
             self.queue_geometry_delta(delta);
             self.update_sheet_info_cache(ops, &prior_styles);
             update
@@ -4327,19 +4676,32 @@ impl Workbook {
 
     fn apply_model_history<T>(
         &mut self,
+        deferred: bool,
         apply: impl FnOnce(
             &mut UndoStack,
             &mut WorkbookModel,
         ) -> std::result::Result<T, xlsx_ops::OpError>,
     ) -> std::result::Result<T, xlsx_ops::OpError> {
         #[cfg(test)]
-        if crate::authority::force_full_materialization() {
+        let result = if crate::authority::force_full_materialization() {
             let mut model = self.model.clone();
-            let result = apply(&mut self.undo, &mut model)?;
-            self.model = model;
-            return Ok(result);
+            let result = apply(&mut self.undo, &mut model);
+            if result.is_ok() {
+                self.model = model;
+            }
+            result
+        } else {
+            apply(&mut self.undo, &mut self.model)
+        };
+        #[cfg(not(test))]
+        let result = apply(&mut self.undo, &mut self.model);
+        if result.is_err()
+            && deferred
+            && let Some(deferred) = self.authority.deferred.as_deref_mut()
+        {
+            deferred.changes.pop();
         }
-        apply(&mut self.undo, &mut self.model)
+        result
     }
 
     /// Makes a committed change visible: advances [`Workbook::version`], then hands observers
@@ -4361,7 +4723,13 @@ impl Workbook {
         };
         let staged = self
             .authority()?
-            .stage_local_ops_v1(ops, origin, &self.model.styles)
+            .stage_replica_ops_v1(
+                ops,
+                origin,
+                &self.model.styles,
+                None,
+                (&self.model, &structure.sheet_keys),
+            )
             .map_err(authority_error)?;
         if !structure.allows_transition(&staged.structure) {
             return Err(Error::CollaborativeStructureChanged);
@@ -4446,7 +4814,8 @@ impl Workbook {
                 | Op::RemoveSheet { .. }
                 | Op::MoveSheet { .. }
                 | Op::RenameSheet { .. }
-                | Op::RestoreSheet { .. } => {
+                | Op::RestoreSheet { .. }
+                | Op::RestoreTableColumn { .. } => {
                     *slot = None;
                     return;
                 }
@@ -4531,7 +4900,7 @@ impl Workbook {
     ) -> CalculationResult {
         match scope {
             CalculationScope::Kept => {
-                self.bump_model_epoch();
+                self.bump_model_epoch_keeping_results();
                 self.last_calculation.changed.clear();
                 CalculationResult::default()
             }
@@ -4549,7 +4918,7 @@ impl Workbook {
         rewritten: &[(SheetId, CellRef)],
         options: CalculationOptions,
     ) -> CalculationResult {
-        self.bump_model_epoch();
+        self.bump_model_epoch_keeping_results();
         let graph = self.graph.as_mut().expect("graph initialized");
         let seeds = graph.rename_sheets(&self.model, rewritten);
         let (result, recomputed) = recalc_after_with_recomputed(
@@ -4585,6 +4954,7 @@ impl Workbook {
         result.budget_exhausted |= previous.budget_exhausted && !kept.is_empty();
         result.limited_cells = kept.into_iter().chain(result.limited_cells).collect();
         self.last_calculation = result.clone();
+        self.calculated_now = options.now_serial;
         result
     }
 
@@ -4593,7 +4963,7 @@ impl Workbook {
         let keep = self.graph_current();
         #[cfg(test)]
         let fresh = keep.then(|| self.fresh_full_recalculation(options));
-        self.bump_model_epoch();
+        self.bump_model_epoch_keeping_results();
         self.recalculated_since_open = true;
         self.calculations_since_open = self.calculations_since_open.saturating_add(1);
         self.count_graph_reuse(keep);
@@ -4629,6 +4999,7 @@ impl Workbook {
             panic!("a kept dependency graph diverged from a fresh build: {difference}");
         }
         self.last_calculation = result.clone();
+        self.calculated_now = options.now_serial;
         xlsx_model::progress::pulse();
         result
     }
@@ -4765,6 +5136,37 @@ impl Workbook {
             self.graph = Some(graph);
             self.mark_graph_current();
         }
+    }
+
+    fn recalculate_cell_inputs(
+        &mut self,
+        touched: &[(SheetId, CellRef, Option<String>)],
+        seeds: &[(SheetId, CellRef)],
+        tables_changed: bool,
+        options: CalculationOptions,
+    ) -> RecalcResult {
+        if tables_changed {
+            let (graph, result) = rebuild_and_recalc_all_after(
+                &mut self.model,
+                self.graph.as_ref(),
+                options.now_serial,
+                self.rand_seed,
+            );
+            self.graph = Some(graph);
+            self.mark_graph_current();
+            return result;
+        }
+        let graph = self.graph.as_mut().expect("graph initialized");
+        for (sheet, cell, formula) in touched {
+            graph.set_formula(*sheet, *cell, formula.as_deref());
+        }
+        recalc_after_with_seed(
+            &mut self.model,
+            graph,
+            seeds,
+            options.now_serial,
+            self.rand_seed,
+        )
     }
 
     fn mutation_result(
@@ -5311,9 +5713,26 @@ impl StagedApply {
 
 impl Workbook {
     /// Model writes funnel through here, `commit_*` or `rebuild_and_recalculate`;
-    /// charts revalidate against their refresh value after the bump.
+    /// charts revalidate against their refresh value after the bump. Screen
+    /// frames paint no conditional result from before it.
     fn bump_model_epoch(&mut self) {
         self.model_epoch = self.model_epoch.wrapping_add(1);
+        self.conditional_cells_moved();
+    }
+
+    /// [`Self::bump_model_epoch`] for cell inputs written in place, typed into
+    /// one cell or sent as a batch, or a recalculation, after which screen
+    /// frames may paint a cell's conditional result from before it until the
+    /// cell is decided again.
+    fn bump_model_epoch_keeping_results(&mut self) {
+        self.model_epoch = self.model_epoch.wrapping_add(1);
+    }
+
+    fn conditional_cells_moved(&mut self) {
+        self.conditional_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .cells_moved();
     }
 
     /// The one way a model becomes this workbook's own. Per-op commit paths
@@ -5327,6 +5746,29 @@ impl Workbook {
         self.invalidate_sheet_info();
         self.model = model;
         Ok(())
+    }
+
+    fn with_staged_model<T>(&mut self, read: impl FnOnce(&WorkbookModel) -> T) -> T {
+        if self.is_collaborative() {
+            with_shared_model(&mut self.model, read)
+        } else {
+            read(&self.model)
+        }
+    }
+
+    fn derive_replica_hidden_sizes(
+        &mut self,
+        model: &mut WorkbookModel,
+        next: &WorkbookStructure,
+        authored: Option<LocalDimensions>,
+    ) {
+        if let WorkbookMode::Collaborative { structure } = &self.mode {
+            derive_replica_hidden_sizes(
+                (model, &next.sheet_keys),
+                (&mut self.model, &structure.sheet_keys),
+                authored,
+            );
+        }
     }
 }
 
@@ -5522,6 +5964,7 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::RestoreSheet { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTableColumn { .. }
         | Op::SetDefinedName { .. }
         | Op::DeleteDefinedName { .. } => None,
     }
@@ -5852,6 +6295,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
         Op::RestoreSheet { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTableColumn { .. }
         | Op::SetCharts { .. }
         | Op::SetConditionalFormats { .. }
         | Op::RestoreAutoFilter { .. }
@@ -6248,6 +6692,12 @@ pub(crate) fn entered_formula(
     at: CellRef,
     formula: Option<String>,
 ) -> Result<Option<String>> {
+    if formula.is_some() && xlsx_ops::table_header_at(&model.tables, sheet, at).is_some() {
+        return Err(xlsx_ops::OpError::TableHeaderUnsupported(
+            "formulas are not supported in Excel table headers".into(),
+        )
+        .into());
+    }
     match formula {
         Some(formula) if stored_formula(model, sheet, at) != Some(formula.as_str()) => {
             formula_entry::storable_formula(formula).map(Some)
@@ -6257,12 +6707,18 @@ pub(crate) fn entered_formula(
 }
 
 fn validate_cell_state(state: &CellState) -> Result<()> {
+    validate_cell_input_state(state, false)
+}
+
+fn validate_cell_input_state(state: &CellState, table_header: bool) -> Result<()> {
     if matches!(state.value, CellValue::Number { value } if !value.is_finite()) {
         return Err(Error::InvalidOperation(
             "cell number must be finite".to_string(),
         ));
     }
-    if matches!(&state.value, CellValue::Text { value } if value.chars().count() > xlsx_calc::eval::MAX_CELL_TEXT_CHARS)
+    if !table_header
+        && let CellValue::Text { value } = &state.value
+        && value.chars().count() > xlsx_calc::eval::MAX_CELL_TEXT_CHARS
     {
         return Err(Error::InvalidOperation(
             "cell text exceeds Excel's length limit".to_string(),
@@ -6309,6 +6765,24 @@ fn edit_cell_state(
     input: &str,
     now_serial: Option<f64>,
 ) -> (CellState, Option<Op>) {
+    if xlsx_ops::table_header_at(&workbook.tables, sheet, cell).is_some() {
+        let style = written_cell_style(workbook, sheet, cell, false);
+        let state = match input.strip_prefix('=') {
+            Some(formula) => CellState {
+                formula: Some(formula.to_owned()),
+                style,
+                ..CellState::default()
+            },
+            None => CellState {
+                value: CellValue::Text {
+                    value: input.strip_prefix('\'').unwrap_or(input).to_owned(),
+                },
+                formula: None,
+                style,
+            },
+        };
+        return (state, None);
+    }
     let style = workbook
         .sheet(sheet)
         .and_then(|sheet| sheet.effective_style(cell));
@@ -6327,7 +6801,26 @@ fn edit_cell_state(
             formula: Some(stored.to_owned()),
             ..CellState::default()
         },
-        None => xlsx_ops::cell_state_from_parsed(input, parsed),
+        None => match parsed {
+            xlsx_ops::ParsedInput::Formula(text) => {
+                if xlsx_ops::is_formula_source(&text)
+                    || xlsx_calc::parser::parse_formula_for_cell(&text, workbook, sheet).is_ok()
+                {
+                    CellState {
+                        formula: Some(text),
+                        ..CellState::default()
+                    }
+                } else {
+                    CellState {
+                        value: CellValue::Text {
+                            value: input.to_owned(),
+                        },
+                        ..CellState::default()
+                    }
+                }
+            }
+            parsed => xlsx_ops::cell_state_from_parsed(input, parsed),
+        },
     };
     state.formula = state.formula.map(|typed| {
         committed_formula(
@@ -6439,10 +6932,47 @@ fn cell_states_semantically_equal(left: &CellState, right: &CellState) -> bool {
     }
 }
 
+fn shared_table_header_edit() -> Error {
+    xlsx_ops::OpError::TableHeaderUnsupported(
+        "table header edits are not supported in a shared session".into(),
+    )
+    .into()
+}
+
+#[cfg(test)]
+thread_local! {
+    static CELL_WRITE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn cell_write_is_unchanged(
+    model: &WorkbookModel,
+    sheet: SheetId,
+    at: CellRef,
+    cell: &CellState,
+) -> Result<bool> {
+    #[cfg(test)]
+    CELL_WRITE_CHECKS.set(CELL_WRITE_CHECKS.get() + 1);
+    let old = current_cell_state(model, sheet, at);
+    if let Some((table, column, name)) = xlsx_ops::normalize_table_header(model, sheet, at, cell)? {
+        if model.tables[table].columns[column] != name {
+            return Ok(false);
+        }
+        let cell = CellState {
+            value: CellValue::Text { value: name },
+            formula: None,
+            style: cell.style,
+        };
+        return Ok(cell_states_semantically_equal(&old, &cell));
+    }
+    Ok(cell_states_semantically_equal(&old, cell))
+}
+
 fn models_semantically_equal(left: &WorkbookModel, right: &WorkbookModel) -> bool {
     if left.date_system != right.date_system
         || left.shared_strings != right.shared_strings
         || left.styles != right.styles
+        || left.defined_names != right.defined_names
+        || left.tables != right.tables
         || left.sheets.len() != right.sheets.len()
     {
         return false;
@@ -6704,7 +7234,9 @@ fn typed_formula_fails(
         .number_format;
     matches!(
         xlsx_ops::parse_input_with_context(input, number_format, workbook.date_system, None).0,
-        xlsx_ops::ParsedInput::Formula(source) if !xlsx_ops::is_formula_source(&source)
+        xlsx_ops::ParsedInput::Formula(source)
+            if !xlsx_ops::is_formula_source(&source)
+                && xlsx_calc::parser::parse_formula_for_cell(&source, workbook, sheet).is_err()
     )
 }
 
@@ -6736,6 +7268,50 @@ fn validate_viewport(viewport: &Viewport) -> Result<()> {
 }
 
 impl Workbook {
+    /// The conditional-format effects on the `rows` by `cols` cells of
+    /// `sheet`, and how many of them `budget` left undecided. A cell with rich
+    /// text runs takes only the fill.
+    fn conditional_effects(
+        &self,
+        sheet: SheetId,
+        rows: &[std::ops::Range<u32>],
+        cols: &[std::ops::Range<u32>],
+        budget: Budget<'_>,
+    ) -> (xlsx_render::CellFormats, u32) {
+        let mut cache = self
+            .conditional_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut formats, pending) = cache.effects(
+            (self.model_epoch, self.calculated_now),
+            &self.last_calculation.limited_cells,
+            &self.model,
+            sheet,
+            rows,
+            cols,
+            budget,
+        );
+        cache.set_withheld_rich_text(self.keep_rich_text_fonts(sheet, &mut formats));
+        (formats, pending)
+    }
+
+    /// Sets the evaluation one frame on screen spends on conditional formats.
+    #[doc(hidden)]
+    pub fn set_conditional_budget(&self, visits: u64) {
+        self.conditional_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_budget(visits);
+    }
+
+    #[doc(hidden)]
+    pub fn conditional_stats(&self) -> crate::ConditionalStats {
+        self.conditional_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats()
+    }
+
     /// Resolves a chart against `owner`, revalidating its refresh value per epoch.
     fn resolve_chart_space(
         &self,
@@ -7084,6 +7660,7 @@ impl CalculationScope {
             | Op::RestoreRowDimension { .. } => Self::Full,
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }
             | Op::DeleteDefinedName { .. }
             | Op::AddSheet { .. }
@@ -7132,6 +7709,12 @@ fn reached_sheets(ops: &[Op]) -> BTreeSet<SheetId> {
                 sheets.insert(*sheet);
                 sheets.extend(formulas.iter().map(|(sheet, ..)| *sheet));
             }
+            Op::RestoreTableColumn {
+                sheet, formulas, ..
+            } => {
+                sheets.insert(*sheet);
+                sheets.extend(formulas.iter().map(|(sheet, ..)| *sheet));
+            }
             op => sheets.extend(worksheet_edit_target(op)),
         }
     }
@@ -7141,15 +7724,25 @@ fn reached_sheets(ops: &[Op]) -> BTreeSet<SheetId> {
 /// The formula cells whose text a batch's renames rewrote: its inverse
 /// restores each of them.
 fn rewritten_formulas(inverse: &[Op]) -> Vec<(SheetId, CellRef)> {
-    inverse
-        .iter()
-        .filter_map(|op| match op {
-            Op::RestoreSheet { formulas, .. } => Some(formulas),
-            _ => None,
-        })
-        .flatten()
-        .map(|(sheet, at, _)| (*sheet, *at))
-        .collect()
+    let mut rewritten = Vec::new();
+    for op in inverse {
+        match op {
+            Op::RestoreSheet { formulas, .. } => {
+                rewritten.extend(formulas.iter().map(|(sheet, at, _)| (*sheet, *at)));
+            }
+            Op::RestoreTableColumn {
+                sheet,
+                at,
+                formulas,
+                ..
+            } => {
+                rewritten.push((*sheet, *at));
+                rewritten.extend(formulas.iter().map(|(sheet, at, _)| (*sheet, *at)));
+            }
+            _ => {}
+        }
+    }
+    rewritten
 }
 
 /// What the engine reads that a batch can reach: the workbook-level inputs
@@ -7360,12 +7953,17 @@ impl Workbook {
         }
         let mut projected = authority.materialize_oracle().map_err(authority_error)?;
         retain_array_formulas(&model, &mut projected);
-        if client_id.is_none() {
+        let structure = if client_id.is_some() {
+            let structure = authority.structure_oracle().map_err(authority_error)?;
+            derive_source_hidden_sizes(&mut projected, &structure.sheet_keys, Some(&model));
+            Some(structure)
+        } else {
             for (source, target) in model.sheets.iter().zip(&mut projected.sheets) {
                 target.hidden_col_widths = source.hidden_col_widths.clone();
                 target.hidden_row_heights = source.hidden_row_heights.clone();
             }
-        }
+            None
+        };
         let model = projected;
         validate_model(&model)?;
         let opened_anchors = model
@@ -7375,9 +7973,9 @@ impl Workbook {
             .map(|chart| (chart.frame_id(), chart.anchor))
             .collect();
         let graph = build_graph.then(|| DepGraph::build(&model));
-        let mode = match client_id {
-            Some(_) => WorkbookMode::Collaborative {
-                structure: Box::new(authority.structure_oracle().map_err(authority_error)?),
+        let mode = match structure {
+            Some(structure) => WorkbookMode::Collaborative {
+                structure: Box::new(structure),
             },
             None => WorkbookMode::Standalone,
         };
@@ -7426,6 +8024,7 @@ impl Workbook {
                 ..GraphReuse::default()
             },
             rand_seed: None,
+            calculated_now: None,
             proposals: ProposalSet::new(),
             last_calculation: CalculationResult::default(),
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
@@ -7436,6 +8035,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]
             font_manager: betteroffice_fonts::FontManager::new(
@@ -7574,6 +8174,59 @@ mod tests {
             ),
         ]);
         parts
+    }
+
+    #[test]
+    fn a_header_rename_is_refused_when_table_part_paths_differ_only_in_case() {
+        let sheet = SheetId(0);
+        let at = CellRef::new(0, 0);
+        let mut model = WorkbookModel {
+            sheets: vec![xlsx_model::Sheet::new("Sheet1")],
+            ..WorkbookModel::default()
+        };
+        model.sheets[0].set_cell(
+            at,
+            xlsx_model::Cell {
+                value: CellValue::Text {
+                    value: "Old".into(),
+                },
+                ..xlsx_model::Cell::default()
+            },
+        );
+        let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        append_xml(
+            &mut parts,
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            "</Relationships>",
+            r#"<Relationship Id="rIdTable" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>"#,
+        );
+        let table = br#"<table displayName="Table1" ref="A1:A2"><tableColumns count="1"><tableColumn name="Old"/></tableColumns></table>"#;
+        parts.extend([
+            ("xl/tables/table1.xml".into(), table.to_vec()),
+            ("xl/tables/Table1.xml".into(), table.to_vec()),
+        ]);
+        let parsed = xlsx_parse::parse_workbook_with_owned_package(parts).unwrap();
+        let mut workbook = Workbook::from_source(
+            parsed.workbook,
+            Some(parsed.package),
+            parsed.active_sheet,
+            true,
+            None,
+            &parsed.legacy_dimensions,
+            (parsed.legacy_styles.as_ref(), &[]),
+        )
+        .unwrap();
+        let version = workbook.version();
+        let error = workbook
+            .edit_cell(sheet, at, "New", CalculationOptions::default())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Operation(xlsx_ops::OpError::TableHeaderUnsupported(reason))
+                if reason.contains("multiple destinations")
+        ));
+        assert_eq!(workbook.version(), version);
+        assert_eq!(workbook.model.tables[0].columns, ["Old"]);
     }
 
     #[test]

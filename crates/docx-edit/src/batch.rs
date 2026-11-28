@@ -13,7 +13,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
-use yrs::{ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
+use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
     ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
@@ -26,10 +26,10 @@ use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
 use crate::ops::text::{OverlayRun, RichRun, validate_text};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
-use crate::seed::{Restoration, SourceMetadata};
+use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
 use crate::target::{
-    EditTextView, ParagraphTarget, SearchScope, Selection, StoryView, TextRange, TextTarget, Views,
-    comment_spans, field_result_blocks,
+    EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView, TextRange,
+    TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
@@ -945,10 +945,12 @@ fn direct_admissible<T: ReadTxn>(doc: &EditingDoc, txn: &T, steps: &[Planned]) -
             crate::STORIES,
             crate::REMOVED_STORIES,
             crate::COMMENTS,
+            crate::RAW_INLINES,
             crate::part_metadata::PART_METADATA,
             crate::shape_styles::SHAPE_STYLES,
             crate::document_properties::DOCUMENT_PROPERTIES,
             crate::style_languages::STYLE_LANGUAGES,
+            crate::list_definitions::LIST_DEFINITIONS,
             crate::section_margins::SECTION_MARGINS,
             crate::identity::PARAGRAPH_IDS,
             crate::identity::SOURCE_PARAGRAPH_IDS,
@@ -1039,6 +1041,7 @@ struct Staged {
     executed: Vec<Option<Executed>>,
     changed_stories: Vec<String>,
     update: Vec<u8>,
+    tracks_text_provenance: bool,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -1411,7 +1414,9 @@ fn plan_selection<T: ReadTxn>(
                 &requested,
             ));
         }
-        if paragraph.has_stamped_in(start, end) {
+        if paragraph.has_stamped_in(start, end)
+            || (!suggesting && paragraph.has_suggested_formatting_in(start, end))
+        {
             return Err(revision_conflict(
                 "the range overlaps a tracked change",
                 &requested,
@@ -1625,10 +1630,10 @@ fn plan_insert_paragraphs<T: ReadTxn>(
             ));
         }
         let style = paragraph.style_id.as_deref().or(anchor_style.as_deref());
-        let styled = source
+        let mut styled = source
             .styled_paragraph(style)
             .map_err(|message| invalid(message, &requested))?;
-        if styled.properties.iter().any(|(key, _)| key == "numPr") {
+        if settle_style_numbering(&mut styled.properties) {
             let named = style.map_or_else(
                 || "the default paragraph style".to_owned(),
                 |id| format!("style {id:?}"),
@@ -1773,6 +1778,28 @@ fn bookmarks_balanced<'a>(
     open == closed
 }
 
+fn unlinked_toc_entry_ids<T: ReadTxn>(openers: &[ParagraphView], txn: &T) -> BTreeSet<String> {
+    let mut entries = BTreeSet::new();
+    for (kind, field) in openers.iter().flat_map(|paragraph| &paragraph.embeds) {
+        let Some(field) = field.as_ref().filter(|_| kind == "field") else {
+            continue;
+        };
+        if crate::map_string(field, txn, "spanningFieldProjection").as_deref()
+            != Some("unlinkedToc")
+        {
+            continue;
+        }
+        let Some(Out::Any(Any::Array(blocks))) = field.get(txn, "fieldSpanBlocks") else {
+            continue;
+        };
+        entries.extend(blocks.iter().filter_map(|block| match block {
+            Any::String(id) => Some(id.to_string()),
+            _ => None,
+        }));
+    }
+    entries
+}
+
 fn plan_delete_paragraphs<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1815,7 +1842,9 @@ fn plan_delete_paragraphs<T: ReadTxn>(
     views.check_story_writable(story_id, &requested)?;
     refuse_suggestion(step, &requested)?;
     if let Some(offset) = (first..=last).find(|index| {
-        story.structurally_revised(*index) || story.paragraphs[*index].has_revisions()
+        story.structurally_revised(*index)
+            || story.paragraphs[*index].has_revisions()
+            || story.paragraphs[*index].has_suggested_formatting()
     }) {
         return Err(revision_conflict(
             format!(
@@ -1840,6 +1869,7 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             &requested,
         ));
     }
+    let mut toc_entries = None;
     for (offset, paragraph) in span.iter().enumerate() {
         if offset > 0 && paragraph.node_start > paragraph.start {
             return Err(unsupported(
@@ -1847,11 +1877,25 @@ fn plan_delete_paragraphs<T: ReadTxn>(
                 &requested,
             ));
         }
-        if let Some((kind, _)) = paragraph
-            .embeds
-            .iter()
-            .find(|(kind, _)| !matches!(kind.as_str(), "break" | "image"))
-        {
+        if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
+            if matches!(kind.as_str(), "break" | "image") {
+                return false;
+            }
+            let local_page_reference = kind == "field"
+                && paragraph.embeds.len() == 1
+                && field.as_ref().is_some_and(|field| {
+                    crate::map_string(field, views.txn(), "fieldType").as_deref() == Some("PAGEREF")
+                        && toc_entries
+                            .get_or_insert_with(|| {
+                                unlinked_toc_entry_ids(&story.paragraphs[..first], views.txn())
+                            })
+                            .contains(&paragraph.para_id)
+                        && crate::map_string(field, views.txn(), "fieldData")
+                            .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+                            .is_some_and(|data| is_closed_pageref(&data))
+                });
+            !local_page_reference
+        }) {
             return Err(unsupported(
                 format!("deleting the span would destroy a {kind:?} embed"),
                 &requested,
@@ -1931,6 +1975,23 @@ fn plan_delete_paragraphs<T: ReadTxn>(
     })
 }
 
+fn defines_numbering(properties: &[(String, yrs::Any)]) -> bool {
+    properties.iter().any(|(key, value)| {
+        key == "numPr"
+            && matches!(value, yrs::Any::Map(num_pr)
+                if crate::bridge::map_number(num_pr, "numId").is_some_and(|id| id != 0.0))
+    })
+}
+
+/// Discard style numbering with no nonzero `numId`; retain actual numbered styles.
+fn settle_style_numbering(properties: &mut Vec<(String, yrs::Any)>) -> bool {
+    if defines_numbering(properties) {
+        return true;
+    }
+    properties.retain(|(key, _)| !matches!(key.as_str(), "numPr" | "numPrFromStyle"));
+    false
+}
+
 fn plan_style<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1945,7 +2006,10 @@ fn plan_style<T: ReadTxn>(
     guard(&step.expect, &paragraph.text, &requested)?;
     views.check_story_writable(&target.story, &requested)?;
     refuse_suggestion(step, &requested)?;
-    if story.structurally_revised(paragraph_index) || paragraph.has_revisions() {
+    if story.structurally_revised(paragraph_index)
+        || paragraph.has_revisions()
+        || paragraph.has_suggested_formatting()
+    {
         return Err(revision_conflict(
             "the paragraph carries a tracked change",
             &requested,
@@ -1959,10 +2023,10 @@ fn plan_style<T: ReadTxn>(
             &requested,
         ));
     }
-    let next = source
+    let mut next = source
         .styled_paragraph(Some(style_id))
         .map_err(|message| invalid(message, &requested))?;
-    if next.properties.iter().any(|(key, _)| key == "numPr") {
+    if settle_style_numbering(&mut next.properties) {
         return Err(unsupported(
             format!(
                 "style {style_id:?} defines list numbering; set_paragraph_style cannot apply a numbered style yet"
@@ -2496,7 +2560,10 @@ fn plan_block_fill<T: ReadTxn>(
         return Err(unsupported("the control holds raw XML blocks"));
     }
     for (position, paragraph) in view.paragraphs.iter().enumerate() {
-        if view.structurally_revised(position) || paragraph.has_revisions() {
+        if view.structurally_revised(position)
+            || paragraph.has_revisions()
+            || paragraph.has_suggested_formatting()
+        {
             return Err(revision_conflict(
                 "a paragraph of the control carries a tracked change",
                 &fill.resolved,
@@ -2589,11 +2656,11 @@ fn plan_block_fill<T: ReadTxn>(
                 .collect();
         }
         if lines.len() > view.paragraphs.len() {
-            let styled = fill
+            let mut styled = fill
                 .source
                 .styled_paragraph(first.mark.style_id().as_deref())
                 .map_err(|message| invalid(message, &fill.resolved))?;
-            if styled.properties.iter().any(|(key, _)| key == "numPr") {
+            if settle_style_numbering(&mut styled.properties) {
                 return Err(failure(
                     EditFailureCode::Unsupported,
                     format!(
@@ -2901,7 +2968,9 @@ fn plan_format<T: ReadTxn>(
             &requested,
         ));
     }
-    if paragraph.has_stamped_in(start, end) {
+    if paragraph.has_stamped_in(start, end)
+        || (!ctx.is_suggesting() && paragraph.has_suggested_formatting_in(start, end))
+    {
         return Err(revision_conflict(
             "the range overlaps a tracked change",
             &requested,
@@ -3598,6 +3667,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let valued = {
+            let _watch = (!staged.tracks_text_provenance)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = match history_mode {
                 EditHistory::Separate => self.yrs_doc().transact_mut_with(self.client_id),
                 EditHistory::None => self.yrs_doc().transact_mut_with(HOST_ORIGIN),
@@ -3611,6 +3683,9 @@ impl EditingDoc {
             let valued = valued_embeds(&txn, &plan.steps)?;
             txn.apply_update(adoption)
                 .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            if staged.tracks_text_provenance {
+                self.adopt_staged_provenance(&staged.stage);
+            }
             valued
         };
         history.add_undo_barrier();
@@ -3636,6 +3711,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let (changed_stories, receipts) = {
+            let _watch = (plan.source != EditSource::Agent)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.epoch.load(Ordering::Relaxed) != plan.epoch
                 || self.version_nonce.load(Ordering::Relaxed) != plan.nonce
@@ -3668,6 +3746,16 @@ impl EditingDoc {
     /// rehearses the resulting update against the base.
     fn stage(&self, plan: &Plan, base: Base) -> EditResult<Result<Staged, EditRefusal>> {
         let stage = self.fork(&base.update)?;
+        let tracks_text_provenance = plan.source == EditSource::Agent
+            && plan.steps.iter().all(|step| {
+                matches!(
+                    step.effect,
+                    None | Some(
+                        Effect::Insert { .. } | Effect::Replace { .. } | Effect::Delete { .. }
+                    )
+                )
+            })
+            && self.stage_text_provenance(&stage);
         let executed = execute(&stage, &plan.steps)?;
         if let Some(failure) = executed
             .iter()
@@ -3693,6 +3781,7 @@ impl EditingDoc {
             executed,
             changed_stories,
             update,
+            tracks_text_provenance,
         }))
     }
 
@@ -3754,6 +3843,7 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         history.add_undo_barrier();
         {
+            let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.version_nonce.load(Ordering::Relaxed) != nonce
                 || self.epoch.load(Ordering::Relaxed) != epoch
@@ -4466,6 +4556,257 @@ mod direct_tests {
         }))
         .unwrap();
         docx_parse::serializer::write_docx_s13(request, &bytes).unwrap()
+    }
+
+    fn assert_host_edit_refuses_suggested_bold(operation: &str) {
+        for direct in [false, true] {
+            let source = document();
+            source
+                .split_paragraph(
+                    &EditCtx::local("", ""),
+                    source.paragraph_mark_position("p").unwrap(),
+                    None,
+                )
+                .unwrap();
+            let doc = EditingDoc::new(9005);
+            let mut parts = ooxml_opc::unzip_parts(&raw_export(&source)).unwrap();
+            if operation == "style" {
+                parts.push((
+                    "word/styles.xml".to_owned(),
+                    br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#.to_vec(),
+                ));
+                parts.push((
+                    "word/_rels/document.xml.rels".to_owned(),
+                    br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec(),
+                ));
+                let (_, types) = parts
+                    .iter_mut()
+                    .find(|(name, _)| name == "[Content_Types].xml")
+                    .unwrap();
+                *types = String::from_utf8(types.clone())
+                    .unwrap()
+                    .replace(
+                        "</Types>",
+                        r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#,
+                    )
+                    .into_bytes();
+            }
+            if operation == "fill" {
+                let (_, body) = parts
+                    .iter_mut()
+                    .find(|(name, _)| name == "word/document.xml")
+                    .unwrap();
+                *body = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:sdt><w:sdtPr><w:tag w:val="note"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Alpha beta gamma</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p/></w:body></w:document>"#.to_vec();
+            }
+            crate::seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+            doc.set_direct_batches(direct);
+            let story = if operation == "fill" {
+                let txn = doc.yrs_doc().transact();
+                crate::content_controls::Inventory::build(&doc, &txn)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .find_map(|record| match &record.site {
+                        Site::Block { child, .. } => Some(child.clone()),
+                        _ => None,
+                    })
+                    .unwrap()
+            } else {
+                "body".to_owned()
+            };
+            let para_id = doc.paragraphs(&story).unwrap()[0].para_id.clone();
+            doc.toggle_format(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new(&story, 0, 5),
+                crate::SimpleFormat::Bold,
+            )
+            .unwrap();
+            let revisions = doc.list_revisions().unwrap();
+            assert_eq!(revisions.len(), 1);
+            assert_eq!(
+                revisions[0].change.kind,
+                crate::ChangeKind::RunPropertiesChanged
+            );
+            let before = doc.encode_state_as_update_v1();
+            let target = TextTarget::Search {
+                text: "Alpha".to_owned(),
+                within: SearchScope::Story {
+                    story: "body".to_owned(),
+                },
+                view: EditTextView::Accepted,
+            };
+            let step = EditStep::new(match operation {
+                "replace" => EditOperation::ReplaceText {
+                    target,
+                    text: "Hi".to_owned(),
+                    runs: None,
+                },
+                "delete" => EditOperation::DeleteText { target },
+                "paragraphs" => EditOperation::DeleteParagraphs {
+                    story: "body".to_owned(),
+                    first_para_id: para_id.clone(),
+                    last_para_id: para_id,
+                },
+                "format" => EditOperation::FormatText {
+                    target,
+                    set: Some(serde_json::Map::from_iter([(
+                        "italic".to_owned(),
+                        Value::Bool(true),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::default(),
+                },
+                "style" => EditOperation::SetParagraphStyle {
+                    target: ParagraphTarget { story, para_id },
+                    style_id: "Heading1".to_owned(),
+                },
+                "fill" => EditOperation::SetContentControlText {
+                    target: ContentControlSelector::Tag {
+                        tag: "note".to_owned(),
+                    },
+                    text: "Updated".to_owned(),
+                },
+                _ => unreachable!(),
+            });
+            let refusal = apply_text_steps(
+                &doc,
+                &[BatchStep::Edit(&step)],
+                &UndoSession::new(),
+                MAX_STAGING_BYTES,
+            )
+            .unwrap_err();
+
+            assert_eq!(
+                refusal.failure.code,
+                EditFailureCode::TrackedRevisionConflict
+            );
+            assert_eq!(doc.encode_state_as_update_v1(), before);
+            assert_eq!(doc.list_revisions().unwrap(), revisions);
+        }
+    }
+
+    #[test]
+    fn host_replace_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("replace");
+    }
+
+    #[test]
+    fn host_delete_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("delete");
+    }
+
+    #[test]
+    fn host_delete_paragraphs_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("paragraphs");
+    }
+
+    #[test]
+    fn host_format_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("format");
+    }
+
+    #[test]
+    fn host_style_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("style");
+    }
+
+    #[test]
+    fn host_block_fill_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("fill");
+    }
+
+    fn assert_host_edit_keeps_suggested_bold(operation: &str) {
+        for direct in [false, true] {
+            let doc = EditingDoc::new(9005);
+            crate::seed_from_docx(&doc, &raw_export(&document())).unwrap();
+            doc.set_direct_batches(direct);
+            doc.toggle_format(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new("body", 0, 5),
+                crate::SimpleFormat::Bold,
+            )
+            .unwrap();
+            let revision = doc.list_revisions().unwrap().remove(0);
+            let target = |text: &str| TextTarget::Search {
+                text: text.to_owned(),
+                within: SearchScope::Story {
+                    story: "body".to_owned(),
+                },
+                view: EditTextView::Accepted,
+            };
+            let mut step = EditStep::new(match operation {
+                "insert" => EditOperation::InsertText {
+                    target: target("Alpha"),
+                    at: TargetEdge::End,
+                    text: "!".to_owned(),
+                    runs: None,
+                },
+                "replace" => EditOperation::ReplaceText {
+                    target: target(" beta gamma"),
+                    text: " next".to_owned(),
+                    runs: None,
+                },
+                "section" => EditOperation::SetSectionProperties {
+                    section: "final".to_owned(),
+                    properties: serde_json::json!({"orientation": "landscape"}),
+                },
+                "format" => EditOperation::FormatText {
+                    target: target("Alpha"),
+                    set: Some(serde_json::Map::from_iter([(
+                        "italic".to_owned(),
+                        Value::Bool(true),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::default(),
+                },
+                _ => unreachable!(),
+            });
+            if matches!(operation, "replace" | "format") {
+                step.suggest = Some(EditSuggestion {
+                    author: "Ada".to_owned(),
+                    date: DATE.to_owned(),
+                });
+            }
+            let outcome = apply_text_steps(
+                &doc,
+                &[BatchStep::Edit(&step)],
+                &UndoSession::new(),
+                MAX_STAGING_BYTES,
+            )
+            .unwrap();
+            assert!(outcome.applied);
+            assert!(doc.list_revisions().unwrap().iter().any(|current| {
+                current.change.revision_id == revision.change.revision_id
+                    && current.change.kind == crate::ChangeKind::RunPropertiesChanged
+            }));
+            let context = doc
+                .selection_context(&StoryRange::new("body", 0, 5))
+                .unwrap();
+            assert_eq!(context.bold, crate::TriState::On);
+            if operation == "format" {
+                assert_eq!(context.italic, crate::TriState::On);
+            }
+        }
+    }
+
+    #[test]
+    fn host_insert_at_suggested_formatting_end_succeeds() {
+        assert_host_edit_keeps_suggested_bold("insert");
+    }
+
+    #[test]
+    fn host_suggested_replace_adjacent_to_suggested_formatting_succeeds() {
+        assert_host_edit_keeps_suggested_bold("replace");
+    }
+
+    #[test]
+    fn host_section_properties_over_suggested_formatting_succeed() {
+        assert_host_edit_keeps_suggested_bold("section");
+    }
+
+    #[test]
+    fn host_suggested_format_over_suggested_formatting_succeeds() {
+        assert_host_edit_keeps_suggested_bold("format");
     }
 
     #[test]

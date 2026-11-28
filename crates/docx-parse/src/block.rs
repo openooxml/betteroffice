@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::chart::ChartPartsMap;
 use crate::inline::{
-    ComplexField, InlineNode, MathEquation, MathType, RunContent, SdtProperties,
-    StructuredFieldContent, inline_holds_field, parse_sdt_properties,
+    ComplexField, DirectionScope, InlineNode, MathEquation, MathType, Run, RunContent,
+    SdtProperties, StructuredFieldContent, inline_holds_field, parse_sdt_properties,
 };
 use crate::media::MediaMap;
 use crate::numbering::NumberingMap;
@@ -95,8 +95,8 @@ struct FieldEvents {
 struct FieldRecord {
     owner_block: usize,
     owner_content: usize,
-    code_blocks: Vec<usize>,
-    result_blocks: Vec<usize>,
+    code_end: Option<usize>,
+    result_end: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -324,6 +324,7 @@ impl StoryParser<'_, '_> {
                     crate::inline::raw_foreign_node(child, self.budget)
                 };
                 if let Some(raw) = raw {
+                    extend_open_fields(&mut records, &open_fields, content.len());
                     content.push(BlockContent::RawXml(Arc::new(raw)));
                     weight = weight.saturating_add(
                         self.budget
@@ -381,13 +382,7 @@ impl StoryParser<'_, '_> {
 
             remove_external_field_end_runs(&mut parsed, events.external_ends);
             let parsed_index = content.len();
-            for open in &open_fields {
-                let target = &mut records[open.record];
-                match open.mode {
-                    FieldMode::Code => target.code_blocks.push(parsed_index),
-                    FieldMode::Result => target.result_blocks.push(parsed_index),
-                }
-            }
+            extend_open_fields(&mut records, &open_fields, parsed_index);
             for _ in 0..events.external_ends {
                 if open_fields.pop().is_none() {
                     break;
@@ -415,8 +410,8 @@ impl StoryParser<'_, '_> {
                     records.push(FieldRecord {
                         owner_block: parsed_index,
                         owner_content: content_index,
-                        code_blocks: Vec::new(),
-                        result_blocks: Vec::new(),
+                        code_end: None,
+                        result_end: None,
                     });
                     open_fields.push(OpenField { record, mode });
                 }
@@ -570,7 +565,7 @@ impl StoryParser<'_, '_> {
             return Ok(());
         }
         let mut run_index = 0usize;
-        for run in transparent_children(source, false)
+        for run in direction_scoped_elements(source)
             .into_iter()
             .filter(|child| child.local_name() == "r")
         {
@@ -716,6 +711,7 @@ impl StoryParser<'_, '_> {
         // from the document the save writes.
         let ids = self.ids.clone();
         let budget = self.budget.clone();
+        self.budget.connector_story = None;
         let content = self.parse_text_box_content(container, depth);
         *self.ids = ids;
         *self.budget = budget;
@@ -807,6 +803,107 @@ fn visit_transparent_children<'a>(
             visit(path, child);
         }
         path.pop();
+    }
+}
+
+/// `parent`'s inline children in document order, descending through `w:customXml`,
+/// `w:smartTag`, `w:dir` and `w:bdo`, each with the `w:dir`/`w:bdo` scopes around it inside
+/// `parent`, outermost first.
+pub(crate) fn direction_scoped_children<'a>(
+    parent: &'a XmlElement,
+    scope_budget: &mut impl DirectionScopeBudget,
+) -> Result<Vec<(Vec<DirectionScope>, &'a XmlElement)>, ParseError> {
+    let mut children = Vec::new();
+    visit_direction_scoped_children(parent, &mut Vec::new(), scope_budget, &mut children)?;
+    Ok(children)
+}
+
+/// The scope ids of a walk and the budget its copies of scope data are charged to.
+pub(crate) trait DirectionScopeBudget {
+    fn next_id(&mut self) -> u32;
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError>;
+}
+
+/// Ids and charges from the document's parse budget.
+pub(crate) struct BudgetScopes<'b, 'l> {
+    pub(crate) budget: &'b mut ParseBudget<'l>,
+    pub(crate) part: &'b str,
+}
+
+impl DirectionScopeBudget for BudgetScopes<'_, '_> {
+    fn next_id(&mut self) -> u32 {
+        self.budget.next_direction_scope()
+    }
+
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError> {
+        self.budget
+            .charge_direction_scope_bytes(crate::inline::scope_copy_bytes(scopes), self.part)
+    }
+}
+
+/// Ids counted from zero, with copies charged to the document's parse budget.
+pub(crate) struct LocalScopes<'b, 'l> {
+    pub(crate) next: u32,
+    pub(crate) budget: &'b ParseBudget<'l>,
+    pub(crate) part: &'b str,
+}
+
+impl DirectionScopeBudget for LocalScopes<'_, '_> {
+    fn next_id(&mut self) -> u32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError> {
+        self.budget
+            .charge_direction_scope_bytes(crate::inline::scope_copy_bytes(scopes), self.part)
+    }
+}
+
+fn visit_direction_scoped_children<'a>(
+    parent: &'a XmlElement,
+    scopes: &mut Vec<DirectionScope>,
+    scope_budget: &mut impl DirectionScopeBudget,
+    children: &mut Vec<(Vec<DirectionScope>, &'a XmlElement)>,
+) -> Result<(), ParseError> {
+    for child in parent.child_elements() {
+        if child.matches_name("w", "customXml") || child.matches_name("w", "smartTag") {
+            visit_direction_scoped_children(child, scopes, scope_budget, children)?;
+        } else if (child.matches_name("w", "dir") || child.matches_name("w", "bdo"))
+            && let Some(scope) = crate::inline::direction_scope(child, scope_budget.next_id())
+        {
+            scopes.push(scope);
+            visit_direction_scoped_children(child, scopes, scope_budget, children)?;
+            scopes.pop();
+        } else {
+            if !scopes.is_empty() {
+                scope_budget.charge_copy(scopes)?;
+            }
+            children.push((scopes.clone(), child));
+        }
+    }
+    Ok(())
+}
+
+/// `parent`'s inline children in document order, descending as `direction_scoped_children`
+/// does, without their scopes.
+pub(crate) fn direction_scoped_elements(parent: &XmlElement) -> Vec<&XmlElement> {
+    let mut children = Vec::new();
+    visit_direction_scoped_elements(parent, &mut children);
+    children
+}
+
+fn visit_direction_scoped_elements<'a>(parent: &'a XmlElement, children: &mut Vec<&'a XmlElement>) {
+    for child in parent.child_elements() {
+        if child.matches_name("w", "customXml")
+            || child.matches_name("w", "smartTag")
+            || ((child.matches_name("w", "dir") || child.matches_name("w", "bdo"))
+                && crate::inline::direction_scope(child, 0).is_some())
+        {
+            visit_direction_scoped_elements(child, children);
+        } else {
+            children.push(child);
+        }
     }
 }
 
@@ -974,63 +1071,48 @@ fn top_level_complex_field_indices(block: &BlockContent) -> Vec<usize> {
         .collect()
 }
 
+/// Extends every open field's span to the block at `index`, in the phase the field is in.
+fn extend_open_fields(records: &mut [FieldRecord], open_fields: &[OpenField], index: usize) {
+    for open in open_fields {
+        let target = &mut records[open.record];
+        match open.mode {
+            FieldMode::Code => target.code_end = Some(index),
+            FieldMode::Result => target.result_end = Some(index),
+        }
+    }
+}
+
 fn attach_recorded_field_blocks(content: &mut [BlockContent], records: Vec<FieldRecord>) {
     for record in records.into_iter().rev() {
-        let code: Vec<_> = record
-            .code_blocks
-            .iter()
-            .filter_map(|index| content.get(*index).cloned())
-            .collect();
-        let result: Vec<_> = record
-            .result_blocks
-            .iter()
-            .filter_map(|index| content.get(*index).cloned())
-            .collect();
-        let Some(field) = complex_field_mut(content, record.owner_block, record.owner_content)
-        else {
+        let owner = record.owner_block;
+        let Some(end) = record.result_end.or(record.code_end) else {
             continue;
         };
-        if code.is_empty() && result.is_empty() {
+        let (head, later) = content.split_at_mut(owner + 1);
+        let Some(field) = complex_field_mut(head, owner, record.owner_content) else {
             continue;
+        };
+        if let Some(code_end) = record.code_end {
+            let code = structured_or_runs(&mut field.structured_code, &field.field_code);
+            code.block_count = Some(code_end - owner);
         }
-        if !code.is_empty() {
-            let structured = field
-                .structured_code
-                .get_or_insert_with(|| StructuredFieldContent {
-                    inline: Some(
-                        field
-                            .field_code
-                            .iter()
-                            .cloned()
-                            .map(InlineNode::Run)
-                            .collect(),
-                    ),
-                    blocks: None,
-                });
-            structured.blocks.get_or_insert_with(Vec::new).extend(code);
+        if let Some(result_end) = record.result_end {
+            let result = structured_or_runs(&mut field.structured_result, &field.field_result);
+            result.block_count = Some(result_end - record.code_end.unwrap_or(owner));
         }
-        if !result.is_empty() {
-            let structured =
-                field
-                    .structured_result
-                    .get_or_insert_with(|| StructuredFieldContent {
-                        inline: Some(
-                            field
-                                .field_result
-                                .iter()
-                                .cloned()
-                                .map(InlineNode::Run)
-                                .collect(),
-                        ),
-                        blocks: None,
-                    });
-            structured
-                .blocks
-                .get_or_insert_with(Vec::new)
-                .extend(result);
-        }
-        field.project_leaf_tree();
+        field.project_leaf_tree(&later[..end - owner]);
     }
+}
+
+fn structured_or_runs<'a>(
+    content: &'a mut Option<StructuredFieldContent>,
+    runs: &[Run],
+) -> &'a mut StructuredFieldContent {
+    content.get_or_insert_with(|| StructuredFieldContent {
+        inline: Some(runs.iter().cloned().map(InlineNode::Run).collect()),
+        blocks: None,
+        block_count: None,
+    })
 }
 
 pub(crate) fn blocks_hold_field(blocks: &[BlockContent]) -> bool {
@@ -1356,11 +1438,9 @@ mod tests {
             })
             .unwrap();
         let result = field.structured_result.as_ref().unwrap();
-        assert_eq!(result.blocks.as_ref().unwrap().len(), 3);
-        assert!(matches!(
-            result.blocks.as_ref().unwrap()[1],
-            BlockContent::Table(_)
-        ));
+        assert_eq!(result.block_count, Some(3));
+        assert!(result.blocks.is_none());
+        assert!(matches!(blocks[2], BlockContent::Table(_)));
         let BlockContent::Paragraph(closing) = &blocks[3] else {
             panic!("closing")
         };
@@ -1578,10 +1658,8 @@ mod tests {
             field
                 .structured_result
                 .as_ref()
-                .and_then(|result| result.blocks.as_ref())
-                .unwrap()
-                .len(),
-            3
+                .and_then(|result| result.block_count),
+            Some(3)
         );
     }
 

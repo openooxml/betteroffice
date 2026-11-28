@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use xlsx_model::sheet_qualifier::is_path_qualifier;
 use xlsx_model::{CellProvider, CellRef, CellValue, DateSystem, ErrorValue, SheetId};
 
 use crate::TableSpec;
@@ -16,7 +17,8 @@ use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_wor
 use crate::fmath;
 use crate::functions::criteria_index::CriteriaCache;
 use crate::graph::DepGraph;
-use crate::parser::{BinaryOp, Expr, UnaryOp, parse_formula};
+use crate::lexer::SheetSpan;
+use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
 use crate::reference::table_rect;
 
 pub const MAX_EVALUATION_CELL_VISITS: u64 = 1_100_000;
@@ -35,6 +37,7 @@ const MAX_LAMBDA_DEPTH: usize = 64;
 #[cfg(test)]
 thread_local! {
     static DEFINED_NAME_EXPANSIONS: Cell<usize> = const { Cell::new(0) };
+    static DEFINED_NAME_PARSES: Cell<usize> = const { Cell::new(0) };
     static LAMBDA_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -205,6 +208,8 @@ pub struct EvalContext<'a> {
     pub(crate) spill_index: Option<&'a DepGraph>,
     /// recalc-wide parse memo; `None` for one-off `evaluate` calls.
     pub(crate) parse_cache: Option<&'a ParseCache>,
+    /// defined-name ASTs shared by derived contexts when `parse_cache` is `None`.
+    parsed_definitions: Rc<RefCell<ParsedDefinitions>>,
     /// a graph whose names match the provider's, looked up instead of
     /// scanning them; `None` reads names through the provider.
     pub(crate) name_index: Option<&'a DepGraph>,
@@ -283,6 +288,7 @@ impl<'a> EvalContext<'a> {
                 .unwrap_or_default(),
             criteria_cache: Rc::new(RefCell::new(CriteriaCache::default())),
             parse_cache: None,
+            parsed_definitions: Rc::new(RefCell::new(HashMap::new())),
             name_index: None,
             spill_index: None,
             held_cells: None,
@@ -330,6 +336,7 @@ impl<'a> EvalContext<'a> {
                 .unwrap_or_default(),
             criteria_cache: Rc::new(RefCell::new(CriteriaCache::default())),
             parse_cache: None,
+            parsed_definitions: Rc::new(RefCell::new(HashMap::new())),
             name_index: None,
             spill_index: None,
             held_cells: None,
@@ -367,6 +374,7 @@ impl<'a> EvalContext<'a> {
             criteria_cache: Rc::clone(&budget.criteria_cache),
             shared_budget: Some(budget),
             parse_cache: None,
+            parsed_definitions: Rc::new(RefCell::new(HashMap::new())),
             name_index: None,
             spill_index: None,
             held_cells: None,
@@ -398,6 +406,7 @@ impl<'a> EvalContext<'a> {
             currency_coercion: self.currency_coercion.clone(),
             criteria_cache: Rc::clone(&self.criteria_cache),
             parse_cache: self.parse_cache,
+            parsed_definitions: Rc::clone(&self.parsed_definitions),
             name_index: self.name_index,
             spill_index: self.spill_index,
             held_cells: self.held_cells,
@@ -441,8 +450,8 @@ impl<'a> EvalContext<'a> {
         result
     }
 
-    /// whether `consume_cells(count)` would be granted; charges nothing.
-    pub(crate) fn remaining_cells(&self) -> u64 {
+    /// cell visits this evaluation may still make.
+    pub fn remaining_cells(&self) -> u64 {
         self.remaining_cell_visits.get()
     }
 
@@ -523,8 +532,27 @@ impl<'a> EvalContext<'a> {
         ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    pub(crate) fn exhausted(&self) -> bool {
+    /// whether this evaluation was refused budget.
+    pub fn exhausted(&self) -> bool {
         self.exhausted.get()
+    }
+
+    /// readies this context for another formula: a fresh budget and no state
+    /// left from the last one, keeping the criteria indexes it built.
+    pub fn restart(&self) {
+        self.random_state.set(None);
+        self.remaining_cell_visits.set(MAX_EVALUATION_CELL_VISITS);
+        self.remaining_text_bytes.set(MAX_EVALUATION_TEXT_BYTES);
+        self.exhausted.set(false);
+        self.unhandled_budget_errors.set(0);
+        self.unsupported_functions.set(0);
+        self.uncomputable.borrow_mut().clear();
+        self.other_workbook.set(false);
+        self.defined_name_stack.borrow_mut().clear();
+        *self.defined_name_values.borrow_mut() = DefinedNameValues::default();
+        self.array_depth.set(0);
+        self.bindings.borrow_mut().clear();
+        self.lambda_depth.set(0);
     }
 
     /// `#NUM!`, recorded as a budget error, once this evaluation has been
@@ -562,7 +590,7 @@ impl<'a> EvalContext<'a> {
     /// whether a function the engine does not implement reached this
     /// evaluation's result, rather than being answered by a handler, or an
     /// uncomputable one was called at all.
-    pub(crate) fn has_unhandled_unsupported_function(&self) -> bool {
+    pub fn has_unhandled_unsupported_function(&self) -> bool {
         self.unsupported_functions.get() != 0 || !self.uncomputable.borrow().is_empty()
     }
 
@@ -705,6 +733,57 @@ impl<'a> EvalContext<'a> {
         self.defined_name_stack.borrow_mut().pop();
         value
     }
+
+    fn parsed_definition(&self, owner: SheetId, formula: &str) -> Option<Arc<Expr>> {
+        if let Some(cache) = self.parse_cache {
+            return parse_definition_cached(cache, formula, &|first, last| {
+                self.is_sheet_span(owner, first, last)
+            });
+        }
+        {
+            let definitions = self.parsed_definitions.borrow();
+            let lookup = |sheet| {
+                definitions
+                    .get(&sheet)
+                    .and_then(|formulas| formulas.get(formula))
+            };
+            if let Some(expression) = lookup(None).or_else(|| lookup(Some(owner))) {
+                return Some(Arc::clone(expression));
+            }
+        }
+        #[cfg(test)]
+        DEFINED_NAME_PARSES.with(|count| count.set(count.get() + 1));
+        let (expression, contextual) = parse_with_span_tracking(formula, &|first, last| {
+            self.is_sheet_span(owner, first, last)
+        });
+        let expression = expression.or_else(|| released_definition(formula))?;
+        self.parsed_definitions
+            .borrow_mut()
+            .entry(contextual.then_some(owner))
+            .or_default()
+            .insert(formula.to_owned(), Arc::clone(&expression));
+        Some(expression)
+    }
+
+    pub(crate) fn parse_formula(&self, owner: SheetId, formula: &str) -> Option<Arc<Expr>> {
+        let is_span = |first: &str, last: &str| self.is_sheet_span(owner, first, last);
+        match self.parse_cache {
+            Some(cache) => parse_cached(cache, formula, &is_span),
+            None => parse_with_sheet_span(formula, Some(&is_span))
+                .ok()
+                .map(Arc::new),
+        }
+    }
+
+    fn is_sheet_span(&self, owner: SheetId, first: &str, last: &str) -> bool {
+        self.provider.sheet_id(first).is_some()
+            && self.provider.sheet_id(last).is_some()
+            && match self.name_index {
+                Some(graph) => graph.defined_name(owner, first),
+                None => self.provider.defined_name(owner, first),
+            }
+            .is_none()
+    }
 }
 
 /// one stream per unseeded context, so sibling cells draw different values and
@@ -715,22 +794,53 @@ fn next_random_stream() -> u64 {
     NEXT_STREAM.fetch_add(0x2545_F491_4F6C_DD1D, Ordering::Relaxed)
 }
 
-/// parsed-formula memo shared by graph build and every recalc. `parse_formula`
-/// is pure over the source text, so entries never invalidate — a changed
-/// formula is simply a different key.
+/// Sheet-independent ASTs shared by graph build and recalculation.
 pub(crate) type ParseCache = Mutex<HashMap<String, Arc<Expr>>>;
+type ParsedDefinitions = HashMap<Option<SheetId>, HashMap<String, Arc<Expr>>>;
 
-/// parse `src` once per unique text instead of once per cell that stores it.
-pub(crate) fn parse_cached(cache: &ParseCache, src: &str) -> Option<Arc<Expr>> {
+pub(crate) fn parse_cached(
+    cache: &ParseCache,
+    src: &str,
+    is_span: &SheetSpan<'_>,
+) -> Option<Arc<Expr>> {
     if let Some(expr) = cache.lock().expect("parse cache poisoned").get(src) {
         return Some(Arc::clone(expr));
     }
-    let expr = Arc::new(parse_formula(src).ok()?);
-    cache
-        .lock()
-        .expect("parse cache poisoned")
-        .insert(src.to_string(), Arc::clone(&expr));
+    let (expr, contextual) = parse_with_span_tracking(src, is_span);
+    let expr = expr?;
+    if !contextual {
+        cache
+            .lock()
+            .expect("parse cache poisoned")
+            .insert(src.to_string(), Arc::clone(&expr));
+    }
     Some(expr)
+}
+
+pub(crate) fn parse_definition_cached(
+    cache: &ParseCache,
+    source: &str,
+    is_span: &SheetSpan<'_>,
+) -> Option<Arc<Expr>> {
+    parse_cached(cache, source, is_span).or_else(|| released_definition(source))
+}
+
+fn released_definition(source: &str) -> Option<Arc<Expr>> {
+    parse_released_definition(source).ok().map(Arc::new)
+}
+
+fn parse_with_span_tracking(src: &str, is_span: &SheetSpan<'_>) -> (Option<Arc<Expr>>, bool) {
+    let contextual = Cell::new(false);
+    let expr = parse_with_sheet_span(
+        src,
+        Some(&|first, last| {
+            contextual.set(true);
+            is_span(first, last)
+        }),
+    )
+    .ok()
+    .map(Arc::new);
+    (expr, contextual.get())
 }
 
 pub(crate) fn err(value: ErrorValue) -> CellValue {
@@ -967,11 +1077,8 @@ fn bind_defined_name(
         .formula
         .strip_prefix('=')
         .unwrap_or(&defined.formula);
-    let expression = match ctx.parse_cache {
-        Some(cache) => parse_cached(cache, formula),
-        None => parse_formula(formula).ok().map(Arc::new),
-    }
-    .ok_or_else(|| {
+    let sheet = defined.local_sheet.unwrap_or(key.0);
+    let expression = ctx.parsed_definition(sheet, formula).ok_or_else(|| {
         if mentions_workbook_index(formula) {
             ctx.record_other_workbook();
         } else if formula.contains('[') {
@@ -982,7 +1089,6 @@ fn bind_defined_name(
     if reads_other_workbook(&expression) {
         ctx.record_other_workbook();
     }
-    let sheet = defined.local_sheet.unwrap_or(key.0);
     #[cfg(test)]
     DEFINED_NAME_EXPANSIONS.with(|count| count.set(count.get() + 1));
     Ok(DefinedNameBinding {
@@ -1024,6 +1130,7 @@ pub(crate) fn resolve_ref(
 /// context sheet). returns `None` only when a named sheet does not exist.
 pub(crate) fn resolve_sheet(sheet: &Option<String>, ctx: &EvalContext<'_>) -> Option<SheetId> {
     match sheet {
+        Some(name) if is_path_qualifier(name) => missing_sheet(name, ctx),
         Some(name) => ctx
             .provider
             .sheet_id(name)
@@ -2008,6 +2115,290 @@ mod tests {
             }
         );
         assert_eq!(expansions, DEPTH + 1);
+    }
+
+    #[test]
+    fn a_context_without_a_parse_cache_parses_each_definition_once() {
+        let mut workbook = Workbook::default();
+        let mut data = Sheet::new("Data");
+        for (at, value) in [("A1", 1.0), ("A2", 2.0), ("A3", 3.0)] {
+            data.set_cell(CellRef::parse_a1(at).unwrap(), number(value));
+        }
+        workbook.sheets.extend([data, Sheet::new("Other")]);
+        workbook.defined_names.extend([
+            defined_name("Inner", "Data!$A$1:$A$3"),
+            defined_name("Outer", "Inner"),
+        ]);
+        let context = EvalContext::new(&workbook, SheetId(0));
+        let other = context.for_sheet(SheetId(1));
+        let rows = parse_formula("ROWS(Outer)").unwrap();
+        let total = parse_formula("SUM(Outer)+SUM(Inner)").unwrap();
+
+        DEFINED_NAME_PARSES.with(|count| count.set(0));
+        for _ in 0..8 {
+            assert_eq!(evaluate(&rows, &other), num(3.0));
+            assert_eq!(evaluate(&rows, &context), num(3.0));
+            assert_eq!(evaluate(&total, &context), num(12.0));
+        }
+        let parses = DEFINED_NAME_PARSES.with(std::cell::Cell::get);
+
+        assert_eq!(parses, 2);
+    }
+
+    #[test]
+    fn a_restarted_context_keeps_its_parsed_definitions() {
+        let mut workbook = Workbook::default();
+        let mut data = Sheet::new("Data");
+        data.set_cell(CellRef::parse_a1("A1").unwrap(), number(1.0));
+        workbook.sheets.push(data);
+        workbook.defined_names.extend([
+            defined_name("Kind", "IF(Data!$A$1=1,\"S\",\"T\")"),
+            defined_name("Code", "Data!$A$1+301"),
+        ]);
+        let context = EvalContext::new(&workbook, SheetId(0));
+        let kind = parse_formula("OR(Kind=\"S\",Kind=\"M\")").unwrap();
+        let code = parse_formula("OR(Code=302,Code=303)").unwrap();
+        let fresh = |formula: &Expr| evaluate(formula, &EvalContext::new(&workbook, SheetId(0)));
+        let expected = [fresh(&kind), fresh(&code)];
+        assert_eq!(expected, [boolean(true), boolean(true)]);
+
+        DEFINED_NAME_PARSES.with(|count| count.set(0));
+        for _ in 0..8 {
+            context.restart();
+            assert_eq!(evaluate(&kind, &context), expected[0]);
+            context.restart();
+            assert_eq!(evaluate(&code, &context), expected[1]);
+        }
+        let parses = DEFINED_NAME_PARSES.with(std::cell::Cell::get);
+
+        assert_eq!(parses, 2);
+    }
+
+    fn names_workbook() -> Workbook {
+        let mut workbook = Workbook::default();
+        let mut data = Sheet::new("Data");
+        for (at, value) in [("A1", 1.0), ("A2", 2.0), ("A3", 3.0), ("B1", 2.0)] {
+            data.set_cell(CellRef::parse_a1(at).unwrap(), number(value));
+        }
+        workbook.sheets.extend([data, Sheet::new("Other")]);
+        workbook.defined_names.extend([
+            defined_name("Block", "Data!$A$1:$A$3"),
+            defined_name("Rate", "0.25"),
+            defined_name(
+                "Pick",
+                "IF(Data!$B$1>1,SWITCH(Data!$B$1,2,\"two\",3,\"three\",\"many\"),\"few\")",
+            ),
+            defined_name("Input", "Data!$A$1"),
+            DefinedName {
+                name: "Input".into(),
+                formula: "Data!$A$2".into(),
+                local_sheet: Some(SheetId(1)),
+                hidden: false,
+            },
+            defined_name("Loop", "Loop+1"),
+            defined_name("Broken", "[1]Sheet1!$A$1"),
+            defined_name("Garbled", "SUM(1,"),
+        ]);
+        for index in 0..MAX_DEFINED_NAME_DEPTH + 4 {
+            let next = index + 1;
+            workbook.defined_names.push(defined_name(
+                &format!("Deep_{index}"),
+                &format!("Deep_{next}"),
+            ));
+        }
+        workbook.defined_names.push(defined_name(
+            &format!("Deep_{}", MAX_DEFINED_NAME_DEPTH + 4),
+            "7",
+        ));
+        workbook
+    }
+
+    /// a value, the engine gaps its evaluation added, and whether the context
+    /// has read another workbook.
+    fn observed(formula: &Expr, context: &EvalContext<'_>) -> (CellValue, u64, bool) {
+        let gaps = context.unsupported_checkpoint();
+        let value = evaluate(formula, context);
+        let added = context.unsupported_checkpoint() - gaps;
+        (value, added, context.read_other_workbook())
+    }
+
+    #[test]
+    fn one_context_answers_name_formulas_as_fresh_contexts_do() {
+        let workbook = names_workbook();
+        let sources = [
+            "SUM(Block)",
+            "ROWS(Block)+Rate*4",
+            "Rate*2",
+            "Pick",
+            "Input",
+            "Other!Input+Input",
+            "Loop",
+            "Deep_0",
+            "Broken",
+            "IFERROR(Broken,0)",
+            "Garbled",
+        ];
+        let formulas: Vec<Expr> = sources
+            .iter()
+            .map(|source| parse_formula(source).unwrap())
+            .collect();
+        let fresh: Vec<_> = formulas
+            .iter()
+            .map(|formula| observed(formula, &EvalContext::new(&workbook, SheetId(0))))
+            .collect();
+        for (source, (_, _, other)) in sources.iter().zip(&fresh) {
+            assert_eq!(*other, source.contains("Broken"), "{source}");
+        }
+        assert_eq!(fresh[8], (err(ErrorValue::Name), 1, true));
+        assert_eq!(fresh[6].0, err(ErrorValue::Name));
+        assert_eq!(fresh[7].0, err(ErrorValue::Num));
+
+        let shared = EvalContext::new(&workbook, SheetId(0));
+        for _ in 0..2 {
+            for (index, formula) in formulas.iter().enumerate() {
+                let (source, (value, gaps, _)) = (sources[index], &fresh[index]);
+                let (again, added, _) = observed(formula, &shared);
+                assert_eq!(&again, value, "{source}");
+                assert_eq!(added, *gaps, "{source}");
+            }
+        }
+        assert!(shared.read_other_workbook());
+
+        let broken = EvalContext::new(&workbook, SheetId(0));
+        for _ in 0..3 {
+            assert_eq!(
+                observed(&formulas[8], &broken),
+                (err(ErrorValue::Name), 1, true)
+            );
+        }
+
+        let local = parse_formula("Input*10+SUM(Block)").unwrap();
+        assert_eq!(
+            evaluate(&local, &shared.for_sheet(SheetId(1))),
+            evaluate(&local, &EvalContext::new(&workbook, SheetId(1)))
+        );
+        assert_eq!(evaluate(&local, &shared.for_sheet(SheetId(1))), num(26.0));
+    }
+
+    #[test]
+    fn a_redefined_name_reads_its_new_definition_in_a_new_context() {
+        let mut workbook = Workbook::default();
+        let mut data = Sheet::new("Data");
+        data.set_cell(CellRef::parse_a1("A1").unwrap(), number(5.0));
+        data.set_cell(CellRef::parse_a1("A2").unwrap(), number(9.0));
+        workbook.sheets.push(data);
+        workbook
+            .defined_names
+            .push(defined_name("Input", "Data!$A$1"));
+        let formula = parse_formula("Input*2+ROWS(Input)").unwrap();
+
+        let before = EvalContext::new(&workbook, SheetId(0));
+        assert_eq!(evaluate(&formula, &before), num(11.0));
+        assert_eq!(evaluate(&formula, &before), num(11.0));
+
+        workbook.defined_names[0].formula = "Data!$A$2".into();
+        let after = EvalContext::new(&workbook, SheetId(0));
+        assert_eq!(evaluate(&formula, &after), num(19.0));
+        assert_eq!(evaluate(&formula, &after), num(19.0));
+    }
+
+    #[test]
+    fn let_bound_names_join_to_qualified_cells() {
+        let mut workbook = Workbook::default();
+        for name in ["Data", "Data Set"] {
+            let mut sheet = Sheet::new(name);
+            sheet.set_cell(CellRef::new(0, 0), number(2.0));
+            sheet.set_cell(CellRef::new(1, 0), number(3.0));
+            workbook.sheets.push(sheet);
+        }
+        let context = EvalContext::new(&workbook, SheetId(0));
+        for sheet in ["Data", "'Data Set'"] {
+            let source = format!("_xlfn.LET(_xlpm.c,{sheet}!A1,SUM(_xlpm.c:{sheet}!A2))");
+            assert_eq!(
+                evaluate(&parse_formula(&source).unwrap(), &context),
+                num(5.0)
+            );
+        }
+    }
+
+    #[test]
+    fn sheet_names_with_r1c1_prefixes_remain_qualified_references() {
+        let mut workbook = Workbook::default();
+        let mut sheet = Sheet::new("RCost");
+        sheet.set_cell(CellRef::new(0, 0), number(7.0));
+        workbook.sheets.push(sheet);
+        let context = EvalContext::new(&workbook, SheetId(0));
+        for source in ["RCost!A1", r#"INDIRECT("RCost!R1C1",FALSE)"#] {
+            assert_eq!(
+                evaluate(&parse_formula(source).unwrap(), &context),
+                num(7.0),
+            );
+        }
+        for (source, printed) in [
+            ("R2C3x!A1", "'R2C3x'!A1"),
+            ("RCPT!A1:B5", "'RCPT'!A1:B5"),
+            ("RC_Data!Total", "'RC_Data'!Total"),
+            ("RC!A1", "'RC'!A1"),
+            ("R2C3!A1", "'R2C3'!A1"),
+        ] {
+            let ast = parse_formula(source).unwrap();
+            assert_eq!(ast.to_formula(), printed);
+            assert_eq!(parse_formula(printed).unwrap(), ast);
+        }
+        assert!(crate::parser::is_formula_source("[1]RCost!A1"));
+        assert!(parse_formula("_xlpm.c:RCost!A2").is_ok());
+    }
+
+    #[test]
+    fn direct_evaluation_keeps_quoted_external_reference_errors_and_lazy_branches() {
+        let mut workbook = Workbook::default();
+        workbook.sheets.push(Sheet::new("Data"));
+        workbook
+            .defined_names
+            .push(defined_name("Rates", "'[Book.xlsx]Data'!$A$1"));
+        let context = EvalContext::new(&workbook, SheetId(0));
+        for (source, expected) in [
+            ("IF(TRUE,42,'[1]Data'!A1)", num(42.0)),
+            ("'[1]Data'!#REF!", err(ErrorValue::Ref)),
+            ("'[x]Data'!A1", err(ErrorValue::Ref)),
+            ("Rates", err(ErrorValue::Ref)),
+        ] {
+            assert_eq!(
+                evaluate(&parse_formula(source).unwrap(), &context),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn workbook_path_qualifiers_cannot_resolve_to_a_local_sheet() {
+        let scope = r"C:\Books\Data.xlsx";
+        let mut workbook = Workbook::default();
+        let mut sheet = Sheet::new(scope);
+        sheet.set_cell(CellRef::new(0, 0), number(7.0));
+        workbook.sheets.push(sheet);
+        workbook
+            .defined_names
+            .push(defined_name("PathTarget", &format!("'{scope}'!A1")));
+        assert_eq!(workbook.sheet_id(scope), Some(SheetId(0)));
+
+        let context = EvalContext::new(&workbook, SheetId(0));
+        assert_eq!(evaluate(&parse_formula("A1").unwrap(), &context), num(7.0));
+        for (source, expected) in [
+            (format!(r#"INDIRECT("'{scope}'!A1")"#), ErrorValue::Ref),
+            (
+                format!(r#"INDIRECT("'{scope}'!R1C1",FALSE)"#),
+                ErrorValue::Ref,
+            ),
+            ("PathTarget".into(), ErrorValue::Ref),
+        ] {
+            assert_eq!(
+                evaluate(&parse_formula(&source).unwrap(), &context),
+                err(expected),
+                "{source}"
+            );
+        }
     }
 
     #[test]
