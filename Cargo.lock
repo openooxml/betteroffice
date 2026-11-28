@@ -333,7 +333,6 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-ooxml-text",
- "js-sys",
  "miniz_oxide 0.9.1",
  "quick-xml",
  "serde_json",

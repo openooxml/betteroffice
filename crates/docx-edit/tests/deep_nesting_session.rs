@@ -208,8 +208,11 @@ fn refusal_keeps_the_session_usable() {
 fn font_preflight_accepts_a_level_past_the_bound() {
     for shape in source::SHAPES {
         assert!(
-            ooxml_font_preflight::docx_font_preflight(&source::package(shape, MAX_NESTING_DEPTH + 1))
-                .is_ok()
+            ooxml_font_preflight::docx_font_preflight(&source::package(
+                shape,
+                MAX_NESTING_DEPTH + 1
+            ))
+            .is_ok()
         );
     }
 }
