@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use docx_parse::serializer::{XmlWriter, js_number};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -2547,7 +2548,8 @@ fn marks_to_attrs(marks: &[Mark]) -> JsonObject {
                 drop_nulls(json!({
                     "id": get("revisionId"),
                     "author": get("author"),
-                    "date": get("date")
+                    "date": get("date"),
+                    "isMovePair": get("isMovePair").as_bool().filter(|value| *value),
                 })),
             );
         } else {
@@ -5038,6 +5040,40 @@ fn paragraph_units(
                         unit: start,
                         start: string(field(Some(content), "type")) == Some("commentRangeStart"),
                         id: js_string(id),
+                    });
+                }
+            }
+            kind @ ("moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd") => {
+                let element = match kind {
+                    "moveFromRangeStart" => "w:moveFromRangeStart",
+                    "moveToRangeStart" => "w:moveToRangeStart",
+                    "moveFromRangeEnd" => "w:moveFromRangeEnd",
+                    _ => "w:moveToRangeEnd",
+                };
+                if let Some(id) = field(Some(content), "id").and_then(Value::as_f64) {
+                    let mut writer = XmlWriter::with_capacity(80);
+                    writer
+                        .start_element(element)
+                        .attribute("w:id", &js_number(id));
+                    let assoc = if kind.ends_with("Start") {
+                        for (key, attribute) in [
+                            ("author", "w:author"),
+                            ("date", "w:date"),
+                            ("name", "w:name"),
+                        ] {
+                            if let Some(value) = string(field(Some(content), key)) {
+                                writer.attribute(attribute, value);
+                            }
+                        }
+                        Assoc::After
+                    } else {
+                        Assoc::Before
+                    };
+                    writer.end_element();
+                    raw_marks.push(RawMark {
+                        unit: start,
+                        assoc,
+                        xml: writer.finish(),
                     });
                 }
             }
