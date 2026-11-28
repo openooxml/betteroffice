@@ -263,6 +263,10 @@ export declare class EditSession {
   story_segment_unit_digests(story: string): string
   story_segment_units(story: string, units: Uint32Array): string
   story_segments(story: string): string
+  /** @internal */
+  paragraph_segments(story: string, paraId: string): string
+  /** @internal */
+  work_counts(): string
   table_payload(story: string, tableIndex: number): string | undefined
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
