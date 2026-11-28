@@ -308,6 +308,21 @@ function revisionIndex(session: YrsSession, version: string): RevisionIndex {
   return { session, version, ids, navigation, spans };
 }
 
+function listedReviewStamp(stamp: unknown, ids: ReadonlySet<string>): boolean {
+  if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return false;
+  const value = stamp as Record<string, unknown>;
+  const identity = 'info' in value ? value.info : value;
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return false;
+  const fields = identity as Record<string, unknown>;
+  const id = 'id' in fields ? fields.id : fields.revisionId;
+  if (typeof id === 'string') return ids.has(id);
+  return typeof id === 'number' && Number.isSafeInteger(id) && !Object.is(id, -0) && ids.has(String(id));
+}
+
+function listedReviewPropertyChanges(changes: unknown, ids: ReadonlySet<string>): boolean {
+  return Array.isArray(changes) && changes.every((stamp) => listedReviewStamp(stamp, ids));
+}
+
 function fullReviewRange(
   session: YrsSession,
   story: string,
@@ -317,25 +332,50 @@ function fullReviewRange(
   if (revisions.some(({ kind }) => kind === 'pPrDel' || kind === 'trDel' || kind === 'tableDel')) {
     return null;
   }
-  const paragraphs = session.paragraphSpans(story);
-  const first = paragraphs[0];
-  const last = paragraphs.at(-1);
-  if (!first || !last || (paragraphs.length === 1 && last.length === 0)) return null;
-  if (paragraphs.findIndex(({ paraId }) => paraId === last.paraId) !== paragraphs.length - 1) {
-    return null;
+  const ids = new Set(revisions.map(({ revisionId }) => revisionId));
+  const segments = session.storySegments(story);
+  const last = segments.at(-1);
+  if (last?.kind !== 'pilcrow') return null;
+
+  let first: string | undefined;
+  let offset = 0;
+  for (const segment of segments) {
+    const { attributes } = segment;
+    if (
+      ('ins' in attributes && !listedReviewStamp(attributes.ins, ids)) ||
+      ('del' in attributes && !listedReviewStamp(attributes.del, ids)) ||
+      ('rPrChange' in attributes && !listedReviewPropertyChanges(attributes.rPrChange, ids))
+    ) return null;
+
+    if (segment.kind === 'pilcrow') {
+      const { paraId, properties } = segment;
+      if (
+        !paraId || 'del' in attributes || 'pPrDel' in properties ||
+        ('pPrIns' in properties && !listedReviewStamp(properties.pPrIns, ids)) ||
+        ('pPrChange' in properties && !listedReviewPropertyChanges(properties.pPrChange, ids))
+      ) return null;
+
+      if (segment === last) {
+        // The range ends before the final paragraph mark.
+        if ('ins' in attributes || 'pPrIns' in properties || 'pPrChange' in properties) return null;
+        break;
+      }
+      if (paraId === last.paraId) return null;
+      first ??= paraId;
+      offset = 0;
+    } else if (segment.kind === 'text') {
+      offset += segment.text.length;
+    } else {
+      // Table and inline control payloads can carry nested revisions.
+      if (segment.embedKind === 'table' || segment.embedKind === 'sdt') return null;
+      offset += 1;
+    }
   }
-  const length = paragraphs.reduce((total, paragraph) => total + paragraph.length + 1, 0);
-  if (length !== session.storyLength(story)) return null;
-  // The end offset reaches the final paragraph mark but cannot include it.
-  if (
-    revisions.some(({ kind, range }) =>
-      (kind === 'pPrIns' || kind === 'pPrChange') && range.start.paraId === last.paraId
-    )
-  ) return null;
+  if (first === undefined && offset === 0) return null;
   return {
     story,
-    start: { paraId: first.paraId, offset: 0 },
-    end: { paraId: last.paraId, offset: last.length },
+    start: { paraId: first ?? last.paraId, offset: 0 },
+    end: { paraId: last.paraId, offset },
   };
 }
 
@@ -1015,24 +1055,38 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
             const revisionId = sidebarIds.get(sidebarId);
             if (revisionId !== undefined) requested.add(revisionId);
           }
+          if (requested.size === 0) return;
 
-          let attempted = false;
+          let changed = false;
           const accept = (target: YrsChangeTarget) => {
-            attempted = true;
             try {
-              session.acceptChange(target);
+              if (session.acceptChange(target).revisionIds.length === 0) return false;
+              changed = true;
               return true;
             } catch (error) {
+              const message = error instanceof Error ? error.message : error;
+              if (
+                'revisionId' in target && typeof message === 'string' &&
+                /^tracked change ".*" was not found$/.test(message)
+              ) return false;
               console.error('[docx commands] reviewAccept failed', error);
               return false;
             }
           };
           const byId = new Set<string>();
+          const undoMode = session.undoCaptureMode();
+          session.addUndoBoundary();
+          session.setUndoCaptureMode('manual');
           try {
             for (const [story, listed] of stories) {
-              if (listed.every(({ revisionId }) => requested.has(revisionId))) {
-                const range = fullReviewRange(session, story, listed);
-                if (range && accept(range)) continue;
+              try {
+                if (!session.hasStory(story)) continue;
+                if (listed.every(({ revisionId }) => requested.has(revisionId))) {
+                  const range = fullReviewRange(session, story, listed);
+                  if (range && accept(range)) continue;
+                }
+              } catch (error) {
+                console.error('[docx commands] reviewAccept failed', error);
               }
               for (const { revisionId } of listed) byId.add(revisionId);
             }
@@ -1040,8 +1094,10 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
               if (byId.has(revisionId)) accept({ revisionId });
             }
           } finally {
+            session.setUndoCaptureMode(undoMode);
+            session.addUndoBoundary();
             const currentEditor = latest.current.pagedEditorRef.current;
-            if (attempted && currentEditor?.getYrsSession() === session) {
+            if (changed && currentEditor?.getYrsSession() === session) {
               try {
                 currentEditor.syncYrsInputState(true);
               } finally {

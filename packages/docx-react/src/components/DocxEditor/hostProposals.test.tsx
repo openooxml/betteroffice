@@ -11,7 +11,12 @@ if (ownsDom) GlobalRegistrator.register();
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import * as sidebarProjection from '@betteroffice/docx/layout/render';
-import type { DocxProposalRequest, YrsRevisionInfo } from '@betteroffice/docx/yrs';
+import {
+  createYrsSession,
+  type DocxProposalRequest,
+  type YrsRevisionInfo,
+  type YrsSession,
+} from '@betteroffice/docx/yrs';
 import {
   DocxEditor,
   defineDocxPlugin,
@@ -135,6 +140,22 @@ function reviewDocument(paragraphCount: number): ArrayBuffer {
   return documentWithBody(
     Array.from({ length: paragraphCount }, (_, index) => reviewParagraph(index)).join('')
   );
+}
+
+async function acceptBodyById(session: YrsSession) {
+  const reference = await createYrsSession();
+  try {
+    reference.loadState(session.encodeState());
+    for (const revisionId of new Set(reference.listRevisions().map(({ revisionId }) => revisionId))) {
+      reference.acceptChange({ revisionId });
+    }
+    return {
+      segments: reference.storySegments('body'),
+      revisions: reference.listRevisions(),
+    };
+  } finally {
+    reference.destroy();
+  }
 }
 
 async function selectRevisionText(
@@ -428,7 +449,7 @@ test('Accept All uses the revision ID when a story also has a hidden proposal', 
   }
 });
 
-test('Accept All resolves the body and header in one range each', async () => {
+test('Accept All resolves the body and header in one range each and undoes both together', async () => {
   const ref = createRef<DocxEditorRef>();
   const view = render(
     <DocxEditor
@@ -444,7 +465,9 @@ test('Accept All resolves the body and header in one range each', async () => {
   await until(() => acceptAll() !== null && cards().length === 4);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
-  const header = session.listRevisions().find(({ story }) => story !== 'body')!.story;
+  const revisions = session.listRevisions();
+  const header = revisions.find(({ story }) => story !== 'body')!.story;
+  const segments = [session.storySegments('body'), session.storySegments(header)];
   const accept = spyOn(session, 'acceptChange');
   const sync = spyOn(editor, 'syncYrsInputState');
   try {
@@ -461,6 +484,11 @@ test('Accept All resolves the body and header in one range each', async () => {
     expect(session.listRevisions()).toEqual([]);
     expect(session.paragraphs('body').map(({ text }) => text)).toEqual(['Paragraph 1 added and kept']);
     expect(session.paragraphs(header).map(({ text }) => text)).toEqual(['Header added and kept']);
+    await act(async () => {
+      expect(editor.undo()).toBe(true);
+    });
+    expect(session.listRevisions()).toEqual(revisions);
+    expect([session.storySegments('body'), session.storySegments(header)]).toEqual(segments);
   } finally {
     sync.mockRestore();
     accept.mockRestore();
@@ -496,6 +524,144 @@ test('Accept All uses revision IDs when a revision touches the final paragraph m
     expect(session.listRevisions()).toEqual([]);
     expect(session.paragraphs('body').map(({ text }) => text)).toEqual(['Added']);
   } finally {
+    accept.mockRestore();
+  }
+});
+
+test.each([
+  ['an unlisted paragraph mark deletion', { index: 5, stamp: { id: '99', author: 'Reviewer' } }],
+  ['an ID-less text deletion', { index: 0, stamp: { author: 'Reviewer' } }],
+] as const)('Accept All preserves %s', async (_name, { index, stamp }) => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      documentBuffer={documentWithBody(
+        '<w:p><w:r><w:t>First</w:t></w:r></w:p>' + reviewParagraph(0, 'Second')
+      )}
+      commentsSidebarOpen
+      showToolbar={false}
+    />
+  );
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  const revisions = session.listRevisions();
+  await act(async () => {
+    session.applyRawOps('body', [{ op: 'format', index, len: 1, attrs: { del: stamp } }]);
+  });
+  expect(session.listRevisions()).toEqual(revisions);
+  const expected = await acceptBodyById(session);
+  expect(expected.segments.map(({ attributes }) => attributes.del)).toContainEqual(stamp);
+  expect(expected.revisions).toEqual([]);
+
+  await act(async () => {
+    acceptAll()!.click();
+    await editor.flushPendingInput();
+  });
+  expect(session.storySegments('body')).toEqual(expected.segments);
+  expect(session.listRevisions()).toEqual(expected.revisions);
+});
+
+test('Accept All matches per-ID accepts when deleting a paragraph mark', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      documentBuffer={documentWithBody(
+        '<w:p><w:pPr><w:rPr><w:del w:id="3" w:author="Reviewer"/></w:rPr></w:pPr>' +
+        '<w:r><w:t>First</w:t></w:r></w:p>' + reviewParagraph(0, 'Second')
+      )}
+      commentsSidebarOpen
+      showToolbar={false}
+    />
+  );
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  expect(session.listRevisions().map(({ kind }) => kind)).toContain('pPrDel');
+  const expected = await acceptBodyById(session);
+
+  await act(async () => {
+    acceptAll()!.click();
+    await editor.flushPendingInput();
+  });
+  expect(session.paragraphs('body').map(({ text }) => text)).toEqual(['FirstSecond added and kept']);
+  expect(session.storySegments('body')).toEqual(expected.segments);
+  expect(session.listRevisions()).toEqual(expected.revisions);
+});
+
+test.each([
+  ['read-only', { readOnly: true }],
+  ['viewing', { mode: 'viewing' }],
+] as const)('Accept All changes nothing when the editor becomes %s', async (_name, modeProps) => {
+  const ref = createRef<DocxEditorRef>();
+  const documentBuffer = reviewDocument(1);
+  const onDocumentChange = mock(() => {});
+  const element = (props: Pick<DocxEditorBaseProps, 'readOnly' | 'mode'> = {}) => (
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      documentBuffer={documentBuffer}
+      commentsSidebarOpen
+      showToolbar={false}
+      onDocumentChange={onDocumentChange}
+      {...props}
+    />
+  );
+  const view = render(element());
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  const segments = session.storySegments('body');
+  const revisions = session.listRevisions();
+  onDocumentChange.mockClear();
+
+  act(() => acceptAll()!.click());
+  view.rerender(element(modeProps));
+  await act(() => editor.flushPendingInput());
+
+  expect(acceptAll()).toBeNull();
+  expect(session.storySegments('body')).toEqual(segments);
+  expect(session.listRevisions()).toEqual(revisions);
+  expect(onDocumentChange).not.toHaveBeenCalled();
+});
+
+test('Accept All does not sync input when every accept fails', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      documentBuffer={reviewDocument(1)}
+      commentsSidebarOpen
+      showToolbar={false}
+    />
+  );
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  const revisions = session.listRevisions();
+  const accept = spyOn(session, 'acceptChange').mockImplementation(() => {
+    throw new Error('Accept failed');
+  });
+  const sync = spyOn(editor, 'syncYrsInputState');
+  try {
+    await act(async () => {
+      acceptAll()!.click();
+      await editor.flushPendingInput();
+    });
+    expect(accept).toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    expect(session.listRevisions()).toEqual(revisions);
+  } finally {
+    sync.mockRestore();
     accept.mockRestore();
   }
 });
