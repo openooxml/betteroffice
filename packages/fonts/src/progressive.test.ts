@@ -80,9 +80,10 @@ test.each(['implicit', 'configured'] as const)('count proof: three %s progressiv
   while (glyph < layout.numGlyphs && layout.chunkOfGlyph(glyph) !== chunk.id) glyph++;
   expect(glyph).toBeLessThan(layout.numGlyphs);
   const files = [jpRef.index, skeleton.file, core.file, chunk.file];
-  const assets = new Map(await Promise.all(files.map(async (file) => [
-    file, { bytes: await read(file), arrivals: 0, requests: 0, ready: deferred<void>() },
-  ] as const)));
+  const assets = new Map(await Promise.all(files.map(async (file) => {
+    const asset = { bytes: await read(file), arrivals: 0, requests: 0, ready: deferred<void>() };
+    return [file, asset] as const;
+  })));
   const inputs = Array.from({ length: 3 }, (): ArrayBuffer[] => []);
   const fetch = spyOnFontFetch(async (input) => {
     const href = String(input);

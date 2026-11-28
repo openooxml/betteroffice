@@ -742,7 +742,7 @@ test('reset x a reader joins: a reader after configureFontCdn fetches fresh and 
   }) as typeof fetch;
   const readA = () => fontCdn.loadImplicitFontAsset(regular.file, a, 'latin', returnFontBytes);
   const first = readA();
-  let readers = Promise.allSettled([first]);
+  let readers: Promise<PromiseSettledResult<ArrayBuffer>[]> = Promise.allSettled([first]);
   try {
     await beforeFontLoadFinishes(started.promise, first, 'the pre-reset transfer');
     fonts.configureFontCdn({ baseUrl: false });
@@ -1394,7 +1394,7 @@ test('reset x a progressive reader joins: a reader after configureFontCdn fetche
       throw new Error('Invalid pre-reset slice');
     },
   });
-  let readers = Promise.allSettled([first]);
+  let readers: Promise<PromiseSettledResult<Awaited<typeof first>>[]> = Promise.allSettled([first]);
   try {
     await beforeFontLoadFinishes(decoding.promise, first, 'the pre-reset skeleton decode');
     fonts.configureFontCdn({ baseUrl: false });
