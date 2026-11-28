@@ -889,6 +889,10 @@ export class EditSession {
      */
     paragraph_save_plan_with_local_provenance(): string;
     /**
+     * @internal
+     */
+    paragraph_segments(story: string, para_id: string): string;
+    /**
      * Compact paragraph-position projection built in one story traversal:
      * `[{"paraId","length"}, …]` in document order, where `length` counts the
      * UTF-16 text, inline embed units and one unit per block embed (table,
@@ -1500,6 +1504,10 @@ export class EditSession {
      */
     version(): string;
     /**
+     * @internal
+     */
+    work_counts(): string;
+    /**
      * The Word paragraph IDs a DOCX package holds, as JSON mapping each XML
      * part URI to its paragraphs' IDs in document order, in canonical form.
      */
@@ -2041,6 +2049,7 @@ export interface InitOutput {
     readonly editsession_paragraph_identities: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan_with_local_provenance: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_segments: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_paragraph_spans: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_style_numbers: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_unit: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -2150,6 +2159,7 @@ export interface InitOutput {
     readonly editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_validate_table_fragment: (a: number, b: number, c: number) => [number, number];
     readonly editsession_version: (a: number) => [number, number];
+    readonly editsession_work_counts: (a: number) => [number, number];
     readonly editsession_written_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_yrs_blocks_for_story: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];

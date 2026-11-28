@@ -2913,11 +2913,39 @@ fn structured_field_result(field_value: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
+pub(crate) fn is_closed_pageref(value: &Value) -> bool {
+    value["type"] == "complexField"
+        && value["fieldType"] == "PAGEREF"
+        && ["structuredCode", "structuredResult"]
+            .into_iter()
+            .all(|key| part_block_count(value, key) == Some(None))
+}
+
+pub(crate) fn unlinked_toc_entry_runs(value: &Value) -> Option<&[Value]> {
+    if value["type"] != "complexField"
+        || value["fieldType"] != "TOC"
+        || part_block_count(value, "structuredCode")?.is_some()
+        || part_block_count(value, "structuredResult")?.is_none()
+    {
+        return None;
+    }
+    let (page, label) = structured_field_result(value)?.split_last()?;
+    (is_closed_pageref(page)
+        && label.last()?.get("content")?.as_array()?.last()?["type"] == "tab"
+        && label.iter().all(|run| {
+            run["type"] == "run"
+                && array(run.get("content"))
+                    .iter()
+                    .all(|item| matches!(item["type"].as_str(), Some("text" | "tab")))
+        }))
+    .then_some(label)
+}
+
 fn field_result_runs(field_value: &Value, projected: bool) -> &[Value] {
-    if projected {
-        structured_field_result(field_value).unwrap_or(&[])
-    } else {
-        flat_field_result(field_value)
+    match projected {
+        true if unlinked_toc_entry_runs(field_value).is_some() => &[],
+        true => structured_field_result(field_value).unwrap_or(&[]),
+        false => flat_field_result(field_value),
     }
 }
 
@@ -3733,6 +3761,7 @@ fn field_to_units(
     }
     let result = structured_field_result(value).unwrap_or(&[]);
     let code = array(field(field(Some(value), "structuredCode"), "inline"));
+    let entry_runs = unlinked_toc_entry_runs(value).map_or(0, |runs| runs.len());
     let projected_children = code
         .iter()
         .enumerate()
@@ -3747,6 +3776,9 @@ fn field_to_units(
     let mut children = Vec::new();
     for (index, child) in projected_children {
         let mut projected = match string(field(Some(child), "type")) {
+            Some("run") if index >= 0 && (index as usize) < entry_runs => {
+                run_to_units(child, style_formatting, styles, &[], source)
+            }
             Some("hyperlink") => {
                 opaque_sequences.extend(hyperlink_sequence_names(child));
                 hyperlink_to_units(
@@ -3806,6 +3838,17 @@ fn field_to_units(
             "resultProjection".to_owned(),
             json!({"id":projection_id, "children":children}),
         );
+    }
+    if ["structuredCode", "structuredResult"]
+        .iter()
+        .any(|key| matches!(part_block_count(value, key), Some(Some(_))))
+    {
+        let projection = if entry_runs > 0 {
+            "unlinkedToc"
+        } else {
+            "standard"
+        };
+        payload.insert("spanningFieldProjection".to_owned(), json!(projection));
     }
     units.push(embed_unit("field", payload, &marks, 1));
     units
@@ -7959,7 +8002,6 @@ pub(crate) fn replica_source(
 ) -> Result<(SourceMetadata, SourceIndex, Vec<String>), String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
     let LoweredDocx {
         mut context,
         referenced_fonts,
@@ -7968,7 +8010,7 @@ pub(crate) fn replica_source(
         read,
         ..
     } = lower_docx_with(envelope, Some(&parts), false)?;
-    let mut index = build_source_index(
+    let index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -7977,7 +8019,6 @@ pub(crate) fn replica_source(
         &relationships,
         std::mem::take(&mut context.paragraphs),
     );
-    index.projection_envelope = Some(projection_envelope);
     Ok((
         SourceMetadata {
             styles: context.styles,
@@ -8204,12 +8245,11 @@ pub(crate) fn source_index(
     digest: Option<String>,
 ) -> Result<SourceIndex, String> {
     let digest = digest.unwrap_or_else(|| package_digest(&bytes));
-    let (envelope, parts, media) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
+    let (envelope, parts, _) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
     let lowered = lower_docx(envelope, None)?;
-    let mut index = build_source_index(
+    Ok(build_source_index(
         bytes,
         digest,
         &parts,
@@ -8217,10 +8257,7 @@ pub(crate) fn source_index(
         lowered.roots,
         &lowered.relationships,
         lowered.context.paragraphs,
-    );
-    index.projection_envelope = Some(projection_envelope);
-    index.projection_media = Some(media);
-    Ok(index)
+    ))
 }
 
 /// Seeds every story of the parsed package, resolving source provenance against `parts`, and
@@ -8236,9 +8273,8 @@ pub(crate) fn seed_parsed_docx(
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
     let mut lowered = lower_docx(envelope, Some(&parts))?;
-    let mut index = build_source_index(
+    let index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -8247,7 +8283,6 @@ pub(crate) fn seed_parsed_docx(
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
     );
-    index.projection_envelope = Some(projection_envelope);
     seed_lowered(document, lowered, Some(index), media, true)
 }
 
