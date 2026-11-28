@@ -2,4 +2,4 @@
 '@betteroffice/pptx-react': patch
 ---
 
-Arrow Up and Arrow Down now move focus and activate the adjacent slide when a slide thumbnail is focused. Alt with either arrow continues to reorder slides.
+Use Up, Down, Page Up, Page Down, Home, or End to move between slide thumbnails. On the slide canvas, Up and Down switch slides when nothing is selected.

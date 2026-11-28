@@ -3012,8 +3012,7 @@ describe('peerless stage fit', () => {
       release(index: number) { requests[index].gate.resolve(requests[index].source); } };
   }
 
-  async function mountedStage() {
-    const value = session(true);
+  async function mountedStage(value = session(true)) {
     const ready = mock((_api: PptxAsyncEditorApi) => {});
     const view = render(<PptxEditor fonts={[]} file={file} onReady={ready} />);
     await flushStage(value.admit);
@@ -3034,16 +3033,21 @@ describe('peerless stage fit', () => {
       .map((entry) => entry.args[0]).filter((source): source is HTMLCanvasElement => source instanceof HTMLCanvasElement);
   }
 
-  function stripRun() {
+  function addSlides(client: FakeCommandClient, ...ids: string[]) {
+    for (const id of ids) client.state.slides.push({ id, index: client.state.slides.length, name: null, layoutPartPath: null });
+  }
+
+  function stripRun(slideIds = ['other']) {
     const client = new FakeCommandClient();
-    client.state.slides.push({ id: 'other', index: 1, name: null, layoutPartPath: null });
+    addSlides(client, ...slideIds);
     const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
-    store.installThumbnail({ ...client.state.frame, slideId: 'other', slideIndex: 1 });
+    for (const { id, index } of client.state.slides.slice(1))
+      store.installThumbnail({ ...client.state.frame, slideId: id, slideIndex: index });
     const images = createCommandFrameImages();
     const run = { client, store, images, current: true, failure: undefined,
       fileGeneration: {}, session: {} } as unknown as PeerlessPresentation;
     const strip = (value = run) => <PeerlessSlideStrip run={value} commands={UNAVAILABLE_PPTX_COMMANDS}
-      previewFit={() => ({ scale: 0.25, dpr: 2, generation: 1 })} current={() => true} />;
+      previewFit={() => ({ scale: 0.25, dpr: 2, generation: 1 })} current={() => true} onNavigate={() => {}} />;
     return { run, client, strip, store, dispose() { store.dispose(); images.dispose(); },
       confirm(slideId: string, slideRevision: number) {
         const seq = client.state.throughSeq + 1;
@@ -3058,35 +3062,144 @@ describe('peerless stage fit', () => {
 
   test('strip_arrow_keys_focus_and_activate_adjacent_slides', async () => {
     const value = stripRun();
+    value.client.hold = true;
+    const presentPrerendered = mock(() => true);
+    Object.assign(value.run, { presentPrerendered });
     const view = render(value.strip());
     try {
       await flushStage();
-      const buttons = [...view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]')];
-      expect(buttons).toHaveLength(2);
-      buttons[0]!.focus();
-      expect(fireEvent.keyDown(buttons[0]!, { key: 'ArrowDown' })).toBe(false);
-      await flushStage();
-      expect(document.activeElement).toBe(buttons[1]);
-      expect(value.client.sent[value.client.sent.length - 1]).toMatchObject({
-        kind: 'activateSlide', payload: { slideId: 'other' },
-      });
-      const sent = value.client.sent.length;
-      expect(fireEvent.keyDown(buttons[1]!, { key: 'ArrowDown' })).toBe(false);
-      expect(document.activeElement).toBe(buttons[1]);
-      expect(value.client.sent).toHaveLength(sent);
-      expect(fireEvent.keyDown(buttons[1]!, { key: 'ArrowUp' })).toBe(false);
-      await flushStage();
-      expect(document.activeElement).toBe(buttons[0]);
-      expect(value.client.sent[value.client.sent.length - 1]).toMatchObject({
-        kind: 'activateSlide', payload: { slideId: 'slide' },
-      });
-      fireEvent.click(buttons[0]!);
-      await flushStage();
-      expect(document.activeElement).toBe(buttons[0]);
-      expect(fireEvent.keyDown(buttons[0]!, { key: 'ArrowDown' })).toBe(false);
-      await flushStage();
-      expect(document.activeElement).toBe(buttons[1]);
+      const [first, last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowUp' });
+      expect(value.client.sent).toHaveLength(0);
+      fireEvent.keyDown(first, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(last);
+      expect(value.client.sent[0]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'other' } });
+      fireEvent.keyDown(last, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(last);
+      expect(value.client.sent).toHaveLength(1);
+      fireEvent.keyDown(last, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(first);
+      expect(value.client.sent[1]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'slide' } });
+      expect(presentPrerendered).not.toHaveBeenCalled();
     } finally { view.unmount(); value.dispose(); }
+  });
+
+  test('strip_repeated_arrow_down_reaches_third_slide_before_ack', async () => {
+    const value = stripRun(['other', 'last']);
+    value.client.hold = true;
+    const view = render(value.strip());
+    try {
+      await flushStage();
+      const [first, , last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowDown' });
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+      expect(value.client.state.throughSeq).toBe(0);
+      expect(document.activeElement).toBe(last);
+      expect(value.client.sent.map(({ kind, payload }) => ({ kind, payload }))).toEqual([
+        { kind: 'activateSlide', payload: { slideId: 'other' } },
+        { kind: 'activateSlide', payload: { slideId: 'last' } },
+      ]);
+      await flushStage(() => { value.client.ack(2, { ...value.client.state.frame, slideId: 'last', slideIndex: 2 }); });
+      expect(last.getAttribute('aria-current')).toBe('page');
+    } finally { view.unmount(); value.dispose(); }
+  });
+
+  test('strip_page_up_page_down_home_and_end_focus_and_activate_the_destination', async () => {
+    const value = stripRun(['other', 'last']);
+    value.client.hold = true;
+    const view = render(value.strip());
+    try {
+      await flushStage();
+      const [first, middle, last] = view.container.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      middle.focus();
+      for (const [index, [key, button]] of ([
+        ['PageDown', last], ['PageUp', middle], ['Home', first], ['End', last],
+      ] as const).entries()) {
+        fireEvent.keyDown(document.activeElement!, { key });
+        expect(document.activeElement).toBe(button);
+        expect(value.client.sent[index]).toMatchObject({ kind: 'activateSlide', payload: { slideId: button.dataset.slideId } });
+      }
+    } finally { view.unmount(); value.dispose(); }
+  });
+
+  test('thumbnail_click_focuses_stage_for_page_and_arrow_navigation', async () => {
+    const value = session(true);
+    addSlides(value.client, 'other', 'last');
+    value.client.state.selection = null;
+    const { view } = await mountedStage(value);
+    try {
+      value.client.hold = true;
+      const stage = view.getByRole('application');
+      const first = view.container.querySelector<HTMLButtonElement>('button[data-slide-id="slide"]')!;
+      first.focus();
+      fireEvent.click(first);
+      expect(document.activeElement).toBe(stage);
+      fireEvent.keyDown(document.activeElement!, { key: 'PageDown' });
+      expect(value.client.sent[1]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'other' } });
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      expect(value.client.sent[2]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'last' } });
+    } finally { view.unmount(); }
+  });
+
+  test('stage_arrows_navigate_without_selection_and_stop_at_the_ends', async () => {
+    const value = session(true);
+    addSlides(value.client, 'other');
+    value.client.state.selection = null;
+    const { view } = await mountedStage(value);
+    try {
+      value.client.hold = true;
+      const stage = view.getByRole('application');
+      const mirror = view.getByTestId('pptx-slide-mirror');
+      act(() => { mirror.focus(); });
+      expect(fireEvent.keyDown(mirror, { key: 'ArrowDown' })).toBe(true);
+      stage.focus();
+      fireEvent.keyDown(stage, { key: 'ArrowUp' });
+      expect(value.client.sent).toHaveLength(0);
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      expect(value.client.sent[0]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'other' } });
+      await flushStage(() => { value.client.ack(1, { ...value.client.state.frame, slideId: 'other', slideIndex: 1 }); });
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      expect(value.client.sent).toHaveLength(1);
+      fireEvent.keyDown(stage, { key: 'ArrowUp' });
+      expect(value.client.sent[1]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'slide' } });
+    } finally { view.unmount(); }
+  });
+
+  test('stage_arrow_down_keeps_the_slide_while_a_shape_is_selected', async () => {
+    const value = session(true);
+    addSlides(value.client, 'other');
+    const bounds = { x: 20, y: 40, width: 300, height: 40 };
+    value.client.state.selection = { ...selection, kind: 'object', token: 'box-token', bounds,
+      rect: { x: 190500, y: 381000, width: 2857500, height: 381000 },
+      canMove: true, canResize: true, units: { x: 9525, y: 9525 } };
+    const { view } = await mountedStage(value);
+    try {
+      const stage = view.getByRole('application');
+      await flushStage(() => { stage.focus(); fireEvent.keyDown(stage, { key: 'ArrowDown' }); });
+      expect(value.client.sent.filter(({ kind }) => kind === 'activateSlide')).toEqual([]);
+    } finally { view.unmount(); }
+  });
+
+  test('arrow_down_moves_the_caret_until_text_is_deselected', async () => {
+    const value = wrappedGeometrySession();
+    addSlides(value.client, 'other');
+    const { view, canvas } = await mountedStage(value);
+    try {
+      const stage = view.getByRole('application');
+      const input = view.container.querySelector('textarea')!;
+      await flushStage(() => { input.focus(); fireEvent.keyDown(input, { key: 'ArrowDown' }); });
+      expect(value.client.state.selection).toMatchObject({ anchor: 3, focus: 3 });
+      await flushStage(() => { stage.focus(); fireEvent.keyDown(stage, { key: 'ArrowDown' }); });
+      expect(value.client.sent.map(({ kind }) => kind)).toEqual(['setSelection']);
+      await flushStage(() => {
+        fireEvent.pointerDown(canvas, { pointerId: 1, isPrimary: true, button: 0, clientX: 220, clientY: 100 });
+      });
+      expect(value.client.state.selection).toBeNull();
+      fireEvent.keyDown(stage, { key: 'ArrowDown' });
+      expect(value.client.sent[2]).toMatchObject({ kind: 'activateSlide', payload: { slideId: 'other' } });
+    } finally { view.unmount(); }
   });
 
   test('strip_paints_only_the_latest_active_revision_after_idle', async () => {
@@ -3489,7 +3602,7 @@ describe('peerless stage fit', () => {
     let fit = { scale: 0.25, dpr: 2, generation: 1 };
     let valid = true;
     const strip = () => <PeerlessSlideStrip run={run} commands={UNAVAILABLE_PPTX_COMMANDS} previewFit={() => fit}
-      current={(token) => valid && token.generation === fit.generation} />;
+      current={(token) => valid && token.generation === fit.generation} onNavigate={() => {}} />;
     const view = render(strip());
     try {
       await flushStage();
@@ -3539,7 +3652,7 @@ describe('peerless stage fit', () => {
     const images = createCommandFrameImages();
     const run = { client, store, images, current: true, failure: undefined } as unknown as PeerlessPresentation;
     const previewFit = mock((_frame: PeerlessConfirmedFrame, _run: PeerlessPresentation) => ({ scale: 0.25, dpr: 2, generation: 1 }));
-    const view = render(<PeerlessSlideStrip run={run} commands={UNAVAILABLE_PPTX_COMMANDS} previewFit={previewFit} current={() => true} />);
+    const view = render(<PeerlessSlideStrip run={run} commands={UNAVAILABLE_PPTX_COMMANDS} previewFit={previewFit} current={() => true} onNavigate={() => {}} />);
     try {
       await flushStage();
       previewFit.mockClear();
