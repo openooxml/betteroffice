@@ -329,3 +329,64 @@ test('an_empty_step_without_an_input_time_removes_text_typed_over_a_selection_in
   expect(step(arm, '', 'ㄱ').status).toBe('applied');
   expect(texts(arm)).toEqual(['abc ']);
 }, TIMEOUT);
+
+test('no_character_is_lost_when_a_collaborator_types_inside_the_composed_text_and_the_composition_ends', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc']);
+  execute(arm, command(arm, 'select', { selection: selection(id, 3) }));
+  expect(step(arm, 'かな').status).toBe('applied');
+  sync(peer, arm);
+  peer.engine.insertText({ story: 'body', paraId: id, offset: 4 }, 'R');
+  sync(arm, peer);
+  expect(texts(arm)).toEqual(['abcかRな']);
+  step(arm, 'かなじ', 'かな');
+  step(arm, '仮名字', 'かなじ');
+  sync(peer, arm);
+  expect([texts(arm), texts(peer)]).toEqual([['abc仮名字R'], ['abc仮名字R']]);
+}, TIMEOUT);
+
+test('no_character_is_lost_when_a_collaborator_deletes_inside_the_composed_text_and_the_composition_ends', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc']);
+  execute(arm, command(arm, 'select', { selection: selection(id, 3) }));
+  expect(step(arm, 'かな').status).toBe('applied');
+  sync(peer, arm);
+  peer.engine.deleteRange(storyRange(selection(id, 4, 5)));
+  sync(arm, peer);
+  expect(texts(arm)).toEqual(['abcか']);
+  step(arm, 'かなじ', 'かな');
+  step(arm, '仮名字', 'かなじ');
+  sync(peer, arm);
+  expect([texts(arm), texts(peer)]).toEqual([['abc仮名字'], ['abc仮名字']]);
+}, TIMEOUT);
+
+test('a_collaborator_deleting_and_retyping_the_same_character_inside_the_composed_text_keeps_its_character', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc']);
+  execute(arm, command(arm, 'select', { selection: selection(id, 3) }));
+  expect(step(arm, 'かな').status).toBe('applied');
+  sync(peer, arm);
+  peer.engine.deleteRange(storyRange(selection(id, 4, 5)));
+  expect(texts(peer)).toEqual(['abcか']);
+  const retypedAt = { story: 'body', paraId: id, offset: 4 };
+  peer.engine.insertText(retypedAt, 'な');
+  const retyped = peer.engine.encodeStickyPosition(retypedAt);
+  sync(arm, peer);
+  expect(texts(arm)).toEqual(['abcかな']);
+  step(arm, 'かなじ', 'かな');
+  step(arm, '仮名字', 'かなじ');
+  sync(peer, arm);
+  expect([texts(arm), texts(peer)]).toEqual([['abc仮名字な'], ['abc仮名字な']]);
+  const finalPosition = { ...retypedAt, offset: 6 };
+  expect(arm.engine.encodeStickyPosition(finalPosition)).toEqual(retyped);
+  expect(peer.engine.encodeStickyPosition(finalPosition)).toEqual(retyped);
+}, TIMEOUT);
+
+test('a_composition_committed_in_one_step_after_a_collaborator_typed_at_its_caret_keeps_both', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc']);
+  const selected = execute(arm, command(arm, 'select', { selection: selection(id, 3) }));
+  const caret = expectCaret(selected, { story: 'body', paraId: id, offset: 3 });
+  peer.engine.insertText({ story: 'body', paraId: id, offset: 3 }, 'R');
+  sync(arm, peer);
+  expect(texts(arm)).toEqual(['abcR']);
+  execute(arm, command(arm, 'replaceSelection', { text: '仮名字', selection: caret }));
+  sync(peer, arm);
+  expect([texts(arm), texts(peer)]).toEqual([['abcR仮名字'], ['abcR仮名字']]);
+}, TIMEOUT);
