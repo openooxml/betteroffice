@@ -16,6 +16,17 @@ const STYLES =
   '<w:pPr><w:spacing w:before="0" w:after="60" w:line="276" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr>' +
   '<w:rPr><w:color w:val="1F3864"/><w:sz w:val="21"/></w:rPr></w:style></w:styles>';
 
+const CELL_SPACING_STYLES = STYLES.replace(
+  '</w:styles>',
+  '<w:style w:type="table" w:styleId="CellSpacing">' +
+  '<w:pPr><w:spacing w:afterLines="120"/></w:pPr></w:style></w:styles>'
+);
+
+const spacingTable = (content: string) =>
+  '<w:tbl><w:tblPr><w:tblStyle w:val="CellSpacing"/></w:tblPr>' +
+  '<w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>' +
+  content + '</w:tc></w:tr></w:tbl>';
+
 const control = (tag: string, id: number, text: string) =>
   `<w:sdt><w:sdtPr><w:alias w:val="${tag}"/><w:tag w:val="${tag}"/><w:id w:val="${id}"/></w:sdtPr>` +
   `<w:sdtContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
@@ -129,16 +140,8 @@ describe('paragraphs in block content controls keep inherited formatting on save
     const controlText = 'Controlled cell text';
     const body =
       `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` +
-      '<w:tbl><w:tblPr><w:tblStyle w:val="CellSpacing"/></w:tblPr>' +
-      '<w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>' +
-      control('cell-control', 1605, controlText) +
-      '</w:tc></w:tr></w:tbl>';
-    const styles = STYLES.replace(
-      '</w:styles>',
-      '<w:style w:type="table" w:styleId="CellSpacing">' +
-      '<w:pPr><w:spacing w:afterLines="120"/></w:pPr></w:style></w:styles>'
-    );
-    const xml = documentXml(await saveAfterReplace(fixture(true, body, styles), text, replacement));
+      spacingTable(control('cell-control', 1605, controlText));
+    const xml = documentXml(await saveAfterReplace(fixture(true, body, CELL_SPACING_STYLES), text, replacement));
     expect(xml).toContain(replacement);
     expect(xml).not.toContain('<!-- note -->');
     const content = xml.match(/<w:sdtContent>([\s\S]*?)<\/w:sdtContent>/)?.[1];
@@ -146,29 +149,37 @@ describe('paragraphs in block content controls keep inherited formatting on save
     expect(content).not.toMatch(/<w:pPr\b/);
   });
 
-  it('writes no direct paragraph or run properties in nested controls when rewriting the body', async () => {
-    const text = 'Nested control introduction.';
-    const replacement = 'Updated nested control introduction.';
-    const innerText = 'Inner control text';
-    const outerText = 'Outer control paragraph';
-    const body =
-      `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` +
-      '<w:sdt><w:sdtPr><w:alias w:val="outer-control"/><w:tag w:val="outer-control"/><w:id w:val="1606"/></w:sdtPr>' +
-      '<w:sdtContent>' +
-      control('inner-control', 1607, innerText) +
-      `<w:p><w:r><w:t>${outerText}</w:t></w:r></w:p>` +
-      '</w:sdtContent></w:sdt>';
-    const xml = documentXml(await saveAfterReplace(fixture(true, body), text, replacement));
-    expect(xml).toContain(replacement);
-    expect(xml).not.toContain('<!-- note -->');
-    expect(xml.match(/<w:sdt\b/g)).toHaveLength(2);
-    const content = xml.match(/<w:sdtContent>\s*<w:sdt\b[\s\S]*?<\/w:sdt>[\s\S]*?<\/w:sdtContent>/)?.[0];
-    const written = paragraphs(content ?? '');
-    expect(written).toHaveLength(2);
-    expect(written[0]).toContain(innerText);
-    expect(written[1]).toContain(outerText);
-    for (const paragraph of written) {
-      expect(paragraph).not.toMatch(/<w:[pr]Pr\b/);
+  it.each(['the body', 'a styled table cell'])(
+    'writes no direct paragraph or run properties in nested controls in %s when rewriting the body',
+    async (location) => {
+      const inCell = location === 'a styled table cell';
+      const text = 'Nested control introduction.';
+      const replacement = 'Updated nested control introduction.';
+      const innerText = 'Inner control text';
+      const outerText = 'Outer control paragraph';
+      const controls =
+        '<w:sdt><w:sdtPr><w:alias w:val="outer-control"/><w:tag w:val="outer-control"/><w:id w:val="1606"/></w:sdtPr>' +
+        '<w:sdtContent>' +
+        control('inner-control', 1607, innerText) +
+        `<w:p><w:r><w:t>${outerText}</w:t></w:r></w:p>` +
+        '</w:sdtContent></w:sdt>';
+      const body =
+        `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` +
+        (inCell ? spacingTable(controls) : controls);
+      const styles = inCell ? CELL_SPACING_STYLES : STYLES;
+      const xml = documentXml(await saveAfterReplace(fixture(true, body, styles), text, replacement));
+      expect(xml).toContain(replacement);
+      expect(xml).not.toContain('<!-- note -->');
+      const container = inCell ? xml.match(/<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/)?.[0] ?? '' : xml;
+      expect(container.match(/<w:sdt\b/g)).toHaveLength(2);
+      const content = container.match(/<w:sdtContent>\s*<w:sdt\b[\s\S]*?<\/w:sdt>[\s\S]*?<\/w:sdtContent>/)?.[0];
+      const written = paragraphs(content ?? '');
+      expect(written).toHaveLength(2);
+      expect(written[0]).toContain(innerText);
+      expect(written[1]).toContain(outerText);
+      for (const paragraph of written) {
+        expect(paragraph).not.toMatch(/<w:[pr]Pr\b/);
+      }
     }
-  });
+  );
 });
