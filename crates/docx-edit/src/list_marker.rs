@@ -11,6 +11,7 @@ use crate::bridge::{any_bool, any_str, value_number, value_string};
 use crate::list_definitions::{
     CreatedListDefinition, ListIdentity, ListKind, numbered_level, resolve_list_identity,
 };
+use crate::paragraph_facts::shown_bullet;
 
 /// The numbering levels OOXML defines, `0..=8`.
 pub(crate) const LEVELS: usize = 9;
@@ -135,7 +136,7 @@ impl ListState {
         if !rendering.is_bullet {
             return None;
         }
-        Some(bullet_text(
+        Some(shown_bullet(
             &rendering.marker,
             rendering.marker_font_family.as_deref(),
         ))
@@ -144,19 +145,6 @@ impl ListState {
 }
 
 pub(crate) const DEFAULT_BULLET: &str = "\u{2022}";
-
-/// Convert symbol-font bullets to visible Unicode markers.
-pub(crate) fn bullet_text(marker: &str, font_family: Option<&str>) -> String {
-    let mut characters = marker.trim_ascii().chars();
-    font_family
-        .and_then(ooxml_text::SymbolFont::named)
-        .and_then(|face| match (characters.next(), characters.next()) {
-            (Some(character), None) => face.shape(character),
-            _ => None,
-        })
-        .map(|shape| shape.to_string())
-        .unwrap_or_else(|| docx_parse::convert_bullet_to_unicode(marker))
-}
 
 /// The level a numbering property names, when it is one of the nine OOXML defines.
 pub(crate) fn numbering_level(value: f64) -> Option<usize> {
@@ -405,7 +393,7 @@ pub(crate) fn list_marker(
     };
     if values.get("listIsBullet").and_then(any_bool) == Some(true) {
         let marker = marker
-            .or_else(|| state.defined_bullet(num_id, map_number(num_pr, "ilvl").unwrap_or(0.0)))
+            .or_else(|| state.defined_bullet(num_id, level))
             .unwrap_or_else(|| DEFAULT_BULLET.to_owned());
         return Some(Ok(marker));
     }
@@ -964,12 +952,12 @@ mod tests {
         );
         assert_eq!(
             first,
-            Some(bullet_text("\u{F0B7}", Some("Symbol"))),
+            Some(shown_bullet("\u{F0B7}", Some("Symbol"))),
             "the command bullet matches the bullet an imported paragraph of that list shows"
         );
         assert_eq!(
             compute_list_marker(&command_bullet(1.0, 1.0), &mut state),
-            Some(bullet_text("o", Some("Courier New")))
+            Some(shown_bullet("o", Some("Courier New")))
         );
     }
 
