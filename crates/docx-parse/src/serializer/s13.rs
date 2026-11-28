@@ -2076,10 +2076,24 @@ fn serialize_header_footer_parts(
                 continue;
             };
             let path = resolve_relative_path(&package.document_path, &relationship.target)?;
+            let source_path = package.resolve_path(&path);
+            if let Some(source) = package
+                .original_bytes(source_path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                context.field_spans = FieldSpans::from_part(
+                    source,
+                    source_path,
+                    &story.content,
+                    stories.spliced.get(source_path).copied(),
+                    |_, _| true,
+                );
+            }
             let xml = stories.write(package, &path, context, |context| {
                 serialize_header_footer_part(story, context)
-            })?;
-            package.set_text(path, xml);
+            });
+            context.field_spans = FieldSpans::default();
+            package.set_text(path, xml?);
         }
     }
     Ok(())

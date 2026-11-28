@@ -150,24 +150,57 @@ fn without_paragraph_ids(xml: &str) -> String {
 }
 
 fn package(body: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    package_with_story(body, None)
+}
+
+fn package_with_story(
+    body: &str,
+    story: Option<(&str, &str, &str)>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut content_types = CONTENT_TYPES.to_owned();
+    let mut section = "<w:sectPr/>".to_owned();
+    let mut parts = vec![("_rels/.rels".to_owned(), ROOT_RELS.as_bytes().to_vec())];
+    if let Some((kind, root, content)) = story {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        section = format!(
+            r#"<w:sectPr><w:{kind}Reference xmlns:r="{rel}" w:type="default" r:id="rIdStory"/></w:sectPr>"#
+        );
+        content_types.truncate(CONTENT_TYPES.len() - "</Types>".len());
+        content_types.push_str(&format!(
+            r#"<Override PartName="/word/{kind}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
+        ));
+        let relationships = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStory" Type="{rel}/{kind}" Target="{kind}1.xml"/></Relationships>"#
+        );
+        parts.push((
+            "word/_rels/document.xml.rels".to_owned(),
+            relationships.into_bytes(),
+        ));
+        let story_xml = format!(
+            r#"<w:{root} xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{content}</w:{root}>"#
+        );
+        parts.push((format!("word/{kind}1.xml"), story_xml.into_bytes()));
+    }
     let document = format!(
-        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}{section}</w:body></w:document>"#
     );
-    Ok(ooxml_opc::rezip_parts(&[
-        (
-            "[Content_Types].xml".to_owned(),
-            CONTENT_TYPES.as_bytes().to_vec(),
-        ),
-        ("_rels/.rels".to_owned(), ROOT_RELS.as_bytes().to_vec()),
-        (DOCUMENT_PART.to_owned(), document.into_bytes()),
-    ])?)
+    parts.insert(
+        0,
+        ("[Content_Types].xml".to_owned(), content_types.into_bytes()),
+    );
+    parts.insert(2, (DOCUMENT_PART.to_owned(), document.into_bytes()));
+    Ok(ooxml_opc::rezip_parts(&parts)?)
 }
 
 fn document_xml(bytes: &[u8]) -> Result<String, Box<dyn Error>> {
+    part_xml(bytes, DOCUMENT_PART)
+}
+
+fn part_xml(bytes: &[u8], part: &str) -> Result<String, Box<dyn Error>> {
     let (_, xml) = ooxml_opc::unzip_parts(bytes)?
         .into_iter()
-        .find(|(path, _)| path == DOCUMENT_PART)
-        .ok_or("missing word/document.xml")?;
+        .find(|(path, _)| path == part)
+        .ok_or_else(|| format!("missing {part}"))?;
     Ok(String::from_utf8(xml)?)
 }
 
@@ -355,11 +388,18 @@ fn save_request(source: &[u8], source_ordinals: bool) -> Result<Value, Box<dyn E
         .as_object_mut()
         .ok_or("missing document model")?
         .remove("sections");
-    Ok(json!({
+    let mut request = json!({
         "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
         "document": package["document"],
         "options": {"updateModifiedDate": false}
-    }))
+    });
+    for key in ["headerEntries", "footerEntries"] {
+        if let Some(entries) = package.get(key) {
+            request[key] = entries.clone();
+            request["relationshipEntries"] = package["relationshipEntries"].clone();
+        }
+    }
+    Ok(request)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -387,6 +427,17 @@ fn inspect(xml: &str) -> Story {
 fn story_paragraphs(xml: &str) -> impl Iterator<Item = &str> {
     xml.split("</w:p>")
         .filter(|paragraph| paragraph.contains("<w:p>") || paragraph.contains("<w:p "))
+}
+
+fn field_marker_counts(xml: &str) -> Vec<(usize, usize)> {
+    story_paragraphs(xml)
+        .map(|paragraph| {
+            (
+                paragraph.matches(BEGIN).count(),
+                paragraph.matches(END).count(),
+            )
+        })
+        .collect()
 }
 
 fn inspect_story(xml: &str, case: &str) -> Story {
@@ -1578,6 +1629,62 @@ fn a_field_spanning_paragraphs_in_one_cell_keeps_its_end() -> Result<(), Box<dyn
             )?;
             let expected = source.replace(label, &format!("{label} edited"));
             assert_eq!(inspect(&document_xml(&saved)?), inspect(&expected));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_field_keeps_its_end_in_a_table_cell() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        0,
+        &(field_start(r#"TOC \o "1-3" \h"#) + &text_run("Chapter One entry\t4")),
+    );
+    let last = paragraph(
+        1,
+        &(text_run("Chapter Three entry\t14") + &field_char("end")),
+    );
+    let body = paragraph(2, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>{body}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(1, 0), (0, 1), (0, 0)]);
+        let (_, cell) = xml.split_once("<w:tc").ok_or("missing table cell")?;
+        let (cell, _) = cell.split_once("</w:tc>").ok_or("missing table cell end")?;
+        assert_eq!(field_marker_counts(cell), [(0, 1)]);
+        assert_eq!(inspect(&xml).paragraphs[2], format!("{BODY_NEXT} edited"));
+    }
+    Ok(())
+}
+
+#[test]
+fn header_and_footer_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        1,
+        &(field_start(r#"QUOTE "x""#) + &text_run("Story one\t4")),
+    );
+    let last = paragraph(2, &(text_run("Story three\t14") + &field_char("end")));
+    let content = first + &last;
+    let body = paragraph(0, &text_run(BODY_NEXT));
+    for (kind, root) in [("header", "hdr"), ("footer", "ftr")] {
+        let source = package_with_story(&body, Some((kind, root, &content)))?;
+        for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+            let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+            let xml = part_xml(&saved, &format!("word/{kind}1.xml"))?;
+            assert_eq!(
+                field_marker_counts(&xml),
+                [(1, 0), (0, 1)],
+                "{kind} {route:?}"
+            );
+            let document = document_xml(&saved)?;
+            assert_eq!(field_marker_counts(&document), [(0, 0)]);
+            assert_eq!(
+                inspect(&document).paragraphs,
+                [format!("{BODY_NEXT} edited")]
+            );
         }
     }
     Ok(())
