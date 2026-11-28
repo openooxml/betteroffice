@@ -25,7 +25,7 @@ export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fr
   const index = slides.findIndex((slide) => slide.id === slideId);
   if (index < 0) return null;
   const next = jumpIndex(index, slides.length, jump);
-  if (next === index && slides[next]!.id === active) return null;
+  if (next === index && (slides[next]!.id === active || (jump !== 'first' && jump !== 'last'))) return null;
   const target = slides[next]!.id;
   void activatePeerlessSlide(run, target).catch(() => {});
   return target;
@@ -53,8 +53,7 @@ export function navigatePeerlessSlide(event: KeyboardEvent<HTMLDivElement>, run:
   if (!run.current || event.target !== event.currentTarget ||
     event.currentTarget.ownerDocument.activeElement !== event.currentTarget ||
     view.focused || view.composition) return;
-  const holdsArrows = (view.selection && !targets.has(run)) || peerlessGestureActive(run.store) ||
-    view.pending.some((record) => record.intent.kind === 'selectObject');
+  const holdsArrows = (view.selection && !targets.has(run)) || peerlessGestureActive(run.store);
   if ((!allowArrows || holdsArrows) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
   const jump = peerlessSlideKeyJump(event);
   if (!jump) return;
