@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from 'react';
 import type { PresentationCommandAck } from '@betteroffice/pptx/worker';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
-import { commitComposition } from './peerlessViewStore';
+import { commitComposition, peerlessGestureActive } from './peerlessViewStore';
 
 const targets = new WeakMap<PeerlessPresentation, { slideId: string }>();
 
@@ -20,11 +20,12 @@ export function activatePeerlessSlide(run: PeerlessPresentation, slideId: string
 export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fromSlideId?: string): string | null {
   if (!run.current) return null;
   const slides = run.client.state.slides;
-  const slideId = targets.get(run)?.slideId ?? fromSlideId ?? run.store.getSnapshot().confirmed?.frame.slideId;
+  const active = targets.get(run)?.slideId ?? run.store.getSnapshot().confirmed?.frame.slideId;
+  const slideId = fromSlideId ?? active;
   const index = slides.findIndex((slide) => slide.id === slideId);
   if (index < 0) return null;
   const next = jumpIndex(index, slides.length, jump);
-  if (next === index) return null;
+  if (next === index && slides[next]!.id === active) return null;
   const target = slides[next]!.id;
   void activatePeerlessSlide(run, target).catch(() => {});
   return target;
@@ -52,7 +53,9 @@ export function navigatePeerlessSlide(event: KeyboardEvent<HTMLDivElement>, run:
   if (!run.current || event.target !== event.currentTarget ||
     event.currentTarget.ownerDocument.activeElement !== event.currentTarget ||
     view.focused || view.composition) return;
-  if ((!allowArrows || view.selection) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
+  const holdsArrows = (view.selection && !targets.has(run)) || peerlessGestureActive(run.store) ||
+    view.pending.some((record) => record.intent.kind === 'selectObject');
+  if ((!allowArrows || holdsArrows) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
   const jump = peerlessSlideKeyJump(event);
   if (!jump) return;
   const slideId = targets.get(run)?.slideId ?? view.confirmed?.frame.slideId;
