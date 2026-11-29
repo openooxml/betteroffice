@@ -14,7 +14,7 @@ import { createFontRuntime } from './fontRuntime';
 import type { FontCdnDiagnostic } from '../../../shared/fontCdnDiagnostics';
 import { createPageFontPackResponder } from '../../../shared/office-session/fontPackSource';
 import { fontAssetResponse, withBrowserFontGlobals } from './fontAssets.test-support';
-import { openSlicedFace, sliceSourceOf } from './progressive-entry';
+import { openProgressiveFace, openSlicedFace, sliceSourceOf } from './progressive-entry';
 import { parseSkeleton } from './slices';
 import { writeFontCdnTree } from '../../../scripts/fonts/cdn-tree';
 import { getFontCdnConfiguration, implicitFontCdnBases, setFontCdnConfiguration, type FontCdnConfiguration } from '../../../shared/office-session/fontCdnRuntime';
@@ -376,7 +376,7 @@ test('every sliced CDN file validates its bytes and failed chunks can retry', as
   expect(chunkGlyph).toBeLessThan(skeleton.numGlyphs);
   for (const target of [entry.slices!.index, index.skeleton.file, index.core.file, index.chunks[0]!.file]) {
     fonts.configureFontCdn({ baseUrl: `https://sliced-integrity.example/${encodeURIComponent(target)}/` });
-    const poisoned = new WeakSet<object>();
+    const poisoned = new Set<number>();
     let tamper = true;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (String(input).endsWith('.wasm')) return fontAssetResponse(input);
@@ -387,7 +387,7 @@ test('every sliced CDN file validates its bytes and failed chunks can retry', as
     }) as typeof fetch;
     const checked: FontDecoder = async (encoded, options) => {
       const response = await decoder(encoded, options);
-      if (tamper && poisoned.has(encoded)) new Uint8Array(response.font)[0] ^= 1;
+      if (tamper && poisoned.delete(encoded.byteLength)) new Uint8Array(response.font)[0] ^= 1;
       return response;
     };
     const fetchAsset = globalThis.fetch;
@@ -397,7 +397,7 @@ test('every sliced CDN file validates its bytes and failed chunks can retry', as
         const read = response.arrayBuffer.bind(response);
         response.arrayBuffer = async () => {
           const bytes = await read();
-          poisoned.add(bytes);
+          poisoned.add(bytes.byteLength);
           return bytes;
         };
       }
@@ -512,6 +512,382 @@ function beforeFontLoadFinishes<T>(event: Promise<T>, load: Promise<unknown>, de
     throw new Error(`Font load finished before ${description}`);
   })]), description);
 }
+
+const returnFontBytes = async (bytes: ArrayBuffer) => bytes;
+
+test.each([
+  ['queued x a reader joins', 200],
+  ['in flight x a reader joins', 200],
+  ['in flight x the fetch fails', 404],
+  ['settled ok x the fetch fails', 200],
+] as const)('%s: a later A reader receives the intervening B error', async (cell, aStatus) => {
+  const a = new URL(regularUrl);
+  const b = new URL('b.zst', a);
+  const x = new URL('x.zst', a);
+  const queued = cell === 'queued x a reader joins';
+  const settled = cell === 'settled ok x the fetch fails';
+  const started = deferred<void>();
+  const reply = deferred<void>();
+  const decoding = deferred<void>();
+  const finishDecode = deferred<void>();
+  const observed = observeCdnFailures();
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    requests.push(href);
+    if (href === (queued ? x.href : a.href)) {
+      started.resolve();
+      await reply.promise;
+    }
+    if (href === b.href) return new Response(null, { status: 503 });
+    if (href === a.href && aStatus === 404) return new Response(null, { status: aStatus });
+    return new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const blocker = queued ? fontCdn.loadImplicitFontAsset('x.zst', x, 'latin', returnFontBytes) : undefined;
+  const first = fontCdn.loadImplicitFontAsset(regular.file, a, 'latin', async (bytes) => {
+    decoding.resolve();
+    await finishDecode.promise;
+    return bytes;
+  });
+  const initial = Promise.allSettled([blocker, first]);
+  try {
+    await beforeFontLoadFinishes(started.promise, blocker ?? first, 'the first transfer');
+    if (settled) {
+      reply.resolve();
+      await beforeFontLoadFinishes(decoding.promise, first, 'the first reader entering decode');
+    }
+    const other = fontCdn.loadImplicitFontAsset('b.zst', b, 'latin', returnFontBytes);
+    const joined = fontCdn.loadImplicitFontAsset(regular.file, a, 'latin', returnFontBytes);
+    const later = Promise.allSettled([other, joined]);
+    reply.resolve();
+
+    const [bResult, joinedResult] = await later;
+    expect(bResult).toMatchObject({ status: 'rejected', reason: { cause: { status: 503 } } });
+    expect(joinedResult).toHaveProperty('status', 'rejected');
+    if (bResult.status === 'rejected' && joinedResult.status === 'rejected') {
+      expect(joinedResult.reason).toBe(bResult.reason);
+    }
+    finishDecode.resolve();
+    const [, aResult] = await initial;
+    if (aStatus === 404) {
+      expect(aResult).toMatchObject({ status: 'rejected', reason: { cause: { status: 404 } } });
+    } else {
+      expect(aResult).toEqual({ status: 'fulfilled', value: Uint8Array.of(42).buffer });
+    }
+    expect(requests).toEqual(queued ? [x.href, a.href, b.href] : [a.href, b.href]);
+  } finally {
+    reply.resolve();
+    finishDecode.resolve();
+    await initial;
+    observed.restore();
+  }
+});
+
+test('queued x a dependency check fails: the surviving Regular fetches before Bold checks its dictionary', async () => {
+  const regularAsset = new URL(regularUrl);
+  const blocker = new URL('blocker.zst', regularAsset);
+  const bold = fonts.resolveMetricCompatFace('Calibri', true, false)!;
+  const boldAsset = fontCdnAssetUrl(latin, bold.file);
+  const expectedLength = latin.faces.find(({ file }) => file === regular.file)!.encodedLength;
+  const missingDependency = new Error('Unavailable prerequisite for the first reader');
+  const started = deferred<void>();
+  const reply = deferred<void>();
+  const observed = observeCdnFailures();
+  const events: string[] = [];
+  let dependencyUnavailable = false;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    events.push(href);
+    if (href === blocker.href) {
+      started.resolve();
+      await reply.promise;
+    }
+    if (href === boldAsset.href) return new Response(null, { status: 503 });
+    return new Response(new Uint8Array(4));
+  }) as typeof fetch;
+  const holding = fontCdn.loadImplicitFontAsset('blocker.zst', blocker, 'latin', returnFontBytes);
+  try {
+    await beforeFontLoadFinishes(started.promise, holding, 'the transfer ahead of Regular');
+    const first = fontCdn.loadImplicitFontAsset(regular.file, regularAsset, 'latin', returnFontBytes, () => {
+      if (dependencyUnavailable) {
+        events.push('first Regular dependency failed');
+        throw missingDependency;
+      }
+    });
+    const survivor = fontCdn.loadImplicitFontAsset(regular.file, regularAsset, 'latin', (bytes, check) => check(() => {
+      if (bytes.byteLength !== expectedLength) throw new Error('Regular encoded length mismatch');
+      return bytes;
+    }), () => {
+      if (dependencyUnavailable) events.push('surviving Regular checked');
+    });
+    const dependent = fontCdn.loadImplicitFontAsset(bold.file, boldAsset, 'latin', returnFontBytes, () => {
+      if (dependencyUnavailable) events.push('Bold checked Regular');
+      fontCdn.checkImplicitUrlCooldown(regularAsset);
+    });
+    const readers = Promise.allSettled([holding, first, survivor, dependent]);
+    dependencyUnavailable = true;
+    reply.resolve();
+
+    const [, firstResult, survivorResult, boldResult] = await readers;
+    expect(firstResult).toEqual({ status: 'rejected', reason: missingDependency });
+    expect(survivorResult).toMatchObject({
+      status: 'rejected', reason: { cause: { message: 'Regular encoded length mismatch' } },
+    });
+    expect(boldResult).toHaveProperty('status', 'rejected');
+    if (survivorResult.status === 'rejected' && boldResult.status === 'rejected') {
+      expect(boldResult.reason).toBe(survivorResult.reason);
+    }
+    expect(events).toEqual([
+      blocker.href, 'first Regular dependency failed', 'surviving Regular checked', regularUrl, 'Bold checked Regular',
+    ]);
+  } finally {
+    reply.resolve();
+    await Promise.allSettled([holding]);
+    observed.restore();
+  }
+});
+
+test('one reader rejected: its dependency failure leaves the other readers served', async () => {
+  const url = new URL(regularUrl);
+  const dependency = new URL('dependency.zst', url);
+  const failure = new Error('Unavailable dependency');
+  const readingDependency = deferred<void>();
+  const finishDependency = deferred<void>();
+  const requests: string[] = [];
+  let dependencyFetched = false;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    requests.push(href);
+    if (href !== dependency.href) return new Response(Uint8Array.of(42));
+    const response = new Response(null);
+    response.arrayBuffer = async () => {
+      readingDependency.resolve();
+      await finishDependency.promise;
+      dependencyFetched = true;
+      return Uint8Array.of(42).buffer;
+    };
+    return response;
+  }) as typeof fetch;
+  const first = fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', returnFontBytes);
+  const other = fontCdn.loadImplicitFontAsset('dependency.zst', dependency, 'latin', returnFontBytes);
+  const refused = fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', returnFontBytes, () => {
+    if (dependencyFetched) throw failure;
+  });
+  const last = fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', returnFontBytes);
+  const readers = Promise.allSettled([first, other, refused, last]);
+  try {
+    await beforeFontLoadFinishes(readingDependency.promise, readers, 'the dependency body read');
+    finishDependency.resolve();
+    expect(await readers).toEqual([
+      { status: 'fulfilled', value: Uint8Array.of(42).buffer },
+      { status: 'fulfilled', value: Uint8Array.of(42).buffer },
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: Uint8Array.of(42).buffer },
+    ]);
+    expect(requests).toEqual([regularUrl, dependency.href]);
+  } finally {
+    finishDependency.resolve();
+    await readers;
+  }
+});
+
+test('settled ok x a reader joins: a held lease serves new readers their own copies', async () => {
+  const url = new URL(regularUrl);
+  const decoding = deferred<ArrayBuffer>();
+  const finishDecode = deferred<void>();
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requests.push(String(input));
+    return new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const first = fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', async (bytes) => {
+    decoding.resolve(bytes);
+    await finishDecode.promise;
+    return bytes;
+  });
+  const read = () => fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', returnFontBytes);
+  try {
+    const firstBytes = await beforeFontLoadFinishes(decoding.promise, first, 'the first reader entering decode');
+    new Uint8Array(firstBytes)[0] = 99;
+    const [second, third] = await Promise.all([read(), read()]);
+    expect(new Set([firstBytes, second, third]).size).toBe(3);
+    expect([second, third].map((bytes) => new Uint8Array(bytes)[0])).toEqual([42, 42]);
+    expect(requests).toEqual([regularUrl]);
+    finishDecode.resolve();
+    expect(await first).toBe(firstBytes);
+  } finally {
+    finishDecode.resolve();
+    await Promise.allSettled([first]);
+  }
+});
+
+test('reset x a reader joins: a reader after configureFontCdn fetches fresh and an old failure does not cool the new base', async () => {
+  const a = new URL(regularUrl);
+  const b = new URL('b.zst', a);
+  const started = deferred<void>();
+  const oldReply = deferred<void>();
+  const newReply = deferred<void>();
+  const observed = observeCdnFailures();
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    requests.push(href);
+    if (requests.length === 1) {
+      started.resolve();
+      await oldReply.promise;
+      return new Response(null, { status: 503 });
+    }
+    if (href === a.href) await newReply.promise;
+    return new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const readA = () => fontCdn.loadImplicitFontAsset(regular.file, a, 'latin', returnFontBytes);
+  const first = readA();
+  let readers: Promise<PromiseSettledResult<ArrayBuffer>[]> = Promise.allSettled([first]);
+  try {
+    await beforeFontLoadFinishes(started.promise, first, 'the pre-reset transfer');
+    fonts.configureFontCdn({ baseUrl: false });
+    setFontCdnConfiguration(undefined);
+    const second = readA();
+    const third = fontCdn.loadImplicitFontAsset('b.zst', b, 'latin', returnFontBytes);
+    readers = Promise.allSettled([first, second, third]);
+    oldReply.resolve();
+
+    await expect(first).rejects.toMatchObject({ cause: { status: 503 } });
+    expect(fontCdn.implicitAssetCooldown(a)).toBeUndefined();
+    expect(fontCdn.implicitAssetCooldown(b)).toBeUndefined();
+    newReply.resolve();
+    const bytes = Uint8Array.of(42).buffer;
+    await expect(Promise.all([second, third])).resolves.toEqual([bytes, bytes]);
+    expect(requests).toEqual([a.href, a.href, b.href]);
+    expect(observed.warning).not.toHaveBeenCalled();
+    await expect(readA()).resolves.toEqual(bytes);
+    expect(requests).toEqual([a.href, a.href, b.href, a.href]);
+  } finally {
+    oldReply.resolve();
+    newReply.resolve();
+    await readers;
+    observed.restore();
+  }
+});
+
+test('settled failed: a new implicit reader fetches after cooldown expires', async () => {
+  const url = new URL(regularUrl);
+  const now = Date.now();
+  const clock = spyOn(Date, 'now').mockReturnValue(now);
+  const observed = observeCdnFailures();
+  const gate = deferred<void>();
+  const requests: string[] = [];
+  let offline = true;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requests.push(String(input));
+    await gate.promise;
+    return offline ? new Response(null, { status: 404 }) : new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const read = () => fontCdn.loadImplicitFontAsset(regular.file, url, 'latin', returnFontBytes);
+  const readers = Promise.allSettled([read(), read()]);
+  try {
+    gate.resolve();
+    const results = await readers;
+    for (const result of results) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { cause: { status: 404 } } });
+    }
+    await expect(read()).rejects.toThrow('HTTP 404');
+    expect(requests).toEqual([regularUrl]);
+
+    clock.mockReturnValue(now + cooldownMs);
+    offline = false;
+    expect(await read()).toEqual(Uint8Array.of(42).buffer);
+    expect(requests).toEqual([regularUrl, regularUrl]);
+  } finally {
+    gate.resolve();
+    await readers;
+    clock.mockRestore();
+    observed.restore();
+  }
+});
+
+test('caller mutates its URL object after calling: implicit fetch and cooldown use the original href', async () => {
+  const url = new URL(regularUrl);
+  const blocker = new URL('blocker.zst', url);
+  const started = deferred<void>();
+  const reply = deferred<void>();
+  const observed = observeCdnFailures();
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    requests.push(href);
+    if (href === blocker.href) {
+      started.resolve();
+      await reply.promise;
+    }
+    if (href === regularUrl) return new Response(null, { status: 404 });
+    return new Response(Uint8Array.of(42));
+  }) as typeof fetch;
+  const holding = fontCdn.loadImplicitFontAsset('blocker.zst', blocker, 'latin', returnFontBytes);
+  const read = (target: URL) => fontCdn.loadImplicitFontAsset(regular.file, target, 'latin', returnFontBytes);
+  try {
+    await beforeFontLoadFinishes(started.promise, holding, 'the request ahead of the mutated URL');
+    const pending = read(url);
+    url.href = new URL('changed.zst', url).href;
+    const readers = Promise.allSettled([holding, pending]);
+    reply.resolve();
+
+    const [, result] = await readers;
+    expect(result).toMatchObject({ status: 'rejected', reason: { cause: { status: 404 } } });
+    if (result.status === 'rejected') await expect(read(new URL(regularUrl))).rejects.toBe(result.reason);
+    expect(await read(url)).toEqual(Uint8Array.of(42).buffer);
+    expect(requests).toEqual([blocker.href, regularUrl, url.href]);
+  } finally {
+    reply.resolve();
+    await Promise.allSettled([holding]);
+    observed.restore();
+  }
+});
+
+test.each(['configured', 'default'] as const)('count proof: three %s CDN packed readers fetch once and own their buffers', async (mode) => {
+  const baseUrl = 'https://concurrent-packed.example/';
+  const restore = mode === 'default' ? withBrowserFontGlobals() : undefined;
+  if (mode === 'configured') fonts.configureFontCdn({ baseUrl });
+  const href = mode === 'default' ? regularUrl : fontCdnAssetUrl(latin, regular.file, baseUrl).href;
+  const started = deferred<void>();
+  const reply = deferred<void>();
+  const requests: string[] = [];
+  const encoded: ArrayBuffer[] = [];
+  serveAssets(requests);
+  const fetchAsset = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
+    if (String(input) === href) {
+      started.resolve();
+      await reply.promise;
+    }
+    return fetchAsset(input, options);
+  }) as typeof fetch;
+  const decoders = Array.from({ length: 3 }, (): FontDecoder => async (bytes, options) => {
+    if (bytes instanceof ArrayBuffer) encoded.push(bytes);
+    return decoder(bytes, options);
+  });
+  const loads = decoders.map((decode) => fonts.loadBundledFontBytes(regular, undefined, { ...runtime, decoder: decode }));
+  const readers = Promise.all(loads);
+  try {
+    await beforeFontLoadFinishes(started.promise, readers, 'the concurrent packed font request');
+    await Bun.sleep(0);
+    reply.resolve();
+    const [first, second, third] = await readers;
+    expect(requests).toEqual([href]);
+    expect(encoded).toHaveLength(3);
+    expect(new Set(encoded).size).toBe(3);
+    const digest = hash(encoded[0]!);
+    new Uint8Array(encoded[0]!)[0] ^= 1;
+    expect(encoded.slice(1).map(hash)).toEqual([digest, digest]);
+    expect([first, second, third].map(hash)).toEqual([regularHash, regularHash, regularHash]);
+    new Uint8Array(first)[0] ^= 1;
+    expect([second, third].map(hash)).toEqual([regularHash, regularHash]);
+  } finally {
+    reply.resolve();
+    await Promise.allSettled(loads);
+    restore?.();
+  }
+});
 
 function cdnClock() {
   const cleanup = new AbortController();
@@ -989,6 +1365,58 @@ test('the published configureFontCdn clears the progressive entry cooldown', asy
     observed.restore();
     published.configureFontCdn({ baseUrl: false });
     setFontCdnConfiguration(previous);
+  }
+});
+
+test('reset x a progressive reader joins: a reader after configureFontCdn fetches fresh slice bytes', async () => {
+  const { ref } = fonts.createFontProvider().resolveScriptFallback('cjk-jp', false, false)!.slices!;
+  const url = Object.assign(async (file: string) => fontCdnAssetUrl(cjk, file), { implicitCdn: () => true });
+  const read = async (file: string) => (await fontAssetResponse(await url(file))).arrayBuffer();
+  const { skeleton } = JSON.parse(new TextDecoder().decode(await read(ref.index))) as {
+    skeleton: { file: string; encodedLength: number };
+  };
+  const skeletonUrl = await url(skeleton.file);
+  const decoding = deferred<void>();
+  const finishDecode = deferred<void>();
+  const observed = observeCdnFailures();
+  let skeletonFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input) === skeletonUrl.href && ++skeletonFetches === 1) {
+      return new Response(new Uint8Array(skeleton.encodedLength));
+    }
+    return fontAssetResponse(input);
+  }) as typeof fetch;
+  const first = openProgressiveFace(ref, {
+    url, read,
+    async decode() {
+      decoding.resolve();
+      await finishDecode.promise;
+      throw new Error('Invalid pre-reset slice');
+    },
+  });
+  let readers: Promise<PromiseSettledResult<Awaited<typeof first>>[]> = Promise.allSettled([first]);
+  try {
+    await beforeFontLoadFinishes(decoding.promise, first, 'the pre-reset skeleton decode');
+    fonts.configureFontCdn({ baseUrl: false });
+    setFontCdnConfiguration(undefined);
+    const second = openProgressiveFace(ref, {
+      url, read,
+      async decode(bytes, maxOutput) {
+        return (await decoder(bytes, { codec: 'zstd', maxOutput })).font;
+      },
+    });
+    readers = Promise.allSettled([first, second]);
+    await expect(withinTestBudget(second, 'the post-reset progressive face')).resolves.toMatchObject({ revision: 1 });
+
+    finishDecode.resolve();
+    await expect(first).rejects.toThrow('Invalid pre-reset slice');
+    expect(skeletonFetches).toBe(2);
+    expect(fontCdn.implicitAssetCooldown(skeletonUrl)).toBeUndefined();
+    expect(observed.warning).not.toHaveBeenCalled();
+  } finally {
+    finishDecode.resolve();
+    await readers;
+    observed.restore();
   }
 });
 

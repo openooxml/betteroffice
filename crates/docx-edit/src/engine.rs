@@ -2701,6 +2701,9 @@ pub struct EngineSession {
     /// [`Self::split_resident_paragraph`] produced.
     split_epoch: Cell<Option<u64>>,
     typing_preserves_seeds: Cell<bool>,
+    /// Whether the last resident keystroke was the first since a layout and
+    /// landed in a body paragraph whose seed an earlier edit dropped.
+    typing_reseeds: Cell<bool>,
     #[cfg(test)]
     force_legacy_lowering: Cell<bool>,
     certified_measurement_epoch: Cell<Option<u64>>,
@@ -5375,6 +5378,7 @@ impl EngineSession {
             typing_epoch: Cell::new(None),
             split_epoch: Cell::new(None),
             typing_preserves_seeds: Cell::new(false),
+            typing_reseeds: Cell::new(false),
             #[cfg(test)]
             force_legacy_lowering: Cell::new(false),
             certified_measurement_epoch: Cell::new(None),
@@ -5891,10 +5895,24 @@ impl EngineSession {
             && preview_plain
             && receipt.new_para_ids.is_empty()
             && receipt.revision_ids.is_empty();
+        self.typing_reseeds.set(false);
         if let Some(lowered) = render.stories.get_mut(&range.story) {
-            if seed_epoch_valid && lowered.doc_epoch != before {
+            let first_since_layout = lowered.doc_epoch == before;
+            if seed_epoch_valid && !first_since_layout {
                 lowered.local.suspend();
             }
+            // The first keystroke after a layout into a paragraph whose seed
+            // an earlier edit dropped records it again. Keys that outpace
+            // layout leave the seeds to the keystroke after them.
+            self.typing_reseeds.set(
+                eligible
+                    && first_since_layout
+                    && range.story == "body"
+                    && receipt
+                        .range
+                        .as_ref()
+                        .is_some_and(|range| lowered.local.dropped(&range.start.para)),
+            );
             let inserted = text.map_or(0, |text| text.encode_utf16().count() as u32);
             lowered.preview_edit = (preview_plain
                 && lowered.doc_epoch == before
@@ -6640,7 +6658,22 @@ impl EngineSession {
             } else {
                 None
             };
-        let fallback = typing;
+        // Legacy seeds need every block of the body to shift. Over a picture
+        // or a break they block, and the lowering keeps the seeds it had,
+        // without the one an earlier edit dropped: every keystroke in that
+        // paragraph would lower the whole body again. The first one after a
+        // layout records seeds as the lowering on open does.
+        let fallback = typing
+            && !(story == "body"
+                && self.typing_reseeds.get()
+                && self
+                    .render
+                    .borrow()
+                    .stories
+                    .get(story)
+                    .is_some_and(|lowered| {
+                        !crate::bridge::local::legacy_seeds_hold(lowered.blocks.shared())
+                    }));
         #[cfg(test)]
         let fallback = fallback || self.force_legacy_lowering.get();
         let mut local = if fallback {
@@ -8005,7 +8038,10 @@ impl EngineSession {
                                 if let yrs::Out::Any(value) = value {
                                     if matches!(key, "shapeJson" | "chartJson" | "fieldData")
                                         && let yrs::Any::String(json) = &value
-                                        && let Ok(parsed) = yrs::Any::from_json(json)
+                                        && let Ok(parsed) = docx_parse::json::reparse_scanned_model(
+                                            json,
+                                            self.doc.package_depth.get(),
+                                        )
                                     {
                                         embedded_revision_ids(&parsed, &mut global_ids);
                                     }
@@ -8773,9 +8809,15 @@ impl EngineSession {
             .as_mut()
             .map(|payload| {
                 resolve_header_footer_field_widths(payload, layout, &measurement)?;
-                serde_json::to_string(&*payload)
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s))
-                    .map_err(|error| format!("serialize headers/footers: {error}"))
+                let json = serde_json::to_string(&*payload)
+                    .map_err(|error| format!("serialize headers/footers: {error}"))?;
+                docx_parse::json::reparse_scanned_model(&json, self.doc.package_depth.get())
+                    .map_err(|error| match error {
+                        docx_parse::ParseError::Canonical(message) => {
+                            format!("serialize headers/footers: {message}")
+                        }
+                        error => error.to_string(),
+                    })
             })
             .transpose()?;
         pagination.note_changed_pages = note_changed_pages;
@@ -9548,12 +9590,15 @@ impl EngineSession {
             ..render_env.clone()
         };
         let render_env = &sourced_env;
+        let depth = self.doc.package_depth.get();
         let mut cache = self.note_separators.borrow_mut();
-        if cache
-            .as_ref()
-            .is_none_or(|cached| !Arc::ptr_eq(&cached.state, &state) || cached.env != *render_env)
-        {
+        if cache.as_ref().is_none_or(|cached| {
+            !Arc::ptr_eq(&cached.state, &state)
+                || cached.env != *render_env
+                || cached.doc.package_depth.get() != depth
+        }) {
             let scratch = EditingDoc::new(1);
+            scratch.package_depth.set(depth);
             scratch
                 .load_state_v1(&state)
                 .map_err(|error| error.to_string())?;
@@ -12183,7 +12228,7 @@ impl EngineSession {
                             if *epoch != self.doc_epoch() {
                                 return None;
                             }
-                            lowered_caret_position(map, input, story, paragraph, index)
+                            lowered_caret_position(map, input, story, &paragraph, index)
                                 .map(CaretExtent::Position)
                         };
                         extent().unwrap_or(CaretExtent::Unmapped)
@@ -20655,9 +20700,25 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             engine.stats().lower_cache_misses,
             before.lower_cache_misses + 1
         );
-        TYPING_EXTRA_WORK.with(|work| assert_eq!(work.get(), TypingExtraWork::default()));
+        // The first keystroke after a layout into the paragraph typed ahead
+        // records its seed again, so the next one there patches.
+        TYPING_EXTRA_WORK.with(|work| assert!(work.get().seeds > 0));
         SHIFT_SAFETY_WORK.with(|work| assert_eq!(work.get(), 0));
+        assert!(
+            engine.render.borrow().stories["body"]
+                .local
+                .has_seed(pending_id)
+        );
         assert_certified_float_cold(&engine, &request, &mut retained);
+        measurement_patch_type(&engine, certified_float_offset(&engine, 17), "w");
+        assert!(engine.measurement_patch().is_some());
+        let (segment, first) = certified_float_key(&engine);
+        let (measured, full) =
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+        assert_eq!(full, 0);
+        assert_float_key_work(&measured, &segment, first);
+        assert_certified_float_cold(&engine, &request, &mut retained);
+        TYPING_EXTRA_WORK.with(|work| work.set(Default::default()));
         measurement_patch_type(&engine, certified_float_offset(&engine, 18), "z");
         assert!(engine.measurement_patch().is_some());
         let (segment, first) = certified_float_key(&engine);
@@ -31856,7 +31917,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         if let Some(cached) = cached {
             let len = engine.doc().story_len("body").unwrap();
             for index in 0..=len {
-                let geometry = |entry: Option<&crate::segments::ParaEntry>| {
+                let geometry = |entry: Option<crate::segments::ParaEntry>| {
                     entry.map(|entry| {
                         (
                             entry.para_id.clone(),
