@@ -117,3 +117,49 @@ test('HTTP transfer failure: every waiter sees the failure and the next read ret
     fetch.mockRestore();
   }
 });
+
+test.each([
+  ['a reader joins before timeout: the joiner keeps its own budget', 30_000, true, 2],
+  ["the shared fetch times out after the joiner's deadline: both reject with a timeout", 60_000, true, 1],
+  ['the fetch rejects with an unrelated TimeoutError: both readers get that failure', 30_000, false, 1],
+] as const)('in flight x %s', async (_cell, timedOutAt, ownTimeout, fetches) => {
+  const url = new URL('https://font-bytes.example/shared-timeout.zst');
+  const started = deferred<void>();
+  const reply = deferred<Response>();
+  const controller = new AbortController();
+  const timeoutReason = new DOMException('Timed out', 'TimeoutError');
+  const failure = ownTimeout ? timeoutReason : new DOMException('Other timeout', 'TimeoutError');
+  const clock = spyOn(Date, 'now').mockReturnValue(0);
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation(() =>
+    controller.signal.aborted ? new AbortController().signal : controller.signal);
+  const fetch = spyOnFontFetch(async (_input, options) => {
+    const signal = options!.signal!;
+    if (signal !== controller.signal) return new Response(Uint8Array.of(42));
+    if (ownTimeout) signal.addEventListener('abort', () => reply.reject(signal.reason), { once: true });
+    started.resolve();
+    return reply.promise;
+  });
+  const first = Promise.allSettled([readFontBytes('shared-timeout.zst', url, 30_000)]);
+  let second: Promise<PromiseSettledResult<ArrayBuffer>[]> | undefined;
+  try {
+    await withinTestBudget(started.promise, 'the shared font request');
+    clock.mockReturnValue(29_900);
+    second = Promise.allSettled([readFontAsset('shared-timeout.zst', url, 30_000)]);
+    clock.mockReturnValue(timedOutAt);
+    controller.abort(timeoutReason);
+    if (!ownTimeout) reply.reject(failure);
+    expect(await first).toEqual([{ status: 'rejected', reason: failure }]);
+    expect(await second).toEqual(fetches === 2
+      ? [{ status: 'fulfilled', value: Uint8Array.of(42).buffer }]
+      : [{ status: 'rejected', reason: failure }]);
+    expect(fetch).toHaveBeenCalledTimes(fetches);
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual(fetches === 2 ? [30_000, 29_900] : [30_000]);
+  } finally {
+    controller.abort(timeoutReason);
+    reply.resolve(new Response(Uint8Array.of(42)));
+    await Promise.all([first, second]);
+    fetch.mockRestore();
+    timeout.mockRestore();
+    clock.mockRestore();
+  }
+});
