@@ -2,7 +2,7 @@ import latinManifest from '../../fonts-latin/assets/manifest.json';
 import intlManifest from '../../fonts-intl/assets/manifest.json';
 import cjkManifest from '../../fonts-cjk/assets/manifest.json';
 import baseLatinManifest from '../assets/base-latin.json';
-import { readFontBytes } from './bytes';
+import { readFontAsset } from './asset';
 import type { FontDecoder } from './decode';
 import type { FontRequestPolicy } from './fontCdn';
 import type { BundledFontFace } from './manifest';
@@ -136,7 +136,7 @@ async function loadFace(
       }
       checkDictionary?.();
       const [encoded, prerequisite] = await Promise.all([
-        readFontBytes(face.file, url, request).then(checkLength), loadDictionary(),
+        readFontAsset(face.file, url, request).then(checkLength), loadDictionary(),
       ]);
       return decode(encoded, prerequisite);
     })();
