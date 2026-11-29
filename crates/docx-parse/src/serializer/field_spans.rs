@@ -1254,7 +1254,7 @@ impl FieldSpans {
                                         && count == index - owner
                                         && model_groups[owner] + 1 == model_groups[index]
                                         && !crosses_inline_bookmark(&source[opening.block..end]))
-                                        .then_some((source[opening.block].1, opener, field_index))
+                                    .then_some((source[opening.block].1, opener, field_index))
                                 });
                             self.plan_table(element, table, edits, selected);
                             if let Some(opener) = opener {

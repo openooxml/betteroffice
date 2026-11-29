@@ -404,7 +404,12 @@ fn save_request(source: &[u8], source_ordinals: bool) -> Result<Value, Box<dyn E
             request["relationshipEntries"] = package["relationshipEntries"].clone();
         }
     }
-    for key in ["footnotes", "endnotes", "footnoteSeparators", "endnoteSeparators"] {
+    for key in [
+        "footnotes",
+        "endnotes",
+        "footnoteSeparators",
+        "endnoteSeparators",
+    ] {
         if let Some(notes) = package.get(key) {
             request[key] = notes.clone();
         }
@@ -1868,7 +1873,9 @@ fn footnote_and_endnote_fields_keep_their_closing_paragraphs() -> Result<(), Box
 fn duplicate_model_footnote_ids_skip_spanning_field_pairing() -> Result<(), Box<dyn Error>> {
     let first = paragraph(1, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
     let last = paragraph(2, &(text_run("Note two") + &field_char("end")));
-    let content = without_paragraph_ids(&format!(r#"<w:footnote w:id="1">{first}{last}</w:footnote>"#));
+    let content = without_paragraph_ids(&format!(
+        r#"<w:footnote w:id="1">{first}{last}</w:footnote>"#
+    ));
     let body = paragraph(0, r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
     let source = package_with_story(&body, Some(("footnotes", "footnotes", &content)))?;
     let mut request = save_request(&source, false)?;
