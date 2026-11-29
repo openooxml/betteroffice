@@ -390,7 +390,24 @@ impl JsClock {
     }
 }
 
+fn throw_nesting_depth(env: &Env, message: String) -> Error {
+    let result = (|| -> Result<()> {
+        let mut exception = env.create_error(Error::from_reason(message.clone()))?;
+        exception.set_named_property("code", "nestingDepth")?;
+        env.throw(exception)
+    })();
+    match result {
+        Ok(()) => Error::new(Status::PendingException, message),
+        Err(error) => error,
+    }
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
+    if error.kind == EngineErrorKind::Message
+        && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
+    {
+        return throw_nesting_depth(&env, error.message);
+    }
     let result = (|| -> Result<()> {
         match error.kind {
             EngineErrorKind::Message => env.throw(&error.message),

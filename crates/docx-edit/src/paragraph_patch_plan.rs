@@ -18,6 +18,7 @@ use crate::{SegmentContent, StorySegment};
 #[derive(Clone, Copy)]
 pub(crate) struct PatchContext<'a> {
     pub ordinal: u32,
+    pub package_depth: usize,
     pub session_key: &'a str,
     pub story: &'a str,
     pub metadata: Option<&'a crate::seed::SourceMetadata>,
@@ -647,12 +648,12 @@ fn alignment(
         .collect())
 }
 
-fn preserved_drawing(kind: &str, payload: &Attrs) -> bool {
+fn preserved_drawing(kind: &str, payload: &Attrs, depth: usize) -> bool {
     match kind {
         "shape" => payload
             .get("shapeJson")
             .and_then(Value::as_str)
-            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|json| docx_parse::json::reparse_scanned_model::<Value>(json, depth).ok())
             .is_some_and(|shape| {
                 ["drawingXml", "drawingRunXml"]
                     .iter()
@@ -668,10 +669,14 @@ fn preserved_drawing(kind: &str, payload: &Attrs) -> bool {
     }
 }
 
-fn drawing_text_alignment(before: &[Token], after: &[Token]) -> Option<Vec<(usize, usize)>> {
+fn drawing_text_alignment(
+    before: &[Token],
+    after: &[Token],
+    depth: usize,
+) -> Option<Vec<(usize, usize)>> {
     if !before.iter().any(|token| {
         matches!(&token.content,
-        Content::Atom(kind, payload) if preserved_drawing(kind, payload))
+        Content::Atom(kind, payload) if preserved_drawing(kind, payload, depth))
     }) {
         return None;
     }
@@ -944,7 +949,7 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot) -> Option<String> {
+fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -955,7 +960,8 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let exempt = comment || (atom_kind == "field" && closed_complex_field(payload));
+                let exempt =
+                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1001,11 +1007,11 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
     None
 }
 
-fn closed_complex_field(payload: &Attrs) -> bool {
+fn closed_complex_field(payload: &Attrs, depth: usize) -> bool {
     let data = payload
         .get("fieldData")
         .and_then(Value::as_str)
-        .and_then(|data| serde_json::from_str::<Value>(data).ok());
+        .and_then(|data| docx_parse::json::reparse_scanned_model::<Value>(data, depth).ok());
     payload.get("modelKind").and_then(Value::as_str) == Some("field")
         && payload.get("fieldKind").and_then(Value::as_str) == Some("complex")
         && ![
@@ -1441,7 +1447,7 @@ pub(crate) fn diff_recorded_paragraph<'a>(
         && base != recorded
         && let Some((source, start)) = patch_source()
         && source
-            .base_preserving_more_runs(start, &base, &recorded)
+            .base_preserving_more_runs(start, &base, &recorded, context.package_depth)
             .is_some()
     {
         return Ok((base, true));
@@ -1648,7 +1654,9 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before).or_else(|| unsupported(&after)) {
+    if let Some(detail) = unsupported(&before, context.package_depth)
+        .or_else(|| unsupported(&after, context.package_depth))
+    {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
     validate_indent_kinds(&before, &after, &context, patchable_restyle)?;
@@ -1685,7 +1693,7 @@ fn plan_paragraph(
     let align = || match alignment(&old, &new, &context) {
         Ok(retained) => Ok(retained),
         Err(detail @ "ambiguous: nonunique content alignment") => {
-            drawing_text_alignment(&old, &new)
+            drawing_text_alignment(&old, &new, context.package_depth)
                 .or_else(|| {
                     patchable_restyle
                         .then(|| single_run_insertion_alignment(&before, &after))
@@ -1885,7 +1893,7 @@ fn plan_paragraph(
                 }
             }
             let inherit = &new_inherit[j];
-            if !run_changes.is_empty() && !readonly_atom(&old[i]) {
+            if !run_changes.is_empty() && !readonly_atom(&old[i], context.package_depth) {
                 if let Some(last) = run_edits.last_mut()
                     && last.to == offsets[i]
                     && (same_run
@@ -2019,10 +2027,10 @@ fn verification_properties(snapshot: &Snapshot, markers: &[(u32, String, bool)])
     properties
 }
 
-fn readonly_atom(token: &Token) -> bool {
+fn readonly_atom(token: &Token, depth: usize) -> bool {
     marker_atom(token)
         || matches!(&token.content,
-        Content::Atom(kind, payload) if preserved_drawing(kind, payload))
+        Content::Atom(kind, payload) if preserved_drawing(kind, payload, depth))
 }
 
 fn marker_atom(token: &Token) -> bool {
@@ -2138,6 +2146,7 @@ mod tests {
     fn context<'a>() -> PatchContext<'a> {
         PatchContext {
             ordinal: 0,
+            package_depth: 0,
             session_key: "p1",
             story: "body",
             metadata: None,
@@ -2159,10 +2168,10 @@ mod tests {
             ])
         };
         let closed = json!({"structuredResult": {"inline": []}});
-        assert!(closed_complex_field(&payload(closed)));
+        assert!(closed_complex_field(&payload(closed), 0));
         for key in ["structuredCode", "structuredResult"] {
             let spanning = json!({ key: {"inline": [], "blockCount": 1} });
-            assert!(!closed_complex_field(&payload(spanning)), "{key}");
+            assert!(!closed_complex_field(&payload(spanning), 0), "{key}");
         }
     }
 
@@ -2317,7 +2326,7 @@ mod tests {
             if uses_base {
                 assert_eq!(patch, base);
                 let xml = source
-                    .base_preserving_more_runs(0, &patch, &recorded)
+                    .base_preserving_more_runs(0, &patch, &recorded, 0)
                     .unwrap();
                 assert!(xml.contains(&keep));
             } else {
@@ -2350,7 +2359,7 @@ mod tests {
         assert!(used_base);
         assert_eq!(patch, diff_paragraph_v1(&seeded, &live, context()).unwrap());
         let xml = source
-            .base_preserving_more_runs(0, &patch, &recorded)
+            .base_preserving_more_runs(0, &patch, &recorded, 0)
             .unwrap();
         assert!(xml.contains(range));
 

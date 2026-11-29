@@ -438,10 +438,12 @@ impl ProjectionCache {
     ) -> Result<(SourceCache, Option<docx_parse::media::MediaTable>), String> {
         match source {
             SourcePackage::Ready(index) => {
-                let (envelope, _, media) = crate::seed::parse_docx_package_with_media(
+                let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
                     index.bytes(),
                     index.package_digest().to_owned(),
-                )?;
+                    &docx_parse::ParseLimits::default(),
+                )
+                .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))
             }
             SourcePackage::Pending(bytes, digest) => {
@@ -1524,13 +1526,13 @@ mod tests {
             }
         }
         assert_eq!(patched, 2);
-        let (envelope, parts, _) = crate::seed::parse_docx_package_with_media(
+        let (envelope, parts, _, depth) = crate::seed::parse_docx_package_with_media(
             bytes.as_slice().into(),
             crate::seed::package_digest(&bytes),
         )
         .unwrap();
         let doc = EditingDoc::new(41);
-        crate::seed_from_parsed_docx(&doc, envelope, parts, &bytes).unwrap();
+        crate::seed_from_parsed_docx(&doc, envelope, parts, &bytes, depth).unwrap();
         assert!(doc.media_table().is_none());
 
         let output = doc.project_document(&ProjectionInput::default()).unwrap();
