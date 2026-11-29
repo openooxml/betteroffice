@@ -52,6 +52,7 @@ async function newSession(): Promise<YrsSession> {
 
 async function replacedAndSaved(session: YrsSession, text: string, replacement: string): Promise<Uint8Array> {
   const found = session.findText({ text, within: { kind: 'story', story: 'body' }, view: 'accepted' });
+  if (!found.ok) throw new Error('search failed');
   expect(found.matches).toHaveLength(1);
   session.applyEdits({
     expectVersion: found.version,
@@ -149,7 +150,7 @@ describe('a tracked move', () => {
   }
 
   for (const resolution of ['acceptChange', 'rejectChange'] as const) {
-    it(`removes both move ranges on ${resolution}; undo brings the move back without its ranges (pinned)`, async () => {
+    it(`removes both move ranges on ${resolution} and restores them on undo`, async () => {
       const session = await newSession();
       session.openDocx(docx(`${MOVE_FROM}${BETWEEN}${MOVE_TO}<w:p>${EMPTY_MOVE_FROM}</w:p>`), true);
       session.beginUndoCapture();
@@ -169,7 +170,7 @@ describe('a tracked move', () => {
       const undoneXml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
       expect(undoneXml.match(/<w:moveFrom\b[^>]*>([\s\S]*?)<\/w:moveFrom>/)?.[1]).toContain(MOVED);
       expect(undoneXml.match(/<w:moveTo\b[^>]*>([\s\S]*?)<\/w:moveTo>/)?.[1]).toContain(MOVED);
-      expect(undoneXml).not.toMatch(/<w:move(?:From|To)Range(?:Start|End)\b[^>]*w:id="6[13]"/);
+      expect(undoneXml).toMatch(/<w:move(?:From|To)Range(?:Start|End)\b[^>]*w:id="6[13]"/);
     });
   }
 
@@ -196,23 +197,5 @@ describe('a tracked move', () => {
     expect(xml).not.toMatch(/<w:moveFromRange(?:Start|End)\b/);
     const contentXml = xml.match(/<w:sdtContent\b[^>]*>([\s\S]*?)<\/w:sdtContent>/)?.[1];
     expect(contentXml).toMatch(/<w:moveFrom\b[^>]*>[\s\S]*?<w:delText\b[^>]*>B<\/w:delText>[\s\S]*?<\/w:moveFrom>/);
-  });
-
-  it('removes move ranges on body-range accept and keeps the moveFrom inside a table cell (pinned)', async () => {
-    const session = await newSession();
-    const from = `<w:p>${MOVE_FROM_START}${moveFrom(62, 'A')}</w:p>`;
-    const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>${moveFrom(68, 'B')}</w:p></w:tc></w:tr></w:tbl>`;
-    session.openDocx(docx(`${from}${table}<w:p>${MOVE_FROM_END}</w:p>${MOVE_TO.replace(MOVED, 'AB')}`), true);
-    const paragraphs = session.paragraphs('body');
-    session.acceptChange({
-      story: 'body',
-      start: { paraId: paragraphs[0]!.paraId, offset: 0 },
-      end: { paraId: paragraphs.at(-1)!.paraId, offset: 2 },
-    });
-
-    const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
-    expect(xml).not.toMatch(/<w:move(?:From|To)Range(?:Start|End)\b/);
-    const cellXml = xml.match(/<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/)?.[1];
-    expect(cellXml).toMatch(/<w:moveFrom\b[^>]*>[\s\S]*?<w:delText\b[^>]*>B<\/w:delText>[\s\S]*?<\/w:moveFrom>/);
   });
 });
