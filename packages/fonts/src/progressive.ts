@@ -28,13 +28,13 @@ export interface ProgressiveFontFace {
   ensureText(text: string): Promise<number>;
   /** The chunks `ensureText` needs for this text. */
   chunksOf(text: string): number[];
-  /** The chunks that hold these glyph ids' outlines, which `ensureGlyphs` loads; chunk 0 is the core, loaded from the start. */
+  /** @internal The chunks that hold these glyph ids' outlines, which `ensureGlyphs` loads; chunk 0 is the core, loaded from the start. */
   chunksOfGlyphs(glyphIds: Iterable<number>): number[];
   /** The chunks `bytes` holds right now; it grows as chunks load. */
   loadedChunks(): ReadonlySet<number>;
-  /** Every outline chunk the face has, for loading it whole a few chunks at a time. */
+  /** @internal Every outline chunk the face has, for loading it whole a few chunks at a time. */
   chunks(): readonly number[];
-  /** Loads these chunks' outlines; resolves with a revision that includes them, or rejects if one fails to load. */
+  /** @internal Loads these chunks' outlines; resolves with a revision that includes them, or rejects if one fails to load. */
   ensureChunks(chunks: Iterable<number>): Promise<number>;
   /** Calls `listener` with each new revision; returns an unsubscribe. */
   onUpdate(listener: (revision: number) => void): () => void;
