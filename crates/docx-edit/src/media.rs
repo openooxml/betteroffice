@@ -101,7 +101,7 @@ impl MediaSources {
             .map(|index| media_token(*index as usize))
     }
 
-    pub(crate) fn tokenized_json(&self, source: &Arc<str>) -> Arc<str> {
+    pub(crate) fn tokenized_json(&self, source: &Arc<str>, depth: usize) -> Arc<str> {
         if self.is_empty() {
             return Arc::clone(source);
         }
@@ -110,7 +110,7 @@ impl MediaSources {
         if let Some((_, json)) = seen.sources.get(&address) {
             return Arc::clone(json);
         }
-        let Ok(mut value) = serde_json::from_str::<Value>(source) else {
+        let Ok(mut value) = docx_parse::json::reparse_scanned_model::<Value>(source, depth) else {
             return Arc::clone(source);
         };
         self.tokenize_json(&mut value);
@@ -660,7 +660,7 @@ mod tests {
         };
         let source = Arc::clone(source);
         assert!(source.contains("data:image/png;base64,"));
-        assert!(Arc::ptr_eq(&sources.tokenized_json(&source), &shape));
+        assert!(Arc::ptr_eq(&sources.tokenized_json(&source, 0), &shape));
 
         let doc = EditingDoc::new(7);
         doc.create_story("body", "", "Normal", "left").unwrap();
@@ -703,7 +703,7 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(body_picture.src, image.src);
-            assert!(Arc::ptr_eq(&sources.tokenized_json(&source), &shape));
+            assert!(Arc::ptr_eq(&sources.tokenized_json(&source, 0), &shape));
             assert_eq!(sources.0.seen.lock().unwrap().sources.len(), 1);
             assert_eq!(sources.0.json.lock().unwrap().sources.len(), 1);
         }
@@ -715,16 +715,16 @@ mod tests {
         let source: Arc<str> =
             Arc::from(r#"{"nested":[{"src":"data:image/png;base64,AQID"},{"src":"https://x"}]}"#);
         let replica = MediaSources::from_json(&sources.to_json()).unwrap();
-        let projected = replica.tokenized_json(&source);
+        let projected = replica.tokenized_json(&source, 0);
         assert_eq!(
             projected.as_ref(),
             r#"{"nested":[{"src":"media:2"},{"src":"https://x"}]}"#
         );
-        assert!(Arc::ptr_eq(&replica.tokenized_json(&source), &projected));
+        assert!(Arc::ptr_eq(&replica.tokenized_json(&source, 0), &projected));
         let edited: Arc<str> = Arc::from(r#"{"src":"data:image/png;base64,BAUG"}"#);
-        assert_eq!(replica.tokenized_json(&edited).as_ref(), edited.as_ref());
+        assert_eq!(replica.tokenized_json(&edited, 0).as_ref(), edited.as_ref());
         assert!(Arc::ptr_eq(
-            &MediaSources::default().tokenized_json(&source),
+            &MediaSources::default().tokenized_json(&source, 0),
             &source
         ));
     }

@@ -3824,7 +3824,7 @@ fn assert_recorded_or_preserving_base(
     let start = element_span(&source, &[0, 0]).unwrap().start;
     assert!(
         ParagraphPatchSource::new(source)
-            .base_preserving_more_runs(start, patch, &recorded)
+            .base_preserving_more_runs(start, patch, &recorded, 0)
             .is_some(),
         "patch {actual:?} does not preserve more runs than {expected_splices:?} with the same result\n{case_info}"
     );
