@@ -110,9 +110,11 @@ export function resolveStyle(styles: readonly ParagraphStyle[], wanted: string, 
 }
 
 export function lineText(text: string) {
-  plainText(text);
-  if (/[\t\r\n\u000b\u000c\ufffc\ufffe\uffff]/.test(text)) {
-    throw new DocumentToolError('INVALID_ARGUMENT', 'Paragraph and cell text is one line of plain text: no tabs, line breaks, object placeholders or noncharacters.');
+  if (typeof text !== 'string' || /[^\t\r\n\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(text)) {
+    throw new DocumentToolError('INVALID_ARGUMENT', 'Text must contain only valid XML 1.0 characters.');
+  }
+  if (/[\t\r\n\ufffc]/.test(text)) {
+    throw new DocumentToolError('INVALID_ARGUMENT', 'Paragraph and cell text must be one line of plain text without tabs, line breaks or object placeholders.');
   }
 }
 
@@ -188,11 +190,11 @@ export function insertTableRow(draft: YrsSession, target: DocxParagraphTarget, p
 
 const SINGLE_BORDER = { style: 'single', size: 4, color: { rgb: '000000' } };
 
-/** The text width in twips of the section holding body paragraph `paraId`. */
+/** The section's text width in twips immediately after `paraId`. */
 function textWidth(draft: YrsSession, paraId: string): number {
   const number = draft.paragraphs('body').findIndex(paragraph => paragraph.paraId === paraId) + 1;
   const sections = draft.listSections();
-  const { resolved } = sections.find(section => number >= section.firstParagraph && number <= section.lastParagraph) ?? sections.at(-1) ?? { resolved: {} as Record<string, number | undefined> };
+  const { resolved } = sections.find(section => number < section.lastParagraph) ?? sections.at(-1) ?? { resolved: {} as Record<string, number | undefined> };
   return Math.max(720, (resolved.pageWidth ?? 12240) - (resolved.marginLeft ?? 1440) - (resolved.marginRight ?? 1440) - (resolved.gutter ?? 0));
 }
 
@@ -204,8 +206,6 @@ export function insertTable(draft: YrsSession, target: DocxParagraphTarget, rows
   const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === target.paraId);
   const next = segments[mark + 1];
   const following = next && next.kind !== 'embed' ? segments.slice(mark + 1).find((segment): segment is Pilcrow => segment.kind === 'pilcrow') : undefined;
-  const end = draft.paragraphSpans(target.story).find(span => span.paraId === target.paraId)!.length;
-  const at = following ? { story: target.story, paraId: following.paraId, offset: 0 } : { ...target, offset: end };
   const borders = styleId ? undefined : { top: SINGLE_BORDER, bottom: SINGLE_BORDER, left: SINGLE_BORDER, right: SINGLE_BORDER };
   const column = Math.max(1, Math.floor(width / columns));
   const table: Parameters<YrsSession['insertTableFragment']>[1] = {
@@ -222,7 +222,12 @@ export function insertTable(draft: YrsSession, target: DocxParagraphTarget, rows
       })),
     })),
   };
-  const receipt = draft.insertTableFragment(at, table);
+  let paraId = following?.paraId;
+  if (paraId === undefined) {
+    const offset = draft.paragraphSpans(target.story).find(span => span.paraId === target.paraId)!.length;
+    paraId = draft.splitParagraph({ ...target, offset }).secondParaId;
+  }
+  const receipt = draft.insertTableFragment({ story: target.story, paraId, offset: 0 }, table);
   const skipped = receipt.newParaIds.length - receipt.createdStoryIds.length;
   return receipt.createdStoryIds.map((story, index) => ({ story, paraId: receipt.newParaIds[skipped + index] }));
 }
