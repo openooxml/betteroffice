@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use yrs::types::Attrs;
+use yrs::types::text::YChange;
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
 
 use crate::{
@@ -301,7 +302,8 @@ pub(crate) fn chunk_at<T: ReadTxn>(
 
 pub(crate) fn snapshot<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Chunk> {
     let mut offset = 0;
-    crate::story_diff(story, txn)
+    story
+        .diff(txn, YChange::identity)
         .into_iter()
         .map(|diff| {
             let chunk = chunk_at(&diff.insert, diff.attributes.as_deref(), offset, txn);
@@ -328,7 +330,7 @@ pub(crate) fn snapshot_ranges<T: ReadTxn>(
     let mut next = 0;
     let mut offset = 0;
     let mut chunks = Vec::new();
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         while next < ranges.len() && ranges[next].1 <= offset {
             next += 1;
@@ -371,7 +373,7 @@ fn snapshot_window<T: ReadTxn>(
     crate::SNAPSHOT_DIFFS_BUILT.with(|built| built.set(built.get() + 1));
     let mut offset = 0;
     let mut chunks: Vec<Chunk> = Vec::new();
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if offset >= hi && !(through_embeds && chunks.last().is_some_and(Chunk::is_map_embed)) {
             break;
@@ -441,7 +443,7 @@ impl Surroundings {
     fn read<T: ReadTxn>(story: &TextRef, txn: &T, index: u32, end: u32) -> Self {
         let mut around = Self::default();
         let mut offset = 0;
-        for diff in crate::story_diff(story, txn) {
+        for diff in story.diff(txn, YChange::identity) {
             offset += out_len(&diff.insert);
             if offset < index {
                 continue;
@@ -596,7 +598,7 @@ pub(crate) fn paragraph_content_before<T: ReadTxn>(story: &TextRef, txn: &T, ind
 pub(crate) fn last_pilcrow<T: ReadTxn>(story: &TextRef, txn: &T) -> Option<(u32, MapRef)> {
     let mut offset = 0;
     let mut last = None;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         if let Out::YMap(map) = &diff.insert
             && is_pilcrow(map, txn)
         {
@@ -791,7 +793,7 @@ pub(crate) fn code_point_range<T: ReadTxn>(
 ) -> (u32, u32) {
     let mut range = (start, end);
     let mut offset = 0;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         if offset >= end {
             break;
         }

@@ -1,6 +1,7 @@
 use crate::{EditCtx, EditingDoc, map_string};
 use serde_json::{Map as JsonMap, Value};
-use yrs::{Any, Map, Out, ReadTxn, Transact};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
 
 pub(crate) const SECTION_MARGINS: &str = "sectionMargins";
 
@@ -85,7 +86,8 @@ impl EditingDoc {
         } else {
             let story = crate::story_ref(&txn, "body").map_err(|error| error.to_string())?;
             Some(
-                crate::story_diff(&story, &txn)
+                story
+                    .diff(&txn, YChange::identity)
                     .into_iter()
                     .find_map(|diff| {
                         if let Out::YMap(map) = diff.insert

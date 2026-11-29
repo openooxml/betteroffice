@@ -13,6 +13,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::types::Attrs;
+use yrs::types::text::YChange;
 use yrs::{
     Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut,
 };
@@ -1027,7 +1028,7 @@ fn caret_after_insert(
     let mut offset = 0u32;
     let mut para_start = 0u32;
     let mut fallback: Option<(String, u32)> = None;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if let Out::YMap(map) = &diff.insert
             && is_pilcrow(map, txn)
@@ -1169,7 +1170,7 @@ fn table_at<T: ReadTxn>(txn: &T, locator: &TableLocator) -> OpResult<(TextRef, M
     };
     let mut offset = 0u32;
     let mut table_index = 0u32;
-    for diff in crate::story_diff(&story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert
             && map_string(&map, txn, KIND_KEY).as_deref() == Some("table")
@@ -1435,7 +1436,8 @@ fn remove_story_tree(txn: &mut TransactionMut<'_>, story_id: &str, deleted: &mut
 }
 
 fn snapshot_story<T: ReadTxn>(story: &TextRef, txn: &T) -> OpResult<Vec<StoryChunk>> {
-    crate::story_diff(story, txn)
+    story
+        .diff(txn, YChange::identity)
         .into_iter()
         .map(|diff| {
             let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();
@@ -1699,7 +1701,7 @@ pub(crate) fn table_revision_stamps<T: ReadTxn>(
 pub(crate) fn table_row_changes<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<TableRowChange> {
     let mut changes = Vec::new();
     let mut offset = 0u32;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert {
             push_table_row_changes(&map, txn, offset, &mut changes);
@@ -1789,7 +1791,7 @@ pub(crate) fn resolve_table_row_revisions(
     let mut tables = Vec::new();
     let mut offset = 0u32;
     let mut table_index = 0u32;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert
             && map_string(&map, txn, KIND_KEY).as_deref() == Some("table")
@@ -1891,7 +1893,7 @@ impl EditingDoc {
         let story = story_ref(&txn, story_id).map_err(OpError::from)?;
         let mut offset = 0u32;
         let mut ordinal = 0u32;
-        for diff in crate::story_diff(&story, &txn) {
+        for diff in story.diff(&txn, YChange::identity) {
             let len = out_len(&diff.insert);
             if let Out::YMap(map) = diff.insert
                 && map_string(&map, &txn, KIND_KEY).as_deref() == Some("table")
@@ -2014,7 +2016,7 @@ impl EditingDoc {
 
         let mut ordinal = 0u32;
         let mut offset = 0u32;
-        for diff in crate::story_diff(&story, &txn) {
+        for diff in story.diff(&txn, YChange::identity) {
             if offset >= at.index {
                 break;
             }
@@ -2125,7 +2127,7 @@ impl EditingDoc {
         };
         let mut ordinal = 0u32;
         let mut offset = 0u32;
-        for diff in crate::story_diff(&story, &txn) {
+        for diff in story.diff(&txn, YChange::identity) {
             if offset >= at.index {
                 break;
             }

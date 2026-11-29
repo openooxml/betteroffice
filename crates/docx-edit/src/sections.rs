@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
-use yrs::{Any, Map, Out, ReadTxn};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, Out, ReadTxn, Text};
 
 use crate::{EditCtx, EditingDoc, map_string, story_ref};
 
@@ -263,7 +264,7 @@ impl EditingDoc {
         let margins = txn
             .get_map(crate::section_margins::SECTION_MARGINS)
             .unwrap();
-        for diff in crate::story_diff(&story, &txn) {
+        for diff in story.diff(&txn, YChange::identity) {
             if let Out::YMap(map) = diff.insert {
                 if let Some((id, properties)) = plan.paragraphs.iter().find(|(id, _)| {
                     map_string(&map, &txn, crate::PARA_ID).as_deref() == Some(id.as_str())

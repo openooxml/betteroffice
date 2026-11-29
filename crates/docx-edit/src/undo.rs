@@ -8,10 +8,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
 use yrs::sync::time::Clock;
+use yrs::types::text::YChange;
 use yrs::types::{DeepObservable, Delta, EntryChange, Event};
 use yrs::updates::decoder::Decode;
 use yrs::{
@@ -433,7 +433,7 @@ impl DocUndoManager {
                         Out::YText(text) => Some(text),
                         _ => None,
                     })
-                    .flat_map(|text| crate::story_diff(&text, &txn))
+                    .flat_map(|text| text.diff(&txn, YChange::identity))
                     .filter_map(|diff| match diff.insert {
                         Out::YMap(map) => Some(map),
                         _ => None,
@@ -543,7 +543,6 @@ impl DocUndoManager {
                 continue;
             }
             let snapshot = Snapshot::new(Default::default(), deleted);
-            crate::STORY_DIFFS.fetch_add(1, Ordering::Relaxed);
             text.diff_range(&mut txn, Some(&snapshot), None, |_| ());
         }
         let mut boundaries = anchor_boundaries(&txn);
@@ -675,7 +674,7 @@ fn collect_story_tree(
     let Some(Out::YText(text)) = root.get(txn, story) else {
         return;
     };
-    for diff in crate::story_diff(&text, txn) {
+    for diff in text.diff(txn, YChange::identity) {
         if let Out::YMap(embed) = diff.insert {
             if let Some(child) = crate::map_string(&embed, txn, "story") {
                 collect_story_tree(txn, keys, &child, stories);
@@ -805,7 +804,7 @@ fn live_table_cells(txn: &impl ReadTxn, excluded: &HashSet<String>) -> HashSet<S
         let Out::YText(text) = value else {
             continue;
         };
-        for diff in crate::story_diff(&text, txn) {
+        for diff in text.diff(txn, YChange::identity) {
             if let Out::YMap(map) = diff.insert
                 && let Some(Out::Any(rows)) = map.get(txn, "rows")
             {

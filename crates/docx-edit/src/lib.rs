@@ -906,13 +906,6 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
-static STORY_DIFFS: AtomicU64 = AtomicU64::new(0);
-
-fn story_diff<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<yrs::types::text::Diff<YChange>> {
-    STORY_DIFFS.fetch_add(1, Ordering::Relaxed);
-    story.diff(txn, YChange::identity)
-}
-
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
@@ -2339,7 +2332,8 @@ impl EditingDoc {
             Err(error) => return Err(error),
         };
         Ok(StorySegmentCursor::Diffs(
-            story_diff(&story, txn)
+            story
+                .diff(txn, YChange::identity)
                 .into_iter()
                 .map(PendingSegment::new)
                 .collect::<Vec<_>>()
@@ -2753,7 +2747,7 @@ fn pilcrows<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<(u32, MapRef)> {
     PILCROW_DIFFS_BUILT.with(|built| built.set(built.get() + 1));
     let mut offset = 0;
     let mut result = Vec::new();
-    for diff in story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert
             && is_pilcrow(&map, txn)
@@ -2767,7 +2761,7 @@ fn pilcrows<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<(u32, MapRef)> {
 
 fn next_pilcrow<T: ReadTxn>(story: &TextRef, txn: &T, from: u32) -> Option<(u32, MapRef)> {
     let mut offset = 0;
-    for diff in story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let len = out_len(&diff.insert);
         if offset >= from
             && let Out::YMap(map) = diff.insert

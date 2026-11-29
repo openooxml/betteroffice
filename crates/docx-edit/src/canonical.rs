@@ -45,8 +45,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use serde_json::{Map as JsonMap, Value};
-use yrs::types::ToJson;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
+use yrs::types::{ToJson, text::YChange};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
 use crate::identity::{OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID};
 use crate::op::OpError;
@@ -149,7 +149,7 @@ fn visit_story(
     // used to test each scalar against the resolved comment intervals.
     let mut unit = 0_u32;
 
-    for diff in crate::story_diff(&story, &txn) {
+    for diff in story.diff(&txn, YChange::identity) {
         match diff.insert {
             Out::Any(Any::String(text)) => {
                 let marks = canonical_attrs(diff.attributes.as_deref());
@@ -670,8 +670,8 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use yrs::Any;
     use yrs::types::Attrs;
-    use yrs::{Any, Text};
 
     use super::*;
     use crate::{

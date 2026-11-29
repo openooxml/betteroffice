@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use yrs::{Any, Map, MapRef, Out, ReadTxn};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Text};
 
 use crate::batch::DocumentVersion;
 use crate::heading::{OutlineInputs, current_inputs, resolve_heading};
@@ -369,7 +370,7 @@ fn facts_story<T: ReadTxn>(
     let chunks = crate::ops::snapshot(&text, txn);
     let projection = crate::target::story_read_projection(txn, &chunks, view);
     let mut position = 0;
-    for diff in crate::story_diff(&text, txn) {
+    for diff in text.diff(txn, YChange::identity) {
         let start = position;
         position += crate::out_len(&diff.insert);
         if projection.removed_tables.contains(&start) {

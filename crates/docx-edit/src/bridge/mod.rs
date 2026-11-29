@@ -645,7 +645,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     let result = (|| {
         let story = story_ref(txn, story_id)?;
         let comments = std::rc::Rc::new(resolve_comment_intervals(txn, story_id, env)?);
-        let chunks = crate::story_diff(&story, txn);
+        let chunks = story.diff(txn, YChange::identity);
         let share_chunks = !local.blocked && !local.legacy;
         let (owned_chunks, shared_chunks) = if story_id == "body" && share_chunks {
             (

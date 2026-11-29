@@ -102,7 +102,7 @@ fn holds_sequence_fields<T: ReadTxn>(txn: &T) -> bool {
     while let Some(value) = pending.pop() {
         match value {
             Out::YText(text) => pending.extend(
-                crate::story_diff(&text, txn)
+                text.diff(txn, yrs::types::text::YChange::identity)
                     .into_iter()
                     .map(|chunk| chunk.insert)
                     .filter(|insert| !matches!(insert, Out::Any(Any::String(_)))),

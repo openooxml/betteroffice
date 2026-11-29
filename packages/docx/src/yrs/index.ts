@@ -1585,10 +1585,8 @@ export interface YrsSession extends CollaborationReplica {
   storySegments(story: string): YrsStorySegment[];
   /** The first matching paragraph's segments, including leading embeds and its pilcrow. Null for a missing paragraph. @internal */
   paragraphSegments(story: string, paraId: string): YrsStorySegment[] | null;
-  /** Cumulative engine work counts. @internal */
+  /** Cumulative work counts for the current replica. @internal */
   workCounts(): {
-    /** Whole-story diffs across the engine instance. */
-    storyDiffs: number;
     wholeStoryReads: number;
     paragraphReads: number;
     storyIndexBuilds: number;

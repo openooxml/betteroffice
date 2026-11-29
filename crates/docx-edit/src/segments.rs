@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Out, ReadTxn, TextRef};
+use yrs::types::text::YChange;
+use yrs::{Any, Out, ReadTxn, Text, TextRef};
 
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len};
 
@@ -77,7 +78,7 @@ pub(crate) fn build_indexes<T: ReadTxn>(
     let mut paras: Vec<ParaEntry> = Vec::new();
     let mut by_para = HashMap::new();
     let mut repeated = HashSet::new();
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         #[cfg(test)]
         crate::STORY_INDEX_UNITS_BUILT.with(|built| built.set(built.get() + 1));
         let length = out_len(&diff.insert);
@@ -568,7 +569,7 @@ pub(crate) fn utf16_byte_offset(text: &str, offset: u32) -> Option<usize> {
 pub(crate) mod tests {
     use super::*;
     use crate::{EditCtx, EditingDoc, FormatPolicy, Position, RawOp, SegmentContent, StoryRange};
-    use yrs::{Map, Text, Transact};
+    use yrs::{Map, Transact};
 
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) enum Unit {

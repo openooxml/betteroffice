@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use yrs::{Any, Map, MapRef, Out, ReadTxn, TextRef, TransactionMut};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
 
 use crate::ops::{IndexedStory, past_leading_blocks_indexed};
 use crate::{KIND_KEY, is_pilcrow, map_string, out_len};
@@ -93,7 +94,7 @@ fn leading_blocks<T: ReadTxn>(story: &TextRef, txn: &T, starts: &[u32]) -> Vec<u
     let mut next = 0;
     let mut counting = None;
     let mut offset = 0;
-    for diff in crate::story_diff(story, txn) {
+    for diff in story.diff(txn, YChange::identity) {
         let block = match &diff.insert {
             Out::YMap(map) => !is_pilcrow(map, txn) && block_embed(map, txn),
             _ => false,
@@ -202,7 +203,7 @@ impl Carry {
         let mut leading = true;
         let mut base = None;
         let mut paragraphs = Vec::new();
-        for diff in crate::story_diff(story, txn) {
+        for diff in story.diff(txn, YChange::identity) {
             match &diff.insert {
                 Out::YMap(map) if is_pilcrow(map, txn) => {
                     if offset >= lo {
@@ -424,8 +425,7 @@ impl Carry {
 
 #[cfg(test)]
 mod tests {
-    use yrs::types::text::YChange;
-    use yrs::{Text, Transact};
+    use yrs::Transact;
 
     use super::*;
     use crate::{EditCtx, EditingDoc, StoryRange};

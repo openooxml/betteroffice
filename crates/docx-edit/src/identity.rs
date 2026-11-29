@@ -32,6 +32,7 @@ use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
 use docx_parse::serializer::{ParagraphPatchSource, S13TablePatch};
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
+use yrs::types::text::YChange;
 use yrs::types::{Delta, EntryChange, Event};
 use yrs::{
     Any, BranchID, DeepObservable, Doc, Map, MapRef, Observable, Out, ReadTxn, Subscription, Text,
@@ -2223,7 +2224,7 @@ impl Scan {
         crate::sort::sort_by(&mut texts, &|left, right| left.0.cmp(&right.0));
         for (story, text) in texts {
             let mut content = false;
-            for diff in crate::story_diff(&text, txn) {
+            for diff in text.diff(txn, YChange::identity) {
                 ooxml_opc::progress::tick();
                 let Out::YMap(map) = diff.insert else {
                     content = true;
@@ -2360,7 +2361,7 @@ impl ScanBuilder {
                 let Out::YText(text) = txn.get_map(STORIES)?.get(txn, story)? else {
                     return None;
                 };
-                let diff = crate::story_diff(&text, txn);
+                let diff = text.diff(txn, YChange::identity);
                 self.current = Some(diff.into_iter().map(crate::PendingSegment::new).collect());
                 self.position = 0;
                 self.content = false;
@@ -2578,7 +2579,7 @@ impl Seen {
     }
 
     fn add_story<T: ReadTxn>(&mut self, story: &str, text: &TextRef, txn: &T) {
-        for diff in crate::story_diff(text, txn) {
+        for diff in text.diff(txn, YChange::identity) {
             if let Out::YMap(map) = diff.insert
                 && map_string(&map, txn, KIND_KEY).as_deref() == Some(crate::PILCROW_KIND)
             {
