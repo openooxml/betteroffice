@@ -7,6 +7,7 @@ import { resolveThemeFont } from '../utils/fontResolver';
 import { mergeFontFamily } from '../utils/fontFamilyMerge';
 import { engineProgressTick } from '../utils/engineProgress';
 import { serializeRun } from '../docx/serializer';
+import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markRevisionInfo } from '../docx/sessionRevisionIds';
@@ -4092,26 +4093,39 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 const NESTED_STORY_ID = /^(.*?)(?::t\d+:r\d+c\d+(?:~\d+)?|:sdt\d+)$/;
 
-const sourceComplexIndentStyles = new WeakMap<ArrayBuffer, Set<string> | null>();
+interface SourceIndentScan {
+  styles: Set<string>;
+  parts: Set<string>;
+}
+
+const sourceIndentScans = new WeakMap<ArrayBuffer, SourceIndentScan | null>();
 const legacyZeroIndentBaseline: ParagraphFormatting = { indentLeft: 0, indentRight: 0 };
 
-function readComplexIndentStyles(buffer: ArrayBuffer | undefined): Set<string> | null {
+function readSourceIndentScan(buffer: ArrayBuffer | undefined): SourceIndentScan | null {
   if (!buffer) return null;
-  const cached = sourceComplexIndentStyles.get(buffer);
+  const cached = sourceIndentScans.get(buffer);
   if (cached !== undefined) return cached;
+  const parts = new Set<string>();
   let xml: string | null;
   try {
     const container = readDocxContainer(buffer);
-    const hasUnparsedDirectIndents = container.paths().some((part) =>
-      part.endsWith('.xml') && part !== 'word/styles.xml' && part !== 'word/numbering.xml' &&
-      /<(?:[\w.-]+:)?ind(?=\s)[^<>]*\s(?:[\w.-]+:)?(?:startChars|endChars)\s*=/.test(container.text(part) ?? '')
-    );
+    const hasUnparsedDirectIndents = container.paths().some((part) => {
+      if (!part.endsWith('.xml') || part === 'word/styles.xml' || part === 'word/numbering.xml') {
+        return false;
+      }
+      const text = container.text(part);
+      if (text === null || /<(?:[\w.-]+:)?ind(?=\s)[^<>]*\s(?:[\w.-]+:)?(?:startChars|endChars)\s*=/.test(text)) {
+        return true;
+      }
+      parts.add(part);
+      return false;
+    });
     xml = hasUnparsedDirectIndents ? null : container.text('word/styles.xml');
   } catch {
     xml = null;
   }
   if (!xml) {
-    sourceComplexIndentStyles.set(buffer, null);
+    sourceIndentScans.set(buffer, null);
     return null;
   }
 
@@ -4136,8 +4150,9 @@ function readComplexIndentStyles(buffer: ArrayBuffer | undefined): Set<string> |
     }
     if (!empty) parents.push(name);
   }
-  sourceComplexIndentStyles.set(buffer, styles);
-  return styles;
+  const scan = { styles, parts };
+  sourceIndentScans.set(buffer, scan);
+  return scan;
 }
 
 function styleIndentAttribute(attributes: string, name: string): string | undefined {
@@ -4607,25 +4622,41 @@ class SaveContext {
     });
   }
 
-  private hasComplexStyleIndent(styleId: string): boolean {
+  private sourceParagraphPart(storyId: string): string | undefined {
+    if (storyId === 'body') return 'word/document.xml';
+    if (storyId.startsWith('fn:')) return 'word/footnotes.xml';
+    if (storyId.startsWith('en:')) return 'word/endnotes.xml';
+    if (storyId.startsWith('hf:')) {
+      const relationship = this.base.package.relationships?.get(storyId.slice(3));
+      if (relationship?.target && relationship.targetMode !== 'External') {
+        return headerFooterFilename(relationship.target);
+      }
+    }
+    return undefined;
+  }
+
+  private hasComplexStyleIndent(styleId: string, source: Set<string>): boolean {
     const cached = this.complexStyleIndents.get(styleId);
     if (cached !== undefined) return cached;
 
-    const source = readComplexIndentStyles(this.base.originalBuffer);
-    let complex = source === null || source.has('');
+    let complex = source.has('');
     const visited = new Set<string>();
     let style = (styleId ? this.styles.getStyle(styleId) : undefined)
       ?? this.styles.getDefaultParagraphStyle();
     while (style && !complex && !visited.has(style.styleId)) {
       visited.add(style.styleId);
-      complex = source?.has(style.styleId) === true;
+      complex = source.has(style.styleId);
       style = style.basedOn ? this.styles.getStyle(style.basedOn) : undefined;
     }
     this.complexStyleIndents.set(styleId, complex);
     return complex;
   }
 
-  private inheritedFormatting(storyId: string, properties: Attrs): ParagraphFormatting | undefined {
+  private inheritedFormatting(
+    storyId: string,
+    properties: Attrs,
+    baseParagraph: Paragraph | undefined
+  ): ParagraphFormatting | undefined {
     const container = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
     const baselineStoryId = this.cellParagraphs.has(container) || !NESTED_STORY_ID.test(container)
       ? container
@@ -4663,13 +4694,19 @@ class SaveContext {
       }
     }
     const formatting = this.inherited.get(key);
+    if (properties.indentLeft == null && properties.indentRight == null) return formatting;
     if (legacyIndent) {
+      return { ...formatting, ...legacyZeroIndentBaseline };
+    }
+    const part = baseParagraph && this.sourceParagraphPart(container);
+    const source = part ? readSourceIndentScan(this.base.originalBuffer) : null;
+    if (!part || !source || !source.parts.has(part)) {
       return { ...formatting, ...legacyZeroIndentBaseline };
     }
     if (
       formatting &&
       (formatting.indentLeft !== undefined || formatting.indentRight !== undefined) &&
-      (properties.bidi != null || this.hasComplexStyleIndent(style))
+      (properties.bidi != null || this.hasComplexStyleIndent(style, source.styles))
     ) {
       return {
         ...formatting,
@@ -5020,7 +5057,7 @@ class SaveContext {
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
-            this.inheritedFormatting(storyId, segment.properties)
+            this.inheritedFormatting(storyId, segment.properties, baseParagraph)
           ), segment.properties);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);

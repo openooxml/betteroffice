@@ -11,6 +11,7 @@ import { documentToYrs } from './documentToYrs';
 import { createYrsSession, type YrsParagraphAttrs, type YrsSession } from './index';
 import { captureSessionSave, saveYrsDocx, writeSessionSave } from './saveYrsDocx';
 import { paragraphAttrsToFormatting } from './saveFormatting';
+import { headerFooterStoryId } from './storyAttributes';
 import { yrsToDocument } from './yrsToDocument';
 
 type Seeder = 'native' | 'projected';
@@ -19,6 +20,9 @@ type Save = 'editor' | 'repack' | 'public';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const OFFICE_DOC = 'application/vnd.openxmlformats-officedocument';
+const HEADER_FILENAME = 'HEADER1.XML';
+const HEADER_PART = `word/${HEADER_FILENAME}`;
+const HEADER_RELATIONSHIP = 'rIdHeader';
 
 beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(
   resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm')
@@ -28,8 +32,12 @@ function fixture(
   thirdProperties = '',
   normalProperties = '',
   extraStyles = '',
-  { styles, numbering, table, normalBasedOn }: {
+  {
+    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, headerProperties, latentStyles,
+    defaults = '<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>',
+  }: {
     styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
+    firstProperties?: string; tableStyle?: string; headerProperties?: string; latentStyles?: string; defaults?: string;
   } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
@@ -39,6 +47,7 @@ function fixture(
   <Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="${OFFICE_DOC}.wordprocessingml.styles+xml"/>
   ${numbering ? `<Override PartName="/word/numbering.xml" ContentType="${OFFICE_DOC}.wordprocessingml.numbering+xml"/>` : ''}
+  ${headerProperties ? `<Override PartName="/${HEADER_PART}" ContentType="${OFFICE_DOC}.wordprocessingml.header+xml"/>` : ''}
 </Types>`));
   parts.set('_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/>
@@ -46,18 +55,25 @@ function fixture(
   parts.set('word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="styles" Type="${R}/styles" Target="styles.xml"/>
   ${numbering ? `<Relationship Id="numbering" Type="${R}/numbering" Target="numbering.xml"/>` : ''}
+  ${headerProperties ? `<Relationship Id="${HEADER_RELATIONSHIP}" Type="${R}/header" Target="${HEADER_FILENAME}"/>` : ''}
 </Relationships>`));
   if (numbering) parts.set('word/numbering.xml', toBytes(`<w:numbering xmlns:w="${W}">${numbering}</w:numbering>`));
+  if (headerProperties) {
+    parts.set(HEADER_PART, toBytes(`<w:hdr xmlns:w="${W}"><w:p><w:pPr>${headerProperties}</w:pPr><w:r><w:t>Header QA</w:t></w:r></w:p></w:hdr>`));
+  }
   parts.set('word/styles.xml', toBytes(styles ?? `<w:styles xmlns:w="${W}">
-  <w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+  ${defaults ? `<w:docDefaults><w:pPrDefault><w:pPr>${defaults}</w:pPr></w:pPrDefault></w:docDefaults>` : ''}
+  ${latentStyles ?? ''}
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normalBasedOn ? `<w:basedOn w:val="${normalBasedOn}"/>` : ''}${normalProperties ? `<w:pPr>${normalProperties}</w:pPr>` : ''}</w:style>
   ${extraStyles}
 </w:styles>`));
-  parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body>
-  <w:p><w:r><w:t>Finding QA</w:t></w:r></w:p>
+  const tableProperties = tableStyle ? `<w:tblPr><w:tblStyle w:val="${tableStyle}"/></w:tblPr>` : '';
+  parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"${headerProperties ? ` xmlns:r="${R}"` : ''}><w:body>
+  <w:p>${firstProperties ? `<w:pPr>${firstProperties}</w:pPr>` : ''}<w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
-  ${table ? '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' : ''}
+  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
+  ${headerProperties ? `<w:sectPr><w:headerReference w:type="default" r:id="${HEADER_RELATIONSHIP}"/></w:sectPr>` : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -108,8 +124,8 @@ async function saveOnce(
   }
 }
 
-function documentXml(bytes: Uint8Array): string {
-  const xml = readDocxContainer(bytes.buffer as ArrayBuffer).text('word/document.xml');
+function documentXml(bytes: Uint8Array, part = 'word/document.xml'): string {
+  const xml = readDocxContainer(bytes.buffer as ArrayBuffer).text(part);
   expect(xml).not.toBeNull();
   return xml!;
 }
@@ -279,22 +295,26 @@ test('the save projection leaves out values that only restate inherited ones', (
     .toEqual({ alignment: 'right' });
 });
 
-async function repackAfter(bytes: Uint8Array, edit: (session: YrsSession) => void): Promise<string> {
+async function repackAfter(bytes: Uint8Array, edit: (session: YrsSession) => void, part?: string): Promise<string> {
   const session = await createYrsSession({ clientId: 66103 });
   try {
     session.seedFromDocx(bytes);
     const base = session.materializeDocx()!;
     edit(session);
-    return documentXml(new Uint8Array(await repackDocx(yrsToDocument(session, base))));
+    return documentXml(new Uint8Array(await repackDocx(yrsToDocument(session, base))), part);
   } finally {
     session.destroy();
   }
 }
 
-function setFirst(session: YrsSession, attrs: YrsParagraphAttrs): void {
-  const first = session.paragraphs('body')[0]!;
+function firstRange(session: YrsSession, story = 'body') {
+  const first = session.paragraphs(story)[0]!;
   const position = { paraId: first.paraId, offset: 0 };
-  session.setParagraphAttrs({ story: 'body', start: position, end: position }, attrs);
+  return { story, start: position, end: position };
+}
+
+function setFirst(session: YrsSession, attrs: YrsParagraphAttrs, story = 'body'): void {
+  session.setParagraphAttrs(firstRange(session, story), attrs);
 }
 
 function editFirstText(session: YrsSession): void {
@@ -580,4 +600,108 @@ test('a spacing edit is kept when the resolver synthesizes the paragraph default
   const bytes = fixture('', '', '', { styles: `<w:styles xmlns:w="${W}"/>` });
   const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
   expect(paragraphs(xml)[0]).toContain('w:after="160"');
+});
+
+const DEFAULT_LEFT_INDENT = '<w:ind w:left="720"/>';
+const LATENT_HEADING = '<w:latentStyles w:count="1"><w:lsdException w:name="heading 1"/></w:latentStyles>';
+const INDENTED_TABLE_STYLE = '<w:style w:type="table" w:styleId="IndentedTable"><w:name w:val="Indented Table"/><w:pPr><w:ind w:left="1440"/></w:pPr></w:style>';
+
+function indentTags(paragraph: string): string[] {
+  return paragraph.match(/<w:ind\b[^>]*>/g) ?? [];
+}
+
+test('keeps an indent edit after applying an RTL, latent, or table style', async () => {
+  for (const { styleId, normalProperties, extraStyles, latentStyles } of [
+    {
+      styleId: 'Rtl',
+      extraStyles: '<w:style w:type="paragraph" w:styleId="Rtl"><w:basedOn w:val="Normal"/><w:pPr><w:bidi/><w:ind w:end="1440"/></w:pPr></w:style>',
+    },
+    { styleId: 'Heading1', normalProperties: '<w:ind w:start="1440"/>', latentStyles: LATENT_HEADING },
+    { styleId: 'IndentedTable', extraStyles: INDENTED_TABLE_STYLE },
+  ]) {
+    const bytes = fixture('', normalProperties, extraStyles, { defaults: DEFAULT_LEFT_INDENT, latentStyles });
+    const xml = await repackAfter(bytes, (session) => {
+      const range = firstRange(session);
+      session.applyParagraphStyle(range, styleId);
+      session.setParagraphAttrs(range, { indentLeft: 720 });
+    });
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+  }
+});
+
+test('keeps an indent edit through a case-variant or latent basedOn style', async () => {
+  const child = '<w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Middle"/></w:style>';
+  for (const { styles, latentStyles } of [
+    {
+      styles: '<w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:ind w:start="1440"/></w:pPr></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="Middle"><w:basedOn w:val="BASE"/></w:style>',
+    },
+    {
+      styles: '<w:style w:type="paragraph" w:styleId="Middle"><w:basedOn w:val="Heading1"/><w:pPr><w:ind w:start="1440"/></w:pPr></w:style>',
+      latentStyles: LATENT_HEADING,
+    },
+  ]) {
+    const bytes = fixture('', '', styles + child, {
+      defaults: DEFAULT_LEFT_INDENT, latentStyles, firstProperties: '<w:pStyle w:val="Child"/>',
+    });
+    const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 720 }));
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+  }
+});
+
+test('preserves the saved indent when a logical or character indent is edited to zero', async () => {
+  for (const { style, attrs, expected } of [
+    { style: '<w:ind w:left="0" w:start="1440"/>', attrs: { indentLeft: 0 }, expected: [] },
+    { style: '<w:ind w:left="0" w:leftChars="200"/>', attrs: { indentLeft: 0 }, expected: [] },
+    { style: '<w:bidi/><w:ind w:start="1440" w:right="0"/>', attrs: { indentRight: 0 }, expected: ['<w:ind w:left="1440"/>'] },
+  ]) {
+    const bytes = fixture('', style, '', { defaults: '' });
+    const xml = await repackAfter(bytes, (session) => setFirst(session, attrs));
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual(expected);
+  }
+});
+
+function numberingLevel(level: number, left: number, styleId?: string): string {
+  return `<w:lvl w:ilvl="${level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>` +
+    `${styleId ? `<w:pStyle w:val="${styleId}"/>` : ''}<w:lvlText w:val="%${level + 1}."/>` +
+    `<w:pPr><w:ind w:left="${left}"/></w:pPr></w:lvl>`;
+}
+
+function numberingInstance(levels: string): string {
+  return `<w:abstractNum w:abstractNumId="0">${levels}</w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+}
+
+test('preserves the saved indent after zero edits in a styled cell and a numbered paragraph', async () => {
+  const table = fixture('', '', INDENTED_TABLE_STYLE, { defaults: '', table: true, tableStyle: 'IndentedTable' });
+  const tableXml = await repackAfter(table, (session) => setFirst(session, { indentLeft: 0 }, 'body:t0:r0c0'));
+  const cell = paragraphs(tableXml).find((paragraph) => paragraph.includes('Cell QA'))!;
+  expect(indentTags(cell)).toEqual([]);
+
+  const numbered = fixture('', '', '', {
+    defaults: '',
+    firstProperties: '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>',
+    numbering: numberingInstance(numberingLevel(0, 1440)),
+  });
+  const numberedXml = await repackAfter(numbered, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(indentTags(paragraphs(numberedXml)[0]!)).toEqual(['<w:ind w:left="0"/>']);
+});
+
+test('keeps the indent edit over direct startChars in an uppercase header part', async () => {
+  const bytes = fixture('', DEFAULT_LEFT_INDENT, '', { defaults: '', headerProperties: '<w:ind w:startChars="200"/>' });
+  const xml = await repackAfter(bytes, (session) => {
+    setFirst(session, { indentLeft: 720 }, headerFooterStoryId(HEADER_RELATIONSHIP));
+  }, HEADER_PART);
+  expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+});
+
+test('keeps a zero indent on a paragraph whose style selects a numbering level', async () => {
+  const style = '<w:style w:type="paragraph" w:styleId="ListBound"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>';
+  const bytes = fixture('', '', style, {
+    defaults: '',
+    firstProperties: '<w:pStyle w:val="ListBound"/>',
+    numbering: numberingInstance(numberingLevel(0, 720) + numberingLevel(1, 1440, 'ListBound')),
+  });
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(indentTags(paragraphs(xml)[0]!)).toEqual(['<w:ind w:left="0"/>']);
 });
