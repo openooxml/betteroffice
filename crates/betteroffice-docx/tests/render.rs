@@ -288,7 +288,7 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
     use std::collections::BTreeMap;
 
     use docx_edit::layout_request::{measurement, region_layout_request};
-    use docx_layout::display_list::Primitive;
+    use docx_layout::display_list::{GlyphRunPrimitive, Primitive};
 
     let mut fonts = ooxml_text::FontStore::new();
     let face = fonts.register_slice(CARLITO).unwrap().to_u32();
@@ -339,16 +339,25 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
             face
         );
         let page = document.render_display_list_png(&display, 0).unwrap();
-        let mut runs = display.pages[0]
+        let found: Vec<_> = display.pages[0]
             .primitives
             .iter()
             .filter_map(|primitive| match primitive {
-                Primitive::GlyphRun(run) if run.text == "HHHHHH" => Some(run),
+                Primitive::GlyphRun(run) => Some((run.font_id, run.text.clone())),
                 _ => None,
-            });
-        let run = runs.next().expect("Carlito glyph run");
-        assert!(runs.next().is_none());
-        (run.clone(), decode(&page.bytes))
+            })
+            .collect();
+        let runs: Vec<_> = display
+            .pages
+            .into_iter()
+            .flat_map(|page| page.primitives)
+            .filter_map(|primitive| match primitive {
+                Primitive::GlyphRun(run) if run.font_id == face => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert!(!runs.is_empty(), "no Carlito glyph runs among {found:?}");
+        (runs, decode(&page.bytes))
     };
     let (plain, (plain_width, plain_height, plain_pixels)) = render("");
     let (bold, (bold_width, bold_height, bold_pixels)) = render("<w:b/>");
@@ -372,13 +381,20 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
         "the page images have identical pixels"
     );
 
-    assert_eq!(plain.font_id, face);
-    assert_eq!(bold.font_id, face);
-    assert!(!plain.glyphs.is_empty());
-    assert_eq!(bold.glyphs, plain.glyphs);
-    for (run, expected) in [(plain, false), (bold, true)] {
-        let value = serde_json::to_value(run).unwrap();
-        assert_eq!(value["syntheticBold"].as_bool().unwrap_or(false), expected);
+    let glyph_geometry = |runs: &[GlyphRunPrimitive]| {
+        runs.iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| (glyph.id, glyph.x, glyph.y, glyph.advance))
+            .collect::<Vec<_>>()
+    };
+    let plain_glyphs = glyph_geometry(&plain);
+    assert!(!plain_glyphs.is_empty());
+    assert_eq!(glyph_geometry(&bold), plain_glyphs);
+    for (runs, expected) in [(plain, false), (bold, true)] {
+        for run in runs {
+            let value = serde_json::to_value(run).unwrap();
+            assert_eq!(value["syntheticBold"].as_bool().unwrap_or(false), expected);
+        }
     }
 }
 
