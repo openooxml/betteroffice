@@ -120,7 +120,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   let attachingEcho = false;
   let compositionSlot: number | null = null;
   /** The text the composition's steps have typed into the document, and the last step's ticket. */
-  let composed: { target: PeerlessAdmissionTarget; text: string; ticket?: CommandTicket; startTime?: number } | null = null;
+  let composed: { target: PeerlessAdmissionTarget; text: string; ticket?: CommandTicket; startTime?: number;
+    failed?: CommandTicket; modeRemoval?: CommandTicket } | null = null;
   let nextSlot = 0;
   let nextTicket = 0;
   let disposed = false;
@@ -432,7 +433,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const compose = (
     current: NonNullable<typeof composed>, text: string, inputTime: number | undefined
   ): PeerlessAdmissionResult | undefined => {
-    if (text === current.text) return undefined;
+    if (text === current.text || current.failed) return undefined;
     const intent: AdmissionIntent = current.text
       ? { kind: 'insertText', payload: { text, replaceBefore: current.text } }
       : { kind: 'replaceSelection', payload: { text } };
@@ -446,6 +447,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     if (result.status === 'submitted') {
       current.ticket = result.ticket;
       current.text = text;
+      current.modeRemoval = undefined;
+      const fail = () => { current.failed ??= result.ticket; };
+      void result.ticket.ack.then((outcome) => {
+        if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) fail();
+      }, fail);
     }
     return result;
   };
@@ -514,6 +520,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     setReadOnly(value) {
       if (disposed) throw disposedError();
       viewStore.setProvisionalCaret(null);
+      if (value && composed?.text) {
+        const removal = compose(composed, '', undefined);
+        if (removal?.status === 'submitted') composed.modeRemoval = removal.ticket;
+      }
       const send = () => session.submit('setReadOnly', { readOnly: value }, { fence: true });
       const ticket = tail && deferred.has(tail) ? defer(tail, false, send, undefined, true) : send();
       echoFence = undefined;
@@ -571,9 +581,13 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       try {
         const text = commit?.text ?? '';
         const sent = compose(current, text, inputTime);
-        if (text) result = sent ?? { status: 'submitted', ticket: current.ticket!, echoEnabled: false };
-        else if (sent?.status === 'submitted') result = { status: 'ignored', reason: 'empty-composition', removal: sent.ticket };
+        if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
+        else {
+          const removal = sent?.status === 'submitted' ? sent.ticket : current.modeRemoval ?? current.failed;
+          if (removal) result = { status: 'ignored', reason: 'empty-composition', removal };
+        }
       } catch (error) { failed = true; failure = error; }
+      if (current.failed && tail === current.ticket) tail = undefined;
       const compositionFailed = failed;
       for (const entry of held.splice(0)) {
         if (!failed) {

@@ -55,6 +55,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const PROTECTED_MARKS = new Set(['ins', 'del', 'hyperlink', 'rPrChange']);
 const IDENTITY_KEYS = new Set(['paraId', '_kind', 'ooxmlParaId', 'sourceParaId', 'paraOrigin']);
 const INLINE_FORMATTING = new Set(['toggleMark', 'toggleStrike', 'formatRange', 'formatSelection', 'clearFormatting']);
+const cancelledPreeditRedo = new WeakSet<DocxWorkerCommandState>();
 
 /** Whether `engine` can put a paragraph on a list, which the list toggle needs. */
 function ensuresLists(
@@ -540,11 +541,13 @@ interface TypedCharacter {
 const typedCharacters = new WeakMap<DocxTypedText, {
   text: string;
   characters: TypedCharacter[];
+  replacedSelection: DocxCommandSelection | undefined;
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
 
 function typedTextOf(
-  engine: DocxWorkerCommandEngine, range: YrsStoryRange, text: string, caret: Uint8Array | undefined
+  engine: DocxWorkerCommandEngine, range: YrsStoryRange, text: string, caret: Uint8Array | undefined,
+  replacedSelection: DocxCommandSelection | undefined
 ): DocxTypedText | undefined {
   if (!text || !caret || range.start.paraId !== range.end.paraId || range.end.offset - range.start.offset !== text.length) return undefined;
   const at = { story: range.story, paraId: range.start.paraId };
@@ -564,7 +567,7 @@ function typedTextOf(
       lastLength: last.length,
       caret: caret.slice(),
     };
-    typedCharacters.set(typed, { text, characters });
+    typedCharacters.set(typed, { text, characters, replacedSelection });
     return typed;
   } catch {
     return undefined;
@@ -577,14 +580,11 @@ function leftBy(typed: DocxTypedText | undefined, caret: DocxCommandPosition): t
 }
 
 function typedTextRanges(
-  engine: DocxWorkerCommandEngine, typed: DocxTypedText, expected: string
+  engine: DocxWorkerCommandEngine, story: YrsStoryRange['story'], characters: readonly TypedCharacter[], emptyAt?: YrsStoryRange
 ): { range: YrsStoryRange; trailing: YrsStoryRange[] } | null {
-  const saved = typedCharacters.get(typed);
-  if (!saved || saved.text !== expected) return null;
-  const { story } = typed;
   const ranges: YrsStoryRange[] = [];
   let start: YrsStoryRange['start'] | undefined;
-  for (const { position, length } of saved.characters) {
+  for (const { position, length } of characters) {
     const at = engine.resolveStickyPosition({ story, encoded: position });
     if (!at || at.story !== story) continue;
     const { paraId, offset } = at;
@@ -597,7 +597,7 @@ function typedTextRanges(
     else ranges.push({ story, start: { paraId, offset }, end });
   }
   let range = ranges.shift();
-  if (!range || !start) return null;
+  if (!range || !start) return emptyAt ? { range: emptyAt, trailing: [] } : null;
   if (range.start.paraId !== start.paraId || range.start.offset !== start.offset) {
     ranges.unshift(range);
     range = { story, start, end: start };
@@ -686,6 +686,17 @@ function deleteRange(
   }) ? expanded : null;
 }
 
+function projectCommandEditState(
+  engine: DocxWorkerCommandEngine,
+  state: DocxWorkerCommandState,
+  resolved: ReturnType<typeof readCommandSelection> | null,
+  toolbar?: YrsSelectionContext
+): ReturnType<typeof projectDocxEditState> {
+  const editState = projectDocxEditState(engine, state, resolved, toolbar);
+  if (cancelledPreeditRedo.has(state)) editState.canRedo = false;
+  return editState;
+}
+
 export function preflightDocxCommand(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
@@ -696,7 +707,7 @@ export function preflightDocxCommand(
   const refuse = (reason: string): DocxCommandPreflightResult => {
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
     return { status: 'refused', reason, selection: corrected?.ok ? corrected.selection : null,
-      editState: projectDocxEditState(engine, state, corrected) };
+      editState: projectCommandEditState(engine, state, corrected) };
   };
   const readOnly = state.readOnly && !context.replayPreviouslyApplied;
   const error = { reason: 'invalid-payload' };
@@ -928,11 +939,14 @@ export function preflightDocxCommand(
   let trailing: YrsStoryRange[] = [];
   if (command.kind === 'insertText' && command.payload.replaceBefore !== undefined) {
     const run = collapsed(range) && leftBy(state.typed, resolved.selection.focus) ? state.typed : undefined;
-    if (!command.payload.text && run?.undoes !== undefined && run.undoes === command.inputTime) typedOver = run;
-    else if (run) {
-      const owned = typedTextRanges(engine, run, command.payload.replaceBefore);
-      if (!owned) return refuse('replaced-text-mismatch');
-      ({ range, trailing } = owned);
+    if (run) {
+      const saved = typedCharacters.get(run);
+      if (!saved || saved.text !== command.payload.replaceBefore) return refuse('replaced-text-mismatch');
+      if (command.payload.text || run.undoes === undefined || run.undoes !== command.inputTime) {
+        const owned = typedTextRanges(engine, run.story, saved.characters, command.payload.text ? undefined : range);
+        if (!owned) return refuse('replaced-text-mismatch');
+        ({ range, trailing } = owned);
+      }
       typedOver = run;
     } else {
       const replaced = textRangeBefore(engine, range, command.payload.replaceBefore);
@@ -1116,7 +1130,7 @@ export function applyDocxCommand(
     if (!unavailable && (!isCellHasNoStoryRefusal(error) || engine.proposalEngine.version() !== version)) throw error;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
     return { status: 'refused', reason: unavailable ? 'table-unavailable' : 'unsupported', selection: corrected?.ok ? corrected.selection : null,
-      editState: projectDocxEditState(engine, state, corrected) };
+      editState: projectCommandEditState(engine, state, corrected) };
   } finally {
     // Any other local edit ends the typed text, so no later step types over it or undoes past that edit.
     if (state.typed === typed && engine.proposalEngine.version() !== version) state.typed = undefined;
@@ -1132,11 +1146,19 @@ function applyPreparedDocxCommand(
   inputPinned = false
 ): DocxCommandApplyResult {
   const { command, range, selection } = prepared;
+  // Emptying text that replaced a selection as its own undo step undoes that step, which gives the selection back and
+  // leaves collaborators' edits.
+  const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
+    prepared.typedOver.undoes === command.inputTime;
   const result = (status: 'applied' | 'noop', toolbar?: YrsSelectionContext): DocxCommandApplyResult => {
+    if (status === 'applied' && commandPolicy(command.kind)?.origin !== 'remote') {
+      if (undoesTyped) cancelledPreeditRedo.add(state);
+      else cancelledPreeditRedo.delete(state);
+    }
     if (state.activePart && state.selection && state.selection.focus.story !== state.activePart.story &&
       !state.selection.focus.story.startsWith(`${state.activePart.story}:`)) state.activePart = null;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
-    return { status, selection: corrected?.ok ? corrected.selection : null, editState: projectDocxEditState(engine, state, corrected, toolbar) };
+    return { status, selection: corrected?.ok ? corrected.selection : null, editState: projectCommandEditState(engine, state, corrected, toolbar) };
   };
   if (command.kind === 'setRenderEnvironment') {
     const { reservations, ...rest } = command.payload;
@@ -1322,11 +1344,8 @@ function applyPreparedDocxCommand(
     if (applied.applied) state.storedMarks = null;
     return result(applied.applied ? 'applied' : 'noop');
   }
-  // Emptying text that replaced a selection as its own undo step undoes that step, which gives the selection back and
-  // leaves collaborators' edits.
-  const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
-    prepared.typedOver.undoes === command.inputTime;
   if (command.kind === 'undo' || command.kind === 'redo' || undoesTyped) {
+    if (command.kind === 'redo' && cancelledPreeditRedo.has(state)) return result('noop');
     const beforeHead = engine.selection()?.head ?? null;
     const tables = beforeHead ? liveTableAncestors(engine, beforeHead.story) : [];
     const nearby = tables.map((table) => nearTable(engine, table)).filter((at): at is YrsLoc => !!at);
@@ -1343,7 +1362,9 @@ function applyPreparedDocxCommand(
       }
       state.activePart = null;
     }
-    const resolved = state.selection ? readCommandSelection(engine, state) : null;
+    const original = undoesTyped && prepared.typedOver ? typedCharacters.get(prepared.typedOver)?.replacedSelection : undefined;
+    const restored = original ? readCommandSelection(engine, state, original) : null;
+    const resolved = restored?.ok ? restored : state.selection ? readCommandSelection(engine, state) : null;
     const story = state.selection?.focus.story;
     const native = !story || engine.geometryReader.hasStory(story) ? engine.selection() : null;
     const selected = resolved?.ok ? resolved.selection : native && commandSelectionRange(engine, { anchor: native.anchor, focus: native.head })
@@ -1463,6 +1484,8 @@ function applyPreparedDocxCommand(
         break;
       }
       const stored = state.storedMarks;
+      const replacedSelection = ownStep && command.inputTime !== undefined ? state.selection ?? undefined
+        : prepared.typedOver && typedCharacters.get(prepared.typedOver)?.replacedSelection;
       // Text typed with cursor formatting goes in already formatted, as one edit, where the
       // engine can; otherwise it is typed and then formatted.
       const marked = stored && !stored.clear && command.payload.text && !command.payload.suggesting &&
@@ -1478,7 +1501,7 @@ function applyPreparedDocxCommand(
         if (Object.keys(stored.delta).length) engine.formatRange(receipt.range, stored.delta);
       }
       caret({ story: receipt.range.story, ...receipt.range.end });
-      state.typed = typedTextOf(engine, receipt.range, command.payload.text, state.selection?.focus.sticky);
+      state.typed = typedTextOf(engine, receipt.range, command.payload.text, state.selection?.focus.sticky, replacedSelection);
       const undoes = ownStep ? command.inputTime : prepared.typedOver?.undoes;
       if (state.typed && undoes !== undefined && undoes === command.inputTime) state.typed.undoes = undoes;
       break;
@@ -1682,7 +1705,7 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     if (!projection || projection.version !== `${engine.proposalEngine.version()}:${state.proposals?.snapshot().previewVersion}`) {
       const resolved = state.selection ? readCommandSelection(engine, state) : null;
       remember({ status: 'noop', selection: resolved?.ok ? resolved.selection : null,
-        editState: projectDocxEditState(engine, state, resolved) });
+        editState: projectCommandEditState(engine, state, resolved) });
     }
     return projection!;
   };
