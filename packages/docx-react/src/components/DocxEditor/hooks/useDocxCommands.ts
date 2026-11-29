@@ -1075,6 +1075,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
           };
           const byId = new Set<string>();
           const undoMode = session.undoCaptureMode();
+          session.beginUndoCapture();
           session.addUndoBoundary();
           session.setUndoCaptureMode('manual');
           try {
