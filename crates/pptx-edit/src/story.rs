@@ -732,7 +732,19 @@ impl DeckSession {
                 if removed > 0 {
                     self.delete_text(context, story_id, offset, offset + removed)?;
                 }
-                let replacement_font = |position: usize| replacement_fonts[position].2;
+                let may_inherit_east_asian = east_asian_fonts[index].iter().any(Option::is_some)
+                    || replacement_fonts
+                        .iter()
+                        .any(|(_, _, font)| font.flatten().is_some())
+                    || uses_east_asian_slot(
+                        &middle.iter().map(|(character, _)| character).collect::<String>(),
+                    );
+                let replacement_font = |position: usize| {
+                    replacement_fonts[position].2.filter(|family| {
+                        family.is_some()
+                            || (may_inherit_east_asian && middle[position].1.font_family.is_some())
+                    })
+                };
                 let mut cursor = 0;
                 while cursor < middle.len() {
                     let style = middle[cursor].1;
@@ -882,30 +894,70 @@ impl DeckSession {
         end: u32,
         text: &str,
         style: &TextStyle,
-    ) -> EditResult<TextReceipt> {
+    ) -> EditResult<()> {
         let diffs = if start < end && !text.is_empty() {
             let txn = self.doc.transact();
             story_ref(&txn, story_id)?.diff(&txn, YChange::identity)
         } else {
             Vec::new()
         };
-        let mode = if start < end {
-            let family = font_at(&diffs, start, false).and_then(|(latin, east_asian)| {
-                style
-                    .font_family
-                    .as_deref()
-                    .filter(|family| Some(*family) != latin && uses_east_asian_slot(text))
-                    .or(east_asian)
-            });
-            TextInsertion::WithEastAsian {
-                family,
-                inherit_strike: true,
+        let mode = if let Some((latin, east_asian)) = font_at(&diffs, start, false) {
+            let uses_east_asian = uses_east_asian_slot(text);
+            let family = style
+                .font_family
+                .as_deref()
+                .filter(|family| Some(*family) != latin && uses_east_asian)
+                .or(east_asian);
+            if family.is_some()
+                || (uses_east_asian
+                    && style.font_family.is_some()
+                    && self.has_authored_east_asian_face(story_id, start)?)
+            {
+                TextInsertion::WithEastAsian {
+                    family,
+                    inherit_strike: true,
+                }
+            } else {
+                TextInsertion::Typing
             }
         } else {
             TextInsertion::Typing
         };
         self.delete_text(context, story_id, start, end)?;
-        self.insert_text_with_style(context, story_id, start, text, (style, mode))
+        if !text.is_empty() {
+            self.insert_text_with_style(context, story_id, start, text, (style, mode))?;
+        }
+        Ok(())
+    }
+
+    fn has_authored_east_asian_face(&self, story_id: &str, index: u32) -> EditResult<bool> {
+        let Some(body) = crate::target::story_source_body(&self.package, &self.snapshot()?, story_id)
+        else {
+            return Ok(false);
+        };
+        let story = self.story(story_id)?;
+        let starts = paragraph_offsets(&story);
+        let paragraph_index = starts.partition_point(|&start| start <= index) - 1;
+        let paragraph = &story.paragraphs[paragraph_index];
+        let Some(source) = crate::paragraph::source_paragraph(body, story_id, &paragraph.id) else {
+            return Ok(false);
+        };
+        let characters = styled_characters(
+            paragraph
+                .runs
+                .iter()
+                .map(|run| (run.text.as_str(), &run.style)),
+        );
+        let position = characters
+            .iter()
+            .scan(starts[paragraph_index], |end, (character, _)| {
+                *end += character.len_utf16() as u32;
+                Some(*end)
+            })
+            .position(|end| index < end);
+        Ok(position.is_some_and(|position| {
+            authored_east_asian_fonts(source, &latin_characters(&characters))[position].is_some()
+        }))
     }
 
     fn insert_text_with_style(
