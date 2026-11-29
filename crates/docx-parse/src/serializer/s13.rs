@@ -178,12 +178,53 @@ pub fn write_docx_s13_parts(
 
 /// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
 pub fn write_docx_s13_parts_with_report(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(original_parts, true);
+    crate::nesting::with_nesting_stack(depth, move || {
+        write_parts(request, original_parts, source, limits, depth)
+    })
+}
+
+fn save_limits() -> crate::ParseLimits {
+    crate::ParseLimits {
+        max_nesting_depth: crate::nesting::MAX_NESTING_CEILING,
+        ..crate::ParseLimits::default()
+    }
+}
+
+pub(crate) fn write_json_with_report(
+    request_json: &str,
+    original_docx: &[u8],
+) -> Result<(Vec<u8>, S13SaveReport), String> {
+    let original_parts = ooxml_opc::unzip_parts(original_docx)
+        .map_err(|error| ParseError::Container(error).to_string())?;
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(&original_parts, true);
+    crate::nesting::with_nesting_stack(depth, || {
+        let request =
+            crate::json::reparse_scanned_model(request_json, depth).map_err(
+                |error| match error {
+                    ParseError::Canonical(message) => message,
+                    error => error.to_string(),
+                },
+            )?;
+        write_parts(request, &original_parts, Some(original_docx), limits, depth)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn write_parts(
+    mut request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    limits: crate::ParseLimits,
+    depth: usize,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
-    let limits = crate::xml::ParseLimits::default();
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
     let mut package = Package::new(original_parts, document_path);
@@ -472,6 +513,7 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     let mut context = SerializerContext::new(&request.determinism)?;
+    context.package_depth = depth;
     context.set_document_source(
         package
             .original_bytes(&package.document_path)
@@ -1438,7 +1480,8 @@ fn patched_paragraphs(
                     "source paragraph is missing",
                 )
             })?;
-        let patch_context = scopes.context(&part.part, span.start);
+        let mut patch_context = scopes.context(&part.part, span.start);
+        patch_context.package_depth = context.package_depth;
         match patch_paragraph_v1(&source[span], patch, &patch_context) {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
@@ -3853,9 +3896,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                     }
                     if let Some(text_body) = shape.text_body.as_ref() {
                         for value in &text_body.content {
-                            let block: BlockContent = serde_json::to_string(&(value.clone()))
-                                .and_then(|s| serde_json::from_str(&s))
-                                .ok()?;
+                            let block: BlockContent = BlockContent::deserialize(value).ok()?;
                             self.story(std::slice::from_ref(&block))?;
                         }
                     }

@@ -48,6 +48,7 @@ use crate::paragraph_patch::{
 pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
+    pub package_depth: usize,
 }
 
 impl PatchContext {
@@ -56,6 +57,7 @@ impl PatchContext {
         Self {
             part: "word/document.xml".to_owned(),
             namespaces: BTreeMap::from([("w".to_owned(), lower::WORD.to_owned())]),
+            package_depth: 0,
         }
     }
 }
@@ -122,6 +124,7 @@ impl NamespaceScopes {
         PatchContext {
             part: part.to_owned(),
             namespaces,
+            package_depth: 0,
         }
     }
 
@@ -210,15 +213,17 @@ impl ParagraphPatchSource {
         start: usize,
         base: &ParagraphPatchV1,
         recorded: &ParagraphPatchV1,
+        depth: usize,
     ) -> Option<String> {
         if base.result_sha256 != recorded.result_sha256 {
             return None;
         }
         let source = self.paragraph_xml(start)?;
-        let context = self
+        let mut context = self
             .scopes
             .get_or_init(|| NamespaceScopes::new(&self.xml))
             .context("", start);
+        context.package_depth = depth;
         let (base_xml, base) = preview(source, base, &context)?;
         let Some((_, recorded)) = preview(source, recorded, &context) else {
             return Some(base_xml);
@@ -361,8 +366,8 @@ fn patch_inner(
         &patch.seed.units,
         properties::language_only(patch),
     )?;
-    drawing::bind(source, &lowered, &patch.seed.units)?;
-    drawing::validate_edits(source, &lowered, patch)?;
+    drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
+    drawing::validate_edits(source, &lowered, patch, context.package_depth)?;
     let source_units: Vec<_> = lowered.cells.iter().map(|cell| cell.unit.clone()).collect();
     if !same_content(&source_units, &patch.seed.units)
         || unit_sha256(&patch.seed.units) != patch.seed.unit_sha256
@@ -412,7 +417,7 @@ fn patch_inner(
         ));
     }
     let verified = lower::lower(&output, context, &units, properties::language_only(patch))?;
-    drawing::bind(&output, &verified, &units)?;
+    drawing::bind(&output, &verified, &units, context.package_depth)?;
     verify::visible_text(source, &lowered, &patch.text_edits, &output, &verified)?;
     verify::markers(
         &output,
