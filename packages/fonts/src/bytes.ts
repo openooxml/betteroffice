@@ -72,7 +72,7 @@ function validateByteLength(
   return bytes;
 }
 
-const sharedFetchTimeout = Symbol('sharedFetchTimeout');
+const sharedFetchTimeout = Symbol.for('betteroffice.fonts.shared-fetch-timeout');
 
 export async function readFontBytes(
   file: string,
@@ -88,7 +88,7 @@ export async function readFontBytes(
   const lease = acquire(`bytes|${href}|${timeoutMs ?? ''}`);
   try {
     if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, new URL(href)));
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     let remaining = timeoutMs;
     for (;;) {
       let startedFetch = false;
@@ -105,7 +105,7 @@ export async function readFontBytes(
         });
       } catch (error) {
         if (typeof error !== 'object' || error === null || !(sharedFetchTimeout in error)) throw error;
-        remaining = deadline - Date.now();
+        remaining = deadline - performance.now();
         if (startedFetch || remaining <= 0) throw error[sharedFetchTimeout];
       }
     }

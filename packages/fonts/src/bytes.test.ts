@@ -129,7 +129,7 @@ test.each([
   const controller = new AbortController();
   const timeoutReason = new DOMException('Timed out', 'TimeoutError');
   const failure = ownTimeout ? timeoutReason : new DOMException('Other timeout', 'TimeoutError');
-  const clock = spyOn(Date, 'now').mockReturnValue(0);
+  const clock = spyOn(performance, 'now').mockReturnValue(0);
   const timeout = spyOn(AbortSignal, 'timeout').mockImplementation(() =>
     controller.signal.aborted ? new AbortController().signal : controller.signal);
   const fetch = spyOnFontFetch(async (_input, options) => {
