@@ -42,6 +42,9 @@ export function peerlessSlideKeyJump(event: KeyboardEvent<HTMLElement>): SlideJu
   switch (event.key) {
     case 'ArrowUp': case 'PageUp': return 'previous';
     case 'ArrowDown': case 'PageDown': return 'next';
+    case 'ArrowLeft': case 'ArrowRight':
+      return event.currentTarget.matches('[data-pptx-compact] > [data-pptx-slide-strip] > aside > button')
+        ? event.key === 'ArrowLeft' ? 'previous' : 'next' : null;
     case 'Home': return 'first';
     case 'End': return 'last';
     default: return null;

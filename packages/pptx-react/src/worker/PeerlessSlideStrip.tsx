@@ -245,7 +245,7 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
   const view = useSyncExternalStore(subscribe, snapshot, snapshot);
   const readStrip = useCallback((id: string) => client.access!('proposalSlideStrip', id), [client, view]);
   const loadProposalSlide = useCallback((slideId: string) => peerlessProposalFrameSource(run, proposalId!, slideId), [run, proposalId, view]);
-  return <div style={styles.strip}><aside ref={strip} style={{ overflowY: 'auto', flex: 1 }} aria-label={t('slides.panelLabel')}>
+  return <div data-pptx-slide-strip="" style={styles.strip}><aside ref={strip} style={{ overflowY: 'auto', flex: 1 }} aria-label={t('slides.panelLabel')}>
     {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}
       load={loadProposalSlide} fontCoverage={run.fontCoverage?.thumbnails}
       selectedSlideId={previewSlideId ?? view.active} onSelect={onPreviewSlide} />
