@@ -507,6 +507,19 @@ test.each(["", "&peerless=1", "&peerless=0"])("docx %s prepares bytes for its se
   }
 });
 
+test("docx serialize reports flushed after pending input lands and before the save", async () => {
+  const { api } = await mount();
+  const order: string[] = [];
+  flushDocxInput.mockImplementationOnce(async () => { order.push("input"); });
+  save = async ({ onSave }) => {
+    order.push("save");
+    onSave(Uint8Array.of(4).buffer);
+    return Uint8Array.of(4).buffer;
+  };
+  expect(await api.serialize(() => order.push("flushed"))).toEqual(Uint8Array.of(4));
+  expect(order).toEqual(["input", "flushed", "save"]);
+});
+
 test("recoverable DOCX errors preserve serialization and the mounted editor", async () => {
   const { api, errors, saved, view } = await mount();
   const editor = view.getByTestId("docx-mode");

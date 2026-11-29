@@ -136,8 +136,8 @@ pub(crate) fn payload_str(value: Option<&Any>) -> Option<&str> {
     }
 }
 
-pub(crate) fn payload_json(json: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(json).ok()
+pub(crate) fn payload_json(json: &str, depth: usize) -> Option<serde_json::Value> {
+    docx_parse::json::reparse_scanned_model(json, depth).ok()
 }
 
 fn text(value: Option<&Any>) -> Option<String> {

@@ -4546,14 +4546,18 @@ class SaveContext {
   }
 
   private inheritedFormatting(storyId: string, properties: Attrs): ParagraphFormatting | undefined {
-    const cell = this.cellParagraphs.has(storyId);
-    const nested = !cell && NESTED_STORY_ID.test(storyId);
+    const container = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
+    const baselineStoryId = this.cellParagraphs.has(container) || !NESTED_STORY_ID.test(container)
+      ? container
+      : storyId;
+    const cell = this.cellParagraphs.has(baselineStoryId);
+    const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     if (this.syntheticDefaults && !cell && !nested) {
       return undefined;
     }
     const numbered = properties.numPr != null;
     const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
-    const tableFormatting = this.cellParagraphs.get(storyId);
+    const tableFormatting = this.cellParagraphs.get(baselineStoryId);
     const key = cell
       ? JSON.stringify([style, tableFormatting, numbered])
       : JSON.stringify([style, numbered, nested]);
