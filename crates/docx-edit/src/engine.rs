@@ -10172,6 +10172,7 @@ impl EngineSession {
             render_env,
         )?;
         self.retain_note_measurements(render_env, measurement);
+        let cache_measurements = !contents.is_empty() && !self.doc.holds_pending_update();
         let mut anchors = HashMap::new();
         for (page, ids) in map_note_anchors_to_pages(&layout.pages, refs).iter() {
             for id in ids {
@@ -10238,7 +10239,7 @@ impl EngineSession {
                             .iter()
                             .map(|block| block.as_ref().clone())
                             .collect::<Vec<_>>(),
-                        map.stories.clone(),
+                        cache_measurements.then(|| map.stories.clone()),
                     )
                 })
                 .map_err(|error| error.to_string())?;
@@ -10256,21 +10257,23 @@ impl EngineSession {
                 .iter()
                 .map(docx_layout::measure_blocks::extent_height)
                 .sum();
-            let serial = next_note_content_serial();
-            if let Some(serials) = serials.as_deref_mut() {
-                serials[index] = Some(serial);
+            if let Some(stories) = stories {
+                let serial = next_note_content_serial();
+                if let Some(serials) = serials.as_deref_mut() {
+                    serials[index] = Some(serial);
+                }
+                self.render.borrow_mut().notes.entries.insert(
+                    story,
+                    MeasuredNote {
+                        stories,
+                        presentation,
+                        blocks: blocks.clone(),
+                        measures: measures.clone(),
+                        height: content.height,
+                        serial,
+                    },
+                );
             }
-            self.render.borrow_mut().notes.entries.insert(
-                story,
-                MeasuredNote {
-                    stories,
-                    presentation,
-                    blocks: blocks.clone(),
-                    measures: measures.clone(),
-                    height: content.height,
-                    serial,
-                },
-            );
             content.blocks = blocks;
             content.measures = measures;
         }

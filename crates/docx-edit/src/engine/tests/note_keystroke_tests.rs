@@ -354,3 +354,146 @@ fn a_key_that_deletes_a_note_reference_renumbers_the_notes_after_it_as_a_cold_la
     let measured = keystroke(&engine, &request, "body", at..at, Some("x"), "a key after");
     assert_eq!(measured, 0);
 }
+
+#[test]
+fn a_note_is_remeasured_when_its_embedded_story_arrives() {
+    use crate::seed::fixture::{NS, Package, para, run};
+
+    const CLIENT: u64 = 27970;
+    const NOTE: &str = "fn:1";
+    const CHILD: &str = "fn:1:sdt0";
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = format!(
+        "{}{}",
+        para(
+            "00002701",
+            &format!(
+                r#"{}<w:r><w:footnoteReference w:id="1"/></w:r>"#,
+                run("See the note")
+            ),
+        ),
+        r#"<w:sectPr><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>"#,
+    );
+    let footnotes = format!(
+        r#"<w:footnotes {NS}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        para("00002702", &run("Original footnote")),
+    );
+    let bytes = Package::new(&body)
+        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &footnotes)
+        .bytes();
+    let engine = EngineSession::new(CLIENT);
+    crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+    engine.set_relayout_trigger(RelayoutTrigger::Open);
+    engine.set_local_lowering(true);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let layout = |session: &EngineSession| {
+        serde_json::from_str::<serde_json::Value>(&session.retained_layout_json().unwrap()).unwrap()
+    };
+    let note_height = |layout: &serde_json::Value| {
+        layout["layout"]["pages"][0]["noteAreas"][0]["notes"][0]["height"]
+            .as_f64()
+            .expect("footnote 1 has a measured height")
+    };
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+    let initial_height = note_height(&layout(&engine));
+
+    let doc = engine.doc();
+    let body_len = doc.story_len("body").unwrap();
+    let note_len = doc.story_len(NOTE).unwrap();
+    let base = doc.encode_state_as_update_v1();
+    let peer_a = crate::EditingDoc::new(CLIENT + 1);
+    let peer_b = crate::EditingDoc::new(CLIENT + 2);
+    for peer in [&peer_a, &peer_b] {
+        peer.apply_update_v1(&base).unwrap();
+    }
+    let ctx = crate::EditCtx::local("", "");
+    let base_vector = peer_a.encode_state_vector_v1();
+    peer_a
+        .create_story(CHILD, "Added content control paragraph", "Normal", "left")
+        .unwrap();
+    peer_a
+        .apply_raw_ops(
+            "body",
+            vec![crate::RawOp::Insert {
+                index: 1,
+                text: "x".to_owned(),
+                attrs: Attrs::new(),
+            }],
+            &ctx,
+        )
+        .unwrap();
+    let u1 = peer_a.encode_diff_v1(&base_vector).unwrap();
+    let after_u1_a = peer_a.encode_state_vector_v1();
+
+    peer_b.apply_update_v1(&u1).unwrap();
+    let after_u1_b = peer_b.encode_state_vector_v1();
+    peer_b
+        .apply_raw_ops(
+            NOTE,
+            vec![crate::RawOp::InsertEmbed {
+                index: 0,
+                kind: "blockSdt".to_owned(),
+                payload: vec![
+                    ("story".to_owned(), Any::from(CHILD)),
+                    ("sdtType".to_owned(), Any::from("richText")),
+                ],
+                attrs: Attrs::new(),
+            }],
+            &ctx,
+        )
+        .unwrap();
+    let u2 = peer_b.encode_diff_v1(&after_u1_b).unwrap();
+
+    peer_a
+        .apply_raw_ops(
+            "body",
+            vec![crate::RawOp::Delete { index: 1, len: 1 }],
+            &ctx,
+        )
+        .unwrap();
+    let u3 = peer_a.encode_diff_v1(&after_u1_a).unwrap();
+
+    doc.apply_update_v1(&u3).unwrap();
+    doc.apply_update_v1(&u2).unwrap();
+    assert!(doc.holds_pending_update());
+    assert!(doc.yrs_doc().transact().store().pending_ds().is_some());
+    assert!(doc.story_len(CHILD).is_err());
+    assert_eq!(doc.story_len(NOTE).unwrap(), note_len + 1, "U2 integrated");
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+
+    doc.apply_update_v1(&u1).unwrap();
+    assert!(!doc.holds_pending_update());
+    assert!(doc.story_len(CHILD).unwrap() > 1);
+    assert_eq!(doc.story_len("body").unwrap(), body_len, "U3 integrated");
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+
+    let cold = cold_session(&engine, CLIENT + 3, Some((CLIENT, &bytes)));
+    cold.set_local_lowering(true);
+    cold.layout_regions_for_trigger(&request, None, RelayoutTrigger::Open)
+        .unwrap();
+    let resident_layout = layout(&engine);
+    let cold_layout = layout(&cold);
+    let cold_height = note_height(&cold_layout);
+    assert!(
+        cold_height > initial_height,
+        "the added paragraph grows the cold note"
+    );
+    assert_eq!(
+        note_height(&resident_layout),
+        cold_height,
+        "footnote height after U1"
+    );
+    assert_eq!(
+        resident_layout, cold_layout,
+        "retained region layout after U1"
+    );
+}
