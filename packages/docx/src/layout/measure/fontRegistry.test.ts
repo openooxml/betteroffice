@@ -613,7 +613,7 @@ test('a family mapped to a sliced face registers it progressively once, shared w
 });
 
 test('preloading reuses the document’s sliced script slot even with fresh loader wrappers', async () => {
-  const slices: SliceLocation = {};
+  const slices = {} as SliceLocation;
   const registerFont = mock((_bytes: Uint8Array) => 7);
   const open = mock(async () => ({ bytes: () => new ArrayBuffer(24) }));
   const registry = new TextMeasureFontRegistry({ registerFont }, {
