@@ -169,7 +169,6 @@ impl EditSessionCore {
             blocks as usize,
             paragraph_budget.map(|value| value as usize),
         )
-        .map_err(|error| EngineError::message(&error))
     }
 
     fn open_docx_inner(
@@ -180,7 +179,6 @@ impl EditSessionCore {
         digest: Option<&str>,
     ) -> EngineResult<String> {
         self.open_docx_retaining_source(bytes, seed_stories, generation, digest)
-            .map_err(|error| EngineError::message(&error))
     }
 
     #[cfg(test)]
@@ -191,7 +189,7 @@ impl EditSessionCore {
         seed_stories: bool,
         generation: Option<&str>,
         digest: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> EngineResult<String> {
         self.open_docx_retaining_source(bytes.into(), seed_stories, generation, digest)
     }
 
@@ -202,84 +200,93 @@ impl EditSessionCore {
         seed_stories: bool,
         generation: Option<&str>,
         digest: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> EngineResult<String> {
+        let limits = docx_parse::ParseLimits::default();
         let digest = match digest {
-            Some(digest) => checked_package_digest(digest)?,
+            Some(digest) => checked_package_digest(digest).map_err(EngineError::message)?,
             None => crate::seed::package_digest(&source),
         };
-        let (envelope, parts, media) =
-            crate::seed::parse_docx_package_with_media(source.clone(), digest.clone())?;
-        let host_envelope = thin_docx_envelope(&envelope);
-        self.engine.doc().clear_edit_provenance();
-        // Only stories seeded into an empty replica are what a fresh seed of the package holds.
-        let fresh_seed = seed_stories && self.engine.doc().holds_nothing();
-        let fonts = if seed_stories {
-            let seed_media = if self.media_tokens.get() {
-                crate::seed::SeedMedia::AsParsed
+        let (envelope, parts, media, depth) =
+            crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), &limits)?;
+        self.engine.depth.set(depth.max(self.engine.depth.get()));
+        self.on_stack(|| {
+            let host_envelope = thin_docx_envelope(&envelope);
+            self.engine.doc().clear_edit_provenance();
+            // Only stories seeded into an empty replica are what a fresh seed of the package holds.
+            let fresh_seed = seed_stories && self.engine.doc().holds_nothing();
+            let fonts = if seed_stories {
+                let seed_media = if self.media_tokens.get() {
+                    crate::seed::SeedMedia::AsParsed
+                } else {
+                    crate::seed::SeedMedia::DataUrls {
+                        table: &media,
+                        layout_tokens: true,
+                    }
+                };
+                let fonts = crate::seed::seed_parsed_docx(
+                    self.engine.doc(),
+                    envelope,
+                    parts,
+                    source.clone(),
+                    digest.clone(),
+                    seed_media,
+                    depth,
+                )
+                .map_err(EngineError::message)?;
+                self.awaiting_comment_baseline.set(false);
+                self.engine.doc().begin_opening(generation);
+                self.engine.doc().install_media(media);
+                fonts
             } else {
-                crate::seed::SeedMedia::DataUrls {
-                    table: &media,
-                    layout_tokens: true,
+                let (mut metadata, index, fonts) = crate::seed::replica_source(
+                    envelope,
+                    parts,
+                    source.clone(),
+                    digest.clone(),
+                    depth,
+                )
+                .map_err(EngineError::message)?;
+                metadata.watch_comments(self.engine.doc());
+                self.engine
+                    .doc()
+                    .install_source(metadata, self.host.entropy());
+                self.awaiting_comment_baseline.set(true);
+                self.engine
+                    .doc()
+                    .retain_source(crate::identity::SourcePackage::Ready(Arc::new(index)));
+                self.engine.doc().install_media(media);
+                self.engine
+                    .doc()
+                    .set_media_sources(crate::media::MediaSources::default());
+                crate::seed::SeededFonts {
+                    referenced: fonts,
+                    unused_script: Vec::new(),
                 }
             };
-            let fonts = crate::seed::seed_parsed_docx(
-                self.engine.doc(),
-                envelope,
-                parts,
-                source.clone(),
-                digest.clone(),
-                seed_media,
-            )
-            .map_err(|error| error.to_string())?;
-            self.awaiting_comment_baseline.set(false);
-            self.engine.doc().begin_opening(generation);
-            self.engine.doc().install_media(media);
-            fonts
-        } else {
-            let (mut metadata, index, fonts) =
-                crate::seed::replica_source(envelope, parts, source.clone(), digest.clone())?;
-            metadata.watch_comments(self.engine.doc());
-            self.engine
-                .doc()
-                .install_source(metadata, self.host.entropy());
-            self.awaiting_comment_baseline.set(true);
-            self.engine
-                .doc()
-                .retain_source(crate::identity::SourcePackage::Ready(Arc::new(index)));
-            self.engine.doc().install_media(media);
-            self.engine
-                .doc()
-                .set_media_sources(crate::media::MediaSources::default());
-            crate::seed::SeededFonts {
-                referenced: fonts,
-                unused_script: Vec::new(),
+            let host = DocxHostWire {
+                envelope: host_envelope,
+                referenced_fonts: fonts.referenced,
+                unused_script_fonts: fonts.unused_script,
+                whole_body: false,
+            };
+            let json = serde_json::to_string(&host).map_err(EngineError::message)?;
+            self.engine.doc().package_depth.set(depth);
+            self.docx_source.replace(Some(source));
+            self.parse_limits.replace(limits);
+            self.paragraph_styles.replace(None);
+            self.docx_digest.replace(Some(digest));
+            self.engine.set_partial_document(false);
+            self.engine.set_relayout_trigger(RelayoutTrigger::Open);
+            self.engine.doc().rotate_version(self.host.entropy());
+            if fresh_seed {
+                self.engine.doc().mark_seeded();
             }
-        };
-        let host = DocxHostWire {
-            envelope: host_envelope,
-            referenced_fonts: fonts.referenced,
-            unused_script_fonts: fonts.unused_script,
-            whole_body: false,
-        };
-        let json = serde_json::to_string(&host).map_err(|error| error.to_string())?;
-        self.docx_source.replace(Some(source));
-        self.paragraph_styles.replace(None);
-        self.docx_digest.replace(Some(digest));
-        self.engine.set_partial_document(false);
-        self.engine.set_relayout_trigger(RelayoutTrigger::Open);
-        self.engine.doc().rotate_version(self.host.entropy());
-        if fresh_seed {
-            self.engine.doc().mark_seeded();
-        }
-        Ok(json)
+            Ok(json)
+        })
     }
 
     #[cfg(all(test, feature = "wasm"))]
-    pub(crate) fn open_preview(
-        &self,
-        bytes: &[u8],
-        blocks: usize,
-    ) -> Result<Option<String>, String> {
+    pub(crate) fn open_preview(&self, bytes: &[u8], blocks: usize) -> EngineResult<Option<String>> {
         self.open_preview_source(bytes, blocks, None)
     }
 
@@ -288,39 +295,46 @@ impl EditSessionCore {
         bytes: impl Into<PackageBytes>,
         blocks: usize,
         paragraph_budget: Option<usize>,
-    ) -> Result<Option<String>, String> {
+    ) -> EngineResult<Option<String>> {
         // A preview holds a cut of the document and must never be saved, so
         // it only opens into a session with nothing to save.
         if self.docx_source.borrow().is_some() || !self.story_ids().is_empty() {
-            return Err("a preview opens only into an empty session".to_owned());
+            return Err(EngineError::message(
+                "a preview opens only into an empty session",
+            ));
         }
-        let Some((envelope, media, budget_stopped, document_path, connectors)) =
+        let Some((envelope, media, budget_stopped, document_path, connectors, depth)) =
             crate::seed::parse_docx_preview(bytes.into(), blocks, paragraph_budget)?
         else {
             return Ok(None);
         };
-        let host_envelope = thin_docx_envelope(&envelope);
-        let whole_body =
-            !budget_stopped && envelope.document.package.document.content.len() < blocks;
-        let fonts = crate::seed::seed_preview_envelope(
-            self.engine.doc(),
-            envelope,
-            media,
-            &document_path,
-            connectors,
-        )?;
-        self.awaiting_comment_baseline.set(false);
-        self.engine.set_partial_document(true);
-        self.engine.set_relayout_trigger(RelayoutTrigger::Open);
-        self.engine.doc().rotate_version(self.host.entropy());
-        serde_json::to_string(&DocxHostWire {
-            envelope: host_envelope,
-            referenced_fonts: fonts.referenced,
-            unused_script_fonts: fonts.unused_script,
-            whole_body,
+        self.engine.depth.set(depth);
+        self.on_stack(|| {
+            let host_envelope = thin_docx_envelope(&envelope);
+            let whole_body =
+                !budget_stopped && envelope.document.package.document.content.len() < blocks;
+            let fonts = crate::seed::seed_preview_envelope(
+                self.engine.doc(),
+                envelope,
+                media,
+                &document_path,
+                connectors,
+                depth,
+            )
+            .map_err(EngineError::message)?;
+            self.awaiting_comment_baseline.set(false);
+            self.engine.set_partial_document(true);
+            self.engine.set_relayout_trigger(RelayoutTrigger::Open);
+            self.engine.doc().rotate_version(self.host.entropy());
+            serde_json::to_string(&DocxHostWire {
+                envelope: host_envelope,
+                referenced_fonts: fonts.referenced,
+                unused_script_fonts: fonts.unused_script,
+                whole_body,
+            })
+            .map(Some)
+            .map_err(EngineError::message)
         })
-        .map(Some)
-        .map_err(|error| error.to_string())
     }
 
     pub fn seed_from_docx_owned(
@@ -365,6 +379,5 @@ impl EditSessionCore {
             blocks as usize,
             paragraph_budget.map(|value| value as usize),
         )
-        .map_err(|error| EngineError::message(&error))
     }
 }

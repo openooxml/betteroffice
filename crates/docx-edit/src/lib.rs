@@ -52,7 +52,7 @@
 #[cfg(test)]
 extern crate self as docx_edit;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -198,7 +198,7 @@ pub use seed::{
 };
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
-pub use seed::seed_from_parsed_docx;
+pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
 pub use stories::{
     AllStories, ListStoriesResponse, ListStoryUse, StoryInfo, StoryInfoKind, StorySelection,
@@ -909,6 +909,7 @@ struct WorkCounts {
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
+    pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
     direct_batches: AtomicBool,
@@ -1042,6 +1043,7 @@ impl EditingDoc {
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
             doc,
+            package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
             direct_batches: AtomicBool::new(false),

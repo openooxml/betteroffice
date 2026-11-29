@@ -45,6 +45,13 @@ fn is_cell_has_no_story(message: &str) -> bool {
         .is_some_and(|rest| rest.ends_with("\" has no story"))
 }
 
+#[doc(hidden)]
+impl From<docx_parse::ParseError> for EngineError {
+    fn from(error: docx_parse::ParseError) -> Self {
+        Self::message(error)
+    }
+}
+
 impl From<crate::OpError> for EngineError {
     fn from(error: crate::OpError) -> Self {
         let kind = match &error {
