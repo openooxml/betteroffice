@@ -82,6 +82,126 @@ fn runs(xml: &str) -> Vec<&str> {
         .collect()
 }
 
+const CHINESE_AND_HELLO: &str = concat!(
+    r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t></a:r>"#,
+    r#"<a:r><a:rPr><a:latin typeface="Georgia"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>Hello</a:t></a:r></a:p>"#,
+);
+
+fn paragraph_draft(story: &pptx_edit::StorySnapshot) -> TextParagraphDraft {
+    TextParagraphDraft {
+        alignment: None,
+        bullet: None,
+        runs: story.paragraphs[0]
+            .runs
+            .iter()
+            .map(|run| TextRunDraft {
+                text: run.text.clone(),
+                style: run.style.clone(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn replacing_east_asian_text_before_another_run_keeps_the_replaced_typeface() {
+    let bytes = deck(&slide(CHINESE_AND_HELLO));
+    let batch = DeckSession::open(&bytes, 7120).unwrap();
+    let snapshot = batch.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = &slide.shapes[0];
+    let story = &shape.text_stories[0];
+    let request: pptx_edit::EditRequest = serde_json::from_value(serde_json::json!({
+        "expectVersion": batch.version(),
+        "steps": [{
+            "op": "replaceText",
+            "target": {
+                "kind": "range",
+                "slideId": slide.id,
+                "shapeId": shape.id,
+                "storyId": story.id,
+                "start": 0,
+                "end": 2
+            },
+            "text": "日本"
+        }]
+    }))
+    .unwrap();
+    assert!(batch.apply_edits(&request).unwrap().unwrap().applied);
+
+    let rewrite = DeckSession::open(&bytes, 7121).unwrap();
+    let mut draft = paragraph_draft(story);
+    draft.runs[0].text = "日本".to_owned();
+    rewrite
+        .set_story_paragraphs(&EditCtx::local("replace"), &story.id, &[draft])
+        .unwrap();
+
+    for (edit, session) in [("batch", batch), ("paragraph", rewrite)] {
+        let saved = slide_xml(&session.save().unwrap());
+        assert_eq!(
+            runs(&saved),
+            [
+                r#"<a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>日本</a:t>"#,
+                r#"<a:rPr><a:latin typeface="Georgia"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>Hello</a:t>"#,
+            ],
+            "{edit}"
+        );
+    }
+}
+
+#[test]
+fn changing_a_latin_segments_font_keeps_its_east_asian_face_while_bolding_chinese() {
+    let session = DeckSession::open(&deck(&slide(CHINESE_AND_HELLO)), 7122).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0];
+    let mut draft = paragraph_draft(story);
+    draft.runs[0].style.bold = Some(true);
+    draft.runs[1].style.font_family = Some("Times".to_owned());
+    session
+        .set_story_paragraphs(&EditCtx::local("style"), &story.id, &[draft])
+        .unwrap();
+
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(
+        runs(&saved),
+        [
+            r#"<a:rPr b="1"><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中文</a:t>"#,
+            r#"<a:rPr><a:latin typeface="Times"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>Hello</a:t>"#,
+        ]
+    );
+}
+
+#[test]
+fn deleting_a_leading_duplicate_character_keeps_the_surviving_runs_typefaces() {
+    let paragraphs = concat!(
+        r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中</a:t></a:r>"#,
+        r#"<a:r><a:rPr><a:latin typeface="Georgia"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#,
+    );
+    let session = DeckSession::open(&deck(&slide(paragraphs)), 7123).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0];
+    let mut draft = paragraph_draft(story);
+    draft.runs.remove(0);
+    draft.runs[0].style.bold = Some(true);
+    session
+        .set_story_paragraphs(&EditCtx::local("delete-and-bold"), &story.id, &[draft])
+        .unwrap();
+
+    let saved = slide_xml(&session.save().unwrap());
+    let mut text = String::new();
+    for run in runs(&saved) {
+        assert!(run.contains(r#"<a:latin typeface="Georgia"/>"#), "{run}");
+        assert!(run.contains(r#"<a:ea typeface="MS Gothic"/>"#), "{run}");
+        text.push_str(
+            run.split_once("<a:t>")
+                .unwrap()
+                .1
+                .strip_suffix("</a:t>")
+                .unwrap(),
+        );
+    }
+    assert_eq!(text, "中文");
+}
+
 #[test]
 fn text_typed_at_the_end_of_a_no_strike_run_stays_in_that_run() {
     let paragraphs = r#"<a:p><a:r><a:rPr lang="en-US" sz="1800" b="0" i="0" u="none" strike="noStrike" baseline="0" dirty="0"><a:latin typeface="Arial"/></a:rPr><a:t>Hello</a:t></a:r><a:endParaRPr lang="en-GB" dirty="0"/></a:p>"#;
