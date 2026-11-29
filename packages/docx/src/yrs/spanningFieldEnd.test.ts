@@ -35,6 +35,8 @@ const fieldStart = (code: string) =>
   fieldChar('begin') + `<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>` + fieldChar('separate');
 const textRun = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
 const paragraph = (content: string) => `<w:p>${content}</w:p>`;
+const identifiedParagraph = (content: string) =>
+  `<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="1ABC2000">${content}</w:p>`;
 const blockSdt = (content: string) =>
   '<w:sdt><w:sdtPr><w:id w:val="42"/><w:docPartObj>' +
   '<w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/>' +
@@ -465,7 +467,7 @@ for (const fullWrite of [false, true]) {
   const route = fullWrite ? 'whole' : 'session';
   test(`a body field closes in its table cell on ${route} saves`, async () => {
     const first = paragraph(fieldStart('TOC \\o "1-3" \\h') + textRun('Chapter One entry\t4'));
-    const last = paragraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
+    const last = identifiedParagraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
     const source = first + `<w:tbl><w:tr><w:tc>${last}</w:tc></w:tr></w:tbl>` + paragraph(textRun(BODY_NEXT));
     const xml = await editAndSave(source, session => {
       insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
@@ -548,7 +550,7 @@ for (const fullWrite of [false, true]) {
 
   test(`a body field closes in its nested table cell on ${route} saves`, async () => {
     const first = paragraph(fieldStart('TOC \\o "1-3" \\h') + textRun('Chapter One entry\t4'));
-    const last = paragraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
+    const last = identifiedParagraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
     const nested = `<w:tbl><w:tr><w:tc>${last}</w:tc></w:tr></w:tbl>`;
     const table = `<w:tbl><w:tr><w:tc>${nested}${paragraph(textRun('Outer cell'))}</w:tc></w:tr></w:tbl>`;
     const source = first + table + paragraph(textRun(BODY_NEXT));
@@ -566,7 +568,7 @@ for (const fullWrite of [false, true]) {
     const end = fieldChar('end');
     const outer = fieldStart('QUOTE OUTER') + textRun('OUTER');
     const nested = fieldStart('QUOTE LOCAL') + textRun('LOCAL') + end;
-    const table = `<w:tbl><w:tr><w:tc>${paragraph(end + textRun('CELL'))}</w:tc></w:tr></w:tbl>`;
+    const table = `<w:tbl><w:tr><w:tc>${identifiedParagraph(end + textRun('CELL'))}</w:tc></w:tr></w:tbl>`;
     const source = paragraph(outer + nested) + table + paragraph(textRun('AFTER')) + paragraph(textRun(BODY_NEXT));
     const xml = await editAndSave(source, session => {
       insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');

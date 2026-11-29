@@ -84,10 +84,9 @@ struct Opening {
 type ProjectedOpening<'a> = (&'a XmlElement, &'a Paragraph, usize);
 
 #[derive(Clone, Copy)]
-enum StoryBoundary<'a> {
+enum StoryBoundary {
     Body,
     Independent,
-    TableClosing(ProjectedOpening<'a>, &'a XmlElement),
 }
 
 struct Closing<'a> {
@@ -351,35 +350,17 @@ fn live_anchor(paragraph: &Paragraph) -> Option<&str> {
     }))
 }
 
-fn project_paragraphs(
-    source: &[(Vec<u32>, &XmlElement)],
-    model: &[BlockContent],
-    paragraphs: &[Option<SourceParagraph<'_>>],
+fn project_paragraph_identities<'a>(
+    source: impl Iterator<Item = &'a XmlElement> + Clone,
+    model: impl Iterator<Item = Option<&'a Paragraph>> + Clone,
     removed: &HashSet<u32>,
 ) -> Vec<Option<usize>> {
-    let ordinals = unique(model.iter().map(|block| paragraph(block)?.source_ordinal));
-    let ids = unique(
-        model
-            .iter()
-            .map(|block| parse_paragraph_id(paragraph(block)?.para_id.as_deref()?)),
-    );
-    let source_ids = unique(source.iter().map(|(_, element)| source_id(element)));
-    let controls = unique(model.iter().map(|block| match block {
-        BlockContent::BlockSdt(sdt) => sdt.properties.id.map(f64::to_bits),
-        _ => None,
-    }));
-    let source_controls = unique(source.iter().map(|(_, element)| control_id(element)));
-    let mut matches: Vec<_> = source
-        .iter()
+    let ordinals = unique(model.clone().map(|paragraph| paragraph?.source_ordinal));
+    let ids = unique(model.map(|paragraph| parse_paragraph_id(paragraph?.para_id.as_deref()?)));
+    let source_ids = unique(source.clone().map(source_id));
+    source
         .enumerate()
-        .map(|(index, (_, element))| {
-            if let Some(id) = control_id(element) {
-                return if source_controls.get(&id) == Some(&Some(index)) {
-                    controls.get(&id).copied().flatten()
-                } else {
-                    None
-                };
-            }
+        .map(|(index, element)| {
             let ordinal = element.paragraph_ordinal?;
             if removed.contains(&ordinal) {
                 return None;
@@ -393,7 +374,30 @@ fn project_paragraphs(
                 }
             })
         })
-        .collect();
+        .collect()
+}
+
+fn project_paragraphs(
+    source: &[(Vec<u32>, &XmlElement)],
+    model: &[BlockContent],
+    paragraphs: &[Option<SourceParagraph<'_>>],
+    removed: &HashSet<u32>,
+) -> Vec<Option<usize>> {
+    let mut matches = project_paragraph_identities(
+        source.iter().map(|(_, element)| *element),
+        model.iter().map(paragraph),
+        removed,
+    );
+    let controls = unique(model.iter().map(|block| match block {
+        BlockContent::BlockSdt(sdt) => sdt.properties.id.map(f64::to_bits),
+        _ => None,
+    }));
+    let source_controls = unique(source.iter().map(|(_, element)| control_id(element)));
+    for (id, index) in source_controls {
+        if let Some(index) = index {
+            matches[index] = controls.get(&id).copied().flatten();
+        }
+    }
     let is_removed = |index: usize| {
         source[index]
             .1
@@ -504,6 +508,10 @@ fn control_id(element: &XmlElement) -> Option<u64> {
     crate::xml::parse_javascript_integer_prefix(value).map(f64::to_bits)
 }
 
+fn note_id(id: f64) -> u64 {
+    (id + 0.0).to_bits()
+}
+
 fn paragraph(block: &BlockContent) -> Option<&Paragraph> {
     match block {
         BlockContent::Paragraph(paragraph) => Some(paragraph),
@@ -530,24 +538,21 @@ fn opening_field<'a>(
         })
 }
 
-fn table_closing_run<'a>(
-    table: &'a XmlElement,
-    target: Option<&XmlElement>,
-) -> Option<(&'a XmlElement, &'a XmlElement)> {
+fn table_closing_run(table: &XmlElement) -> Option<(&XmlElement, &XmlElement)> {
     let mut stack = vec![(table, None, None)];
     let mut depth = 0;
     let mut closing = None;
-    while let Some((element, cell, parent)) = stack.pop() {
-        let cell = cell.or_else(|| (element.local_name() == "tc").then_some(element));
-        if let Some(target) = target {
-            if std::ptr::eq(element, target) {
-                return Some((cell?, element));
-            }
-        } else if element.local_name() == "fldChar" {
+    while let Some((element, paragraph, parent)) = stack.pop() {
+        let paragraph = if element.name == "w:p" {
+            Some(element)
+        } else {
+            paragraph
+        };
+        if element.local_name() == "fldChar" {
             match element.attribute(Some("w"), "fldCharType") {
                 Some("begin") => depth += 1,
                 Some("end") if depth > 0 => depth -= 1,
-                Some("end") if closing.is_none() => closing = Some((cell?, parent?)),
+                Some("end") if closing.is_none() => closing = Some((paragraph?, parent?)),
                 Some("end" | "separate") if depth == 0 => return None,
                 _ => {}
             }
@@ -557,10 +562,55 @@ fn table_closing_run<'a>(
             children
                 .into_iter()
                 .rev()
-                .map(|child| (child, cell, Some(element))),
+                .map(|child| (child, paragraph, Some(element))),
         );
     }
     closing.filter(|_| depth == 0)
+}
+
+fn source_table_paragraphs<'a>(
+    table: &'a XmlElement,
+    target: &XmlElement,
+    paragraphs: &mut Vec<&'a XmlElement>,
+) -> Option<usize> {
+    let mut closer = None;
+    for (_, row) in table_part_elements(table, "tr") {
+        for (_, cell) in table_part_elements(row, "tc") {
+            let blocks = story_block_elements(cell);
+            for (index, &(_, element)) in blocks.iter().enumerate() {
+                match element.name.as_str() {
+                    "w:p" => {
+                        if std::ptr::eq(element, target)
+                            && !crosses_inline_bookmark(&blocks[..=index])
+                        {
+                            closer = Some(paragraphs.len());
+                        }
+                        paragraphs.push(element);
+                    }
+                    "w:tbl" => {
+                        closer = source_table_paragraphs(element, target, paragraphs).or(closer);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    closer
+}
+
+fn model_table_paragraphs<'a>(table: &'a Table, paragraphs: &mut Vec<&'a Paragraph>) {
+    for block in table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .flat_map(|cell| &cell.content)
+    {
+        match block {
+            BlockContent::Paragraph(paragraph) => paragraphs.push(paragraph),
+            BlockContent::Table(table) => model_table_paragraphs(table, paragraphs),
+            _ => {}
+        }
+    }
 }
 
 fn bookmark(element: &XmlElement) -> Option<(&str, f64)> {
@@ -986,13 +1036,26 @@ impl FieldSpans {
         part: Option<&S13SplicedPart>,
     ) -> Self {
         let mut plan = Self::default();
+        if !source.contains("fldChar") {
+            return plan;
+        }
+        let model_ids = unique(
+            notes
+                .iter()
+                .map(|note| (!note.is_separator()).then_some(note_id(note.id))),
+        );
         let mut notes = notes
             .iter()
-            .filter(|note| {
-                !note.is_separator() && note.verbatim_xml.is_none() && story_has_span(&note.content)
+            .enumerate()
+            .filter_map(|(index, note)| {
+                let id = note_id(note.id);
+                (model_ids.get(&id) == Some(&Some(index))
+                    && note.verbatim_xml.is_none()
+                    && story_has_span(&note.content))
+                .then_some((id, note))
             })
             .peekable();
-        if !source.contains("fldChar") || notes.peek().is_none() {
+        if notes.peek().is_none() {
             return plan;
         }
         let limits = ParseLimits::default();
@@ -1009,13 +1072,13 @@ impl FieldSpans {
             .children_named("w", note_name)
             .filter(|note| parse_note_type(note.attribute(Some("w"), "type")) == "normal")
             .collect();
-        let ids = unique(source_notes.iter().map(|note| {
+        let source_ids = unique(source_notes.iter().map(|note| {
             note.parse_numeric_attribute(Some("w"), "id", 1.0)
-                .map(f64::to_bits)
+                .map(note_id)
         }));
         let edits = SourceEdits::new(part);
-        for note in notes {
-            if let Some(index) = ids.get(&note.id.to_bits()).copied().flatten() {
+        for (id, note) in notes {
+            if let Some(index) = source_ids.get(&id).copied().flatten() {
                 plan.plan_story(
                     &story_block_elements(source_notes[index]),
                     &note.content,
@@ -1052,36 +1115,76 @@ impl FieldSpans {
         table: &Table,
         edits: &SourceEdits<'_>,
         selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
-        opener: Option<ProjectedOpening<'_>>,
-        target: Option<&XmlElement>,
     ) {
         let rows = table_part_elements(source, "tr");
         if rows.len() != table.rows.len() {
             return;
         }
-        let closing =
-            opener.and_then(|opener| table_closing_run(source, target).map(|run| (opener, run)));
         for ((_, source_row), row) in rows.into_iter().zip(&table.rows) {
             let cells = table_part_elements(source_row, "tc");
             if cells.len() != row.cells.len() {
                 continue;
             }
             for ((_, source_cell), cell) in cells.into_iter().zip(&row.cells) {
-                let boundary = match closing {
-                    Some((opener, (target, run))) if std::ptr::eq(source_cell, target) => {
-                        StoryBoundary::TableClosing(opener, run)
-                    }
-                    _ if story_has_span(&cell.content) => StoryBoundary::Independent,
-                    _ => continue,
-                };
-                self.plan_story(
-                    &story_block_elements(source_cell),
-                    &cell.content,
-                    edits,
-                    selected,
-                    boundary,
-                );
+                if story_has_span(&cell.content) {
+                    self.plan_story(
+                        &story_block_elements(source_cell),
+                        &cell.content,
+                        edits,
+                        selected,
+                        StoryBoundary::Independent,
+                    );
+                }
             }
+        }
+    }
+
+    fn plan_table_closing(
+        &mut self,
+        source: &XmlElement,
+        table: &Table,
+        opener: ProjectedOpening<'_>,
+        edits: &SourceEdits<'_>,
+        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+    ) {
+        let Some((target, run)) = table_closing_run(source) else {
+            return;
+        };
+        let mut source_paragraphs = Vec::new();
+        let Some(index) = source_table_paragraphs(source, target, &mut source_paragraphs) else {
+            return;
+        };
+        let entry = SourceParagraph::read(index, target);
+        let [Some(closing)] = entry.closings.as_slice() else {
+            return;
+        };
+        if !std::ptr::eq(closing.run, run) {
+            return;
+        }
+        let mut model_paragraphs = Vec::new();
+        model_table_paragraphs(table, &mut model_paragraphs);
+        let matches = project_paragraph_identities(
+            source_paragraphs.iter().copied(),
+            model_paragraphs.iter().copied().map(Some),
+            &edits.removed,
+        );
+        if let Some(closer) = matches[index].map(|index| model_paragraphs[index])
+            && closer
+                .source_ordinal
+                .is_none_or(|ordinal| Some(ordinal) == target.paragraph_ordinal)
+        {
+            let patch = target
+                .paragraph_ordinal
+                .and_then(|id| edits.patches.get(&id).copied());
+            self.plan_pair(
+                opener,
+                (target, closer),
+                closing,
+                &entry.text,
+                None,
+                patch,
+                selected,
+            );
         }
     }
 
@@ -1091,7 +1194,7 @@ impl FieldSpans {
         model: &[BlockContent],
         edits: &SourceEdits<'_>,
         selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
-        boundary: StoryBoundary<'_>,
+        boundary: StoryBoundary,
     ) {
         let mut paragraphs: Vec<_> = source
             .iter()
@@ -1153,13 +1256,10 @@ impl FieldSpans {
                                         && !crosses_inline_bookmark(&source[opening.block..end]))
                                         .then_some((source[opening.block].1, opener, field_index))
                                 });
-                            let (opener, target) = match boundary {
-                                StoryBoundary::TableClosing(opener, target) => {
-                                    (Some(opener), Some(target))
-                                }
-                                _ => (opener, None),
-                            };
-                            self.plan_table(element, table, edits, selected, opener, target);
+                            self.plan_table(element, table, edits, selected);
+                            if let Some(opener) = opener {
+                                self.plan_table_closing(element, table, opener, edits, selected);
+                            }
                         }
                         _ => {}
                     }
@@ -1167,28 +1267,11 @@ impl FieldSpans {
                 continue;
             };
             if !entry.closings.is_empty() {
-                let element = source[end].1;
-                let ordinal = element.paragraph_ordinal;
-                let patch = ordinal.and_then(|id| edits.patches.get(&id).copied());
                 let opening = pending.take();
-                if let (StoryBoundary::TableClosing(opener, target), [Some(closing)]) =
-                    (boundary, entry.closings.as_slice())
-                    && std::ptr::eq(closing.run, target)
-                    && let Some(closer) = matches[end].and_then(|index| paragraph(&model[index]))
-                    && !crosses_inline_bookmark(&source[..=end])
-                {
-                    self.plan_pair(
-                        opener,
-                        (element, closer),
-                        closing,
-                        &entry.text,
-                        None,
-                        patch,
-                        selected,
-                    );
-                } else if let (Some(opening), [Some(closing)]) = (opening, entry.closings.as_slice())
-                {
+                if let (Some(opening), [Some(closing)]) = (opening, entry.closings.as_slice()) {
+                    let ordinal = source[end].1.paragraph_ordinal;
                     let deleted = ordinal.is_some_and(|id| edits.removed.contains(&id));
+                    let patch = ordinal.and_then(|id| edits.patches.get(&id).copied());
                     let next = following[end].or_else(|| {
                         source[end + 1..]
                             .iter()

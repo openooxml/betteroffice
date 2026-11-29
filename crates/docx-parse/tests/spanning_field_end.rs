@@ -1725,6 +1725,74 @@ fn a_body_field_keeps_its_end_in_a_nested_table_cell() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn a_body_field_follows_its_closing_paragraph_after_row_edits() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(0, &(field_start(r#"QUOTE "x""#) + &text_run("Opening")));
+    let row_zero = paragraph(1, &text_run("Row zero"));
+    let body = paragraph(4, &text_run(BODY_NEXT));
+    for (edit, closing) in [
+        ("delete", text_run("Row one") + &field_char("end")),
+        ("swap", text_run("Row one") + &field_char("end")),
+        (
+            "swap shared run",
+            r#"<w:r><w:t>Row one</w:t><w:fldChar w:fldCharType="end"/></w:r>"#.to_owned(),
+        ),
+        ("replace", text_run("Row one") + &field_char("end")),
+    ] {
+        let row_one = paragraph(2, &closing);
+        let table = format!(
+            "<w:tbl><w:tr><w:tc>{row_zero}</w:tc></w:tr><w:tr><w:tc>{row_one}</w:tc></w:tr></w:tbl>"
+        );
+        let outer = paragraph(3, &text_run("Outer cell"));
+        for (table, path) in [
+            (table.clone(), "/document/content/1/rows"),
+            (
+                format!("<w:tbl><w:tr><w:tc>{table}{outer}</w:tc></w:tr></w:tbl>"),
+                "/document/content/1/rows/0/cells/0/content/0/rows",
+            ),
+        ] {
+            let source_ordinals = edit == "delete";
+            let xml = format!("{first}{table}{body}");
+            let source = if source_ordinals {
+                package(&without_paragraph_ids(&xml))?
+            } else {
+                package(&xml)?
+            };
+            let mut request = save_request(&source, source_ordinals)?;
+            let rows = request
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .ok_or("missing table rows")?;
+            let end_text = match edit {
+                "delete" => {
+                    rows.remove(0);
+                    "Row one"
+                }
+                "replace" => {
+                    rows[1] = rows[0].clone();
+                    edit_runs(&mut rows[1], "Row zero", "Row two");
+                    rows[1]["cells"][0]["content"][0]["paraId"] = json!("00000006");
+                    "Opening"
+                }
+                _ => {
+                    rows.swap(0, 1);
+                    "Row one"
+                }
+            };
+            let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+            let xml = document_xml(&saved)?;
+            assert_eq!(xml.matches(BEGIN).count(), 1, "{edit} {path}: {xml}");
+            assert_eq!(xml.matches(END).count(), 1, "{edit} {path}: {xml}");
+            let end_text = format!(">{end_text}<");
+            let closer = story_paragraphs(&xml)
+                .find(|paragraph| paragraph.contains(&end_text))
+                .ok_or("missing closing paragraph")?;
+            assert!(closer.contains(END), "{edit} {path}: {xml}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn header_and_footer_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
     let first = paragraph(
         1,
@@ -1792,6 +1860,78 @@ fn footnote_and_endnote_fields_keep_their_closing_paragraphs() -> Result<(), Box
                 ["Note anchor".to_owned(), format!("{BODY_NEXT} edited")]
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_model_footnote_ids_skip_spanning_field_pairing() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(1, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(2, &(text_run("Note two") + &field_char("end")));
+    let content = without_paragraph_ids(&format!(r#"<w:footnote w:id="1">{first}{last}</w:footnote>"#));
+    let body = paragraph(0, r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    let source = package_with_story(&body, Some(("footnotes", "footnotes", &content)))?;
+    let mut request = save_request(&source, false)?;
+    let notes = request["footnotes"]
+        .as_array_mut()
+        .ok_or("missing footnotes")?;
+    let mut duplicate = notes[0].clone();
+    duplicate["content"].as_array_mut().unwrap().remove(0);
+    notes.push(duplicate);
+
+    let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+    let xml = part_xml(&saved, "word/footnotes.xml")?;
+    let notes: Vec<_> = xml.split("</w:footnote>").take(2).collect();
+    assert_eq!(xml.matches(r#"<w:footnote w:id="1">"#).count(), 2, "{xml}");
+    for note in &notes {
+        assert_eq!(
+            note.matches(BEGIN).count(),
+            note.matches(END).count(),
+            "{note}"
+        );
+    }
+    assert_eq!(field_marker_counts(notes[0]), [(1, 1), (0, 0)]);
+    assert_eq!(field_marker_counts(notes[1]), [(0, 0)]);
+    Ok(())
+}
+
+#[test]
+fn footnote_pairing_normalizes_zero_ids() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(1, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(2, &(text_run("Note two") + &field_char("end")));
+    let body = paragraph(0, r#"<w:r><w:footnoteReference w:id="0"/></w:r>"#);
+    let other = paragraph(3, &text_run("Other note"));
+    for (content, id, counts) in [
+        (
+            format!(r#"<w:footnote w:id="-0">{first}{last}</w:footnote>"#),
+            0.0,
+            [(1, 0), (0, 1)],
+        ),
+        (
+            format!(r#"<w:footnote w:id="0">{first}{last}</w:footnote>"#),
+            -0.0,
+            [(1, 0), (0, 1)],
+        ),
+        (
+            format!(
+                r#"<w:footnote w:id="-0">{other}</w:footnote><w:footnote w:id="0">{first}{last}</w:footnote>"#
+            ),
+            0.0,
+            [(1, 1), (0, 0)],
+        ),
+    ] {
+        let source = package_with_story(&body, Some(("footnotes", "footnotes", &content)))?;
+        let mut request = save_request(&source, false)?;
+        let notes = request["footnotes"]
+            .as_array_mut()
+            .ok_or("missing footnotes")?;
+        let mut note = notes.pop().ok_or("missing spanning footnote")?;
+        note["id"] = json!(id);
+        notes.clear();
+        notes.push(note);
+        let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+        let xml = part_xml(&saved, "word/footnotes.xml")?;
+        assert_eq!(field_marker_counts(&xml), counts, "{content}");
     }
     Ok(())
 }
