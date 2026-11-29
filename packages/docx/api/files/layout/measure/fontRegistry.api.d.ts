@@ -154,6 +154,7 @@ export declare class TextMeasureFontRegistry {
      */
     private bufferIds;
     private loaderIds;
+    private slicedIds;
     private scriptIds;
     /** Settled per-script, per-requested-family results for the synchronous view. */
     private scriptResults;
