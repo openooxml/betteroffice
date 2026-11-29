@@ -18,7 +18,8 @@ use docx_edit::structured::{
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
-    SegmentContent, SpliceAnchor, StoryRange, StorySegment, seed_from_docx_with_generation,
+    SegmentContent, SpliceAnchor, StoryRange, StorySegment,
+    seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
 use docx_parse::block::BlockContent;
@@ -51,6 +52,7 @@ use crate::{
 };
 
 mod model_save;
+mod text_box_edit;
 
 /// The product worker's save seed caps (`residentEngineWorker.ts`).
 const SAVE_SEED_MAX_PARAGRAPHS: u32 = 4096;
@@ -61,7 +63,10 @@ pub struct Document {
     pub(crate) original_parts: Vec<(String, Vec<u8>)>,
     source: Vec<u8>,
     seed: String,
-    model: DocumentModel,
+    model: ModelSlot,
+    pub(crate) nesting_depth: usize,
+    #[cfg(feature = "raster")]
+    pub(crate) source_depth: usize,
     /// By body paragraph ordinal, the fresh ID handed to a paragraph that
     /// repeats an earlier paragraph's ID and the authored ID it saves with
     /// until it is edited or the model is changed.
@@ -71,7 +76,7 @@ pub struct Document {
     session_baseline: Option<SavedFields>,
     session_edits: Vec<SessionEdit>,
     dirty: Dirty,
-    parse_limits: ParseLimits,
+    pub(crate) parse_limits: ParseLimits,
     #[cfg(feature = "raster")]
     default_limits: bool,
     #[cfg(any(feature = "fonts", feature = "raster"))]
@@ -80,6 +85,29 @@ pub struct Document {
     pub(crate) font_manager: FontManager,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+}
+
+struct ModelSlot(Option<DocumentModel>);
+
+impl std::ops::Deref for ModelSlot {
+    type Target = DocumentModel;
+
+    fn deref(&self) -> &DocumentModel {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for ModelSlot {
+    fn deref_mut(&mut self) -> &mut DocumentModel {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || drop((model, baseline)));
+    }
 }
 
 /// What changed since open.
@@ -116,51 +144,59 @@ impl Document {
         let _ = options;
         #[cfg(feature = "fonts")]
         let font_manager = FontManager::new(&options.font_source, options.font_loading)?;
-        let (parsed, original_parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
-            bytes,
-            S9ParseOptions {
-                source_ordinals: true,
-                ..S9ParseOptions::default()
-            },
-            limits,
-        )?;
-        let mut document = parsed.document;
-        let authored_ids =
-            address_repeated_paragraphs(&mut document.package.document.content, &original_parts);
-        let model = model_from_package(
-            document.package,
-            document.template_variables.unwrap_or_default(),
-            document.warnings.unwrap_or_default(),
-        );
-        let document = Self {
-            original_parts,
-            source: bytes.to_vec(),
-            seed: format!("{:x}", Sha256::digest(bytes)),
-            session_baseline: Some(SavedFields::of(&model)),
-            session_edits: Vec::new(),
-            dirty: Dirty::Clean,
-            parse_limits: limits.clone(),
-            #[cfg(feature = "raster")]
-            default_limits: *limits == ParseLimits::default(),
-            model,
-            opened_ids: authored_ids.clone(),
-            authored_ids,
-            #[cfg(any(feature = "fonts", feature = "raster"))]
-            fonts: Mutex::new(crate::font::FontRegistry::default()),
+        let (parsed, original_parts, nesting_depth) =
+            docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+                bytes,
+                S9ParseOptions {
+                    source_ordinals: true,
+                    ..S9ParseOptions::default()
+                },
+                limits,
+            )?;
+        docx_parse::nesting::with_nesting_stack(nesting_depth, || {
+            let mut document = parsed.document;
+            let authored_ids = address_repeated_paragraphs(
+                &mut document.package.document.content,
+                &original_parts,
+            );
+            let model = model_from_package(
+                document.package,
+                document.template_variables.unwrap_or_default(),
+                document.warnings.unwrap_or_default(),
+            );
+            let document = Self {
+                original_parts,
+                source: bytes.to_vec(),
+                seed: format!("{:x}", Sha256::digest(bytes)),
+                session_baseline: Some(SavedFields::of(&model)),
+                session_edits: Vec::new(),
+                dirty: Dirty::Clean,
+                parse_limits: limits.clone(),
+                #[cfg(feature = "raster")]
+                default_limits: *limits == ParseLimits::default(),
+                model: ModelSlot(Some(model)),
+                nesting_depth,
+                #[cfg(feature = "raster")]
+                source_depth: nesting_depth,
+                opened_ids: authored_ids.clone(),
+                authored_ids,
+                #[cfg(any(feature = "fonts", feature = "raster"))]
+                fonts: Mutex::new(crate::font::FontRegistry::default()),
+                #[cfg(feature = "fonts")]
+                font_manager,
+                #[cfg(feature = "raster")]
+                images: crate::render::ImageRegistry::default(),
+            };
             #[cfg(feature = "fonts")]
-            font_manager,
-            #[cfg(feature = "raster")]
-            images: crate::render::ImageRegistry::default(),
-        };
-        #[cfg(feature = "fonts")]
-        let mut document = document;
-        #[cfg(feature = "fonts")]
-        document.load_embedded_fonts()?;
-        #[cfg(feature = "fonts")]
-        for font in &options.fonts {
-            document.register_font(&font.family, font.bold, font.italic, &font.data)?;
-        }
-        Ok(document)
+            let mut document = document;
+            #[cfg(feature = "fonts")]
+            document.load_embedded_fonts()?;
+            #[cfg(feature = "fonts")]
+            for font in &options.fonts {
+                document.register_font(&font.family, font.bold, font.italic, &font.data)?;
+            }
+            Ok(document)
+        })
     }
 
     pub fn model(&self) -> &DocumentModel {
@@ -171,12 +207,15 @@ impl Document {
     /// paragraph's ID then save with the fresh IDs they read with.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
         self.dirty = Dirty::ModelChanged;
+        self.nesting_depth = self
+            .nesting_depth
+            .max(docx_parse::nesting::MAX_NESTING_CEILING);
         self.authored_ids.clear();
         &mut self.model
     }
 
-    pub fn into_model(self) -> DocumentModel {
-        self.model
+    pub fn into_model(mut self) -> DocumentModel {
+        self.model.0.take().unwrap()
     }
 
     /// Whether the model is unchanged since an open under the default limits.
@@ -210,15 +249,19 @@ impl Document {
     /// included. One that repeats an earlier paragraph's ID carries a fresh ID,
     /// which a save writes once the paragraph is edited.
     pub fn paragraphs(&self) -> Vec<&Paragraph> {
-        let mut paragraphs = Vec::new();
-        collect_paragraphs(&self.model.body.content, &mut paragraphs);
-        paragraphs
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let mut paragraphs = Vec::new();
+            collect_paragraphs(&self.model.body.content, &mut paragraphs);
+            paragraphs
+        })
     }
 
     pub fn tables(&self) -> Vec<&Table> {
-        let mut tables = Vec::new();
-        collect_tables(&self.model.body.content, &mut tables);
-        tables
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let mut tables = Vec::new();
+            collect_tables(&self.model.body.content, &mut tables);
+            tables
+        })
     }
 
     /// The body paragraph with `para_id`; `None` when no paragraph or several have it.
@@ -311,88 +354,70 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        self.unique_located(locator, label)?;
-        let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
-            .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
-        let template = plain_run_template(paragraph)
-            .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
-        let edited_id = paragraph.para_id.clone();
-        let current = get_paragraph_text(paragraph);
-        let style = paragraph
-            .formatting
-            .as_ref()
-            .and_then(|formatting| formatting.style_id.as_deref())
-            .unwrap_or("Normal");
-        let alignment = paragraph
-            .formatting
-            .as_ref()
-            .and_then(|formatting| formatting.alignment.as_deref())
-            .unwrap_or("left");
-        let editor = EditingDoc::new(client_id);
-        match edited_id.as_deref() {
-            Some(para_id) => editor
-                .create_story_with_paragraph_id("body", para_id, &current, style, alignment)?,
-            None => editor.create_story("body", &current, style, alignment)?,
-        };
-        let receipt = editor.replace_range(
-            context,
-            StoryRange::new("body", 0, utf16_len(&current)),
-            text,
-        )?;
-        let edited = editor
-            .paragraphs("body")?
-            .into_iter()
-            .next()
-            .map(|paragraph| paragraph.text)
-            .unwrap_or_default();
-        replace_plain_run(paragraph, edited.clone(), template);
-        let replacement = paragraph.clone();
-        replace_section_paragraphs(&mut self.model.body, locator, &replacement);
-        if self.dirty == Dirty::Clean {
-            self.dirty = Dirty::LoggedEdits;
-        }
-        self.authored_ids
-            .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
-        let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
-            (Some(baseline), Some(ordinal)) => {
-                baseline
-                    .replace_text(locator, &edited)
-                    .then(|| SessionEdit {
-                        para_id: edited_id,
-                        ordinal,
-                        text: text.to_owned(),
-                        expected: edited,
-                        context: context.clone(),
-                    })
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            match (self.unique_located(locator, label), locator) {
+                (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
+                    return self.replace_text_box_paragraph(id, text, client_id, context);
+                }
+                (Err(error), _) => return Err(error),
+                (Ok(_), _) => {}
             }
-            _ => None,
-        };
-        match mirrored {
-            Some(edit) => self.session_edits.push(edit),
-            None => self.session_baseline = None,
-        }
-        Ok(receipt)
+            let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
+                .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
+            let edited_id = paragraph.para_id.clone();
+            let (receipt, edited) =
+                edit_plain_paragraph(paragraph, label, text, client_id, context)?;
+            let replacement = paragraph.clone();
+            replace_section_paragraphs(&mut self.model.body, locator, &replacement);
+            if self.dirty == Dirty::Clean {
+                self.dirty = Dirty::LoggedEdits;
+            }
+            self.authored_ids
+                .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
+            let mirrored =
+                match (&mut self.session_baseline, replacement.source_ordinal) {
+                    (Some(baseline), Some(ordinal)) => baseline
+                        .replace_text(locator, &edited)
+                        .then(|| SessionEdit {
+                            para_id: edited_id,
+                            ordinal,
+                            text: text.to_owned(),
+                            expected: edited,
+                            context: context.clone(),
+                        }),
+                    _ => None,
+                };
+            match mirrored {
+                Some(edit) => self.session_edits.push(edit),
+                None => self.session_baseline = None,
+            }
+            Ok(receipt)
+        })
     }
 
     /// Exports the current model as read-only structured content. Anchors address the returned
     /// snapshot; source-part provenance is kept only where the opened package still matches.
     pub fn export_structured(&self, options: &ExportOptions) -> Result<DocxStructuredContent> {
-        Ok(export_package_structured(
-            self.envelope(),
-            &self.original_parts,
-            options,
-        )?)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            Ok(export_package_structured(
+                self.envelope(),
+                &self.original_parts,
+                options,
+            )?)
+        })
     }
 
     /// [`Document::export_structured`] rendered as Markdown.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
-        let content = self.export_structured(options)?;
-        render_docx_markdown(
-            &content,
-            &MarkdownOptions {
-                max_bytes: options.max_bytes,
-            },
-        )
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let content = self.export_structured(options)?;
+            render_docx_markdown(
+                &content,
+                &MarkdownOptions {
+                    max_bytes: options.max_bytes,
+                },
+            )
+        })
     }
 
     /// Lists the content controls of the current model in document order. Control ids and
@@ -402,11 +427,13 @@ impl Document {
         &self,
         options: &ContentControlsOptions,
     ) -> Result<ContentControlsSnapshot> {
-        Ok(list_package_content_controls(
-            self.envelope(),
-            &self.original_parts,
-            options,
-        )?)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            Ok(list_package_content_controls(
+                self.envelope(),
+                &self.original_parts,
+                options,
+            )?)
+        })
     }
 
     /// The content controls of the current model that match `query` exactly.
@@ -415,12 +442,14 @@ impl Document {
         query: &ContentControlQuery,
         options: &ContentControlsOptions,
     ) -> Result<ContentControlsSnapshot> {
-        Ok(find_package_content_controls(
-            self.envelope(),
-            &self.original_parts,
-            query,
-            options,
-        )?)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            Ok(find_package_content_controls(
+                self.envelope(),
+                &self.original_parts,
+                query,
+                options,
+            )?)
+        })
     }
 
     /// The current model as the parsed package seeding reads.
@@ -458,65 +487,70 @@ impl Document {
 
     #[cfg(feature = "fonts")]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
-        input.clamp_column_counts();
-        let requirements =
-            self.font_requirements(input.measured.iter().map(|measured| &measured.block));
-        let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
-        fonts.resolve(&self.font_manager, &requirements)?;
-        if fonts.chains.is_empty() {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            input.clamp_column_counts();
+            let requirements =
+                self.font_requirements(input.measured.iter().map(|measured| &measured.block));
+            let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+            fonts.resolve(&self.font_manager, &requirements)?;
+            if fonts.chains.is_empty() {
+                let layout = docx_layout::compute_layout_input(&mut input)?;
+                let display_list =
+                    docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
+                return Ok(LayoutResult {
+                    layout,
+                    display_list,
+                });
+            }
+            let chains = fonts.layout_chains(&requirements);
+            let package = serde_json::json!({
+                "settings": { "compatibilityFlags": &self.model.settings.compatibility_flags }
+            });
+            let mut config: docx_layout::measure_blocks::MeasurementConfig =
+                serde_json::from_value(docx_edit::layout_request::measurement(&package))
+                    .map_err(|error| Error::Render(error.to_string()))?;
+            config.font_chains = chains.clone();
+            let widths = crate::font::measurement_widths(&input)?;
+            docx_layout::with_measure_font_store(&mut fonts.store, || {
+                let has_floats =
+                    input
+                        .measured
+                        .iter()
+                        .zip(&widths)
+                        .any(|(measured, (width, _))| {
+                            has_floating_zones(&measured.block, *width, &config)
+                        });
+                if has_floats {
+                    return;
+                }
+                for (measured, (width, remeasure)) in input.measured.iter_mut().zip(widths) {
+                    if !remeasure {
+                        continue;
+                    }
+                    let mut block = measured.block.clone();
+                    if let Ok(measure) =
+                        docx_layout::measure_blocks::measure_block(&mut block, width, &config)
+                        && !docx_layout::measure_blocks::measured_synthetically([&measure])
+                    {
+                        measured.block = block;
+                        measured.measure = measure;
+                    }
+                }
+            });
             let layout = docx_layout::compute_layout_input(&mut input)?;
+            let extras = serde_json::json!({ "fontChains": chains }).to_string();
             let display_list =
-                docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
-            return Ok(LayoutResult {
+                docx_layout::display_list::build_display_list_value_from_resident_with_fonts(
+                    &input,
+                    &layout,
+                    &extras,
+                    &fonts.store,
+                )
+                .map_err(Error::DisplayList)?;
+            Ok(LayoutResult {
                 layout,
                 display_list,
-            });
-        }
-        let chains = fonts.layout_chains(&requirements);
-        let package = serde_json::json!({
-            "settings": { "compatibilityFlags": &self.model.settings.compatibility_flags }
-        });
-        let mut config: docx_layout::measure_blocks::MeasurementConfig =
-            serde_json::from_value(docx_edit::layout_request::measurement(&package))
-                .map_err(|error| Error::Render(error.to_string()))?;
-        config.font_chains = chains.clone();
-        let widths = crate::font::measurement_widths(&input)?;
-        docx_layout::with_measure_font_store(&mut fonts.store, || {
-            let has_floats = input
-                .measured
-                .iter()
-                .zip(&widths)
-                .any(|(measured, (width, _))| has_floating_zones(&measured.block, *width, &config));
-            if has_floats {
-                return;
-            }
-            for (measured, (width, remeasure)) in input.measured.iter_mut().zip(widths) {
-                if !remeasure {
-                    continue;
-                }
-                let mut block = measured.block.clone();
-                if let Ok(measure) =
-                    docx_layout::measure_blocks::measure_block(&mut block, width, &config)
-                    && !docx_layout::measure_blocks::measured_synthetically([&measure])
-                {
-                    measured.block = block;
-                    measured.measure = measure;
-                }
-            }
-        });
-        let layout = docx_layout::compute_layout_input(&mut input)?;
-        let extras = serde_json::json!({ "fontChains": chains }).to_string();
-        let display_list =
-            docx_layout::display_list::build_display_list_value_from_resident_with_fonts(
-                &input,
-                &layout,
-                &extras,
-                &fonts.store,
-            )
-            .map_err(Error::DisplayList)?;
-        Ok(LayoutResult {
-            layout,
-            display_list,
+            })
         })
     }
 
@@ -550,13 +584,15 @@ impl Document {
 
     #[cfg(not(feature = "fonts"))]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
-        input.clamp_column_counts();
-        let layout = docx_layout::compute_layout_input(&mut input)?;
-        let display_list =
-            docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
-        Ok(LayoutResult {
-            layout,
-            display_list,
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            input.clamp_column_counts();
+            let layout = docx_layout::compute_layout_input(&mut input)?;
+            let display_list =
+                docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
+            Ok(LayoutResult {
+                layout,
+                display_list,
+            })
         })
     }
 
@@ -576,38 +612,40 @@ impl Document {
 
     /// [`Document::save_with_options`] with what the save kept as source bytes or dropped.
     pub fn save_report_with_options(&self, options: SaveOptions) -> Result<SaveReport> {
-        if self.dirty == Dirty::ModelChanged {
-            return self.save_model_report(options);
-        }
-        let determinism = SerializerDeterminism {
-            seed: self.seed.clone(),
-            now: options.now,
-        };
-        if self.dirty == Dirty::Clean
-            && !options.update_modified_date
-            && options.modified_by.is_none()
-        {
-            determinism.validate()?;
-            return Ok(SaveReport {
-                bytes: self.source.clone(),
-                kept_unchanged: None,
-                structure_dropped: None,
-                whole_model_write: false,
-            });
-        }
-        let paragraph_ids = self.session_save_plan()?;
-        let whole_model_write = paragraph_ids.is_none();
-        let request = self.save_request(
-            determinism,
-            options.update_modified_date,
-            options.modified_by,
-            paragraph_ids,
-        );
-        #[cfg(test)]
-        session_save_tests::count_package_write();
-        let (bytes, report) =
-            write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
-        Ok(save_report(bytes, report, whole_model_write))
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if self.dirty == Dirty::ModelChanged {
+                return self.save_model_report(options);
+            }
+            let determinism = SerializerDeterminism {
+                seed: self.seed.clone(),
+                now: options.now,
+            };
+            if self.dirty == Dirty::Clean
+                && !options.update_modified_date
+                && options.modified_by.is_none()
+            {
+                determinism.validate()?;
+                return Ok(SaveReport {
+                    bytes: self.source.clone(),
+                    kept_unchanged: None,
+                    structure_dropped: None,
+                    whole_model_write: false,
+                });
+            }
+            let paragraph_ids = self.session_save_plan()?;
+            let whole_model_write = paragraph_ids.is_none();
+            let request = self.save_request(
+                determinism,
+                options.update_modified_date,
+                options.modified_by,
+                paragraph_ids,
+            );
+            #[cfg(test)]
+            session_save_tests::count_package_write();
+            let (bytes, report) =
+                write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
+            Ok(save_report(bytes, report, whole_model_write))
+        })
     }
 
     fn save_request(
@@ -655,7 +693,12 @@ impl Document {
         let session = EditingDoc::new(1);
         #[cfg(test)]
         session_save_tests::count_session_seed();
-        let seeded = seed_from_docx_with_generation(&session, &self.source, &self.seed[..32]);
+        let seeded = seed_from_docx_with_generation_and_limits(
+            &session,
+            &self.source,
+            &self.seed[..32],
+            &self.parse_limits,
+        );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
         if seeded.is_err() {
@@ -1225,6 +1268,48 @@ fn plain_run_template(paragraph: &Paragraph) -> Option<RunTemplate> {
         run.property_changes.clone(),
         run.direction_scopes.clone(),
     )))
+}
+
+fn edit_plain_paragraph(
+    paragraph: &mut Paragraph,
+    label: &str,
+    text: &str,
+    client_id: u64,
+    context: &EditCtx,
+) -> Result<(Receipt, String)> {
+    let template = plain_run_template(paragraph)
+        .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
+    let current = get_paragraph_text(paragraph);
+    let style = paragraph
+        .formatting
+        .as_ref()
+        .and_then(|formatting| formatting.style_id.as_deref())
+        .unwrap_or("Normal");
+    let alignment = paragraph
+        .formatting
+        .as_ref()
+        .and_then(|formatting| formatting.alignment.as_deref())
+        .unwrap_or("left");
+    let editor = EditingDoc::new(client_id);
+    match paragraph.para_id.as_deref() {
+        Some(para_id) => {
+            editor.create_story_with_paragraph_id("body", para_id, &current, style, alignment)?
+        }
+        None => editor.create_story("body", &current, style, alignment)?,
+    };
+    let receipt = editor.replace_range(
+        context,
+        StoryRange::new("body", 0, utf16_len(&current)),
+        text,
+    )?;
+    let edited = editor
+        .paragraphs("body")?
+        .into_iter()
+        .next()
+        .map(|paragraph| paragraph.text)
+        .unwrap_or_default();
+    replace_plain_run(paragraph, edited.clone(), template);
+    Ok((receipt, edited))
 }
 
 fn replace_plain_run(paragraph: &mut Paragraph, text: String, template: RunTemplate) {

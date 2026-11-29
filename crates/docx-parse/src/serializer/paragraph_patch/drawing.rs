@@ -85,7 +85,7 @@ fn equivalent(source: &str, lowered: &Lowered, node: usize, left: &str, right: &
     }
 }
 
-fn seeded_smart_art(unit: &UnitV1) -> bool {
+fn seeded_smart_art(unit: &UnitV1, depth: usize) -> bool {
     let UnitV1::Atom {
         atom_kind, payload, ..
     } = unit
@@ -96,7 +96,7 @@ fn seeded_smart_art(unit: &UnitV1) -> bool {
         "shape" => payload
             .get("shapeJson")
             .and_then(Value::as_str)
-            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|json| crate::json::reparse_scanned_model::<Value>(json, depth).ok())
             .is_some_and(|shape| {
                 ["drawingXml", "drawingRunXml"]
                     .iter()
@@ -110,17 +110,22 @@ fn seeded_smart_art(unit: &UnitV1) -> bool {
     }
 }
 
-fn smart_art_cell(source: &str, lowered: &Lowered, cell: &Cell) -> bool {
+fn smart_art_cell(source: &str, lowered: &Lowered, cell: &Cell, depth: usize) -> bool {
     let node = &lowered.xml.nodes[cell.node];
     node.word("drawing")
-        && (is_smart_art(source, &lowered.xml, node) || seeded_smart_art(&cell.unit))
+        && (is_smart_art(source, &lowered.xml, node) || seeded_smart_art(&cell.unit, depth))
 }
 
-pub(super) fn bind(source: &str, lowered: &Lowered, units: &[UnitV1]) -> Result<(), Failure> {
+pub(super) fn bind(
+    source: &str,
+    lowered: &Lowered,
+    units: &[UnitV1],
+    depth: usize,
+) -> Result<(), Failure> {
     if !lowered
         .cells
         .iter()
-        .any(|cell| smart_art_cell(source, lowered, cell))
+        .any(|cell| smart_art_cell(source, lowered, cell, depth))
     {
         return Ok(());
     }
@@ -130,7 +135,7 @@ pub(super) fn bind(source: &str, lowered: &Lowered, units: &[UnitV1]) -> Result<
         .take(lowered.cells.len())
     {
         let cell = &lowered.cells[at];
-        if !smart_art_cell(source, lowered, cell) {
+        if !smart_art_cell(source, lowered, cell, depth) {
             continue;
         }
         let UnitV1::Atom {
@@ -145,7 +150,7 @@ pub(super) fn bind(source: &str, lowered: &Lowered, units: &[UnitV1]) -> Result<
         let shape = payload
             .get("shapeJson")
             .and_then(Value::as_str)
-            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+            .and_then(|json| crate::json::reparse_scanned_model::<Value>(json, depth).ok());
         let xml = match atom_kind.as_str() {
             "shape" => shape
                 .as_ref()
@@ -222,11 +227,12 @@ pub(super) fn validate_edits(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
+    depth: usize,
 ) -> Result<(), Failure> {
     let drawings: Vec<_> = lowered
         .cells
         .iter()
-        .filter(|cell| smart_art_cell(source, lowered, cell))
+        .filter(|cell| smart_art_cell(source, lowered, cell, depth))
         .collect();
     if drawings.is_empty() {
         return Ok(());

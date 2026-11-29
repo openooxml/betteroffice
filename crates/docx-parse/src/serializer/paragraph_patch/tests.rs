@@ -95,7 +95,7 @@ fn base_preserving_more_runs_refuses_different_smart_tag_ancestry() {
     let source = ParagraphPatchSource::new(source.to_owned());
     assert!(
         source
-            .base_preserving_more_runs(0, &base, &recorded)
+            .base_preserving_more_runs(0, &base, &recorded, 0)
             .is_none()
     );
 }
@@ -112,7 +112,7 @@ fn assert_word_replacement_keeps_recorded(body: &str) {
     assert!(!recorded_xml.contains("<w:t>KEEP</w:t>"));
     assert!(
         source
-            .base_preserving_more_runs(0, &base, &recorded)
+            .base_preserving_more_runs(0, &base, &recorded, 0)
             .is_none()
     );
 }
