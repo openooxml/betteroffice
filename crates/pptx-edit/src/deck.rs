@@ -5070,6 +5070,58 @@ mod tests {
     }
 
     #[test]
+    fn inserted_layout_placeholder_keeps_east_asian_typeface_through_save() {
+        let fixture = include_bytes!("../tests/fixtures/proposal-slide-props.pptx");
+        let session = DeckSession::open(fixture, 7128).unwrap();
+        let metadata = session.session_metadata().unwrap();
+        let context = EditCtx::local("title-placeholder");
+        session
+            .insert_slide_with_placeholders(&context, 1, Some(&metadata.layouts[0].part_path))
+            .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let story = &snapshot.slides[1].shapes[0].text_stories[0];
+        session
+            .insert_text(&context, &story.id, 0, "中文", &TextStyle::default())
+            .unwrap();
+        session
+            .format_text(
+                &context,
+                &story.id,
+                0,
+                2,
+                &TextStylePatch {
+                    font_family: Some("Microsoft YaHei".to_owned()),
+                    ..TextStylePatch::default()
+                },
+            )
+            .unwrap();
+
+        let saved = session.save().unwrap();
+        let reopened = DeckSession::open(&saved, 7129).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        let slide = &snapshot.slides[1];
+        assert_eq!(slide.shapes.len(), 1);
+        assert_eq!(
+            slide.shapes[0]
+                .placeholder
+                .as_ref()
+                .and_then(|p| p.placeholder_type.as_deref()),
+            Some("title")
+        );
+        let bytes = reopened
+            .package()
+            .part_bytes(slide.source_part_path.as_deref().unwrap())
+            .unwrap();
+        let xml = std::str::from_utf8(bytes).unwrap();
+        let run_end = xml.find("<a:t>中文</a:t>").unwrap();
+        let run = &xml[xml[..run_end].rfind("<a:r>").unwrap()..run_end];
+        assert!(
+            run.contains(r#"<a:ea typeface="Microsoft YaHei"/>"#),
+            "{run}"
+        );
+    }
+
+    #[test]
     fn insert_slide_with_placeholders_skips_master_footer_and_preserves_geometry() {
         let mut package = pptx_parse::parse_pptx(include_bytes!(
             "../tests/fixtures/proposal-slide-props.pptx"
