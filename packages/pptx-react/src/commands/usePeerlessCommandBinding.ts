@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, type Dispatch, type SetStateAction } from 'react';
+import { useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import { flushSync } from 'react-dom';
 import type { Translations } from '@betteroffice/pptx-i18n';
 import type { Proposal } from '@betteroffice/pptx';
@@ -47,9 +47,12 @@ function receipt(ack: PresentationCommandAck | null, env: PptxCommandEnvironment
 export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
   tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng,
 }: { tool: PptxEditorTool; setTool(tool: PptxEditorTool): void; openPicture(): void; save(): Promise<void>;
-  focus(): void; i18n?: Translations; zoom: number | 'fit'; setZoom(value: number | 'fit'): void; review: PeerlessReviewState; proposals: Proposal[]; setReview: Dispatch<SetStateAction<PeerlessReviewState>>; exportPng(): Promise<void> }) {
+  focus(): void; i18n?: Translations; zoom: number | 'fit'; setZoom(value: number | 'fit'): void; review: PeerlessReviewState; proposals: Proposal[]; setReview: Dispatch<SetStateAction<PeerlessReviewState>>; exportPng(): Promise<void> },
+  hiddenCommands?: ReadonlySet<PptxCommandId>) {
   const { t } = useMenuTranslation();
   const controller = useMemo(() => createPptxCommandController(), [run]);
+  const latestHiddenCommands = useRef(hiddenCommands);
+  latestHiddenCommands.current = hiddenCommands;
   const binding = useMemo(() => {
     const environment = (executing: boolean): PptxCommandEnvironment => {
       const view = run?.store.getSnapshot();
@@ -187,7 +190,7 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
         if (result.ok) focus();
         return result;
       },
-      chrome: () => ({ i18n }), focusEditor: focus,
+      chrome: () => ({ i18n, hiddenToolbarCommands: latestHiddenCommands.current }), focusEditor: focus,
     };
     return value;
   }, [run, tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, t]);
@@ -195,6 +198,7 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
     controller.attach(binding);
     return () => controller.detach(binding);
   }, [controller, binding]);
+  useLayoutEffect(() => controller.refresh(), [controller, hiddenCommands]);
   useLayoutEffect(() => {
     if (!run) return;
     let previous = JSON.stringify(binding.environment(false));

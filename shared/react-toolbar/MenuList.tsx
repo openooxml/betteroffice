@@ -202,6 +202,14 @@ export function MenuList({
   const openSubmenu = (entryId: string, focus: InitialFocus) =>
     setSubmenu({ id: entryId, focus });
 
+  const focusBeforeSubmenuSwitch = (next: string | null, target: HTMLElement) => {
+    const active = focusedElement.current;
+    if (submenu && submenu.id !== next && active && active === document.activeElement &&
+      active.closest('[role="menu"]') !== menuRef.current) {
+      target.focus({ preventScroll: true });
+    }
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof Node && !menuRef.current?.contains(event.target)) return;
     const item =
@@ -317,11 +325,7 @@ export function MenuList({
             onMouseDown={(event: ReactMouseEvent) => event.preventDefault()}
             onMouseEnter={(event) => {
               const next = isSubmenu && !entry.disabled ? entry.id : null;
-              const active = focusedElement.current;
-              if (submenu && submenu.id !== next && active && active === document.activeElement &&
-                active.closest('[role="menu"]') !== menuRef.current) {
-                event.currentTarget.focus({ preventScroll: true });
-              }
+              focusBeforeSubmenuSwitch(next, event.currentTarget);
               if (next !== null) openSubmenu(next, 'none');
               else if (submenu) setSubmenu(null);
               setHoveredEntry(entry.id);
@@ -329,10 +333,12 @@ export function MenuList({
             onMouseLeave={() => setHoveredEntry(null)}
             onFocus={() => setFocusedEntry(entry.id)}
             onBlur={() => setFocusedEntry((current) => (current === entry.id ? null : current))}
-            onClick={() => {
+            onClick={(event) => {
               if (entry.disabled) return;
-              if (isSubmenu) openSubmenu(entry.id, 'none');
-              else onSelect(entry, 'pointer');
+              if (isSubmenu) {
+                focusBeforeSubmenuSwitch(entry.id, event.currentTarget);
+                openSubmenu(entry.id, 'none');
+              } else onSelect(entry, 'pointer');
             }}
             style={{
               display: 'flex',

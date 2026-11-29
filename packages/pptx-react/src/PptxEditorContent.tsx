@@ -2795,8 +2795,9 @@ export function PptxEditorContent({
       proposalsAvailable,
       t,
       i18n,
+      hiddenCommands,
     ],
-  });
+  }, hiddenCommands);
   const presentingRef = useRef(presenting);
   presentingRef.current = presenting;
   useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,

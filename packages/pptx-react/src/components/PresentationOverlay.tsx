@@ -1,7 +1,9 @@
 import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { CanvasImageResolver, PresentationHandle } from '@betteroffice/pptx';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { pptxCommandController } from '../commands/createPptxCommandStore';
+import { PptxCommandContext } from '../commands/PptxCommandProvider';
 
 export function PresentationOverlay({
   handle,
@@ -28,6 +30,7 @@ export function PresentationOverlay({
   onExit: () => void;
   onError: (error: unknown) => void;
 }) {
+  const store = useContext(PptxCommandContext);
   const containerRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -81,8 +84,9 @@ export function PresentationOverlay({
       dialog.close();
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
         previousFocus.focus();
+      else if (!previousFocus?.isConnected && store) pptxCommandController(store)?.focusEditor();
     };
-  }, []);
+  }, [store]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

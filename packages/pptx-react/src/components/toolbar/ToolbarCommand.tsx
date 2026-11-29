@@ -1,4 +1,4 @@
-import { useContext, useId, useRef } from 'react';
+import { useCallback, useContext, useId, useLayoutEffect, useRef } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import type { ParagraphAlignment } from '@betteroffice/pptx';
 import type { TFunction, TranslationKey } from '@betteroffice/pptx-i18n';
@@ -10,6 +10,7 @@ import {
   type PptxPendingCommand,
 } from '../../commands/createPptxCommandStore';
 import { defaultArgs, isPluginCommandId } from '../../commands/descriptors';
+import { PptxCommandContext } from '../../commands/PptxCommandProvider';
 import { storeShortcut } from '../../commands/shortcutLabels';
 import { MAX_FONT_POINTS, MIN_FONT_POINTS, MAX_ZOOM, MIN_ZOOM } from '../../commands/evaluate';
 import { usePptxCommand, usePptxCommands, usePptxCommandState } from '../../commands/hooks';
@@ -431,7 +432,36 @@ function VisibleToolbarCommand({ id, children }: {
   children: ReactNode;
 }) {
   const hidden = useContext(HiddenToolbarCommandsContext);
-  return !isPluginCommandId(id) && hidden.has(id) ? null : children;
+  const store = useContext(PptxCommandContext);
+  const registry = useOverflowRegistry();
+  const isBuiltIn = !isPluginCommandId(id);
+  const isHidden = isBuiltIn && hidden.has(id);
+  const focused = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  const setControlRef = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) restoreFocus.current = focused.current !== null && focused.current === document.activeElement;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    const active = document.activeElement;
+    if (isHidden && store && (active === document.body || !active?.isConnected)) {
+      pptxCommandController(store)?.focusEditor();
+    }
+  });
+
+  if (isHidden) return null;
+  if (registry || !isBuiltIn) return children;
+  return (
+    <span
+      ref={setControlRef}
+      style={{ display: 'contents' }}
+      onFocus={(event) => { focused.current = event.target; }}
+    >
+      {children}
+    </span>
+  );
 }
 
 /**
