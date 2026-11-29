@@ -143,7 +143,7 @@ function syntheticSlices(base: string, fetchedFiles: string[]) {
   return { ref, transport, fetch, transfers, started };
 }
 
-function expectOwnedSliceFonts(faces: ProgressiveFontFace[], glyph: Uint8Array): void {
+function expectOwnedSliceFonts(faces: ProgressiveFontFace[], glyph: Uint8Array<ArrayBuffer>): void {
   const buffers = faces.map((face) => face.bytes());
   expect(new Set(buffers).size).toBe(3);
   const charStrings = buffers.map((bytes) => new DataView(bytes, sfntPrefixLength));
