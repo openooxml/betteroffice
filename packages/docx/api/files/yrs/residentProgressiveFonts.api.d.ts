@@ -15,7 +15,7 @@ export interface ProgressiveFontSource {
 export interface ProgressiveFontSpec {
     slot: number;
     source: ProgressiveFontSource;
-    /** Load every outline of the face once the editor is idle, so any character in it draws without waiting. */
+    /** @internal Load every outline of the face once the editor is idle, so any character in it draws without waiting. */
     fill?: boolean;
 }
 /** What the worker uses of a face `@betteroffice/fonts/progressive` opens. */
