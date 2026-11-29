@@ -58,9 +58,11 @@ test.describe('docx editor on a phone', () => {
     const { scrollWidth, clientWidth } = await pagesScroller(page).evaluate(scroller => ({
       scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth,
     }));
-    const { width } = await renderedBox(firstPageCanvas(page));
+    const { x, width } = await renderedBox(firstPageCanvas(page));
+    const toggle = await renderedBox(page.locator('.docx-outline-toggle'));
     expect.soft(scrollWidth, 'Pages scroller width including overflow').toBeLessThanOrEqual(clientWidth + 1);
     expect.soft(width, 'First page canvas width in CSS pixels').toBeGreaterThanOrEqual(0.85 * clientWidth);
+    expect.soft(x, 'First page starts after the outline toggle').toBeGreaterThanOrEqual(toggle.x + toggle.width - 1);
     expect(width, 'First page canvas width in CSS pixels').toBeLessThanOrEqual(clientWidth + 1);
   });
 
@@ -165,6 +167,7 @@ test.describe('docx editor on a phone', () => {
       await cdp.detach();
     }
 
+    await expect(pagesHost(page)).toHaveCSS('touch-action', 'manipulation');
     await expect(selection).toContainText(/selected/i);
     await documentInput(page).press('ControlOrMeta+c');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selectionWord);

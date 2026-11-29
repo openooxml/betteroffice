@@ -132,7 +132,7 @@ import {
 import { useFloatingCommentBtn } from './DocxEditor/hooks/useFloatingCommentBtn';
 import { useActiveEditor } from './DocxEditor/hooks/useActiveEditor';
 import { useScrollPageInfo } from './DocxEditor/hooks/useScrollPageInfo';
-import useInitialPageFit from './DocxEditor/hooks/useInitialPageFit';
+import { useInitialPageFit } from './DocxEditor/hooks/useInitialPageFit';
 import { DocxEditorOverlays } from './DocxEditor/DocxEditorOverlays';
 import { DocxEditorDialogs } from './DocxEditor/DocxEditorDialogs';
 import { DocxEditorToolbar } from './DocxEditor/DocxEditorToolbar';
@@ -2499,9 +2499,12 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     : DEFAULT_PAGE_WIDTH;
 
   const fitted = useInitialPageFit(scrollContainerRef, initialZoom,
-    docBody ? maxPageWidthPx + 2 * outlineLeftAllowance : 0, state.zoom, handleZoomChange);
+    docBody ? maxPageWidthPx : 0, { showOutlineButton, reserveRuler: showRuler && (showOutlineButton || !readOnlyProp) },
+    state.zoom, handleZoomChange);
+  const pageFitInsets = showOutline ? undefined : fitted;
   const layoutMinWidth = minLayoutWidth({
-    outlineLeftAllowance: fitted ? outlineLeftAllowance * Math.min(state.zoom, 1) : outlineLeftAllowance,
+    outlineLeftAllowance: pageFitInsets?.left ?? outlineLeftAllowance,
+    outlineRightAllowance: pageFitInsets?.right,
     maxPageWidthPx,
     zoom: state.zoom,
     sidebarOpen,
@@ -2739,6 +2742,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         showOutlineButton={showOutlineButton}
         sidebarOpen={sidebarOpen}
         minLayoutWidth={layoutMinWidth}
+        pageFitInsets={pageFitInsets}
         editorScrollLeft={editorScrollLeft}
         expandedSidebarItem={expandedSidebarItem}
         trackedChanges={trackedChanges}
@@ -2805,6 +2809,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
             }}
             sidebarOpen={sidebarOpen}
             zoom={state.zoom}
+            fitToWidth={!!fitted}
             interactive={!readOnly && yrsCore.replicaReady}
             fontFamilies={fontAliases}
           >
