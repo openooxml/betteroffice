@@ -9,7 +9,8 @@ import {
   isWrittenByCanonical,
   markHeaderFooterAlias,
 } from '../docx/headerFooterAliasProjection';
-import { type RustParagraphIds, writeDocumentWithRust } from '../docx/rustSaveFacade';
+import type { RustParagraphIds } from '../docx/rustSaveFacade';
+import { writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
 import type { Comment, Paragraph } from '../types/content';
@@ -729,7 +730,7 @@ export async function writeSessionSave(
       ? undefined
       : wholeBodySourceOrdinals(output, capture.identities);
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
-    const { buffer, warnings } = await writeDocumentWithRust(
+    const { buffer, warnings } = await writeDocumentWithRustOrdinals(
       lists.length ? withCreatedListIds(modelled, numIds) : modelled,
       source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals
     );
