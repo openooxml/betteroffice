@@ -150,24 +150,62 @@ fn without_paragraph_ids(xml: &str) -> String {
 }
 
 fn package(body: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    package_with_story(body, None)
+}
+
+fn package_with_story(
+    body: &str,
+    story: Option<(&str, &str, &str)>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut content_types = CONTENT_TYPES.to_owned();
+    let mut section = "<w:sectPr/>".to_owned();
+    let mut parts = vec![("_rels/.rels".to_owned(), ROOT_RELS.as_bytes().to_vec())];
+    if let Some((kind, root, content)) = story {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let target = if matches!(kind, "header" | "footer") {
+            section = format!(
+                r#"<w:sectPr><w:{kind}Reference xmlns:r="{rel}" w:type="default" r:id="rIdStory"/></w:sectPr>"#
+            );
+            format!("{kind}1.xml")
+        } else {
+            format!("{kind}.xml")
+        };
+        content_types.truncate(CONTENT_TYPES.len() - "</Types>".len());
+        content_types.push_str(&format!(
+            r#"<Override PartName="/word/{target}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
+        ));
+        let relationships = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStory" Type="{rel}/{kind}" Target="{target}"/></Relationships>"#
+        );
+        parts.push((
+            "word/_rels/document.xml.rels".to_owned(),
+            relationships.into_bytes(),
+        ));
+        let story_xml = format!(
+            r#"<w:{root} xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{content}</w:{root}>"#
+        );
+        parts.push((format!("word/{target}"), story_xml.into_bytes()));
+    }
     let document = format!(
-        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}{section}</w:body></w:document>"#
     );
-    Ok(ooxml_opc::rezip_parts(&[
-        (
-            "[Content_Types].xml".to_owned(),
-            CONTENT_TYPES.as_bytes().to_vec(),
-        ),
-        ("_rels/.rels".to_owned(), ROOT_RELS.as_bytes().to_vec()),
-        (DOCUMENT_PART.to_owned(), document.into_bytes()),
-    ])?)
+    parts.insert(
+        0,
+        ("[Content_Types].xml".to_owned(), content_types.into_bytes()),
+    );
+    parts.insert(2, (DOCUMENT_PART.to_owned(), document.into_bytes()));
+    Ok(ooxml_opc::rezip_parts(&parts)?)
 }
 
 fn document_xml(bytes: &[u8]) -> Result<String, Box<dyn Error>> {
+    part_xml(bytes, DOCUMENT_PART)
+}
+
+fn part_xml(bytes: &[u8], part: &str) -> Result<String, Box<dyn Error>> {
     let (_, xml) = ooxml_opc::unzip_parts(bytes)?
         .into_iter()
-        .find(|(path, _)| path == DOCUMENT_PART)
-        .ok_or("missing word/document.xml")?;
+        .find(|(path, _)| path == part)
+        .ok_or_else(|| format!("missing {part}"))?;
     Ok(String::from_utf8(xml)?)
 }
 
@@ -355,11 +393,28 @@ fn save_request(source: &[u8], source_ordinals: bool) -> Result<Value, Box<dyn E
         .as_object_mut()
         .ok_or("missing document model")?
         .remove("sections");
-    Ok(json!({
+    let mut request = json!({
         "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
         "document": package["document"],
         "options": {"updateModifiedDate": false}
-    }))
+    });
+    for key in ["headerEntries", "footerEntries"] {
+        if let Some(entries) = package.get(key) {
+            request[key] = entries.clone();
+            request["relationshipEntries"] = package["relationshipEntries"].clone();
+        }
+    }
+    for key in [
+        "footnotes",
+        "endnotes",
+        "footnoteSeparators",
+        "endnoteSeparators",
+    ] {
+        if let Some(notes) = package.get(key) {
+            request[key] = notes.clone();
+        }
+    }
+    Ok(request)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -387,6 +442,17 @@ fn inspect(xml: &str) -> Story {
 fn story_paragraphs(xml: &str) -> impl Iterator<Item = &str> {
     xml.split("</w:p>")
         .filter(|paragraph| paragraph.contains("<w:p>") || paragraph.contains("<w:p "))
+}
+
+fn field_marker_counts(xml: &str) -> Vec<(usize, usize)> {
+    story_paragraphs(xml)
+        .map(|paragraph| {
+            (
+                paragraph.matches(BEGIN).count(),
+                paragraph.matches(END).count(),
+            )
+        })
+        .collect()
 }
 
 fn inspect_story(xml: &str, case: &str) -> Story {
@@ -1552,7 +1618,7 @@ fn nested_spanning_opens_keep_the_legacy_full_write() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn cross_container_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<dyn Error>> {
+fn text_box_and_block_sdt_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<dyn Error>> {
     let end = field_char("end");
     let opener = field_start("QUOTE OUTER") + &text_run("OUTER");
     let nested = field_start("QUOTE LOCAL") + &text_run("LOCAL") + &end;
@@ -1560,10 +1626,6 @@ fn cross_container_closes_keep_the_legacy_opening_paragraph() -> Result<(), Box<
     let box_paragraph = paragraph(2, &end);
     for container in [
         block_sdt(&box_paragraph),
-        format!(
-            "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
-            paragraph(2, &end)
-        ),
         paragraph(
             1,
             &format!(
@@ -1602,6 +1664,304 @@ fn a_field_spanning_paragraphs_in_one_cell_keeps_its_end() -> Result<(), Box<dyn
             let expected = source.replace(label, &format!("{label} edited"));
             assert_eq!(inspect(&document_xml(&saved)?), inspect(&expected));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_field_keeps_its_end_in_a_table_cell() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        0,
+        &(field_start(r#"TOC \o "1-3" \h"#) + &text_run("Chapter One entry\t4")),
+    );
+    let last = paragraph(
+        1,
+        &(text_run("Chapter Three entry\t14") + &field_char("end")),
+    );
+    let body = paragraph(2, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>{body}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(1, 0), (0, 1), (0, 0)]);
+        let (_, cell) = xml.split_once("<w:tc").ok_or("missing table cell")?;
+        let (cell, _) = cell.split_once("</w:tc>").ok_or("missing table cell end")?;
+        assert_eq!(field_marker_counts(cell), [(0, 1)]);
+        assert_eq!(inspect(&xml).paragraphs[2], format!("{BODY_NEXT} edited"));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_outer_field_closes_in_a_cell_after_a_complete_nested_field() -> Result<(), Box<dyn Error>> {
+    let end = field_char("end");
+    let outer = field_start("QUOTE OUTER") + &text_run("OUTER");
+    let nested = field_start("QUOTE LOCAL") + &text_run("LOCAL") + &end;
+    let first = paragraph(0, &format!("{outer}{nested}"));
+    let last = paragraph(1, &format!("{end}{}", text_run("CELL")));
+    let after = paragraph(2, &text_run("AFTER")) + &paragraph(3, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>{after}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(2, 1), (0, 1), (0, 0), (0, 0)]);
+        let (_, cell) = xml.split_once("<w:tc>").ok_or("missing table cell")?;
+        let (cell, _) = cell.split_once("</w:tc>").ok_or("missing table cell end")?;
+        assert_eq!(field_marker_counts(cell), [(0, 1)]);
+        let story = inspect(&xml);
+        assert_eq!(story.fields[0].end, Some(1));
+        assert_eq!(story.fields[1].end, Some(0));
+        assert_eq!(
+            story.paragraphs[1..],
+            ["CELL", "AFTER", &format!("{BODY_NEXT} edited")]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_field_keeps_its_end_in_a_nested_table_cell() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        0,
+        &(field_start(r#"TOC \o "1-3" \h"#) + &text_run("Chapter One entry\t4")),
+    );
+    let last = paragraph(
+        1,
+        &(text_run("Chapter Three entry\t14") + &field_char("end")),
+    );
+    let nested = format!("<w:tbl><w:tr><w:tc>{last}</w:tc></w:tr></w:tbl>");
+    let outer = paragraph(2, &text_run("Outer cell"));
+    let body = paragraph(3, &text_run(BODY_NEXT));
+    let source = package(&format!(
+        "{first}<w:tbl><w:tr><w:tc>{nested}{outer}</w:tc></w:tr></w:tbl>{body}"
+    ))?;
+    for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+        let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+        let xml = document_xml(&saved)?;
+        assert_eq!(field_marker_counts(&xml), [(1, 0), (0, 1), (0, 0), (0, 0)]);
+        let (before, _) = xml.split_once("</w:tc>").ok_or("missing table cell end")?;
+        let cells: Vec<_> = before.split("<w:tc>").collect();
+        assert_eq!(cells.len(), 3);
+        assert_eq!(field_marker_counts(cells[2]), [(0, 1)]);
+        assert_eq!(inspect(&xml).paragraphs[3], format!("{BODY_NEXT} edited"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_field_follows_its_closing_paragraph_after_row_edits() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(0, &(field_start(r#"QUOTE "x""#) + &text_run("Opening")));
+    let row_zero = paragraph(1, &text_run("Row zero"));
+    let body = paragraph(4, &text_run(BODY_NEXT));
+    for (edit, closing) in [
+        ("delete", text_run("Row one") + &field_char("end")),
+        ("swap", text_run("Row one") + &field_char("end")),
+        (
+            "swap shared run",
+            r#"<w:r><w:t>Row one</w:t><w:fldChar w:fldCharType="end"/></w:r>"#.to_owned(),
+        ),
+        ("replace", text_run("Row one") + &field_char("end")),
+    ] {
+        let row_one = paragraph(2, &closing);
+        let table = format!(
+            "<w:tbl><w:tr><w:tc>{row_zero}</w:tc></w:tr><w:tr><w:tc>{row_one}</w:tc></w:tr></w:tbl>"
+        );
+        let outer = paragraph(3, &text_run("Outer cell"));
+        for (table, path) in [
+            (table.clone(), "/document/content/1/rows"),
+            (
+                format!("<w:tbl><w:tr><w:tc>{table}{outer}</w:tc></w:tr></w:tbl>"),
+                "/document/content/1/rows/0/cells/0/content/0/rows",
+            ),
+        ] {
+            let source_ordinals = edit == "delete";
+            let xml = format!("{first}{table}{body}");
+            let source = if source_ordinals {
+                package(&without_paragraph_ids(&xml))?
+            } else {
+                package(&xml)?
+            };
+            let mut request = save_request(&source, source_ordinals)?;
+            let rows = request
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .ok_or("missing table rows")?;
+            let end_text = match edit {
+                "delete" => {
+                    rows.remove(0);
+                    "Row one"
+                }
+                "replace" => {
+                    rows[1] = rows[0].clone();
+                    edit_runs(&mut rows[1], "Row zero", "Row two");
+                    rows[1]["cells"][0]["content"][0]["paraId"] = json!("00000006");
+                    "Opening"
+                }
+                _ => {
+                    rows.swap(0, 1);
+                    "Row one"
+                }
+            };
+            let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+            let xml = document_xml(&saved)?;
+            assert_eq!(xml.matches(BEGIN).count(), 1, "{edit} {path}: {xml}");
+            assert_eq!(xml.matches(END).count(), 1, "{edit} {path}: {xml}");
+            let end_text = format!(">{end_text}<");
+            let closer = story_paragraphs(&xml)
+                .find(|paragraph| paragraph.contains(&end_text))
+                .ok_or("missing closing paragraph")?;
+            assert!(closer.contains(END), "{edit} {path}: {xml}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn header_and_footer_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(
+        1,
+        &(field_start(r#"QUOTE "x""#) + &text_run("Story one\t4")),
+    );
+    let last = paragraph(2, &(text_run("Story three\t14") + &field_char("end")));
+    let content = first + &last;
+    let body = paragraph(0, &text_run(BODY_NEXT));
+    for (kind, root) in [("header", "hdr"), ("footer", "ftr")] {
+        let source = package_with_story(&body, Some((kind, root, &content)))?;
+        for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+            let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+            let xml = part_xml(&saved, &format!("word/{kind}1.xml"))?;
+            assert_eq!(
+                field_marker_counts(&xml),
+                [(1, 0), (0, 1)],
+                "{kind} {route:?}"
+            );
+            let document = document_xml(&saved)?;
+            assert_eq!(field_marker_counts(&document), [(0, 0)]);
+            assert_eq!(
+                inspect(&document).paragraphs,
+                [format!("{BODY_NEXT} edited")]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn footnote_and_endnote_fields_keep_their_closing_paragraphs() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(2, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(3, &(text_run("Note two") + &field_char("end")));
+    let other = paragraph(4, &text_run("Other note"));
+    for kind in ["footnote", "endnote"] {
+        let root = format!("{kind}s");
+        let separator = format!(
+            r#"<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>"#
+        );
+        let continuation = format!(
+            r#"<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>"#
+        );
+        let content = format!(
+            r#"{separator}{continuation}<w:{kind} w:id="2">{other}</w:{kind}><w:{kind} w:id="1">{first}{last}</w:{kind}>"#
+        );
+        let anchor = paragraph(
+            0,
+            &format!(
+                r#"{}<w:r><w:{kind}Reference w:id="1"/></w:r>"#,
+                text_run("Note anchor")
+            ),
+        );
+        let body = anchor + &paragraph(1, &text_run(BODY_NEXT));
+        let source = package_with_story(&body, Some((&root, &root, &content)))?;
+        for route in [WriteRoute::ChangedParaIds, WriteRoute::Whole] {
+            let saved = save(&source, Edit::Text(BODY_NEXT), route)?;
+            let xml = part_xml(&saved, &format!("word/{root}.xml"))?;
+            assert_eq!(
+                field_marker_counts(&xml),
+                [(0, 0), (0, 0), (0, 0), (1, 0), (0, 1)],
+                "{kind} {route:?}"
+            );
+            assert_eq!(
+                inspect(&document_xml(&saved)?).paragraphs,
+                ["Note anchor".to_owned(), format!("{BODY_NEXT} edited")]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_model_footnote_ids_skip_spanning_field_pairing() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(1, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(2, &(text_run("Note two") + &field_char("end")));
+    let content = without_paragraph_ids(&format!(
+        r#"<w:footnote w:id="1">{first}{last}</w:footnote>"#
+    ));
+    let body = paragraph(0, r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    let source = package_with_story(&body, Some(("footnotes", "footnotes", &content)))?;
+    let mut request = save_request(&source, false)?;
+    let notes = request["footnotes"]
+        .as_array_mut()
+        .ok_or("missing footnotes")?;
+    let mut duplicate = notes[0].clone();
+    duplicate["content"].as_array_mut().unwrap().remove(0);
+    notes.push(duplicate);
+
+    let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+    let xml = part_xml(&saved, "word/footnotes.xml")?;
+    let notes: Vec<_> = xml.split("</w:footnote>").take(2).collect();
+    assert_eq!(xml.matches(r#"<w:footnote w:id="1">"#).count(), 2, "{xml}");
+    for note in &notes {
+        assert_eq!(
+            note.matches(BEGIN).count(),
+            note.matches(END).count(),
+            "{note}"
+        );
+    }
+    assert_eq!(field_marker_counts(notes[0]), [(1, 1), (0, 0)]);
+    assert_eq!(field_marker_counts(notes[1]), [(0, 0)]);
+    Ok(())
+}
+
+#[test]
+fn footnote_pairing_normalizes_zero_ids() -> Result<(), Box<dyn Error>> {
+    let first = paragraph(1, &(field_start(r#"QUOTE "x""#) + &text_run("Note one")));
+    let last = paragraph(2, &(text_run("Note two") + &field_char("end")));
+    let body = paragraph(0, r#"<w:r><w:footnoteReference w:id="0"/></w:r>"#);
+    let other = paragraph(3, &text_run("Other note"));
+    for (content, id, counts) in [
+        (
+            format!(r#"<w:footnote w:id="-0">{first}{last}</w:footnote>"#),
+            0.0,
+            [(1, 0), (0, 1)],
+        ),
+        (
+            format!(r#"<w:footnote w:id="0">{first}{last}</w:footnote>"#),
+            -0.0,
+            [(1, 0), (0, 1)],
+        ),
+        (
+            format!(
+                r#"<w:footnote w:id="-0">{other}</w:footnote><w:footnote w:id="0">{first}{last}</w:footnote>"#
+            ),
+            0.0,
+            [(1, 1), (0, 0)],
+        ),
+    ] {
+        let source = package_with_story(&body, Some(("footnotes", "footnotes", &content)))?;
+        let mut request = save_request(&source, false)?;
+        let notes = request["footnotes"]
+            .as_array_mut()
+            .ok_or("missing footnotes")?;
+        let mut note = notes.pop().ok_or("missing spanning footnote")?;
+        note["id"] = json!(id);
+        notes.clear();
+        notes.push(note);
+        let saved = write_docx_s13(serde_json::from_value(request)?, &source)?;
+        let xml = part_xml(&saved, "word/footnotes.xml")?;
+        assert_eq!(field_marker_counts(&xml), counts, "{content}");
     }
     Ok(())
 }
