@@ -638,7 +638,7 @@ fn a_text_box_with_a_projected_nested_sequence_keeps_cached_results() {
 
 #[test]
 fn a_text_box_sequence_too_deep_to_lower_keeps_its_sequence_cached() {
-    let deep = (0..8).fold(
+    let deep = (0..docx_parse::nesting::MAX_INLINE_WRAPPERS).fold(
         field("SEQ Figure").replacen("<w:t>7</w:t>", "<w:t>2</w:t>", 1),
         |content, _| format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>"),
     );

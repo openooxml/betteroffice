@@ -229,6 +229,19 @@ function reportQueryParseFailure(frame: RetainedFrame, version: string, error: u
   });
 }
 
+function buildPreviewLayoutInput(
+  source: string, layoutWithRegions: boolean, preview: ReturnType<typeof proposalRevisionPreview>,
+): string {
+  const input = JSON.parse(source);
+  const owner = layoutWithRegions ? input : input.workerOwned;
+  if (preview !== undefined || owner.renderEnv?.revisionPreview !== undefined) {
+    owner.renderEnv = { ...owner.renderEnv };
+    if (preview) owner.renderEnv.revisionPreview = preview;
+    else delete owner.renderEnv.revisionPreview;
+  }
+  return JSON.stringify(input);
+}
+
 function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   if (!session) throw new Error('Document worker is not initialized');
   if (!commandHooksFactory) throw new Error('Worker command hooks are not installed');
@@ -266,19 +279,22 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     clearProvisionalFinalPages();
     selectionLayout = undefined;
   };
+  let previewInput: { key: readonly [source: string, layoutWithRegions: boolean, preview: string]; input: string } | undefined;
   const layoutWithPreview = () => {
     laidOutReservations = appliedReservations;
-    const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
-    const owner = init.layoutWithRegions ? input : input.workerOwned;
+    const { layoutWithRegions } = init;
+    const source = layoutWithRegions ? init.layoutInput : layoutInput;
     const snapshot = registry.snapshot();
     const preview = proposalRevisionPreview(snapshot);
-    if (preview !== undefined || owner.renderEnv?.revisionPreview !== undefined) {
-      owner.renderEnv = { ...owner.renderEnv };
-      if (preview) owner.renderEnv.revisionPreview = preview;
-      else delete owner.renderEnv.revisionPreview;
+    const previewKey = preview === undefined ? '' : JSON.stringify(preview);
+    if (previewInput?.key[0] !== source || previewInput.key[1] !== layoutWithRegions || previewInput.key[2] !== previewKey) {
+      previewInput = {
+        key: [source, layoutWithRegions, previewKey],
+        input: buildPreviewLayoutInput(source, layoutWithRegions, preview),
+      };
     }
-    if (init.layoutWithRegions) engine.layoutDocumentWithRegionsAfterEdit(JSON.stringify(input));
-    else engine.layoutDocumentJson(JSON.stringify(input));
+    if (layoutWithRegions) engine.layoutDocumentWithRegionsAfterEdit(previewInput.input);
+    else engine.layoutDocumentJson(previewInput.input);
     layoutPreviewVersion = snapshot.previewVersion;
     if (commandFrameChanges) {
       commandFrameChanges.layoutPreviewVersion = layoutPreviewVersion;
@@ -1288,6 +1304,11 @@ function commandFrameFailed(id: number, host: DocxCommandHost, error: unknown): 
     replyFailure(id, new SessionFailure('disposed', 'Worker command document was replaced'));
     return;
   }
+  if (isEngineTrap(error)) {
+    trapped(id, error as Error);
+    return;
+  }
+  if (isCommandOutcomeUnknownError(error) && isEngineTrap(error.cause)) commandEnginePoisoned = true;
   reply({ id, ok: false, terminal: true, error: error instanceof Error ? error.message : String(error),
     failureCode: error instanceof SessionFailure ? error.code : 'message' });
 }
@@ -1458,6 +1479,7 @@ let paintedCaretKey: string | null = null;
 let caretStage: OffscreenCanvas | null = null;
 const intactBackBuffers = new Set<string>();
 let trap: Error | null = null;
+let commandEnginePoisoned = false;
 let projectionFailure: SessionFailure | null = null;
 // A bootstrap laid out only the body's first pages: the request to finish
 // it, then the finished layout until `completeLayout` hands it over.
@@ -1690,25 +1712,27 @@ function replyDropped(response: DocxEngineWorkerResponse & { ok: true }): void {
 function replyFailure(id: number, error: unknown): void {
   // Once trapped, every failure is the trap's, answered once per request.
   const failure = trap ?? error;
-  if (!trap && projectionFailure) {
+  if (isEngineTrap(failure)) {
+    trapped(id, failure as Error);
+    return;
+  }
+  const unknownOutcome = isCommandOutcomeUnknownError(failure);
+  if (unknownOutcome && isEngineTrap(failure.cause)) commandEnginePoisoned = true;
+  if (projectionFailure) {
     reply({ id, ok: false, terminal: true, error: projectionFailure.message, failureCode: projectionFailure.code });
     return;
   }
-  if (isCommandOutcomeUnknownError(failure) || failure instanceof SessionFailure) {
-    const message = collaboration && isCommandOutcomeUnknownError(failure)
+  if (unknownOutcome || failure instanceof SessionFailure) {
+    const message = collaboration && unknownOutcome
       ? `Command ${failure.refusal.seq} has an unknown outcome` : failure.message;
     reply({
       id, ok: false, error: message,
       commandError: {
         name: failure.name, message,
-        ...(isCommandOutcomeUnknownError(failure) ? { refusal: failure.refusal } : {}),
+        ...(unknownOutcome ? { refusal: failure.refusal } : {}),
       },
       ...(failure instanceof SessionFailure ? { failureCode: failure.code } : {}),
     });
-    return;
-  }
-  if (isEngineTrap(failure)) {
-    trapped(id, failure as Error);
     return;
   }
   reply({
@@ -3613,6 +3637,7 @@ function destroySession(keepSurfaces = false): void {
   scheduler.cancel((task) => task.kind === 'saveSeedPrime');
   saveWarmupOwner = null;
   collaboration?.dispose(); collaboration = null;
+  commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
   forgetRequirementsCache();
@@ -4136,7 +4161,7 @@ function preloadSaveWasm(): Promise<void> {
 
 function canPreloadSaveWasm(): boolean {
   return !!session && !previewing && !sourcePreviewing && commandInit?.readOnly !== true &&
-    (!!openedSource || openedParsed) && !trap && !projectionFailure;
+    (!!openedSource || openedParsed) && !trap && !commandEnginePoisoned && !projectionFailure;
 }
 
 /**
@@ -4293,9 +4318,19 @@ function reply(
   // A trap the raster painted past fails the request that would succeed, and
   // every request waiting on it, through the paths that answer failures.
   if (trap && response.ok) throw trap;
-  const drained = collaboration?.drain();
+  if (!response.ok && response.failureCode === 'trap') commandEnginePoisoned = true;
+  const canReadEngine = trap === null && !commandEnginePoisoned;
+  let drained;
+  try {
+    drained = collaboration?.drain(canReadEngine);
+  } catch (error) {
+    if (trap || !isEngineTrap(error)) throw error;
+    trapped(response.id, error as Error);
+    return;
+  }
   const { transfer: piped = [], ...collabUpdates } = drained ?? {};
+  const memories = memory ?? (canReadEngine ? wasmModuleMemories() : undefined);
   scope.postMessage({ ...response, ...(drained ? { collabUpdates: { ...collabUpdates,
     ...(commandInit ? { session: commandInit.session, incarnation: commandInit.incarnation, epoch: commandInit.epoch } : {}) } } : {}),
-    memory: memory ?? wasmModuleMemories() }, [...transfer, ...(drained?.updates ?? []), ...piped]);
+    ...(memories && { memory: memories }) }, [...transfer, ...(drained?.updates ?? []), ...piped]);
 }
