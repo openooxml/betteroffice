@@ -2,6 +2,7 @@
 
 pub use docx_edit::RunInheritance;
 pub use docx_edit::engine::RetainedLayoutMeta;
+pub use docx_edit::field_run_digest;
 pub use docx_edit::session::{
     EditSessionCore as Document, EngineError, EngineErrorKind, EngineResult, Host,
     UpdateSubscription,
@@ -13,17 +14,14 @@ pub fn renderer_version() -> &'static str {
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::export_docx_structured_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::export_docx_markdown_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::list_docx_content_controls_json(bytes, options)
-        .map_err(EngineError::message)
 }
 
 pub fn find_docx_content_controls_json(
@@ -32,17 +30,14 @@ pub fn find_docx_content_controls_json(
     options: &str,
 ) -> EngineResult<String> {
     docx_edit::session::free::find_docx_content_controls_json(bytes, query, options)
-        .map_err(EngineError::message)
 }
 
 pub fn render_docx_markdown_json(content: &str, options: &str) -> EngineResult<String> {
     docx_edit::session::free::render_docx_markdown_json(content, options)
-        .map_err(EngineError::message)
 }
 
 pub fn render_docx_markdown_with_pages_json(content: &str, options: &str) -> EngineResult<String> {
     docx_edit::session::free::render_docx_markdown_with_pages_json(content, options)
-        .map_err(EngineError::message)
 }
 
 pub fn build_display_list_json(input: &str) -> EngineResult<String> {

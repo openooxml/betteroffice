@@ -157,7 +157,7 @@ export interface EditorApi {
   hasPendingUpdates(): boolean;
   whenReady(): Promise<void>;
   encodeStateVector(): Promise<Uint8Array>;
-  serialize(): Promise<Uint8Array>;
+  serialize(flushed?: () => void): Promise<Uint8Array>;
   focus(): void;
   print(): void;
 }
@@ -447,7 +447,7 @@ export default function Editor({
         else if (file.format === "xlsx") xlsx.current?.focus();
         else pptx.current?.focus();
       },
-      serialize() {
+      serialize(flushed) {
         const attempt = async () => {
           if (document.activeElement instanceof HTMLElement)
             document.activeElement.blur();
@@ -455,6 +455,9 @@ export default function Editor({
           const current: { failure: Error | null; bytes?: Uint8Array } = { failure: null };
           serialization.current = current;
           try {
+            if (file.format === "docx") await docx.current?.flushPendingInput();
+            else if (file.format === "xlsx") await (await whenReady(xlsx)).version();
+            flushed?.();
             const bytes =
               file.format === "docx"
                 ? await docx.current?.save()

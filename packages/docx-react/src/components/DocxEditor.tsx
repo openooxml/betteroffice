@@ -156,7 +156,7 @@ import { OUTLINE_BUTTON_RESERVED_SPACE, OUTLINE_RESERVED_SPACE } from './Documen
 import { RULER_WIDTH } from './ui/VerticalRuler';
 import { minLayoutWidth } from './DocxEditor/minLayoutWidth';
 import { useCommentSidebarItems, type CommentCallbacks } from '../hooks/useCommentSidebarItems';
-import { decideReviewChange, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
+import { reviewRevisionIds, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
 import { TrackedChangesReview } from './sidebar/TrackedChangesReview';
 import { useCanvasReviewGeometry } from './sidebar/canvasReviewGeometry';
 import type { ReactSidebarItem } from '../plugin-api/types';
@@ -332,6 +332,13 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   showTableGridlines?: boolean;
   /** Whether the editor is read-only. When true, hides toolbar and rulers */
   readOnly?: boolean;
+  /**
+   * Whether to show the paste options control after a paste that carried
+   * formatting, letting the user re-apply that paste with merged or
+   * text-only formatting as part of the same undo step (default: true).
+   * Set false to never show it; the Ctrl shortcut that opens it is off too.
+   */
+  pasteOptions?: boolean;
   /**
    * Experimental: paint a display-only preview of a document's first pages
    * before the whole document is opened, then hand them over to it. The editor
@@ -537,13 +544,13 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API_PROP]?: false;
   onChange?: undefined;
 }
 
 export interface DocxLegacyEditorProps extends DocxEditorBaseProps {
-  /** @deprecated Enables the sync hybrid runtime, removed in 0.6.0. */
+  /** @deprecated Enables the sync hybrid runtime, removed in 0.7.0. */
   [LEGACY_SYNC_API_PROP]: true;
 }
 
@@ -2894,8 +2901,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
                     activeId={reviewItems.some((item) => item.id === expandedSidebarItem) ? expandedSidebarItem : null}
                     setActive={setExpandedSidebarItem} select={(item) => pagedEditorRef.current?.setSelection(item.anchorPos)}
                     readOnly={readOnly}
-                    acceptAll={() => reviewItems.forEach((item) => decideReviewChange(item.review!.change,
-                      stableCallbacks.onAcceptChangeById, stableCallbacks.onAcceptChange))}>
+                    acceptAll={() => void commands.acceptReviewChanges(
+                      reviewItems.flatMap((item) => reviewRevisionIds(item.review!.change))
+                    )}>
                     {node}
                   </TrackedChangesReview>
                 ),

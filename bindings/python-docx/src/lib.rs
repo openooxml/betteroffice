@@ -85,6 +85,16 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
 fn map_error(error: CoreError) -> PyErr {
     let message = error.to_string();
     match error {
+        CoreError::Parse(docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            ..
+        }) => {
+            let error = ParseError::new_err(message);
+            Python::attach(|py| {
+                let _ = error.value(py).setattr("code", "nestingDepth");
+            });
+            error
+        }
         CoreError::Parse(_) => ParseError::new_err(message),
         CoreError::Edit(_) | CoreError::Operation(_) => EditError::new_err(message),
         CoreError::ParagraphNotFound(_) | CoreError::AmbiguousParagraph(_) => {
@@ -401,6 +411,8 @@ pub struct PyTextRun {
     color: Option<String>,
     #[pyo3(get)]
     style_id: Option<String>,
+    #[pyo3(get)]
+    highlight: Option<String>,
 }
 
 impl PyTextRun {
@@ -425,6 +437,7 @@ impl PyTextRun {
                 .and_then(|format| format.color.as_ref())
                 .and_then(|color| color.rgb.clone()),
             style_id: formatting.and_then(|format| format.style_id.clone()),
+            highlight: formatting.and_then(|format| format.highlight.clone()),
         }
     }
 }
@@ -497,6 +510,10 @@ pub struct PyTableCell {
     tables: Vec<PyTable>,
     #[pyo3(get)]
     text: String,
+    #[pyo3(get)]
+    grid_span: Option<i64>,
+    #[pyo3(get)]
+    v_merge: Option<String>,
 }
 
 impl PyTableCell {
@@ -504,12 +521,23 @@ impl PyTableCell {
         let paragraphs = paragraphs_of(&cell.content);
         let tables = tables_of(&cell.content);
         let text = join_text(paragraphs.iter().map(|paragraph| paragraph.text.as_str()));
+        let formatting = cell.formatting.as_ref();
         Self {
             paragraphs,
             tables,
             text,
+            grid_span: formatting
+                .and_then(|format| format.grid_span)
+                .and_then(whole_number),
+            v_merge: formatting.and_then(|format| format.v_merge.clone()),
         }
     }
+}
+
+/// `value` as an integer, when it is one that an `f64` holds exactly.
+fn whole_number(value: f64) -> Option<i64> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    (value.fract() == 0.0 && value.abs() <= EXACT).then_some(value as i64)
 }
 
 #[pymethods]
@@ -953,8 +981,15 @@ pub struct PySaveReport {
     data: Vec<u8>,
     #[pyo3(get)]
     kept_unchanged: Option<PyKeptUnchanged>,
+    /// Structure the save dropped from the body, header, footer and note parts it wrote whole,
+    /// part by part; comment parts are not checked. `None` means none was found only when
+    /// `whole_model_write` is false; when it is true, `None` means this was not computed.
     #[pyo3(get)]
     structure_dropped: Option<Vec<PyDroppedStructure>>,
+    /// The save had no session plan and wrote the document's stories from the model:
+    /// structure the model does not carry may be gone and is not itemised in `structure_dropped`.
+    #[pyo3(get)]
+    whole_model_write: bool,
 }
 
 impl PySaveReport {
@@ -968,6 +1003,7 @@ impl PySaveReport {
                     .map(PyDroppedStructure::from_core)
                     .collect()
             }),
+            whole_model_write: report.whole_model_write,
         }
     }
 }
@@ -980,13 +1016,19 @@ impl PySaveReport {
     }
 
     fn __repr__(&self) -> String {
+        let whole_model_write = if self.whole_model_write {
+            "True"
+        } else {
+            "False"
+        };
         format!(
-            "SaveReport(bytes={}, kept_unchanged={}, structure_dropped={})",
+            "SaveReport(bytes={}, kept_unchanged={}, structure_dropped={}, whole_model_write={})",
             self.data.len(),
             self.kept_unchanged
                 .as_ref()
                 .map_or(0, |kept| kept.structure),
-            self.structure_dropped.as_ref().map_or(0, Vec::len)
+            self.structure_dropped.as_ref().map_or(0, Vec::len),
+            whole_model_write
         )
     }
 }

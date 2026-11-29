@@ -82,14 +82,35 @@ pub struct LocalCellSelection {
     pub(crate) head: LocalCellPoint,
 }
 
+pub(crate) struct SessionEngine {
+    inner: Option<Box<EngineSession>>,
+    depth: Cell<usize>,
+}
+
+impl std::ops::Deref for SessionEngine {
+    type Target = EngineSession;
+
+    fn deref(&self) -> &EngineSession {
+        self.inner.as_deref().unwrap()
+    }
+}
+
+impl Drop for SessionEngine {
+    fn drop(&mut self) {
+        let engine = self.inner.take();
+        docx_parse::nesting::with_nesting_stack(self.depth.get(), || drop(engine));
+    }
+}
+
 pub struct EditSessionCore {
     host: Host,
-    pub(crate) engine: EngineSession,
+    pub(crate) engine: SessionEngine,
     pub(crate) paragraph_identities_cache: RefCell<Option<ParagraphIdentitiesCache>>,
     /// This session's measurement fonts; see the module docs.
     pub(crate) fonts: docx_layout::MeasureFonts,
     pub(crate) docx_source: RefCell<Option<PackageBytes>>,
     paragraph_styles: RefCell<Option<crate::seed::StyleResolver>>,
+    parse_limits: RefCell<docx_parse::ParseLimits>,
     /// The [`crate::seed::package_digest`] of `docx_source`, when known.
     pub(crate) docx_digest: RefCell<Option<String>>,
     awaiting_comment_baseline: Cell<bool>,
@@ -109,16 +130,28 @@ pub struct EditSessionCore {
     pub(crate) control_targets: RefCell<Option<controls::ControlTargets>>,
 }
 
+impl Drop for EditSessionCore {
+    fn drop(&mut self) {
+        let undo = std::mem::take(&mut self.undo);
+        let compared = self.compared.get_mut().take();
+        self.on_stack(|| drop((undo, compared)));
+    }
+}
+
 impl EditSessionCore {
     pub fn new(client_id: u64, host: Host) -> Self {
         let clock_host = host.clone();
         let session = Self {
             host: host.clone(),
-            engine: EngineSession::new(client_id),
+            engine: SessionEngine {
+                inner: Some(Box::new(EngineSession::new(client_id))),
+                depth: Cell::new(0),
+            },
             paragraph_identities_cache: RefCell::new(None),
             fonts: docx_layout::MeasureFonts::default(),
             docx_source: RefCell::new(None),
             paragraph_styles: RefCell::new(None),
+            parse_limits: RefCell::new(docx_parse::ParseLimits::default()),
             docx_digest: RefCell::new(None),
             awaiting_comment_baseline: Cell::new(false),
             update_event_observer: None,
@@ -134,6 +167,10 @@ impl EditSessionCore {
         };
         session.engine.doc().rotate_version(host.entropy());
         session
+    }
+
+    fn on_stack<R>(&self, f: impl FnOnce() -> R) -> R {
+        docx_parse::nesting::with_nesting_stack(self.engine.depth.get(), f)
     }
 
     pub fn client_id(&self) -> f64 {

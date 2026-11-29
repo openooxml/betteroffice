@@ -214,6 +214,9 @@ jobs:
       - name: Import every package entry in plain Node
         run: node scripts/check-node-import.mjs
 
+      - name: Load the core package entries by require and import
+        run: node scripts/check-node-require.mjs packages/docx packages/xlsx packages/pptx
+
       - name: Resolve every package entry with webpack
         run: node scripts/check-webpack-exports.mjs
 
@@ -289,6 +292,14 @@ jobs:
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: skip
         run: bun run test --shard=${{ matrix.shard }}/2
+
+      - name: Test DOCX at depth 128 on Wasm
+        if: matrix.shard == 1
+        env:
+          BETTEROFFICE_REQUIRE_NESTING_128: "1"
+        run: |
+          bun run build:docx-wasm --nesting-128
+          bun test --isolate packages/docx/src/yrs/deepNesting128.test.ts
 
   audit:
     name: Security audit
@@ -417,6 +428,15 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo test
 
+      - name: Test DOCX at depth 128 in Rust
+        if: steps.ws.outputs.present == 'true'
+        env:
+          CARGO_TARGET_DIR: target/nesting-128
+          BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
+        run: |
+          cargo test --locked -p betteroffice-docx-parse --lib nesting::tests
+          cargo test --locked -p betteroffice-docx-parse -p betteroffice-docx-edit --test deep_nesting --test deep_nesting_session
+
       - name: Remove the workspace test binaries
         if: steps.ws.outputs.present == 'true'
         run: |
@@ -543,6 +563,8 @@ jobs:
           workspaces: bindings
 
       - name: Build and install the extensions
+        env:
+          MATURIN_PEP517_ARGS: --profile gate
         run: |
           python -m pip install --upgrade pip pytest
           python -I scripts/python_font_packs.py --out "$RUNNER_TEMP/font-packs"
@@ -556,6 +578,13 @@ jobs:
           for binding in $(node scripts/python-bindings.mjs --paths); do
             (cd "$binding" && pytest -q)
           done
+
+      - name: Test DOCX at depth 128 in Python
+        env:
+          BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
+        run: |
+          python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
+          pytest -q bindings/python-docx/tests/test_deep_nesting.py
 
   native:
     name: Native gate
@@ -633,6 +662,14 @@ jobs:
             bun run --cwd "$package" --if-present build:js
             bun test "$package/index.test.ts"
           done
+
+      - name: Test default and depth-128 DOCX native addons
+        env:
+          BETTEROFFICE_REQUIRE_NESTING_128: "1"
+        run: |
+          bun test bindings/docx-native/deepNesting.test.ts
+          bun scripts/build-docx-native-nesting-128.ts
+          bun test bindings/docx-native/deepNesting128.test.ts
 
       - name: Check native declarations
         env:
@@ -723,6 +760,16 @@ jobs:
           bun test bindings/engine-parity/docx-crate-save.test.ts
           cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
 
+      - name: Check native DOCX revision IDs against the product save
+        env:
+          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
+        run: |
+          bun_status=0
+          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
+          cargo_status=0
+          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
+          exit $(( bun_status || cargo_status ))
+
       - name: Check generated declarations
         run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
 
@@ -739,6 +786,10 @@ jobs:
           bun scripts/worker-bundling-smoke.mjs
           # shellcheck disable=SC2046 # repository paths contain no spaces
           node scripts/check-webpack-exports.mjs --node-import $(node scripts/native-bindings.mjs --paths)
+          # shellcheck disable=SC2046 # repository paths contain no spaces
+          node scripts/check-node-require.mjs $(node scripts/native-bindings.mjs --paths)
+          # shellcheck disable=SC2046 # repository paths contain no spaces
+          node scripts/check-packed-license.mjs $(node scripts/native-bindings.mjs --paths)
           bun scripts/native-bindings-smoke.mjs
           smoke_dir=$(mktemp -d)
           trap 'rm -rf "$smoke_dir"' EXIT

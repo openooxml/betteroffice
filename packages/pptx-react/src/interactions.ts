@@ -1,3 +1,4 @@
+import { bentConnectorHit, containsBentConnector } from '../../../shared/bentConnectorHit';
 import type {
   DeckSnapshot,
   ShapeRect,
@@ -7,6 +8,7 @@ import type {
   SlideSnapshot,
   TextBoxPrimitive,
 } from '@betteroffice/pptx';
+import { resizedShapeRect } from '../../../shared/office-session/shapeResize';
 
 export interface SlidePoint {
   x: number;
@@ -247,7 +249,7 @@ export function hoverTargetAtPoint(
   for (let index = frame.primitives.length - 1; index >= 0; index -= 1) {
     const primitive = frame.primitives[index];
     if (!primitive.shapeId) continue;
-    const local = containedPoint(primitive, at);
+    const local = hitPoint(primitive, at);
     if (!local) continue;
     return primitive.kind === 'textBox' && primitive.storyId && hasCaretNear(primitive, local)
       ? 'text'
@@ -284,15 +286,49 @@ export function farEdge(origin: number, extent: number): number {
   return Math.fround(Math.fround(origin) + Math.fround(extent));
 }
 
-/** The local point when it lands inside the primitive, else null. */
-function containedPoint(primitive: SlidePrimitive, point: SlidePoint): SlidePoint | null {
+/** The local point when it lands on the primitive, else null. Overflowing text
+ *  also answers where its glyphs spill past the frame, as the engine's `hit_rect` does. */
+function hitPoint(primitive: SlidePrimitive, point: SlidePoint): SlidePoint | null {
   const local = localPoint(primitive, point);
-  return local.x >= Math.fround(primitive.x) &&
-    local.x <= farEdge(primitive.x, primitive.w) &&
-    local.y >= Math.fround(primitive.y) &&
-    local.y <= farEdge(primitive.y, primitive.h)
+  const connector = primitive.kind === 'shape' ? bentConnectorHit(primitive) : undefined;
+  if (connector) return containsBentConnector(connector, local) ? local : null;
+  if (withinRect(primitive, local)) return local;
+  return primitive.kind === 'textBox' && primitive.overflow &&
+    withinRect(overflowRect(primitive), local)
     ? local
     : null;
+}
+
+function withinRect(rect: PrimitiveGeometry, point: SlidePoint): boolean {
+  return point.x >= Math.fround(rect.x) &&
+    point.x <= farEdge(rect.x, rect.w) &&
+    point.y >= Math.fround(rect.y) &&
+    point.y <= farEdge(rect.y, rect.h);
+}
+
+/** The frame grown to every line and run. Mirrors the engine's `rect_covering_text`. */
+function overflowRect(textBox: TextBoxPrimitive): PrimitiveGeometry {
+  const f32 = Math.fround;
+  let left = f32(textBox.x);
+  let right = farEdge(textBox.x, textBox.w);
+  let top = f32(textBox.y);
+  let bottom = farEdge(textBox.y, textBox.h);
+  for (const line of textBox.lines) {
+    left = Math.min(left, f32(line.x));
+    right = Math.max(right, farEdge(line.x, line.width));
+    top = Math.min(top, f32(line.y));
+    bottom = Math.max(bottom, farEdge(line.y, line.height));
+    for (const run of line.runs) {
+      left = Math.min(left, f32(run.x));
+      right = Math.max(right, farEdge(run.x, run.width));
+    }
+  }
+  return {
+    x: left,
+    y: top,
+    w: Math.max(f32(right - left), f32(textBox.w)),
+    h: Math.max(f32(bottom - top), f32(textBox.h)),
+  };
 }
 
 function hasTextColumns(textBox: TextBoxPrimitive): boolean {
@@ -385,36 +421,7 @@ export function resizedBounds(
   minimum: number,
   aspectRatioLocked = false
 ): FrameBounds {
-  if (aspectRatioLocked && handle.length === 2 && bounds.width > 0 && bounds.height > 0) {
-    const dx = handle.includes('w') ? -delta.x : delta.x;
-    const dy = handle.startsWith('n') ? -delta.y : delta.y;
-    const scale = Math.max(1 + (dx * bounds.width + dy * bounds.height) /
-      (bounds.width ** 2 + bounds.height ** 2),
-      minimum / bounds.width, minimum / bounds.height);
-    const width = Math.round(bounds.width * scale);
-    const height = Math.round(bounds.height * scale);
-    return {
-      x: handle.includes('w') ? bounds.x + bounds.width - width : bounds.x,
-      y: handle.startsWith('n') ? bounds.y + bounds.height - height : bounds.y,
-      width, height,
-    };
-  }
-  let { x, y, width, height } = bounds;
-  if (handle.includes('w')) {
-    const dx = Math.min(delta.x, width - minimum);
-    x += dx;
-    width -= dx;
-  } else if (handle.includes('e')) {
-    width = Math.max(minimum, width + delta.x);
-  }
-  if (handle.startsWith('n')) {
-    const dy = Math.min(delta.y, height - minimum);
-    y += dy;
-    height -= dy;
-  } else if (handle.startsWith('s')) {
-    height = Math.max(minimum, height + delta.y);
-  }
-  return { x, y, width, height };
+  return resizedShapeRect(bounds, handle, delta, minimum, aspectRatioLocked);
 }
 
 /** The delta a resize commits. The release event's own position wins, so a
@@ -479,9 +486,11 @@ export function pointerTargetAtPoint(
   for (let index = frame.primitives.length - 1; index >= 0; index -= 1) {
     const primitive = frame.primitives[index];
     if (!primitive.shapeId) continue;
-    const local = containedPoint(primitive, at);
+    const local = hitPoint(primitive, at);
     if (!local) continue;
-    return withinBorderBand(primitive, local, scale) ? 'shape' : 'text';
+    return withinRect(primitive, local) && withinBorderBand(primitive, local, scale)
+      ? 'shape'
+      : 'text';
   }
   return target;
 }
