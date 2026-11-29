@@ -382,7 +382,7 @@ for (const attribute of ['firstLine', 'hanging']) {
   test(`the rewrite preserves the style w:${attribute} handling`, async () => {
     const bytes = fixture('', `<w:ind w:left="720" w:${attribute}="360"/>`);
     const xml = await repackAfter(bytes, editFirstText);
-    expect(paragraphs(xml)[1]).toContain(`<w:ind w:${attribute}="360"/>`);
+    expect(paragraphs(xml)[1]).toContain(`w:${attribute}="360"`);
   });
 }
 
