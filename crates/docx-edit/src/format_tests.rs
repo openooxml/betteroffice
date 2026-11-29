@@ -1078,22 +1078,28 @@ fn document_with_styles(body: &str, styles: &str) -> Vec<u8> {
     .unwrap()
 }
 
+const WORD_HYPERLINK_STYLE: &str = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:basedOn w:val="DefaultParagraphFont"/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr></w:style>"#;
+const PARAGRAPH_HYPERLINK_STYLE: &str = r#"<w:style w:type="paragraph" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:b/><w:color w:val="C00000"/></w:rPr></w:style>"#;
+const WORD_LINK: &str = r#"<w:p><w:hyperlink w:anchor="target"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>site</w:t></w:r></w:hyperlink></w:p>"#;
+
+fn link_target() -> Any {
+    Any::from_json(r##"{"href":"#target"}"##).unwrap()
+}
+
 #[test]
-fn set_hyperlink_applies_and_clears_default_style_and_typing_after_exits() {
+fn set_hyperlink_applies_the_same_run_marks_as_a_word_link() {
     let engine = EngineSession::new(9310);
-    seed_from_docx(
-        engine.doc(),
-        &document("<w:p><w:r><w:t>Visit site</w:t></w:r></w:p>"),
-    )
-    .unwrap();
+    let body = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Visit </w:t></w:r><w:r><w:rPr><w:rStyle w:val="DefaultParagraphFont"/></w:rPr><w:t>site</w:t></w:r></w:p>{WORD_LINK}"#,
+    );
+    let styles = format!(
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"/>{WORD_HYPERLINK_STYLE}"#,
+    );
+    seed_from_docx(engine.doc(), &document_with_styles(&body, &styles)).unwrap();
     let ctx = EditCtx::local("", "");
     engine
         .doc()
-        .set_hyperlink(
-            &ctx,
-            StoryRange::new("body", 6, 10),
-            Some(Any::from_json(r#"{"href":"https://example.com"}"#).unwrap()),
-        )
+        .set_hyperlink(&ctx, StoryRange::new("body", 6, 10), Some(link_target()))
         .unwrap();
 
     let runs = attrs(&engine);
@@ -1101,54 +1107,55 @@ fn set_hyperlink_applies_and_clears_default_style_and_typing_after_exits() {
     assert!(runs[0].1["hyperlink"].is_null());
     assert!(runs[0].1["runStyle"].is_null());
     assert_eq!(runs[1].0, "site");
-    assert_eq!(runs[1].1["hyperlink"]["href"], "https://example.com");
+    assert_eq!(runs[1].1["hyperlink"]["href"], "#target");
     assert_eq!(runs[1].1["runStyle"]["styleId"], "Hyperlink");
     assert_eq!(runs[1].1["textColor"]["rgb"], "0563C1");
+    assert_eq!(runs[1].1["textColor"]["themeColor"], "hyperlink");
     assert_eq!(runs[1].1["textColor"]["inheritedHyperlink"], true);
     assert_eq!(runs[1].1["underline"]["style"], "single");
     assert_eq!(runs[1].1["underline"]["inheritedHyperlink"], true);
-
-    engine
-        .doc()
-        .insert_text(
-            &ctx,
-            crate::Position::new("body", 8),
-            "X",
-            FormatPolicy::Inherit,
-        )
-        .unwrap();
-    engine
-        .doc()
-        .insert_text(
-            &ctx,
-            crate::Position::new("body", 11),
-            " now",
-            FormatPolicy::Inherit,
-        )
-        .unwrap();
-    let after_typing = attrs(&engine);
-    assert_eq!(after_typing[1].0, "siXte");
-    assert_eq!(after_typing[1].1["runStyle"]["styleId"], "Hyperlink");
-    assert_eq!(after_typing[2].0, " now");
-    assert!(after_typing[2].1["hyperlink"].is_null());
-    assert!(after_typing[2].1["runStyle"].is_null());
-    assert!(after_typing[2].1["textColor"].is_null());
-    assert!(after_typing[2].1["underline"].is_null());
-
-    engine
-        .doc()
-        .set_hyperlink(&ctx, StoryRange::new("body", 6, 11), None)
-        .unwrap();
-    for (_, run_attrs) in attrs(&engine) {
-        assert!(run_attrs["hyperlink"].is_null());
-        assert!(run_attrs["runStyle"].is_null());
-        assert!(run_attrs["textColor"].is_null());
-        assert!(run_attrs["underline"].is_null());
+    for key in ["runStyle", "textColor", "underline"] {
+        assert_eq!(runs[1].1[key], runs[2].1[key], "{key}");
     }
 }
 
+fn assert_hyperlink_add_changes_only_the_link(styles: &str) {
+    let engine = EngineSession::new(9311);
+    seed_from_docx(
+        engine.doc(),
+        &document_with_styles(
+            r#"<w:p><w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>site</w:t></w:r></w:p>"#,
+            styles,
+        ),
+    )
+    .unwrap();
+    let before = attrs(&engine);
+    let ctx = EditCtx::local("", "");
+    engine
+        .doc()
+        .set_hyperlink(&ctx, StoryRange::new("body", 0, 4), Some(link_target()))
+        .unwrap();
+    let mut after = attrs(&engine);
+    let hyperlink = after[0].1.as_object_mut().unwrap().remove("hyperlink");
+    assert_eq!(hyperlink, Some(json!({"href": "#target"})));
+    assert_eq!(after, before);
+}
+
 #[test]
-fn set_hyperlink_reuses_document_style_preserves_custom_color_and_restores_heading_color() {
+fn set_hyperlink_without_a_hyperlink_style_changes_only_the_link() {
+    assert_hyperlink_add_changes_only_the_link("");
+}
+
+#[test]
+fn set_hyperlink_with_a_hyperlink_paragraph_style_changes_only_the_link() {
+    assert_hyperlink_add_changes_only_the_link(PARAGRAPH_HYPERLINK_STYLE);
+    assert_hyperlink_add_changes_only_the_link(
+        r#"<w:style w:type="paragraph" w:styleId="P"><w:name w:val="Hyperlink"/></w:style>"#,
+    );
+}
+
+#[test]
+fn set_hyperlink_matches_style_name_and_keeps_custom_run_formatting() {
     let styles = concat!(
         r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
         r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:color w:val="2F5496"/></w:rPr></w:style>"#,
@@ -1181,16 +1188,6 @@ fn set_hyperlink_reuses_document_style_preserves_custom_color_and_restores_headi
 
     engine
         .doc()
-        .set_hyperlink(&ctx, StoryRange::new("body", 0, 5), None)
-        .unwrap();
-    let unlinked = attrs(&engine);
-    assert!(unlinked[0].1["runStyle"].is_null());
-    assert_eq!(unlinked[0].1["textColor"]["rgb"], "2F5496");
-    assert!(unlinked[0].1["textColor"]["inheritedHyperlink"].is_null());
-    assert!(unlinked[0].1["underline"].is_null());
-
-    engine
-        .doc()
         .set_hyperlink(
             &ctx,
             StoryRange::new("body", 6, 13),
@@ -1208,76 +1205,165 @@ fn set_hyperlink_reuses_document_style_preserves_custom_color_and_restores_headi
     assert_eq!(second_para[2].0, "Char");
     assert_eq!(second_para[2].1["runStyle"]["styleId"], "CustomChar");
     assert_eq!(second_para[2].1["textColor"]["rgb"], "008000");
-
-    engine
-        .doc()
-        .set_hyperlink(&ctx, StoryRange::new("body", 6, 9), None)
-        .unwrap();
-    let red_unlinked = attrs(&engine);
-    assert!(red_unlinked[1].1["hyperlink"].is_null());
-    assert!(red_unlinked[1].1["runStyle"].is_null());
-    assert_eq!(red_unlinked[1].1["textColor"]["rgb"], "FF0000");
-    assert!(red_unlinked[1].1["underline"].is_null());
 }
 
 #[test]
-fn typing_after_mid_paragraph_hyperlink_restores_paragraph_style_color() {
-    let styles = concat!(
-        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
-        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:color w:val="2F5496"/></w:rPr></w:style>"#,
-        r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>"#,
+fn a_bootstrapped_cell_link_rebases_table_color_to_style_inheritance() {
+    let styles = format!(
+        r#"{WORD_HYPERLINK_STYLE}<w:style w:type="table" w:styleId="Cells"><w:rPr><w:color w:val="008000"/></w:rPr></w:style>"#,
     );
-    let body = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start link trailing text</w:t></w:r></w:p>"#;
-    let engine = EngineSession::new(9312);
-    seed_from_docx(engine.doc(), &document_with_styles(body, styles)).unwrap();
-    let ctx = EditCtx::local("", "");
-
-    engine
-        .doc()
-        .set_hyperlink(
-            &ctx,
-            StoryRange::new("body", 6, 10),
-            Some(Any::from_json(r#"{"href":"https://example.com"}"#).unwrap()),
-        )
+    let body = concat!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Cells"/></w:tblPr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>"#,
+        "<w:p><w:r><w:t>site</w:t></w:r></w:p>",
+        "</w:tc></w:tr></w:tbl>",
+    );
+    let bytes = document_with_styles(body, &styles);
+    let worker = EngineSession::new(9312);
+    seed_from_docx(worker.doc(), &bytes).unwrap();
+    let state = worker.doc().encode_state_as_update_v1();
+    let metadata = worker.doc().encode_peer_metadata().unwrap();
+    let peer = crate::EditingDoc::new(9313);
+    let bootstrap = peer
+        .prepare_peer_bootstrap(&state, &metadata, Some(bytes.into()))
         .unwrap();
-    engine
-        .doc()
-        .insert_text(
+    peer.install_peer_bootstrap(bootstrap, 17).unwrap();
+    peer.apply_update_v1(&state).unwrap();
+
+    let cell = "body:t0:r0c0";
+    let cell_attrs = || {
+        let segment = peer
+            .story_segments(cell)
+            .unwrap()
+            .into_iter()
+            .find(|segment| matches!(&segment.content, crate::SegmentContent::Text(_)))
+            .unwrap();
+        serde_json::to_value(segment.attributes).unwrap()
+    };
+    let source = peer.source_metadata().unwrap();
+    assert!(
+        !source
+            .patch_inheritance(cell, None, None)
+            .1
+            .contains_key("textColor")
+    );
+    assert_eq!(cell_attrs()["textColor"]["rgb"], "008000");
+    let ctx = EditCtx::local("", "");
+    let range = StoryRange::new(cell, 0, 4);
+    peer.set_hyperlink(&ctx, range.clone(), Some(link_target()))
+        .unwrap();
+    let linked = cell_attrs();
+    assert_eq!(linked["runStyle"]["styleId"], "Hyperlink");
+    assert_eq!(linked["textColor"]["rgb"], "0563C1");
+    assert_eq!(linked["textColor"]["inheritedHyperlink"], true);
+
+    peer.set_hyperlink(&ctx, range, None).unwrap();
+    let unlinked = cell_attrs();
+    assert!(unlinked["hyperlink"].is_null());
+    assert_eq!(unlinked["runStyle"], linked["runStyle"]);
+    assert_eq!(unlinked["textColor"], linked["textColor"]);
+    let inherited = source.patch_inheritance(cell, None, Some("Hyperlink")).1;
+    assert_eq!(inherited.get("textColor"), Some(&unlinked["textColor"]));
+}
+
+#[test]
+fn word_link_unlink_and_typing_keep_the_run_style_without_a_hyperlink_character_style() {
+    for styles in ["", PARAGRAPH_HYPERLINK_STYLE] {
+        let engine = EngineSession::new(9314);
+        let doc = engine.doc();
+        seed_from_docx(doc, &document_with_styles(WORD_LINK, styles)).unwrap();
+        let before = attrs(&engine);
+        assert_eq!(before[0].1["runStyle"]["styleId"], "Hyperlink");
+        if !styles.is_empty() {
+            assert_eq!(before[0].1["textColor"]["rgb"], "C00000");
+            assert_eq!(before[0].1["bold"], true);
+        }
+
+        let ctx = EditCtx::local("", "");
+        doc.insert_text(
             &ctx,
-            crate::Position::new("body", 10),
+            crate::Position::new("body", 4),
             "!",
             FormatPolicy::Inherit,
         )
         .unwrap();
+        let typed = attrs(&engine);
+        assert_eq!(typed[1].0, "!");
+        assert!(typed[1].1["hyperlink"].is_null());
+        for key in ["runStyle", "textColor", "bold"] {
+            assert_eq!(typed[1].1[key], before[0].1[key], "{key}");
+        }
 
-    let runs = attrs(&engine);
-    assert_eq!(runs[1].0, "link");
-    assert_eq!(runs[1].1["textColor"]["rgb"], "0563C1");
-    assert_eq!(runs[2].0, "! trailing text");
-    assert!(runs[2].1["hyperlink"].is_null());
-    assert!(runs[2].1["runStyle"].is_null());
-    assert_eq!(runs[2].1["textColor"]["rgb"], "2F5496");
-    assert!(runs[2].1["underline"].is_null());
+        doc.set_hyperlink(&ctx, StoryRange::new("body", 0, 4), None)
+            .unwrap();
+        let unlinked = attrs(&engine);
+        let mut expected = before[0].1.clone();
+        expected.as_object_mut().unwrap().remove("hyperlink");
+        assert_eq!(
+            unlinked
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<String>(),
+            "site!"
+        );
+        for (_, attributes) in unlinked {
+            assert_eq!(attributes, expected);
+        }
+    }
 }
 
 #[test]
-fn suggested_hyperlink_applies_default_style_and_rejection_clears_it() {
-    let engine = engine();
+fn unlink_without_source_metadata_keeps_link_style_marks() {
+    let seed = EngineSession::new(9315);
+    seed_from_docx(
+        seed.doc(),
+        &document_with_styles(WORD_LINK, WORD_HYPERLINK_STYLE),
+    )
+    .unwrap();
+    let engine = EngineSession::new(9316);
+    let doc = engine.doc();
+    doc.apply_update_v1(&seed.doc().encode_state_as_update_v1())
+        .unwrap();
+    assert!(doc.source_metadata().is_none());
+    let mut expected = attrs(&engine);
+    assert_eq!(expected[0].1["textColor"]["inheritedHyperlink"], true);
+    assert_eq!(expected[0].1["underline"]["inheritedHyperlink"], true);
+    expected[0].1.as_object_mut().unwrap().remove("hyperlink");
+
+    doc.set_hyperlink(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, 4),
+        None,
+    )
+    .unwrap();
+    assert_eq!(attrs(&engine), expected);
+}
+
+#[test]
+fn suggested_hyperlink_applies_document_style_and_rejects_cleanly() {
+    let engine = EngineSession::new(9317);
+    seed_from_docx(
+        engine.doc(),
+        &document_with_styles(
+            "<w:p><w:r><w:rPr><w:i/></w:rPr><w:t>abcdef</w:t></w:r></w:p>",
+            WORD_HYPERLINK_STYLE,
+        ),
+    )
+    .unwrap();
     let receipt = engine
         .doc()
-        .set_hyperlink(
-            &suggesting(),
-            StoryRange::new("body", 1, 5),
-            Some(Any::from_json(r##"{"href":"#target"}"##).unwrap()),
-        )
+        .set_hyperlink(&suggesting(), StoryRange::new("body", 1, 5), Some(link_target()))
         .unwrap();
     let inserted = attrs(&engine)
         .into_iter()
-        .find(|(_, a)| !a["ins"].is_null())
+        .find(|(_, attrs)| !attrs["ins"].is_null())
         .expect("inserted suggestion run");
     assert_eq!(inserted.1["runStyle"]["styleId"], "Hyperlink");
     assert_eq!(inserted.1["textColor"]["rgb"], "0563C1");
+    assert_eq!(inserted.1["textColor"]["inheritedHyperlink"], true);
     assert_eq!(inserted.1["underline"]["style"], "single");
+    assert_eq!(inserted.1["underline"]["inheritedHyperlink"], true);
+    assert_eq!(inserted.1["italic"], true);
 
     engine
         .doc()
@@ -1286,10 +1372,9 @@ fn suggested_hyperlink_applies_default_style_and_rejection_clears_it() {
             &ChangeTarget::Revision(receipt.revision_ids[0].clone()),
         )
         .unwrap();
-    for (_, a) in attrs(&engine) {
-        assert!(a["hyperlink"].is_null());
-        assert!(a["runStyle"].is_null());
-        assert!(a["textColor"].is_null());
-        assert!(a["underline"].is_null());
+    for (_, attrs) in attrs(&engine) {
+        for key in ["hyperlink", "runStyle", "textColor", "underline"] {
+            assert!(attrs[key].is_null(), "{key}");
+        }
     }
 }
