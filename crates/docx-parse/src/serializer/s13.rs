@@ -4929,6 +4929,57 @@ mod tests {
     }
 
     #[test]
+    fn whole_save_replays_spanning_code_with_projected_empty_runs() {
+        let body = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:instrText>continued code</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:instrText>more code</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        for result in ["yes", "edited"] {
+            let saved = save_spanning_code(body, true, true, |content| {
+                let BlockContent::Paragraph(paragraph) = &mut content[3] else {
+                    panic!("expected the result paragraph");
+                };
+                let [ParagraphContent::Inline(InlineNode::Run(run))] =
+                    Arc::make_mut(paragraph).content.as_mut_slice()
+                else {
+                    panic!("expected the result run");
+                };
+                let [RunContent::Text { text, .. }] = run.content.as_mut_slice() else {
+                    panic!("expected the result text");
+                };
+                *text = result.into();
+                let mut empty_bold = run.clone();
+                empty_bold.content.clear();
+                empty_bold.formatting.get_or_insert_with(Default::default).bold = Some(true);
+
+                let BlockContent::Paragraph(paragraph) = &mut content[1] else {
+                    panic!("expected the code paragraph");
+                };
+                Arc::make_mut(paragraph)
+                    .content
+                    .push(ParagraphContent::Inline(InlineNode::Run(empty_bold)));
+            });
+            if result == "yes" {
+                assert_eq!(saved, [
+                    vec!["begin", "IF"],
+                    vec!["continued code"],
+                    vec!["more code"],
+                    vec!["separate", "yes", "end"],
+                ]);
+            } else {
+                assert_eq!(saved, [
+                    vec!["begin", "IF", "separate", "end"],
+                    vec![],
+                    vec![],
+                    vec!["edited"],
+                ]);
+            }
+        }
+    }
+
+    #[test]
     fn whole_save_does_not_replay_deleted_code_by_position_without_ids() {
         let replace_deleted = |content: &mut Vec<BlockContent>| {
             content.remove(1);

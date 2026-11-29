@@ -182,15 +182,15 @@ fn contains_field(element: &XmlElement) -> bool {
         || element.child_elements().any(contains_field)
 }
 
-fn seeded_content(source: &Paragraph) -> Vec<ParagraphContent> {
-    let mut content = source.content.clone();
+fn seeded_content(paragraph: &Paragraph, clear_preserve_space: bool) -> Vec<ParagraphContent> {
+    let mut content = paragraph.content.clone();
     content.retain_mut(|child| {
         let ParagraphContent::Inline(InlineNode::Run(run)) = child else {
             return true;
         };
         run.content.retain_mut(|item| match item {
             RunContent::FieldChar { .. } | RunContent::InstrText { .. } => false,
-            RunContent::Text { preserve_space, .. } => {
+            RunContent::Text { preserve_space, .. } if clear_preserve_space => {
                 *preserve_space = None;
                 true
             }
@@ -285,7 +285,7 @@ pub(super) fn plan(
         }
         let unchanged = source.iter().zip(&live).all(|(was, now)| {
             if projected {
-                seeded_content(was) == now.content
+                seeded_content(was, true) == seeded_content(now, false)
             } else {
                 was.content == now.content
             }
