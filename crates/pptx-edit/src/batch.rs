@@ -1448,10 +1448,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
                 text,
                 style,
             }) => {
-                stage.delete_text(&context, story, *start, *end)?;
-                if !text.is_empty() {
-                    stage.insert_text(&context, story, *start, text, style)?;
-                }
+                stage.replace_text(&context, story, *start, *end, text, style)?;
             }
             Some(Effect::Delete { start, end }) => {
                 stage.delete_text(&context, story, *start, *end)?;

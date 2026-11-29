@@ -580,6 +580,19 @@ fn source_body<'p>(
     }
 }
 
+pub(crate) fn story_source_body<'p>(
+    package: &'p PptxPackage,
+    snapshot: &DeckSnapshot,
+    story_id: &str,
+) -> Option<&'p TextBody> {
+    snapshot.slides.iter().find_map(|slide| {
+        shapes_in_order(&slide.shapes)
+            .into_iter()
+            .find(|shape| shape.text_stories.iter().any(|story| story.id == story_id))
+            .and_then(|shape| source_body(package, slide, shape, story_id))
+    })
+}
+
 /// Field results of a seeded paragraph at their story offsets, and whether saving provably keeps
 /// them through a change to the paragraph: all were located and none is empty, since saving a
 /// changed paragraph drops empty results.
