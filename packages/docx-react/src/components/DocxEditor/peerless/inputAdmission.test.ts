@@ -1147,6 +1147,57 @@ test('a_cancelled_composition_removes_what_its_steps_typed_and_a_bare_one_sends_
   admission.dispose();
 });
 
+for (const ending of ['commit', 'cancel'] as const) {
+  test(`held navigation runs after a composition with a refused stage ends by ${ending}`, async () => {
+    const { admission, submitted } = lane();
+    try {
+      const composition = beginComposition(admission, 1, 100);
+      updateComposition(composition, 'か', admission, 110);
+      submitted[0]!.settle({ status: 'applied', seq: 1 });
+      updateComposition(composition, 'かな', admission, 120);
+      submitted[1]!.settle({ status: 'refused', seq: 2, reason: 'replaced-text-mismatch' });
+      await submitted[1]!.ticket.ack;
+      expect(admission.getSnapshot().tail).toBeUndefined();
+      const held = admitIntent(admission, { kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } });
+      if (held.status !== 'held') throw new Error('navigation was not held');
+      const submit = admission.session.submit;
+      const refused = new Set<CommandTicket>([submitted[1]!.ticket]);
+      spyOn(admission.session, 'submit').mockImplementation((kind, payload, options) => {
+        if (!options?.after || !refused.has(options.after)) return submit(kind, payload, options);
+        const ticket: CommandTicket = { id: -refused.size, seq: undefined,
+          ack: Promise.resolve({ status: 'cancelled', reason: 'dependency-refused' }), presented: Promise.resolve('dropped') };
+        refused.add(ticket);
+        return ticket;
+      });
+      endComposition(admission, composition, ending === 'commit' ? '仮名' : '', 130);
+      const released = await held.released;
+      expect(submitted.map(({ kind }) => kind)).toEqual(['replaceSelection', 'insertText', 'navigate']);
+      expect(released).toMatchObject({ status: 'submitted', ticket: submitted[2]!.ticket });
+      expect(submitted[2]!.options.after).toBeUndefined();
+    } finally { admission.dispose(); }
+  });
+}
+
+test.each(['cancel', 'commit'] as const)('locking the editor removes active preedit before read-only on %s', (ending) => {
+  const { admission, submitted } = lane();
+  try {
+    const composition = beginComposition(admission, 1, 100);
+    updateComposition(composition, 'か', admission, 110);
+    updateComposition(composition, 'かな', admission, 120);
+    const lock = admission.setReadOnly(true);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'blocked' } })).toEqual({ status: 'ignored', reason: 'read-only' });
+    const result = endComposition(admission, composition, ending === 'commit' ? '仮名' : '', 130);
+    expect(submitted.map(({ kind, payload }) => [kind, payload])).toMatchObject([
+      ['replaceSelection', { text: 'か' }], ['insertText', { text: 'かな', replaceBefore: 'か' }],
+      ['insertText', { text: '', replaceBefore: 'かな' }], ['setReadOnly', { readOnly: true }],
+    ]);
+    expect(submitted[2]!.options.after).toBe(submitted[1]!.ticket);
+    expect(submitted[3]!.ticket).toBe(lock);
+    if (ending === 'commit') expect(result.state.recoverableText).toBe('仮名');
+    else expect(result).toMatchObject({ status: 'cancelled', removal: submitted[2]!.ticket });
+  } finally { admission.dispose(); }
+});
+
 test('a_step_emptied_mid_composition_removes_the_text_and_the_next_step_types_afresh', () => {
   const { admission, submitted } = lane();
   const reservation = admission.reserveComposition();

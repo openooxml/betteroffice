@@ -392,6 +392,25 @@ test('a composition types over its own text when a collaborator types at its car
   } finally { a.session.dispose(); b.session.dispose(); }
 }, TIMEOUT);
 
+test('cancelling preedit a collaborator already deleted lets the next command run', async () => {
+  const a = await open(9201);
+  const b = await open(9202, a.engine.encodeState());
+  try {
+    const id = a.engine.paragraphs('body')[0]!.paraId;
+    const first = a.session.submit('replaceSelection', { text: 'か' }, { inputTime: 100 });
+    expect((await first.ack).status).toBe('applied');
+    expect((await b.session.submit('applyRemoteUpdate', { update: remoteUpdate(b, a.engine) }, merge).ack).status).toBe('applied');
+    b.engine.deleteRange({ story: 'body', start: { paraId: id, offset: 4 }, end: { paraId: id, offset: 5 } });
+    expect((await a.session.submit('applyRemoteUpdate', { update: remoteUpdate(a, b.engine) }, merge).ack).status).toBe('applied');
+    expect(a.engine.paragraphs('body')[0]!.text).toBe('Seed');
+    const cancel = a.session.submit('insertText', { text: '', replaceBefore: 'か' }, { after: first, inputTime: 100 });
+    const next = a.session.submit('insertText', { text: '!' }, { after: cancel });
+    expect((await cancel.ack).status).toBe('noop');
+    expect((await next.ack).status).toBe('applied');
+    expect(a.engine.paragraphs('body')[0]!.text).toBe('Seed!');
+  } finally { a.session.dispose(); b.session.dispose(); }
+}, TIMEOUT);
+
 for (const failure of [
   { method: 'encodeStateAsUpdate', error: new WebAssembly.RuntimeError('collaboration trap'), code: 'trap' },
   { method: 'encodeStateVector', error: new Error('BetterOffice engine memory budget exceeded (16384 bytes over a 0-byte budget)'), code: 'out-of-memory' },

@@ -294,6 +294,34 @@ test('cancelling_a_composition_over_a_selection_gives_the_selection_back_with_it
   expect(texts(arm)).toEqual(['abc def']);
 }, TIMEOUT);
 
+test('typing_after_an_empty_preedit_still_replaces_the_original_selection', async () => {
+  const arm = await openCommandEngine(['abc def']);
+  const id = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(timed(arm, 'replaceSelection', { text: 'ㄱ', selection: selection(id, 4, 7) }, 100).status).toBe('applied');
+  const empty = timed(arm, 'insertText', { text: '', replaceBefore: 'ㄱ' }, 100, 200);
+  expect(empty.status).toBe('applied');
+  expect(texts(arm)).toEqual(['abc def']);
+  const next = command(arm, 'replaceSelection', { text: 'ㄴ' }, { afterSeq: arm.seq, inputTime: 100, lastInputTime: 300 });
+  expect(execute(arm, next, empty.selection).status).toBe('applied');
+  expect(texts(arm)).toEqual(['abc ㄴ']);
+}, TIMEOUT);
+
+test('redo_cannot_reapply_a_cancelled_preedit_over_a_selection', async () => {
+  const arm = await openCommandEngine(['abc def']);
+  const id = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(timed(arm, 'replaceSelection', { text: 'ㄱ', selection: selection(id, 4, 7) }, 100).status).toBe('applied');
+  const cancel = timed(arm, 'insertText', { text: '', replaceBefore: 'ㄱ' }, 100, 200);
+  expect(cancel.status).toBe('applied');
+  expect(cancel.editState?.canRedo).toBe(false);
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+  expect(texts(arm)).toEqual(['abc def']);
+  expect(timed(arm, 'insertText', { text: 'Z', selection: selection(id, 0) }, 300).status).toBe('applied');
+  expect(execute(arm, command(arm, 'undo', {}))).toMatchObject({ status: 'applied', editState: { canRedo: true } });
+  expect(texts(arm)).toEqual(['abc def']);
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('applied');
+  expect(texts(arm)).toEqual(['Zabc def']);
+}, TIMEOUT);
+
 test('a_composition_over_a_selection_is_one_undo_step_apart_from_the_typing_before_it', async () => {
   const arm = await openCommandEngine(['abc def']);
   const id = arm.engine.paragraphs('body')[0]!.paraId;
