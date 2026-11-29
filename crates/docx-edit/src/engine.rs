@@ -20712,11 +20712,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_certified_float_cold(&engine, &request, &mut retained);
         measurement_patch_type(&engine, certified_float_offset(&engine, 17), "w");
         assert!(engine.measurement_patch().is_some());
-        let dirty = certified_float_dirty_segment(&engine);
-        assert_eq!(
-            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive),
-            (dirty, 0),
-        );
+        let (segment, first) = certified_float_key(&engine);
+        let (measured, full) =
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+        assert_eq!(full, 0);
+        assert_float_key_work(&measured, &segment, first);
         assert_certified_float_cold(&engine, &request, &mut retained);
         TYPING_EXTRA_WORK.with(|work| work.set(Default::default()));
         measurement_patch_type(&engine, certified_float_offset(&engine, 18), "z");
