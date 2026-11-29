@@ -170,6 +170,16 @@ function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor,
   </div>;
 }
 
+function measurePinch(touches: Map<number, PointerEvent<HTMLDivElement>>) {
+  const [first, second] = touches.values();
+  if (!first || !second) return null;
+  return {
+    distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
+    clientX: (first.clientX + second.clientX) / 2,
+    clientY: (first.clientY + second.clientY) / 2,
+  };
+}
+
 export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const { t } = useTranslation();
   const editor = useRef<HTMLDivElement>(null);
@@ -189,7 +199,16 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const stage = useRef<HTMLDivElement>(null);
   const capturedPointer = useRef<PointerEvent<HTMLDivElement> | null>(null);
   const touches = useRef(new Map<number, PointerEvent<HTMLDivElement>>());
-  const pinch = useRef<{ distance: number; scale: number } | null>(null);
+  const pinch = useRef<{ previous: ReturnType<typeof measurePinch>; scale: number } | null>(null);
+  const resetTouches = useCallback(() => {
+    touches.current.clear();
+    pinch.current = null;
+  }, []);
+  useEffect(() => {
+    const view = stage.current?.ownerDocument.defaultView;
+    view?.addEventListener('blur', resetTouches);
+    return () => view?.removeEventListener('blur', resetTouches);
+  }, [resetTouches]);
   const slideFrame = useRef<HTMLDivElement>(null);
   const { presentation, pending, failure } = usePeerlessPresentation(props, canvas);
   const chrome = pending ?? presentation;
@@ -215,7 +234,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const toolbarVisible = showToolbar !== false && toolbar !== null;
   const editorToolbar = toolbar !== undefined || !props.readOnly;
   const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, toolbarVisible, zoom);
-  usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
+  const zoomAt = usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
   const callbacks = useRef(props);
   callbacks.current = props;
   const api = useRef<PptxAsyncEditorApi | null>(null);
@@ -270,14 +289,10 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     const pointerId = capturedPointer.current?.pointerId;
     if (pointerId !== undefined && !stage.hasPointerCapture?.(pointerId)) clearPressCursor(stage, pointerId);
   };
-  const touchDistance = () => {
-    const [first, second] = touches.current.values();
-    return first && second ? Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) : 0;
-  };
   const endTouch = (pointerId: number) => {
     if (!touches.current.delete(pointerId) || !pinch.current) return false;
     if (touches.current.size === 0) pinch.current = null;
-    else pinch.current.distance = touchDistance();
+    else pinch.current.previous = measurePinch(touches.current);
     return true;
   };
   useEffect(() => {
@@ -359,12 +374,12 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       {presentation && <PeerlessRecovery run={presentation} fileName={props.fileName} />}
     </PresentationFailure>}
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
-      style={compact ? { ...styles.workspace, flexDirection: 'column' } : styles.workspace}>
-      {compact && <style>{compactStripLayout}</style>}
+      style={compact ? styles.compactLayout : styles.workspace}>
       <PeerlessImagePicker input={picker} origin={pictureOrigin} onError={(error) => callbacks.current.onError?.(error)} />
       {chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} previewFit={previewFit} current={current}
         onNavigate={navigate} proposalId={review.diff ? review.selectedId : null} previewSlideId={review.slideVersion && review.slideVersion !== chrome.client.state.version ? null : review.slideId}
-        onPreviewSlide={previewSlide} />}
+        onPreviewSlide={previewSlide} orientation={compact ? 'horizontal' : 'vertical'} />}
+      <div style={compact ? styles.workspaceRow : styles.contents}>
       {plugins.managed && <PluginDock host={plugins.host} placement="left" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'left')} available={available} />}
       <div ref={stage} role="application" aria-label={t('editor.appLabel')} tabIndex={0}
         aria-readonly={Boolean(props.readOnly || failure)} style={styles.stage}
@@ -391,6 +406,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         }}
         onPointerDown={(event) => {
           clearStalePressCursor(event);
+          if (event.pointerType === 'touch' && event.isPrimary) resetTouches();
           if (pluginEventStore(event.nativeEvent) || inPluginChrome(event.target)) return;
           if (event.pointerType === 'touch') {
             touches.current.set(event.pointerId, event);
@@ -401,7 +417,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
                 if (!shapes.onPointerCancel(press)) selection.onPointerCancel(press);
                 clearPressCursor(event.currentTarget, press.pointerId);
               }
-              pinch.current = { distance: touchDistance(), scale: pinch.current?.scale || fit?.scale || 0 };
+              pinch.current = { previous: measurePinch(touches.current), scale: pinch.current?.scale || fit?.scale || 0 };
               for (const id of touches.current.keys()) event.currentTarget.setPointerCapture?.(id);
             } else if (pinch.current) {
               event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -423,14 +439,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           if (touches.current.has(event.pointerId)) {
             touches.current.set(event.pointerId, event);
             const gesture = pinch.current;
-            if (gesture) {
-              const distance = touchDistance();
-              if (distance > 0 && gesture.distance > 0 && gesture.scale > 0) {
-                const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, gesture.scale * distance / gesture.distance));
-                if (next !== gesture.scale) setZoom(next);
-                gesture.scale = next;
-              }
-              gesture.distance = distance;
+            const previous = gesture?.previous;
+            const point = previous && measurePinch(touches.current);
+            if (gesture && previous && point) {
+              if (point.distance > 0 && previous.distance > 0 && gesture.scale > 0)
+                gesture.scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, gesture.scale * point.distance / previous.distance));
+              if (gesture.scale > 0) zoomAt.current?.(gesture.scale, point, event.timeStamp, previous);
+              event.currentTarget.scrollLeft += previous.clientX - point.clientX;
+              event.currentTarget.scrollTop += previous.clientY - point.clientY;
+              gesture.previous = point;
             }
           }
           if (pinch.current) return;
@@ -478,6 +495,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       {plugins.managed && <PluginDock host={plugins.host} placement="right" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'right')} available={available} />}
       {presentation && <PeerlessReview run={presentation} diffHost={slideFrame} state={review} proposals={proposals} commands={commands}
         onError={(error) => callbacks.current.onError?.(error)} exit={() => { setReview({ ...review, presenting: false }); focus(); }} />}
+      </div>
     </div>
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
@@ -487,34 +505,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
 
 const noProposals: Proposal[] = [];
 
-const compactStripLayout = `
-  [data-pptx-compact] > [data-pptx-slide-strip] {
-    order: 1;
-    flex: none;
-    width: auto !important;
-    padding: 8px 10px !important;
-    border-right: 0 !important;
-    border-top: 1px solid #d8dee9;
-  }
-  [data-pptx-compact] > [data-pptx-slide-strip] > aside {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 164px;
-    align-items: start;
-    gap: 8px;
-    overflow: auto hidden !important;
-  }
-  [data-pptx-compact] > [data-pptx-slide-strip] > aside > [data-testid="pptx-proposal-slide-strip"] {
-    display: contents;
-  }
-`;
-
 const styles: Record<string, CSSProperties> = {
   editor: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
     color: '#172033', fontFamily: 'ui-sans-serif, system-ui, sans-serif' },
   toolbarShell: { display: 'flex', alignItems: 'center', flex: '0 0 auto' },
   toolbar: { flex: '1 1 auto', minWidth: 0 },
   workspace: { display: 'flex', flex: 1, minHeight: 0 },
+  compactLayout: { display: 'grid', flex: 1, minHeight: 0, gridTemplateColumns: 'minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr) auto' },
+  workspaceRow: { display: 'flex', gridRow: 1, minWidth: 0, minHeight: 0 },
+  contents: { display: 'contents' },
   stage: { position: 'relative', display: 'flex', flex: 1, minWidth: 0, minHeight: 0, overflow: 'auto', background: '#e2e8f0', touchAction: 'none' },
   slideFrame: { position: 'relative', flex: '0 0 auto', margin: 'auto' },
   canvas: { display: 'block', touchAction: 'none' },
