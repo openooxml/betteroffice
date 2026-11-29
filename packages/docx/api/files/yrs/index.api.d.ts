@@ -58,6 +58,7 @@ export * from './inputPositionMap';
 /** @internal */
 export { subscribeYrsSelection, withYrsSelectionCause, yrsSelectionCause } from './selectionChanges';
 export * from './storyPlainText';
+export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
@@ -1311,6 +1312,16 @@ export interface YrsSession extends CollaborationReplica {
     paragraphSpans(story: string): YrsParagraphLength[];
     /** The raw formatted-segment view (the render bridge's input). */
     storySegments(story: string): YrsStorySegment[];
+    /** The first matching paragraph's segments, including leading embeds and its pilcrow. Null for a missing paragraph. @internal */
+    paragraphSegments(story: string, paraId: string): YrsStorySegment[] | null;
+    /** Cumulative work counts for the current replica. @internal */
+    workCounts(): {
+        wholeStoryReads: number;
+        paragraphReads: number;
+        storyIndexBuilds: number;
+        provenanceCaptures: number;
+        provenanceStoryScans: number;
+    };
     /**
      * The current story revision and the sorted ids of the stories created,
      * edited, or deleted after revision `since` (0 lists every story).

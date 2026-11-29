@@ -11,6 +11,7 @@ use crate::bridge::{any_bool, any_str, value_number, value_string};
 use crate::list_definitions::{
     CreatedListDefinition, ListIdentity, ListKind, numbered_level, resolve_list_identity,
 };
+use crate::paragraph_facts::shown_bullet;
 
 /// The numbering levels OOXML defines, `0..=8`.
 pub(crate) const LEVELS: usize = 9;
@@ -124,7 +125,26 @@ impl ListState {
             .first_picture_bullet
             .as_ref()
     }
+
+    /// Resolve the definition's bullet glyph, including symbol-font conversion.
+    pub(crate) fn defined_bullet(&self, num_id: f64, level: f64) -> Option<String> {
+        let rendering = docx_parse::compute_list_rendering(
+            Some(num_id),
+            Some(level),
+            self.numbering.as_ref()?,
+        )?;
+        if !rendering.is_bullet {
+            return None;
+        }
+        Some(shown_bullet(
+            &rendering.marker,
+            rendering.marker_font_family.as_deref(),
+        ))
+        .filter(|marker| !marker.is_empty())
+    }
 }
+
+pub(crate) const DEFAULT_BULLET: &str = "\u{2022}";
 
 /// The level a numbering property names, when it is one of the nine OOXML defines.
 pub(crate) fn numbering_level(value: f64) -> Option<usize> {
@@ -372,7 +392,13 @@ pub(crate) fn list_marker(
         return marker.map(Ok);
     };
     if values.get("listIsBullet").and_then(any_bool) == Some(true) {
-        return Some(Ok(marker.unwrap_or_default()));
+        if numbering_level(level).is_none() {
+            return Some(Ok(marker.unwrap_or_default()));
+        }
+        let marker = marker
+            .or_else(|| state.defined_bullet(num_id, level))
+            .unwrap_or_else(|| DEFAULT_BULLET.to_owned());
+        return Some(Ok(marker));
     }
 
     let level = numbering_level(level)?;
@@ -891,5 +917,89 @@ mod tests {
             None
         );
         assert!(state.counters.is_empty());
+    }
+
+    fn command_bullet(num_id: f64, level: f64) -> BTreeMap<String, Any> {
+        BTreeMap::from([
+            (
+                "numPr".to_owned(),
+                Any::from(std::collections::HashMap::from([
+                    ("numId".to_owned(), Any::Number(num_id)),
+                    ("ilvl".to_owned(), Any::Number(level)),
+                ])),
+            ),
+            ("listIsBullet".to_owned(), Any::Bool(true)),
+        ])
+    }
+
+    #[test]
+    fn a_command_bullet_without_definitions_draws_the_default_bullet() {
+        let mut state = ListState::default();
+        assert_eq!(
+            compute_list_marker(&command_bullet(1.0, 0.0), &mut state).as_deref(),
+            Some(DEFAULT_BULLET)
+        );
+    }
+
+    #[test]
+    fn a_command_bullet_at_an_invalid_level_has_an_empty_marker() {
+        let numbering = definitions(
+            r#"<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/></w:lvl>"#,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        for numbering in [None, Some(numbering)] {
+            let mut state = ListState::new(numbering);
+            for level in [9.0, 1.5] {
+                assert_eq!(
+                    compute_list_marker(&command_bullet(1.0, level), &mut state).as_deref(),
+                    Some("")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_bullet_draws_the_defined_symbol_bullet() {
+        let numbering = definitions(
+            r#"<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF06F;"/><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:lvl>"#,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        let mut state = ListState::new(Some(numbering));
+        let first = compute_list_marker(&command_bullet(1.0, 0.0), &mut state);
+        assert_eq!(first.as_deref(), Some("□"));
+        assert_ne!(first.as_deref(), Some(DEFAULT_BULLET));
+        assert_eq!(
+            compute_list_marker(&command_bullet(1.0, 1.0), &mut state),
+            Some(shown_bullet("o", Some("Courier New")))
+        );
+    }
+
+    #[test]
+    fn a_command_bullet_on_a_numbered_definition_falls_back_to_the_default_bullet() {
+        let numbering = definitions(
+            &decimal_level(1),
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        let mut state = ListState::new(Some(numbering));
+        assert_eq!(
+            compute_list_marker(&command_bullet(1.0, 0.0), &mut state).as_deref(),
+            Some(DEFAULT_BULLET)
+        );
+    }
+
+    #[test]
+    fn an_authored_bullet_marker_is_kept() {
+        let mut state = ListState::default();
+        let mut values = command_bullet(1.0, 0.0);
+        values.insert("listMarker".to_owned(), Any::from("\u{25AA}"));
+        assert_eq!(
+            compute_list_marker(&values, &mut state).as_deref(),
+            Some("\u{25AA}")
+        );
+        values.insert("listMarker".to_owned(), Any::from(""));
+        assert_eq!(
+            compute_list_marker(&values, &mut state).as_deref(),
+            Some("")
+        );
     }
 }
