@@ -112,7 +112,12 @@ if (out) {
       const request = JSON.stringify(tree);
       const wire = withSessionRevisionIds(tree, write);
       if (typeof wire !== 'string') throw new Error('S13 revision ID recording requires a JSON wire');
-      const assigned: unknown = JSON.parse(wire);
+      const parsed: unknown = JSON.parse(wire);
+      const assigned: unknown =
+        Array.isArray(parsed) && parsed.length === 2 &&
+        parsed[0] !== null && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])
+          ? parsed[0]
+          : parsed;
       const assignedSites = sites.map(({ path, placeholder }) => {
         const site = pointer(path);
         let id = assigned;
