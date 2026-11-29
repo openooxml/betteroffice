@@ -21,6 +21,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
+]
+
+[[package]]
 name = "arc-swap"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -83,11 +92,11 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "betteroffice-base-latin"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "betteroffice-docx"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
@@ -95,13 +104,14 @@ dependencies = [
  "betteroffice-docx-raster",
  "betteroffice-fonts",
  "betteroffice-ooxml-text",
+ "betteroffice-opc",
  "serde_json",
  "sha2",
 ]
 
 [[package]]
 name = "betteroffice-docx-edit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
@@ -111,6 +121,7 @@ dependencies = [
  "betteroffice-opc",
  "foldhash",
  "libm",
+ "memchr",
  "ryu-js",
  "serde",
  "serde_json",
@@ -132,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-layout"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -148,10 +159,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-native"
-version = "0.5.1"
+version = "0.6.1"
 dependencies = [
  "betteroffice-docx-engine",
  "betteroffice-docx-layout",
+ "betteroffice-docx-parse",
  "betteroffice-docx-raster",
  "betteroffice-fonts",
  "betteroffice-ooxml-font-preflight",
@@ -167,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-parse"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -181,14 +193,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stacker",
  "thiserror",
 ]
 
 [[package]]
 name = "betteroffice-docx-python"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "betteroffice-docx",
+ "betteroffice-docx-parse",
  "betteroffice-python-common",
  "pyo3",
  "serde_json",
@@ -196,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -211,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-drawingml"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -224,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cc",
  "quick-xml",
@@ -236,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-metafile"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -245,12 +259,13 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-diff"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "betteroffice-ooxml-font-preflight"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
+ "betteroffice-docx-parse",
  "betteroffice-ooxml-text",
  "miniz_oxide 0.9.1",
  "quick-xml",
@@ -258,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -273,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-text"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
@@ -288,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-opc"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "js-sys",
  "quick-xml",
@@ -297,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-pptx-edit",
@@ -308,12 +323,13 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-edit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-metafile",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-text",
  "betteroffice-pptx-parse",
  "serde",
  "serde_json",
@@ -339,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-native"
-version = "0.5.1"
+version = "0.6.1"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-ooxml-font-preflight",
@@ -356,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-parse"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -369,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-python"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "betteroffice-pptx",
  "betteroffice-python-common",
@@ -379,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
@@ -394,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-render"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
@@ -420,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-vsdx-edit",
@@ -434,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-edit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
@@ -448,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-eval"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -459,11 +475,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-formula"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "betteroffice-vsdx-parse"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-opc",
@@ -474,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-python"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "betteroffice-python-common",
  "betteroffice-vsdx",
@@ -484,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-raster",
@@ -498,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-render"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -513,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-resolve"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -524,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-validate"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-vsdx-formula",
  "betteroffice-vsdx-parse",
@@ -534,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -554,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-calc"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-xlsx-model",
  "libm",
@@ -571,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-model"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libm",
  "serde",
@@ -579,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-native"
-version = "0.5.1"
+version = "0.6.1"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-ooxml-font-preflight",
@@ -592,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-ops"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -603,9 +619,10 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-parse"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",
  "serde",
@@ -613,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-python"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "betteroffice-python-common",
  "betteroffice-xlsx",
@@ -624,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
@@ -638,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-render"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
@@ -776,9 +793,9 @@ dependencies = [
 
 [[package]]
 name = "crc32fast"
-version = "1.5.3"
+version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ba106e844045ddc02c20768ac4b0b7cb45f2cc2ecbd833ac9f5dacb183c2055"
+checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
 dependencies = [
  "cfg-if",
 ]
@@ -1312,9 +1329,9 @@ dependencies = [
 
 [[package]]
 name = "napi"
-version = "3.12.4"
+version = "3.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d2c1d080c842ec1347ebf3cfb9347c15f8c2262f143cc30eea41ddf1c7da720"
+checksum = "f0c007d4a8ead952a81887661d41fd56b7e7a70d3d4d921f445fb37a8f6efa1e"
 dependencies = [
  "bitflags",
  "ctor",
@@ -1398,6 +1415,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1469,6 +1495,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "psm"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
 ]
 
 [[package]]
@@ -1827,6 +1863,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys",
+]
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1998,9 +2047,9 @@ checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-properties"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7df058c713841ad818f1dc5d3fd88063241cc61f49f5fbea4b951e8cf5a8d71d"
+checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "unicode-script"

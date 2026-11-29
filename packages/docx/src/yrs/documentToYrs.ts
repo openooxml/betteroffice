@@ -47,10 +47,11 @@ import {
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
-import { noteYrsStoriesDirty } from './yrsToDocument';
+import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { sessionMaterializedSource } from './sessionInternals';
+import { residentEngine } from '../wasm/residentEngine';
 import {
   blockSdtAttrsToPayload,
   blockSdtStoryId,
@@ -159,11 +160,45 @@ interface CommentMark {
   id: number;
 }
 
+/** A kept inline element written without content, before the unit at `unit`. */
+interface RawMark {
+  unit: number;
+  assoc: 'after' | 'before';
+  xml: string;
+}
+
 interface StoryPlan {
   storyId: string;
   units: InlineUnit[];
   commentMarks: CommentMark[];
+  rawMarks: RawMark[];
   commentCoverage: Map<number, Array<[number, number]>>;
+}
+
+/** Keeps a kept empty inline element by one sticky anchor; only seeding writes it. */
+interface RawMarkOp {
+  op: 'setRawMark';
+  id: string;
+  at: number;
+  assoc: RawMark['assoc'];
+  ordinal: number;
+  xml: string;
+}
+
+const EMPTY_ELEMENT = /^\s*<([^\s/>]+)(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
+
+/** A kept `w:` inline element; foreign markup takes no story unit and the save restores it from the base paragraph. */
+const KEPT_WORD_INLINE = /^\s*<w:/;
+
+/**
+ * The side a kept inline element's anchor sticks to when it is written without content: the unit
+ * before it for an element whose name ends in `End`, the unit after it otherwise. Null for an
+ * element holding content, which seeds as one {@link RAW_INLINE_KIND} embed.
+ */
+function rawMarkAssoc(xml: string): RawMark['assoc'] | null {
+  const name = EMPTY_ELEMENT.exec(xml)?.[1];
+  if (name === undefined) return null;
+  return name.endsWith('End') ? 'before' : 'after';
 }
 
 interface StoryOptions {
@@ -354,6 +389,8 @@ function marksToYrsAttrs(marks: readonly MarkDescriptor[]): YrsAttrs {
       attrs.rPrChange = mark.attrs.changes;
     } else if (mark.name === 'highlight') {
       attrs.highlight = mark.attrs.color;
+    } else if (mark.name === 'directionScopes') {
+      attrs.directionScopes = mark.attrs.scopes;
     } else if (mark.name === 'insertion' || mark.name === 'deletion') {
       attrs[mark.name === 'insertion' ? 'ins' : 'del'] = dropNulls({
         id: mark.attrs.revisionId,
@@ -367,10 +404,12 @@ function marksToYrsAttrs(marks: readonly MarkDescriptor[]): YrsAttrs {
   return attrs;
 }
 
+const SORTED_KEY_MARKS = new Set(['rPrChange', 'directionScopes']);
+
 function marksKey(marks: readonly MarkDescriptor[]): string {
   return marks
     .filter((mark) => mark.name !== 'hyperlink' && mark.name !== 'comment')
-    .map((mark) => `${mark.name}:${mark.name === 'rPrChange' ? stableStringify(mark.attrs) : JSON.stringify(mark.attrs)}`)
+    .map((mark) => `${mark.name}:${SORTED_KEY_MARKS.has(mark.name) ? stableStringify(mark.attrs) : JSON.stringify(mark.attrs)}`)
     .sort()
     .join('|');
 }
@@ -434,6 +473,9 @@ function runMarks(
       return { ...change, previousAttributes: marksToYrsAttrs(formattingToMarks(previous)) };
     });
     marks.push({ name: 'rPrChange', attrs: { changes } });
+  }
+  if (run.directionScopes?.length) {
+    marks.push({ name: 'directionScopes', attrs: { scopes: run.directionScopes } });
   }
   return marks;
 }
@@ -572,25 +614,166 @@ function chartPayload(chart: Chart): Attrs {
   }) as Attrs;
 }
 
+function flatFieldResult(field: SimpleField | ComplexField): readonly (Run | Hyperlink)[] {
+  return field.type === 'simpleField' ? field.content : field.fieldResult;
+}
+
+function fieldResultFormatting(
+  field: SimpleField | ComplexField,
+  runs: readonly ParagraphContent[]
+): TextFormatting | undefined {
+  return firstFieldRunFormatting(runs) ?? (field.type === 'complexField' ? field.formatting : undefined);
+}
+
+function firstFieldRunFormatting(runs: readonly ParagraphContent[]): TextFormatting | undefined {
+  if (Array.isArray(runs)) {
+    for (const child of runs) {
+      if (child?.type === 'run' && child.formatting) return child.formatting;
+    }
+  }
+}
+
+function cachedRunTexts(run: Run): string[] {
+  if (!Array.isArray(run.content)) return [];
+  return run.content.flatMap((content) => content?.type === 'text' ? [content.text] : []);
+}
+
+function styleChainContains(
+  styleResolver: StyleResolver,
+  styleId: string | undefined,
+  ancestorId: string
+): boolean {
+  const seen = new Set<string>();
+  while (styleId && !seen.has(styleId)) {
+    if (styleId === ancestorId) return true;
+    seen.add(styleId);
+    styleId = styleResolver.getStyle(styleId)?.basedOn;
+  }
+  return false;
+}
+
+type CachedResultScope = 'owner' | 'ownerHyperlink' | 'ownerSimpleField' | 'container' | 'nested';
+type CachedOwnerRun = { texts: string[]; text: string };
+
+function cachedResultFragments(
+  field: SimpleField | ComplexField,
+  ownerRuns: readonly CachedOwnerRun[],
+  styleFormatting: TextFormatting | undefined,
+  styleResolver: StyleResolver | null,
+  projected: boolean
+): string[] | undefined {
+  const inline = field.structuredResult?.inline;
+  if (!Array.isArray(inline)) return undefined;
+  const defaultCharacter = styleResolver?.getDefaultCharacterStyle();
+  const defaultRun = defaultCharacter?.rPr
+    ? mergeStyleRunFormatting(styleFormatting, defaultCharacter.rPr)
+    : styleFormatting;
+  const flattenedComplexResult = !projected && field.type === 'complexField';
+  const fragments: string[] = [];
+  let hasNestedResult = false;
+  let ownerIndex = 0;
+  const takeOwnerRun = (run: Run): CachedOwnerRun | undefined => {
+    const expected = ownerRuns[ownerIndex];
+    if (!expected) return undefined;
+    const texts = cachedRunTexts(run);
+    if (texts.length !== expected.texts.length || !texts.every((text, index) => text === expected.texts[index])) return undefined;
+    ownerIndex++;
+    return expected;
+  };
+  const pending: { node: ParagraphContent; scope: CachedResultScope }[] = [];
+  const push = (children: readonly ParagraphContent[], scope: CachedResultScope) => {
+    if (!Array.isArray(children)) return;
+    for (let index = children.length - 1; index >= 0; index--) {
+      const node = children[index];
+      if (node) pending.push({ node, scope });
+    }
+  };
+  push(inline, 'owner');
+  while (pending.length > 0) {
+    const { node, scope } = pending.pop()!;
+    switch (node.type) {
+      case 'run': {
+        if (scope === 'container') break;
+        const ownerRun = scope === 'nested' ? undefined : takeOwnerRun(node);
+        if (ownerRun) {
+          fragments.push(ownerRun.text);
+        } else if (scope === 'nested' || scope === 'ownerSimpleField') {
+          const styleId = node.formatting?.styleId;
+          const style = styleResolver?.getRunStyleOwnProperties(styleId);
+          const inherited = styleResolver && defaultCharacter
+            && style?.hidden === true
+            && styleChainContains(styleResolver, styleId, defaultCharacter.styleId)
+            ? styleFormatting
+            : defaultRun;
+          const effective = mergeTextFormatting(
+            mergeStyleRunFormatting(inherited, style),
+            node.formatting
+          );
+          if (effective?.hidden === true) break;
+          for (const text of cachedRunTexts(node)) {
+            if (typeof text === 'string') fragments.push(text);
+          }
+        }
+        break;
+      }
+      case 'complexField':
+      case 'simpleField': {
+        const ownerSimpleField = scope === 'owner' && node.type === 'simpleField';
+        if (projected && ownerSimpleField) break;
+        hasNestedResult = true;
+        const resultScope = flattenedComplexResult && ownerSimpleField ? 'ownerSimpleField' : 'nested';
+        const result = node.structuredResult?.inline;
+        const flat = flatFieldResult(node);
+        if (Array.isArray(result)) push(result, resultScope);
+        else if (Array.isArray(flat)) push(flat.filter((child) => child?.type === 'run'), resultScope);
+        break;
+      }
+      case 'inlineSdt':
+        push(node.content, scope === 'nested' || scope === 'ownerSimpleField' ? 'nested' : 'container');
+        break;
+      case 'hyperlink': {
+        const children = node.structuredChildren ?? node.children;
+        if (projected && scope === 'owner') {
+          if (Array.isArray(children)) {
+            push(
+              children.filter((child) => child?.type === 'inlineSdt' && !hasTrackedControlContent(child)),
+              'container'
+            );
+          }
+          break;
+        }
+        const childScope = flattenedComplexResult && scope === 'owner' ? 'ownerHyperlink' : 'container';
+        push(children, scope === 'nested' || scope === 'ownerSimpleField' ? 'nested' : childScope);
+        break;
+      }
+    }
+  }
+  return hasNestedResult ? fragments.concat(ownerRuns.slice(ownerIndex).map((run) => run.text)) : undefined;
+}
+
 function fieldPayload(
   field: SimpleField | ComplexField,
-  styleFormatting?: TextFormatting
+  styleFormatting: TextFormatting | undefined,
+  styleResolver: StyleResolver | null,
+  projected = false
 ): {
   payload: Attrs;
   marks: MarkDescriptor[];
 } {
-  let displayText = '';
-  let fieldFormatting: TextFormatting | undefined;
-  const runs = field.type === 'simpleField' ? field.content : field.fieldResult;
-  for (const child of runs) {
-    if (child.type !== 'run') continue;
-    for (const content of child.content) {
-      if (content.type === 'text') displayText += content.text;
-    }
-    if (!fieldFormatting && child.formatting) fieldFormatting = child.formatting;
-  }
-  const formatting =
-    fieldFormatting ?? (field.type === 'complexField' ? field.formatting : undefined);
+  const runs = projected
+    ? (field.type === 'complexField' && unlinkedTocEntryRuns(field) ? [] : field.structuredResult?.inline ?? [])
+    : flatFieldResult(field);
+  const ownerRuns = Array.isArray(runs)
+    ? runs.flatMap((child) => {
+        if (child?.type !== 'run') return [];
+        const texts = cachedRunTexts(child);
+        return [{ texts, text: texts.reduce((text, value) => text + value, '') }];
+      })
+    : [];
+  const cachedText = ownerRuns.map((run) => run.text).join('');
+  const fragments = cachedResultFragments(field, ownerRuns, styleFormatting, styleResolver, projected);
+  const displayText = fragments?.join('') ?? cachedText;
+  const formatting = fieldResultFormatting(field, runs);
   const displayMode = field.fieldTree?.displayMode ?? 'result';
   return {
     payload: {
@@ -601,7 +784,7 @@ function fieldPayload(
       fldLock: field.fldLock ?? false,
       dirty: field.dirty ?? false,
       displayMode,
-      hasCachedResult: displayText.length > 0,
+      hasCachedResult: cachedText.length > 0,
       fieldData: JSON.stringify(field),
       modelKind: 'field',
     },
@@ -739,41 +922,58 @@ function fieldToUnits(
   projectionId: number,
   opaqueSequences: string[]
 ): InlineUnit[] {
-  const result = value.structuredResult?.inline ?? [];
-  const code = value.type === 'complexField' ? value.structuredCode?.inline ?? [] : [];
-  const projectedChildren = [
-    ...code.map((child, index) => ({ child, index: -index - 1 })),
-    ...result.map((child, index) => ({ child, index })),
-  ];
-  if (value.type !== 'complexField' || !projectedChildren.some(({ child }) => child.type === 'hyperlink' || child.type === 'simpleField')) {
+  if (value.type !== 'complexField') {
     opaqueSequences.push(...nestedSequenceNames(value));
-    const field = fieldPayload(value, styleFormatting);
+    const field = fieldPayload(value, styleFormatting, styleResolver);
     return [embedUnit('field', field.payload, field.marks)];
   }
+  const result = value.structuredResult?.inline;
+  const code = value.structuredCode?.inline;
+  const resultChildren = Array.isArray(result) ? result : [];
+  const codeChildren = Array.isArray(code) ? code : [];
+  const entryRuns = unlinkedTocEntryRuns(value)?.length ?? 0;
+  const projectedChildren = [
+    ...codeChildren.map((child, index) => ({ child, index: -index - 1 })),
+    ...resultChildren.map((child, index) => ({ child, index })),
+  ];
   const units: InlineUnit[] = [];
   const children: Attrs[] = [];
   projectedChildren.forEach(({ child, index }) => {
-    if (child.type !== 'hyperlink' && child.type !== 'simpleField') return;
-    opaqueSequences.push(
-      ...(child.type === 'hyperlink' ? hyperlinkSequenceNames(child) : nestedSequenceNames(child))
-    );
-    const nested = child.type === 'simpleField' ? fieldPayload(child, styleFormatting) : null;
-    const projected = child.type === 'hyperlink'
-      ? hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences)
-      : [embedUnit('field', nested!.payload, nested!.marks)];
+    let projected: InlineUnit[];
+    if (child?.type === 'run' && index >= 0 && index < entryRuns) {
+      projected = runToUnits(child, styleFormatting, styleResolver, opaqueSequences);
+    } else if (child?.type === 'hyperlink') {
+      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      projected = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences);
+    } else if (child?.type === 'simpleField') {
+      opaqueSequences.push(...nestedSequenceNames(child));
+      const nested = fieldPayload(child, styleFormatting, styleResolver);
+      projected = [embedUnit('field', nested.payload, nested.marks)];
+    } else {
+      return;
+    }
     children.push({ index, items: projected.map((unit) => unit.kind === 'text'
       ? { kind: 'text', text: unit.text, attributes: unit.attrs }
       : { kind: 'embed', embedKind: unit.embedKind, payload: unit.payload, attributes: unit.attrs }) });
     for (const unit of projected) unit.attrs = { ...unit.attrs, fieldResult: { id: projectionId, index } };
     units.push(...projected);
   });
-  const visible = { ...value, fieldResult: result.filter((child): child is Run => child.type === 'run') };
-  const field = fieldPayload(visible, styleFormatting);
-  opaqueSequences.push(
-    ...nestedSequenceNames(sequenceName(value.instruction ?? '') === undefined ? visible : value)
+  const sequenceSource = children.length > 0 && sequenceName(value.instruction ?? '') === undefined
+    ? { ...value, fieldResult: resultChildren.filter((child): child is Run => child?.type === 'run') }
+    : value;
+  opaqueSequences.push(...nestedSequenceNames(sequenceSource));
+  const field = fieldPayload(
+    value,
+    styleFormatting,
+    styleResolver,
+    children.length > 0
   );
-  field.payload.fieldData = JSON.stringify(value);
-  field.payload.resultProjection = { id: projectionId, children };
+  if (children.length > 0) field.payload.resultProjection = { id: projectionId, children };
+  const codeBlocks = partBlockCount(value.structuredCode);
+  const resultBlocks = partBlockCount(value.structuredResult);
+  if (typeof codeBlocks === 'number' || typeof resultBlocks === 'number') {
+    field.payload.spanningFieldProjection = entryRuns > 0 ? 'unlinkedToc' : 'standard';
+  }
   units.push(embedUnit('field', field.payload, field.marks));
   return units;
 }
@@ -937,7 +1137,7 @@ function hyperlinkToUnits(
       for (const content of child.content) units.push(...replayedRunContentToUnits(child, content, marks, opaqueSequences));
     } else if (child.type === 'simpleField' || child.type === 'complexField') {
       opaqueSequences.push(...nestedSequenceNames(child));
-      const field = fieldPayload(child, styleFormatting);
+      const field = fieldPayload(child, styleFormatting, styleResolver);
       units.push(embedUnit('field', field.payload, [...field.marks, ...extraMarks, link]));
     } else if (child.type === 'mathEquation') {
       units.push(embedUnit('math', mathPayload(child), [...extraMarks, link]));
@@ -1017,7 +1217,7 @@ function inlineContainerUnits(
   }
   if (child.type === 'simpleField' || child.type === 'complexField') {
     opaqueSequences.push(...nestedSequenceNames(child));
-    const field = fieldPayload(child, styleFormatting);
+    const field = fieldPayload(child, styleFormatting, styleResolver);
     return [embedUnit('field', field.payload, field.marks)];
   }
   if (child.type === 'inlineSdt') {
@@ -1068,7 +1268,7 @@ function sdtPayload(
       hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences).forEach(append);
     } else if (child.type === 'simpleField' || child.type === 'complexField') {
       opaqueSequences.push(...nestedSequenceNames(child));
-      const field = fieldPayload(child, styleFormatting);
+      const field = fieldPayload(child, styleFormatting, styleResolver);
       append(embedUnit('field', field.payload, field.marks));
     } else if (child.type === 'inlineSdt') {
       append(embedUnit('sdt', sdtPayload(child, styleFormatting, styleResolver, opaqueSequences)));
@@ -1374,10 +1574,11 @@ function paragraphUnits(
   styleResolver: StyleResolver | null,
   extraRunFormatting?: TextFormatting,
   tableParagraphFormatting?: ParagraphFormatting
-): { units: InlineUnit[]; commentMarks: CommentMark[]; ppr: Attrs; opaqueSequences: string[] } {
+): { units: InlineUnit[]; commentMarks: CommentMark[]; rawMarks: RawMark[]; ppr: Attrs; opaqueSequences: string[] } {
   const units: InlineUnit[] = [];
   const opaqueSequences: string[] = [];
   const commentMarks: CommentMark[] = [];
+  const rawMarks: RawMark[] = [];
   let boundaries: Attrs[] | undefined = [];
   const styleFormatting = paragraphStyleFormatting(paragraph, styleResolver, extraRunFormatting);
 
@@ -1414,13 +1615,23 @@ function paragraphUnits(
     } else if (content.type === 'mathEquation') {
       boundaries = undefined;
       units.push(embedUnit('math', mathPayload(content)));
-    } else if (content.type !== 'bookmarkStart' && content.type !== 'bookmarkEnd' && content.type !== 'rawXml') {
+    } else if (content.type === 'rawXml') {
+      if (KEPT_WORD_INLINE.test(content.xml)) {
+        const assoc = rawMarkAssoc(content.xml);
+        if (assoc) {
+          rawMarks.push({ unit: start, assoc, xml: content.xml });
+        } else {
+          units.push(embedUnit(RAW_INLINE_KIND, { xml: content.xml }));
+          boundaries?.push({ text: '\uFFFC', formatsRun: false });
+        }
+      }
+    } else if (content.type !== 'bookmarkStart' && content.type !== 'bookmarkEnd') {
       boundaries = undefined;
     }
     paragraphContentUnitCounts.set(content as object, units.length - start);
   }
   const attrs = paragraphAttrs(paragraph, styleResolver, units, boundaries, tableParagraphFormatting, extraRunFormatting);
-  return { units, commentMarks, ppr: paraAttrsToPpr(attrs), opaqueSequences };
+  return { units, commentMarks, rawMarks, ppr: paraAttrsToPpr(attrs), opaqueSequences };
 }
 
 type ParagraphToken = 'pageBreak' | 'visible';
@@ -2070,6 +2281,7 @@ function visitStory(
     storyId,
     units: [],
     commentMarks: [],
+    rawMarks: [],
     commentCoverage: new Map(),
   };
   context.plans.push(plan);
@@ -2106,6 +2318,9 @@ function visitStory(
       const unitBase = plan.units.length;
       plan.commentMarks.push(
         ...paragraph.commentMarks.map((mark) => ({ ...mark, unit: unitBase + mark.unit }))
+      );
+      plan.rawMarks.push(
+        ...paragraph.rawMarks.map((mark) => ({ ...mark, unit: unitBase + mark.unit }))
       );
       plan.units.push(...paragraph.units);
       plan.units.push(
@@ -2228,7 +2443,7 @@ function unitsToRawOps(units: readonly InlineUnit[]): YrsRawOp[] {
 }
 
 function seedPlan(session: YrsSession, plan: StoryPlan): void {
-  const ops = unitsToRawOps(plan.units);
+  const ops: Array<YrsRawOp | RawMarkOp> = unitsToRawOps(plan.units);
   for (const [id, ranges] of plan.commentCoverage) {
     ops.push({
       op: 'setComment',
@@ -2239,7 +2454,23 @@ function seedPlan(session: YrsSession, plan: StoryPlan): void {
       body: null,
     });
   }
-  session.applySeedRawOps(plan.storyId, ops);
+  let offset = 0;
+  let measured = 0;
+  plan.rawMarks.forEach((mark, ordinal) => {
+    for (; measured < Math.min(mark.unit, plan.units.length); measured += 1) {
+      const unit = plan.units[measured]!;
+      offset += unit.kind === 'text' ? unit.text.length : 1;
+    }
+    ops.push({
+      op: 'setRawMark',
+      id: `${plan.storyId}#${ordinal}`,
+      at: offset,
+      assoc: mark.assoc,
+      ordinal,
+      xml: mark.xml,
+    });
+  });
+  session.applySeedRawOps(plan.storyId, ops as readonly YrsRawOp[]);
 }
 
 function seedFontNames(document: Document): () => void {
@@ -2286,9 +2517,54 @@ export function documentToYrs(
   options: YrsOpeningOptions = {}
 ): void {
   const restoreGroups = recoverGroupedStorySeeds(document, () => sessionMaterializedSource(session));
-  const restore = seedFontNames(document);
-  try { seedDocument(session, document, options); }
-  finally { restore(); restoreGroups(); }
+  const digests = new Map<ComplexField, string | undefined>();
+  let restore = () => {};
+  try {
+    const untouched = untouchedFieldRuns(document);
+    restore = seedFontNames(document);
+    restampFieldRuns(untouched, digests);
+    seedDocument(session, document, options);
+  } finally {
+    for (const [field, digest] of digests) if (field.sourceRunDigest !== digest) field.sourceRunDigest = digest;
+    restore();
+    restoreGroups();
+  }
+}
+
+/** The engine's digest of `field`, which the writer compares the field's `sourceRunDigest` with. */
+function fieldRunDigest(field: ComplexField): string | undefined {
+  const glue = residentEngine()?.glue as { field_run_digest?: (fieldJson: string) => string | null | undefined } | undefined;
+  return glue?.field_run_digest?.(JSON.stringify(field)) ?? undefined;
+}
+
+/** The complex fields of `document` that carry the run they were read from and still digest to it. */
+function untouchedFieldRuns(document: Document): ComplexField[] {
+  const fields: ComplexField[] = [];
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object' || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return;
+    if (value instanceof Map) {
+      for (const child of value.values()) visit(child);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.type === 'complexField' && typeof record.sourceRunXml === 'string' && typeof record.sourceRunDigest === 'string') {
+      const field = record as unknown as ComplexField;
+      if (fieldRunDigest(field) === field.sourceRunDigest) fields.push(field);
+    }
+    for (const child of Object.values(record)) visit(child);
+  };
+  visit(document.package);
+  return fields;
+}
+
+/** Sets each field's digest to the digest of the field as it now is, inner fields first, recording each digest it replaces in `originals` first. */
+function restampFieldRuns(fields: ComplexField[], originals: Map<ComplexField, string | undefined>): void {
+  for (const field of [...fields].reverse()) {
+    const digest = fieldRunDigest(field);
+    if (digest === undefined || digest === field.sourceRunDigest) continue;
+    if (!originals.has(field)) originals.set(field, field.sourceRunDigest);
+    field.sourceRunDigest = digest;
+  }
 }
 
 function seedDocument(

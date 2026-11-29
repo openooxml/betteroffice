@@ -372,6 +372,9 @@ export class FileSession {
         this.#itemVersion = info.Version ?? null;
         const fetched = await this.#host.readFile({ wopiSrc: this.wopiSrc, accessToken: input.accessToken });
         const isBlank = fetched.byteLength === 0;
+        if (isBlank && info.Size > 0) {
+          throw new WopiHostError("invalidResponse", "GetFile returned no bytes for a non-empty file");
+        }
         const bytes = isBlank ? await blankDocument(this.#format) : fetched;
         if (isBlank) {
           this.#savedVersion = -1;
@@ -1135,6 +1138,16 @@ export class FileSession {
     return this.#saveInternal({ tokenUser, isAutosave: false, isExitSave: false, by: tokenUser?.id ?? null });
   }
 
+  async #readBackMatches(user: UserSession, bytes: Uint8Array): Promise<boolean> {
+    try {
+      const stored = await this.#host.readFile({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
+      const view = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      return view(stored).equals(view(bytes));
+    } catch {
+      return false;
+    }
+  }
+
   #recordWritten(itemVersion: string | null): void {
     const journal = this.#deps.journal;
     if (!journal || !this.#journalActive) return;
@@ -1197,11 +1210,15 @@ export class FileSession {
         } catch (err) {
           unauthorized = err instanceof WopiHostError && err.kind === "unauthorized";
         }
-        if (info?.Version && info.Version !== result.itemVersion) {
+        const sameSize = result.itemVersion === null && info?.Size === bytes.byteLength;
+        const ours = sameSize && (await this.#readBackMatches(current, bytes));
+        const written = result.itemVersion ?? (ours ? info?.Version : undefined) ?? null;
+        if ((sameSize && !ours) || (info?.Version && info.Version !== written)) {
           return this.#saveCurrentConflict(current, tried);
         }
-        this.#itemVersion = result.itemVersion ?? this.#itemVersion;
-        if (info?.LastModifiedTime && info.Version === result.itemVersion) this.#lastModifiedTime = info.LastModifiedTime;
+        if (result.itemVersion === null && written !== null) this.#recordWritten(written);
+        this.#itemVersion = written ?? this.#itemVersion;
+        if (info?.LastModifiedTime && info.Version === written) this.#lastModifiedTime = info.LastModifiedTime;
         this.#savedVersion = Math.max(this.#savedVersion, versionAtStart);
         if (!this.dirty) this.#firstDirtyAt = null;
         if (unauthorized) this.#markTokenDead(current);

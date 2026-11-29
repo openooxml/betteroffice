@@ -110,10 +110,12 @@ export function App() {
           if (document.activeElement instanceof HTMLElement)
             document.activeElement.blur();
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          const checkpoint = supplied
+          let checkpoint = supplied
             ? suppliedCheckpoint
             : current.revision.checkpoint();
-          const bytes = supplied ?? (await editor.serialize());
+          const bytes = supplied ?? (await editor.serialize(() => {
+            checkpoint = current.revision.checkpoint();
+          }));
           if (isNative()) {
             const result = await invoke<{ name: string } | null>({
               type: "save",

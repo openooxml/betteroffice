@@ -99,6 +99,7 @@ files/wasm/fontDecoder.api.d.ts
 files/wasm/generated/edit/docx_edit.api.d.ts
 files/wasm/loadWasmAsset.api.d.ts
 files/yrs/cellRefusal.api.d.ts
+files/yrs/cellSelectionFormatting.api.d.ts
 files/yrs/clipboardFragment.api.d.ts
 files/yrs/contentControls.api.d.ts
 files/yrs/dirtyProjectionStories.api.d.ts
@@ -113,6 +114,7 @@ files/yrs/formattingError.api.d.ts
 files/yrs/index.api.d.ts
 files/yrs/inputPositionMap.api.d.ts
 files/yrs/layoutMeta.api.d.ts
+files/yrs/listCommands.api.d.ts
 files/yrs/pagedExport.api.d.ts
 files/yrs/paragraphIdentity.api.d.ts
 files/yrs/peerMetadata.api.d.ts

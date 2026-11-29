@@ -46,8 +46,8 @@ are refused until then.
 | setSectionMargins | none | engine.setSectionMargins Actions:1028 | n/a | none | explicit-root: a section, not a story |
 | setTabStops | none | setParagraphAttrs Actions:1248 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | removeTabStop | none | setParagraphAttrs Actions:1258 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
-| formatSelection | none | engine.formatRange Actions:1371 | n/a | formattingRangeContainsContainer (Actions:51) reads segment kinds only | selection: resolveCommandSelection, readCommandSelection |
-| toggleStrike | none | engine.formatRange Actions:1364 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
+| formatSelection | reads-payload | engine.formatRange per cell of selectedCellRanges, else the selection | n/a | formattingRangeContainsContainer reads selected cell segments and follows nested tables and block controls; selectedCellRanges (TableSelection.ts) reads it for a multi-cell range only; an unavailable table holds no live cell, so the text selection is formatted | selection: resolveCommandSelection, readCommandSelection |
+| toggleStrike | reads-payload | engine.formatRange per cell through toggleAcross, else the selection | n/a | selectedCellRanges (TableSelection.ts) reads it for a multi-cell range only; an unavailable table holds no live cell, so the text selection is formatted | selection: resolveCommandSelection, readCommandSelection |
 | toggleList | none | setParagraphAttrs Actions:1321 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | changeIndent | none | setParagraphAttrs Actions:1321 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | insertImage | none | deleteRange Actions:1326, insertImage :1332 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
@@ -63,6 +63,7 @@ are refused until then.
 | setTableBorders | table-op | setCellBorders Tables.ts:265 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableProperties | table-op | setTableProperties Tables.ts:268 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | pasteFragment | none | applyClipboardFragment (clipboardFragment.ts:839): deleteRange :857, insertTableFragment :869 (new table), insertText/insertImage | n/a | the pasted fragment needs tblPr, grid and rows; copying an incomplete table throws the coded refusal (fragmentFromPayload) | selection: resolveCommandSelection, readCommandSelection |
+| replacePasteFragment | none | engine.undo (refused unless the last paste is the latest change), then applyClipboardFragment over the last paste's range, as pasteFragment | n/a | as pasteFragment | selection: the last paste's range, taken from the pasteFragment selection and checked by commandSelectionRange |
 | insertPageBreak | none | engine.insertPageBreak Actions:1345 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | insertSectionBreak | none | engine.splitSection Actions:1350 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | resizeObject | table-op | setColumnWidth Actions:1056; setRowHeight :1068; setColumnWidth :1084, :1085 and setTableProperties :1088 | no | the cell handle resolves through the projection (residentObjectGeometry.ts:141-163), so stale-object. If reached: missing rows leave stored undefined and setRowHeight throws (refused table-unavailable); missing grid refuses unsupported-object (:1077), not the coded reason; isUnavailableTablePayload is not used | explicit: the resolved object's story and its table's story |
@@ -92,9 +93,9 @@ are refused until then.
 | deleteForward | none | as deleteBackward | n/a | forward returns `at` for any table without reading the payload, so Delete before a table is a noop | selection: resolveCommandSelection, readCommandSelection |
 | paragraphBreak | none | deleteRange Actions:1306, splitParagraph :1311 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | lineBreak | none | deleteRange Actions:1289, insertLineBreak :1293 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
-| toggleMark | none | engine.toggleMark Actions:1370 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
-| formatRange | none | engine.formatRange Actions:1371 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
-| clearFormatting | none | engine.clearFormatting Actions:1372 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
+| toggleMark | reads-payload | engine.formatRange per cell for toggles, engine.toggleMark for value marks and for a text selection | n/a | selectedCellRanges (TableSelection.ts) reads it for a multi-cell range only; an unavailable table holds no live cell, so the text selection is formatted | selection: resolveCommandSelection, readCommandSelection |
+| formatRange | reads-payload | engine.formatRange per cell of selectedCellRanges, else the selection | n/a | selectedCellRanges (TableSelection.ts) reads it for a multi-cell range only; an unavailable table holds no live cell, so the text selection is formatted | selection: resolveCommandSelection, readCommandSelection |
+| clearFormatting | reads-payload | engine.clearFormatting per cell of selectedCellRanges, else the selection | n/a | selectedCellRanges (TableSelection.ts) reads it for a multi-cell range only; an unavailable table holds no live cell, so the text selection is formatted | selection: resolveCommandSelection, readCommandSelection |
 | setParagraphAttrs | none | engine.setParagraphAttrs Actions:1373 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | applyParagraphStyle | none | engine.applyParagraphStyle Actions:1374 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | setReadOnly | none | none | n/a | none | none |
