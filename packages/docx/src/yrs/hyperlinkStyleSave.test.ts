@@ -33,7 +33,7 @@ function wordLink(underline = ''): string {
     `<w:r><w:rPr>${STYLE_REF}${underline}</w:rPr><w:t>Example</w:t></w:r></w:hyperlink></w:p>`;
 }
 
-function makeDocx(body: string, extraStyles = '') {
+function makeDocx(body: string, styles = STYLES) {
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
@@ -42,7 +42,7 @@ function makeDocx(body: string, extraStyles = '') {
       '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')],
     ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)],
     ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/></Relationships>`)],
-    ['word/styles.xml', toBytes(STYLES.replace('</w:styles>', extraStyles + '</w:styles>'))],
+    ['word/styles.xml', toBytes(styles)],
     ['word/document.xml', toBytes(`<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body}<w:sectPr/></w:body></w:document>`)],
   ])));
 }
@@ -73,6 +73,18 @@ async function savedParts(session: Session) {
 function linkRunXml(document: string): string | undefined {
   return document.match(/<w:hyperlink\b[^>]*>(<w:r>[\s\S]*?<\/w:r>)<\/w:hyperlink>/)?.[1];
 }
+
+test('a new link whose Hyperlink style sets bold saves only the style reference', async () => {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(makeDocx(PLAIN, STYLES.replace('<w:rPr>', '<w:rPr><w:b/>')), true);
+    addLink(session);
+    const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
+    expect(linkRunXml(xml)).toBe(`<w:r><w:rPr>${STYLE_REF}</w:rPr><w:t>Example</w:t></w:r>`);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
 
 test('a new styled hyperlink saves an explicit underline off', async () => {
   const session = await createYrsSession();
@@ -106,7 +118,6 @@ test('a rewritten Word hyperlink saves an explicit underline off after toggling 
 test.each([
   ['inherited underline', '', '<w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>Example</w:t></w:r>'],
   ['direct single underline', '<w:u w:val="single"/>', '<w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:u w:val="single"/></w:rPr><w:t>Example</w:t></w:r>'],
-  ['direct underline off', UNDERLINE_OFF, '<w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:u w:val="none"/></w:rPr><w:t>Example</w:t></w:r>'],
 ])('rewriting a Word hyperlink paragraph preserves its %s XML', async (_name, underline, expected) => {
   const session = await createYrsSession();
   try {
@@ -120,6 +131,19 @@ test.each([
   }
 }, 30_000);
 
+test('a Word link whose author removed its underline keeps it when its paragraph is rewritten', async () => {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(makeDocx(wordLink(UNDERLINE_OFF)), true);
+    rewriteBeforeLink(session);
+    const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
+    expect(xml).toContain('Visit !');
+    expect(linkRunXml(xml)).toBe(`<w:r><w:rPr>${STYLE_REF}${UNDERLINE_OFF}</w:rPr><w:t>Example</w:t></w:r>`);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
+
 test.each([
   ['inherited underline', '', '<w:r><w:rPr><w:rStyle w:val="Underlined"/></w:rPr><w:t>Example</w:t></w:r>'],
   ['direct underline off', UNDERLINE_OFF, '<w:r><w:rPr><w:rStyle w:val="Underlined"/><w:u w:val="none"/></w:rPr><w:t>Example</w:t></w:r>'],
@@ -128,7 +152,8 @@ test.each([
   try {
     const paragraph = '<w:p><w:r><w:t xml:space="preserve">Visit </w:t></w:r>' +
       `<w:r><w:rPr><w:rStyle w:val="Underlined"/>${underline}</w:rPr><w:t>Example</w:t></w:r></w:p>`;
-    session.openDocx(makeDocx(paragraph, UNDERLINED_STYLE), true);
+    const styles = STYLES.replace('</w:styles>', `${UNDERLINED_STYLE}</w:styles>`);
+    session.openDocx(makeDocx(paragraph, styles), true);
     rewriteBeforeLink(session);
     const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
     expect(xml).toContain('Visit !');
@@ -143,7 +168,8 @@ test('rewriting a Word hyperlink in an underlined table style preserves its run 
   try {
     const table = '<w:tbl><w:tblPr><w:tblStyle w:val="UnderlinedTable"/></w:tblPr>' +
       `<w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc>${wordLink()}</w:tc></w:tr></w:tbl>`;
-    session.openDocx(makeDocx(table, UNDERLINED_TABLE_STYLE), true);
+    const styles = STYLES.replace('</w:styles>', `${UNDERLINED_TABLE_STYLE}</w:styles>`);
+    session.openDocx(makeDocx(table, styles), true);
     rewriteBeforeLink(session, 'body:t0:r0c0');
     const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
     expect(xml).toContain('Visit !');

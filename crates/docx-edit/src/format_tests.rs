@@ -1119,6 +1119,85 @@ fn set_hyperlink_applies_the_same_run_marks_as_a_word_link() {
     }
 }
 
+fn assert_hyperlink_rebases_run_marks(
+    body: &str,
+    styles: &str,
+    check_marks: impl Fn(&Value, &Value, &Value),
+) {
+    let bytes = document_with_styles(body, styles);
+    for ctx in [EditCtx::local("", ""), suggesting()] {
+        let engine = EngineSession::new(9318);
+        let doc = engine.doc();
+        seed_from_docx(doc, &bytes).unwrap();
+        let before = attrs(&engine);
+        assert_eq!(before[0].0, "link");
+        assert_eq!(before[1].0, "site");
+        let receipt = doc
+            .set_hyperlink(&ctx, StoryRange::new("body", 0, 4), Some(link_target()))
+            .unwrap();
+        let after = attrs(&engine);
+        let (_, linked) = after
+            .iter()
+            .find(|(text, attrs)| text == "link" && attrs["hyperlink"]["href"] == "#target")
+            .expect("new link run");
+        assert_eq!(linked["runStyle"]["styleId"], "Hyperlink");
+        assert_eq!(!linked["ins"].is_null(), ctx.is_suggesting());
+        check_marks(&before[0].1, &before[1].1, linked);
+
+        if ctx.is_suggesting() {
+            doc.reject_change(
+                &ctx,
+                &ChangeTarget::Revision(receipt.revision_ids[0].clone()),
+            )
+            .unwrap();
+            assert_eq!(attrs(&engine), before);
+        }
+    }
+}
+
+#[test]
+fn set_hyperlink_inherits_bold_and_font_size() {
+    let body = format!("<w:p><w:r><w:t>link</w:t></w:r></w:p>{WORD_LINK}");
+    let styles = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>"#;
+    assert_hyperlink_rebases_run_marks(&body, styles, |original, word, linked| {
+        assert!(original.get("bold").is_none());
+        assert!(original.get("fontSize").is_none());
+        assert_eq!(word["bold"], true);
+        assert_eq!(word["fontSize"]["size"].as_f64(), Some(28.0));
+        assert_eq!(linked["bold"], word["bold"]);
+        assert_eq!(linked["fontSize"], word["fontSize"]);
+    });
+}
+
+#[test]
+fn set_hyperlink_clears_paragraph_underline_when_the_link_style_turns_it_off() {
+    let body = format!("<w:p><w:r><w:t>link</w:t></w:r></w:p>{WORD_LINK}");
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:u w:val="single"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:u w:val="none"/></w:rPr></w:style>"#,
+    );
+    assert_hyperlink_rebases_run_marks(&body, styles, |original, word, linked| {
+        assert_eq!(original["underline"]["style"], "single");
+        assert!(word.get("underline").is_none());
+        assert_eq!(linked.get("underline"), word.get("underline"));
+    });
+}
+
+#[test]
+fn set_hyperlink_rebases_color_from_default_paragraph_font() {
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="DefaultParagraphFont"/></w:rPr><w:t>link</w:t></w:r></w:p>{WORD_LINK}"#,
+    );
+    let styles = format!(
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:rPr><w:color w:val="333333"/></w:rPr></w:style>{WORD_HYPERLINK_STYLE}"#,
+    );
+    assert_hyperlink_rebases_run_marks(&body, &styles, |original, word, linked| {
+        assert_eq!(original["textColor"]["rgb"], "333333");
+        assert_eq!(word["textColor"]["rgb"], "0563C1");
+        assert_eq!(linked["textColor"], word["textColor"]);
+    });
+}
+
 fn assert_hyperlink_add_changes_only_the_link(styles: &str) {
     let engine = EngineSession::new(9311);
     seed_from_docx(
