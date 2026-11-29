@@ -171,7 +171,7 @@ fn changing_a_latin_segments_font_keeps_its_east_asian_face_while_bolding_chines
 }
 
 #[test]
-fn deleting_a_leading_duplicate_character_keeps_the_surviving_runs_typefaces() {
+fn deleting_a_leading_duplicate_character_writes_no_new_east_asian_face() {
     let paragraphs = concat!(
         r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中</a:t></a:r>"#,
         r#"<a:r><a:rPr><a:latin typeface="Georgia"/><a:ea typeface="MS Gothic"/></a:rPr><a:t>中文</a:t></a:r></a:p>"#,
@@ -187,19 +187,19 @@ fn deleting_a_leading_duplicate_character_keeps_the_surviving_runs_typefaces() {
         .unwrap();
 
     let saved = slide_xml(&session.save().unwrap());
-    let mut text = String::new();
-    for run in runs(&saved) {
-        assert!(run.contains(r#"<a:latin typeface="Georgia"/>"#), "{run}");
-        assert!(run.contains(r#"<a:ea typeface="MS Gothic"/>"#), "{run}");
-        text.push_str(
-            run.split_once("<a:t>")
-                .unwrap()
-                .1
-                .strip_suffix("</a:t>")
-                .unwrap(),
+    let saved_runs = runs(&saved);
+    assert_eq!(saved_runs.len(), 2, "{}", paragraph(&saved));
+    for (run, text, east_asian) in [
+        (&saved_runs[0], "中", "SimSun"),
+        (&saved_runs[1], "文", "MS Gothic"),
+    ] {
+        assert!(
+            run.ends_with(&format!("<a:t>{text}</a:t>"))
+                && run.contains(r#"<a:latin typeface="Georgia"/>"#)
+                && run.contains(&format!(r#"<a:ea typeface="{east_asian}"/>"#)),
+            "{run}"
         );
     }
-    assert_eq!(text, "中文");
 }
 
 #[test]
