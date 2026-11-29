@@ -280,8 +280,9 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     if main.next().is_some() || document_path != "word/document.xml" {
         complete = false;
     }
-    let document = parts
-        .part(document_path, &mut complete)?
+    let limits = docx_parse::ParseLimits::default();
+    let (document, mut depth) = parts
+        .docx_story(document_path, &mut complete, &limits)?
         .ok_or(PreflightError::MissingDocument)?;
     if document.name != "w:document" || document.child("w:body").is_none() {
         return Err(PreflightError::Xml);
@@ -335,7 +336,9 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     let mut related = Vec::new();
     let mut header_footer = BTreeSet::new();
     let mut notes = BTreeSet::new();
-    references(&document, &mut header_footer, &mut notes, &mut complete);
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        references(&document, &mut header_footer, &mut notes, &mut complete);
+    });
     let mut visited = BTreeSet::new();
     let mut loaded = BTreeSet::new();
     for (index, rel) in rels.iter().enumerate() {
@@ -345,7 +348,10 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             if !visited.insert(rel.target.clone()) {
                 continue;
             }
-            if let Some(root) = parts.part(&rel.target, &mut complete)? {
+            if let Some((root, story_depth)) =
+                parts.docx_story(&rel.target, &mut complete, &limits)?
+            {
+                depth = depth.max(story_depth);
                 loaded.insert(rel.target.clone());
                 related.push((rel, root));
             } else if index < explicit {
@@ -353,119 +359,142 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             }
         }
     }
-    let numbering = if uses_numbering(&document, &styles, &mut complete)
-        || related
-            .iter()
-            .any(|(_, node)| uses_numbering(node, &styles, &mut complete))
-    {
-        let numbering_path = target("numbering", "word/numbering.xml");
-        if numbering_path != "word/numbering.xml" {
-            complete = false;
-        }
-        parts.part(&numbering_path, &mut complete)?
-    } else {
-        None
-    };
-    let numbering = numbering
-        .as_ref()
-        .map(|root| Numbering::new(root, &mut complete));
-    let mut collector = Collector::default();
-    let mut stories = Map::new();
-    stories.insert("body".to_owned(), &document);
-    for kind in ["footnotes", "endnotes"] {
-        if let Some((_, root)) = related.iter().find(|(rel, _)| rel.kind == kind)
-            && root.children.iter().any(normal_note)
-            && let Some(separator) = root
-                .children
+    let rels = &rels;
+    docx_parse::nesting::with_nesting_stack(depth, move || {
+        let numbering = if uses_numbering(&document, &styles, &mut complete)
+            || related
                 .iter()
-                .find(|node| node.attr("type") == Some("separator"))
+                .any(|(_, node)| uses_numbering(node, &styles, &mut complete))
         {
+            let numbering_path = target("numbering", "word/numbering.xml");
+            if numbering_path != "word/numbering.xml" {
+                complete = false;
+            }
+            parts.part(&numbering_path, &mut complete)?
+        } else {
+            None
+        };
+        let numbering = numbering
+            .as_ref()
+            .map(|root| Numbering::new(root, &mut complete));
+        let mut collector = Collector::default();
+        let mut stories = Map::new();
+        stories.insert("body".to_owned(), &document);
+        for kind in ["footnotes", "endnotes"] {
+            if let Some((_, root)) = related.iter().find(|(rel, _)| rel.kind == kind)
+                && root.children.iter().any(normal_note)
+                && let Some(separator) = root
+                    .children
+                    .iter()
+                    .find(|node| node.attr("type") == Some("separator"))
+            {
+                Scan {
+                    styles: &styles,
+                    theme: &theme,
+                    numbering: numbering.as_ref(),
+                    complete: &mut complete,
+                    collector: &mut collector,
+                    note_label: false,
+                    shape: false,
+                }
+                .walk(separator, &Props::default());
+            }
+        }
+        let resolved_headers: BTreeSet<_> = rels
+            .iter()
+            .filter(|rel| {
+                matches!(rel.kind.as_str(), "header" | "footer") && loaded.contains(&rel.target)
+            })
+            .map(|rel| rel.id.clone())
+            .collect();
+        let mut resolved_notes = BTreeSet::new();
+        let mut story_count = 1;
+        for (rel, root) in &related {
+            let is_notes = matches!(rel.kind.as_str(), "footnotes" | "endnotes");
+            if is_notes {
+                if rel.target
+                    != if rel.kind == "footnotes" {
+                        "word/footnotes.xml"
+                    } else {
+                        "word/endnotes.xml"
+                    }
+                {
+                    complete = false;
+                }
+                let prefix = if rel.kind == "footnotes" {
+                    "fn:"
+                } else {
+                    "en:"
+                };
+                for note in &root.children {
+                    let id = note.attr("id").unwrap_or_default();
+                    if normal_note(note) {
+                        if story_count == MAX_REFERENCES {
+                            complete = false;
+                            break;
+                        }
+                        story_count += 1;
+                        let reference = if rel.kind == "footnotes" {
+                            "w:footnoteReference:"
+                        } else {
+                            "w:endnoteReference:"
+                        };
+                        resolved_notes.insert(join(reference, id));
+                        stories.insert(join(prefix, id), note);
+                    }
+                }
+            } else {
+                if story_count == MAX_REFERENCES {
+                    complete = false;
+                    break;
+                }
+                story_count += 1;
+                stories.insert(join("hf:", &rel.id), root);
+            }
+        }
+        for id in stories.keys() {
+            let Some(story) = stories.get(id) else {
+                continue;
+            };
             Scan {
                 styles: &styles,
                 theme: &theme,
                 numbering: numbering.as_ref(),
                 complete: &mut complete,
                 collector: &mut collector,
-                note_label: false,
+                note_label: id.starts_with("fn:") || id.starts_with("en:"),
                 shape: false,
             }
-            .walk(separator, &Props::default());
+            .walk(story, &Props::default());
         }
-    }
-    let resolved_headers: BTreeSet<_> = rels
-        .iter()
-        .filter(|rel| {
-            matches!(rel.kind.as_str(), "header" | "footer") && loaded.contains(&rel.target)
+        complete &= !collector.limited
+            && header_footer.is_subset(&resolved_headers)
+            && notes.is_subset(&resolved_notes);
+        Ok(FontPreflight {
+            faces: collector.finish(),
+            complete,
         })
-        .map(|rel| rel.id.clone())
-        .collect();
-    let mut resolved_notes = BTreeSet::new();
-    let mut story_count = 1;
-    for (rel, root) in &related {
-        let is_notes = matches!(rel.kind.as_str(), "footnotes" | "endnotes");
-        if is_notes {
-            if rel.target
-                != if rel.kind == "footnotes" {
-                    "word/footnotes.xml"
-                } else {
-                    "word/endnotes.xml"
-                }
-            {
-                complete = false;
-            }
-            let prefix = if rel.kind == "footnotes" {
-                "fn:"
-            } else {
-                "en:"
-            };
-            for note in &root.children {
-                let id = note.attr("id").unwrap_or_default();
-                if normal_note(note) {
-                    if story_count == MAX_REFERENCES {
-                        complete = false;
-                        break;
-                    }
-                    story_count += 1;
-                    let reference = if rel.kind == "footnotes" {
-                        "w:footnoteReference:"
-                    } else {
-                        "w:endnoteReference:"
-                    };
-                    resolved_notes.insert(join(reference, id));
-                    stories.insert(join(prefix, id), note);
-                }
-            }
-        } else {
-            if story_count == MAX_REFERENCES {
-                complete = false;
-                break;
-            }
-            story_count += 1;
-            stories.insert(join("hf:", &rel.id), root);
-        }
-    }
-    for id in stories.keys() {
-        let Some(story) = stories.get(id) else {
-            continue;
-        };
-        Scan {
-            styles: &styles,
-            theme: &theme,
-            numbering: numbering.as_ref(),
-            complete: &mut complete,
-            collector: &mut collector,
-            note_label: id.starts_with("fn:") || id.starts_with("en:"),
-            shape: false,
-        }
-        .walk(story, &Props::default());
-    }
-    complete &= !collector.limited
-        && header_footer.is_subset(&resolved_headers)
-        && notes.is_subset(&resolved_notes);
-    Ok(FontPreflight {
-        faces: collector.finish(),
-        complete,
     })
+}
+
+#[cfg(feature = "docx")]
+impl Parts<'_> {
+    fn docx_story(
+        &mut self,
+        name: &str,
+        complete: &mut bool,
+        limits: &docx_parse::ParseLimits,
+    ) -> Result<Option<(Node, usize)>, PreflightError> {
+        let Some(bytes) = self.zip.read(name)? else {
+            return Ok(None);
+        };
+        let (depth, _) = docx_parse::nesting::scan_story_nesting(&bytes);
+        let node = docx_parse::nesting::with_nesting_stack(depth, || {
+            xml::parse_with_depth(&bytes, &mut self.nodes, limits.max_xml_depth)
+        })?;
+        *complete &= !node.incomplete;
+        Ok(Some((node, depth)))
+    }
 }
 
 /// wasm wrapper over [`docx_font_preflight`]: DOCX bytes in, font requirements JSON out.

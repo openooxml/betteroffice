@@ -13,7 +13,7 @@ use docx_raster::{
 };
 use serde_json::{Number, Value, json};
 
-use crate::{Document, DocumentModel, Error, Result};
+use crate::{Document, DocumentModel, Error, ParseLimits, Result};
 
 #[cfg(feature = "render-path-counter")]
 std::thread_local! {
@@ -110,6 +110,18 @@ fn json_error(error: serde_json::Error) -> Error {
     Error::Render(error.to_string())
 }
 
+fn render_error(message: String) -> Error {
+    if let Some(part) = docx_parse::nesting::nesting_depth_part(&message) {
+        docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            part: part.to_owned(),
+        }
+        .into()
+    } else {
+        Error::Render(message)
+    }
+}
+
 /// The package fields a region layout request reads, serialized as in the parsed package.
 fn layout_package(model: &DocumentModel) -> Result<Value> {
     let notes = |notes: &[Note]| -> Vec<Value> {
@@ -153,16 +165,18 @@ fn layout_package(model: &DocumentModel) -> Result<Value> {
 
 impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
-        if !self.renders_from_model() {
-            return self.render_png_saved(target, options);
-        }
-        validate_scale(options)?;
-        let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
-            return self.render_png_saved(target, options);
-        };
-        #[cfg(feature = "render-path-counter")]
-        MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
-        rendered
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if !self.renders_from_model() {
+                return self.render_png_saved(target, options);
+            }
+            validate_scale(options)?;
+            let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
+                return self.render_png_saved(target, options);
+            };
+            #[cfg(feature = "render-path-counter")]
+            MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
+            rendered
+        })
     }
 
     /// The page laid out from the model, or `None` when its conversion failed or omitted content.
@@ -178,12 +192,13 @@ impl Document {
             self.envelope(),
             self.original_parts.clone(),
             self.source_bytes(),
+            self.source_depth,
         )
-        .map_err(Error::Render)?;
+        .map_err(render_error)?;
         let converted = self.seeded_display_list(&engine, &package, |request, chains| {
             engine
                 .layout_document_with_regions_retained(request)
-                .map_err(Error::Render)?;
+                .map_err(render_error)?;
             Ok(engine.retained_page_display_list(chains, target.page).ok())
         })?;
         let Some((display_list, unreadable)) = converted else {
@@ -206,27 +221,34 @@ impl Document {
     ) -> Result<RenderedPage> {
         validate_scale(options)?;
         let bytes = self.save()?;
-        let package = docx_parse::parse_docx_s9_wire(
+        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
             docx_parse::S9ParseOptions {
                 detect_variables: false,
+                source_ordinals: true,
                 ..Default::default()
             },
-        )?
-        .document
-        .package;
-        let engine = docx_edit::EngineSession::new(1);
-        docx_edit::seed_from_docx(engine.doc(), &bytes).map_err(Error::Render)?;
-        let package = serde_json::to_value(package).map_err(json_error)?;
-        let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
-            let output = engine
-                .layout_document_with_regions_json(request)
-                .map_err(Error::Render)?;
-            let mut output: Value = serde_json::from_str(&output).map_err(json_error)?;
-            output["fontChains"] = json!(chains);
-            docx_layout::build_display_list_value(&output.to_string()).map_err(Error::Render)
-        })?;
-        self.render_display_list_scaled(&display_list, target.page, options.scale)
+            &ParseLimits::default(),
+        )?;
+        docx_parse::nesting::with_nesting_stack(depth, || {
+            let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
+            let engine = docx_edit::EngineSession::new(1);
+            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
+                .map_err(render_error)?;
+            let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
+                let output = engine
+                    .layout_document_with_regions_json(request)
+                    .map_err(render_error)?;
+                let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
+                    .map_err(|error| match error {
+                        docx_parse::ParseError::Canonical(message) => Error::Render(message),
+                        error => error.into(),
+                    })?;
+                output["fontChains"] = json!(chains);
+                docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
+            })?;
+            self.render_display_list_scaled(&display_list, target.page, options.scale)
+        })
     }
 
     /// How many [`Document::render_png`] calls on this thread laid out from the model.
@@ -311,7 +333,9 @@ impl Document {
         display_list: &DisplayList,
         page_ordinal: usize,
     ) -> Result<RenderedPage> {
-        self.render_display_list_scaled(display_list, page_ordinal, 1.0)
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            self.render_display_list_scaled(display_list, page_ordinal, 1.0)
+        })
     }
 
     fn render_display_list_scaled(
