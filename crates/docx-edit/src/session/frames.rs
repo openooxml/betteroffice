@@ -21,10 +21,12 @@ impl EditSessionCore {
     /// `{ measured, options, layout }` JSON in, `DisplayList` JSON out, built
     /// against the same resident font store this session measures with.
     pub fn build_display_list_json(&self, input: &str) -> EngineResult<String> {
-        let _fonts = self.fonts.enter();
-        self.engine
-            .build_display_list_json(input)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            self.engine
+                .build_display_list_json(input)
+                .map_err(EngineError::message)
+        })
     }
 
     /// Display-only input JSON in, one binary `FrameDelta` v1 out (exposed as
@@ -38,11 +40,13 @@ impl EditSessionCore {
         input: &str,
         expected_frame_epoch: f64,
     ) -> EngineResult<Vec<u8>> {
-        let _fonts = self.fonts.enter();
-        let epoch = validate_frame_epoch(expected_frame_epoch)?;
-        self.engine
-            .build_display_list_frame(input, epoch)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let epoch = validate_frame_epoch(expected_frame_epoch)?;
+            self.engine
+                .build_display_list_frame(input, epoch)
+                .map_err(EngineError::message)
+        })
     }
 
     /// Limit full display builds to pages `start..end` plus the pages already
@@ -89,22 +93,26 @@ impl EditSessionCore {
         pages: Vec<u32>,
         expected_frame_epoch: f64,
     ) -> EngineResult<Vec<u8>> {
-        let _fonts = self.fonts.enter();
-        let epoch = validate_frame_epoch(expected_frame_epoch)?;
-        let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
-        self.engine
-            .build_display_pages_frame(&pages, epoch)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let epoch = validate_frame_epoch(expected_frame_epoch)?;
+            let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
+            self.engine
+                .build_display_pages_frame(&pages, epoch)
+                .map_err(EngineError::message)
+        })
     }
 
     /// The text each of `pages` shows in the retained layout, built or not:
     /// see [`crate::engine::EngineSession::page_texts_json`].
     pub fn page_texts_json(&self, pages: Vec<u32>) -> EngineResult<String> {
-        let _fonts = self.fonts.enter();
-        let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
-        self.engine
-            .page_texts_json(&pages)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
+            self.engine
+                .page_texts_json(&pages)
+                .map_err(EngineError::message)
+        })
     }
 
     /// Release display pages; an empty result means the request was superseded.
@@ -113,11 +121,13 @@ impl EditSessionCore {
         pages: Vec<u32>,
         expected_frame_epoch: f64,
     ) -> EngineResult<Vec<u8>> {
-        let _fonts = self.fonts.enter();
-        let epoch = validate_frame_epoch(expected_frame_epoch)?;
-        let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
-        self.engine
-            .release_display_pages_frame(&pages, epoch)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let epoch = validate_frame_epoch(expected_frame_epoch)?;
+            let pages: Vec<usize> = pages.into_iter().map(|page| page as usize).collect();
+            self.engine
+                .release_display_pages_frame(&pages, epoch)
+                .map_err(EngineError::message)
+        })
     }
 }
