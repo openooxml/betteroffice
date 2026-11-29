@@ -789,13 +789,6 @@ pub(crate) fn text_marks_overlay(
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect();
-    for (patch, key) in [(&delta.bold, "boldCs"), (&delta.italic, "italicCs")] {
-        match patch {
-            Patch::Set(true) => overlay.push((key.to_owned(), Any::Bool(true))),
-            Patch::Set(false) | Patch::Clear => overlay.push((key.to_owned(), Any::Bool(false))),
-            Patch::Keep => {}
-        }
-    }
     if let Some(align) = vertical {
         let on = |mark: &str| {
             if align == mark {
@@ -814,8 +807,8 @@ pub(crate) fn text_marks_overlay(
 /// The run attributes a host mark name stands for.
 fn mark_attr_keys(mark: &str) -> Option<&'static [&'static str]> {
     Some(match mark {
-        "bold" => &["bold", "boldCs"],
-        "italic" => &["italic", "italicCs"],
+        "bold" => &["bold"],
+        "italic" => &["italic"],
         "underline" => &["underline"],
         "strike" => &["strike", "doubleStrike"],
         "verticalAlign" => &["superscript", "subscript", "vertAlign"],

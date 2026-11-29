@@ -113,15 +113,15 @@ export interface DocxTextMarks {
 export type DocxTextMarkName = keyof DocxTextMarks;
 
 const DOCX_TEXT_MARK_ATTR_KEYS: Record<DocxTextMarkName, readonly string[]> = {
-  bold: ['bold', 'boldCs'],
-  italic: ['italic', 'italicCs'],
+  bold: ['bold'],
+  italic: ['italic'],
   underline: ['underline'],
-  strike: ['strike'],
-  verticalAlign: ['superscript', 'subscript'],
-  color: ['textColor'],
+  strike: ['strike', 'doubleStrike'],
+  verticalAlign: ['superscript', 'subscript', 'vertAlign'],
+  color: ['textColor', 'color'],
   highlight: ['highlight'],
-  fontSizePt: ['fontSize'],
-  fontFamily: ['fontFamily'],
+  fontSizePt: ['fontSize', 'fontSizeCs', 'sz'],
+  fontFamily: ['fontFamily', 'rFonts'],
 };
 
 /**

@@ -52,8 +52,6 @@ test('yrsAttrsToMarksKey ignores non-formatting attrs and declines non-round-tri
     hyperlink: { href: 'https://example.com/a|b' },
     ins: { id: '1:1' },
     del: null,
-    comment: { id: 1 },
-    footnoteRef: { id: 2 },
     italic: null,
   });
   expect(key).toBe('bold:{}');
@@ -65,19 +63,26 @@ test('yrsAttrsToMarksKey ignores non-formatting attrs and declines non-round-tri
   expect(yrsAttrsToMarksKey({ highlight: { color: 'yellow' } })).toBeUndefined();
   expect(yrsAttrsToMarksKey({ fontFamily: { ascii: 'Bad|Font' } })).toBeUndefined();
   expect(yrsAttrsToMarksKey({ textColor: { rgb: 'FF0000', themeColor: null } })).toBeUndefined();
+  expect(yrsAttrsToMarksKey({ language: { eastAsia: null } })).toBeUndefined();
+  expect(yrsAttrsToMarksKey({ comment: { id: 1 } })).toBeUndefined();
+  expect(yrsAttrsToMarksKey({ footnoteRef: { id: 2 } })).toBeUndefined();
   expect(yrsAttrsToMarksKey({ 'bad:key': { value: 1 } })).toBeUndefined();
   expect(yrsAttrsToMarksKey({ insertion: { revisionId: 1 } })).toBeUndefined();
   expect(yrsAttrsToMarksKey({ deletion: { revisionId: 1 } })).toBeUndefined();
 });
 
+test('yrsAttrsToMarksKey uses the released tokens for representable marks', () => {
+  expect(yrsAttrsToMarksKey({ bold: true, italic: true, underline: { style: 'single' } }))
+    .toBe('bold:{}|italic:{}|underline:{"style":"single","color":null}');
+  expect(yrsAttrsToMarksKey({ snapToGrid: false })).toBe('snapToGrid:false');
+});
+
 test('docxTextMarkAttrKeys mirrors Rust mark_attr_keys across all marks', () => {
   expect([...docxTextMarkAttrKeys(undefined)]).toEqual([]);
-  expect([...docxTextMarkAttrKeys({ bold: true })].sort()).toEqual(['bold', 'boldCs']);
+  expect([...docxTextMarkAttrKeys({ bold: true })].sort()).toEqual(['bold']);
   expect([...docxTextMarkAttrKeys({ bold: false, italic: false })].sort()).toEqual([
     'bold',
-    'boldCs',
     'italic',
-    'italicCs',
   ]);
   expect([...docxTextMarkAttrKeys({ underline: true, color: 'C00000' })].sort()).toEqual([
     'color',

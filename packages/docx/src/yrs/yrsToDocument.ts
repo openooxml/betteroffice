@@ -1701,7 +1701,6 @@ export function marksKeyToYrsAttrs(marksKey: string | undefined): Record<string,
     }
     if (name === 'comment' || name === 'footnoteRef') continue;
     if (BOOLEAN_MARKS.has(name)) attrs[name] = true;
-    else if (name === 'snapToGrid') attrs.snapToGrid = false;
     else if (name === 'boldCs' || name === 'italicCs') attrs[name] = value.value;
     else if (name === 'highlight') attrs.highlight = value.color;
     else if (name === 'rPrChange') attrs.rPrChange = value.changes;
@@ -1729,9 +1728,7 @@ export function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | und
     if (
       value === null ||
       value === undefined ||
-      NON_FORMATTING_ATTRS.has(key) ||
-      key === 'comment' ||
-      key === 'footnoteRef'
+      NON_FORMATTING_ATTRS.has(key)
     ) {
       continue;
     }
@@ -1744,7 +1741,7 @@ export function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | und
       serialized = `${key}:{}`;
     } else if (key === 'snapToGrid') {
       if (value !== false) return undefined;
-      serialized = 'snapToGrid:{}';
+      serialized = 'snapToGrid:false';
     } else if (key === 'boldCs' || key === 'italicCs') {
       if (typeof value !== 'boolean') return undefined;
       serialized = `${key}:${stableStringify({ value })}`;
@@ -1756,18 +1753,35 @@ export function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | und
     } else if (key === 'directionScopes') {
       serialized = `directionScopes:${stableStringify({ scopes: value })}`;
     } else {
-      const encoded = stableStringify(value);
-      if (encoded === undefined || stableStringify(dropNulls(value)) !== encoded) {
-        return undefined;
-      }
+      const fields = Object.hasOwn(MARKS_KEY_FIELDS, key) ? MARKS_KEY_FIELDS[key] : undefined;
+      const object = asObject(value);
+      const encoded = fields && object
+        ? JSON.stringify(Object.fromEntries([
+          ...fields.map(field => [field, object[field] ?? null] as const),
+          ...Object.entries(object).filter(([field]) => !fields.includes(field)),
+        ]))
+        : stableStringify(value);
+      if (encoded === undefined) return undefined;
       serialized = `${key}:${encoded}`;
     }
     if (serialized.includes('|')) return undefined;
     parts.push(serialized);
   }
   parts.sort();
-  return parts.join('|');
+  const marksKey = parts.join('|');
+  const live = Object.fromEntries(Object.entries(attrs).filter(([, value]) => value != null));
+  return stableStringify(marksKeyToYrsAttrs(marksKey)) === stableStringifyWithout(live, NON_FORMATTING_ATTRS)
+    ? marksKey : undefined;
 }
+
+const MARKS_KEY_FIELDS: Partial<Record<string, readonly string[]>> = {
+  underline: ['style', 'color'],
+  textColor: ['rgb', 'themeColor', 'themeTint', 'themeShade'],
+  fontSize: ['size', 'sizeCs'],
+  fontFamily: ['ascii', 'hAnsi', 'eastAsia', 'cs', 'asciiTheme', 'hAnsiTheme', 'eastAsiaTheme', 'csTheme'],
+  characterSpacing: ['spacing', 'position', 'scale', 'kerning'],
+  typography: ['ligatures', 'contextualAlternates'],
+};
 
 /** Rebuilds the note number marks a run held; they occupy no story unit. */
 function noteMarkContent(boundary: OriginalRunBoundary): RunContent[] | null {

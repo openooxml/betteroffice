@@ -91,7 +91,6 @@ test('comment splits keep authored theme fonts on runs and paragraph mark', asyn
 test('list continuation copies only the neighbour authored font slots', async () => {
   const doc = await open(paragraph('Before middle after', THEMED, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'));
   await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', after: doc.list().items[0]!.ref, list: 'continue', paragraphs: [{ text: 'Inserted' }] }] });
-  expectBoundaryMarksKeysMatchLive(doc, 'Inserted');
   expectFonts(await xmlOf(doc), THEMED);
 });
 

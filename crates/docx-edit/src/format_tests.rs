@@ -1047,24 +1047,49 @@ fn empty_previous_and_current_properties_still_reopen_as_a_change() {
 }
 
 #[test]
-fn text_marks_overlay_and_clear_cover_complex_script_bold_and_italic() {
+fn host_bold_and_italic_write_only_the_released_attributes() {
+    let engine = engine();
+    let doc = engine.doc();
+    let ctx = EditCtx::local("", "");
+    for (start, end, marks) in [
+        (0, 3, json!({"bold": true, "italic": false})),
+        (3, 6, json!({"bold": false, "italic": true})),
+    ] {
+        let overlay = text_marks_overlay(marks.as_object().unwrap()).unwrap();
+        doc.format_for_batch(
+            &ctx,
+            StoryRange::new("body", start, end),
+            &overlay,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        attrs(&engine),
+        vec![
+            ("abc".to_owned(), json!({"bold": true})),
+            ("def".to_owned(), json!({"italic": true})),
+        ]
+    );
+}
+
+#[test]
+fn text_marks_overlay_and_clear_use_host_mark_keys() {
     let overlay = |marks: Value| text_marks_overlay(marks.as_object().unwrap()).unwrap();
     assert_eq!(
         overlay(json!({"bold": true, "italic": false})),
         vec![
             ("bold".to_owned(), Any::Bool(true)),
-            ("boldCs".to_owned(), Any::Bool(true)),
             ("italic".to_owned(), Any::Null),
-            ("italicCs".to_owned(), Any::Bool(false)),
         ]
     );
     assert_eq!(
         overlay(json!({"bold": false, "italic": true})),
         vec![
             ("bold".to_owned(), Any::Null),
-            ("boldCs".to_owned(), Any::Bool(false)),
             ("italic".to_owned(), Any::Bool(true)),
-            ("italicCs".to_owned(), Any::Bool(true)),
         ]
     );
     assert_eq!(
@@ -1078,9 +1103,6 @@ fn text_marks_overlay_and_clear_cover_complex_script_bold_and_italic() {
         )]
     );
     let (clear, names) = parse_clear_marks(&json!(["bold", "italic"])).unwrap();
-    assert_eq!(
-        clear,
-        ClearMarks::Keys(vec!["bold", "boldCs", "italic", "italicCs"])
-    );
+    assert_eq!(clear, ClearMarks::Keys(vec!["bold", "italic"]));
     assert_eq!(names, vec!["bold".to_owned(), "italic".to_owned()]);
 }

@@ -1,5 +1,7 @@
 ---
 '@betteroffice/agents': minor
+'@betteroffice/docx': patch
+'@betteroffice/docx-native': patch
 ---
 
-`docx_edit` `insert_paragraphs` now accepts `runs` (`text` with optional `bold`, `italic`, `underline`) instead of `text`, including in `runFormat: 'anchor'` or `list: 'continue'` modes, typed via `DocxAgentEditInput` and `DocxAgentBatchInput`. Opt-in per paragraph; `text` and `DocxAgentEdit` are unchanged.
+`insert_paragraphs` in `docx_edit` now supports opt-in `runs` with `bold`, `italic`, or `underline`, including when copying anchor formatting or continuing a list.
