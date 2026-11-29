@@ -76,8 +76,7 @@ fn code_spans(xml: &str) -> Option<Vec<(usize, usize, usize)>> {
     let mut paragraphs = 0usize;
     for (offset, tag) in tags.iter().enumerate().filter(|(_, tag)| !tag.end) {
         if (offset != 0 && attribute(tag, "xmlns:w").is_some())
-            || (!matches!(tag.name, "w:t" | "w:instrText")
-                && attribute(tag, "xml:space").is_some())
+            || (!matches!(tag.name, "w:t" | "w:instrText") && attribute(tag, "xml:space").is_some())
         {
             return None;
         }
@@ -119,7 +118,10 @@ fn plain(element: &XmlElement) -> bool {
         && element.text_content().trim().is_empty()
 }
 
-fn source_runs<'a>(source: &'a str, expected: impl Iterator<Item = &'static str>) -> Option<&'a str> {
+fn source_runs<'a>(
+    source: &'a str,
+    expected: impl Iterator<Item = &'static str>,
+) -> Option<&'a str> {
     let limits = ParseLimits::default();
     let document = parse_xml_strict(
         source.as_bytes(),
@@ -139,7 +141,12 @@ fn source_runs<'a>(source: &'a str, expected: impl Iterator<Item = &'static str>
         if run.name != "w:r" || !run.attributes.keys().all(|name| name.starts_with("w:")) {
             return None;
         }
-        if run.child_elements().filter(|child| child.name != "w:rPr").count() != 1 {
+        if run
+            .child_elements()
+            .filter(|child| child.name != "w:rPr")
+            .count()
+            != 1
+        {
             return None;
         }
         for child in run.child_elements() {
@@ -247,7 +254,9 @@ pub(super) fn plan(
         let by_identity = by_id.or_else(|| {
             projected_ordinal.filter(|&ordinal| {
                 paragraph.para_id.is_none()
-                    && occurrences.get(ordinal).is_some_and(|source| source.para_id.is_none())
+                    && occurrences
+                        .get(ordinal)
+                        .is_some_and(|source| source.para_id.is_none())
             })
         });
         if let (Some(ordinal), Some(by_identity)) = (ordinal, by_identity)
@@ -291,8 +300,14 @@ pub(super) fn plan(
         let Some(field) = fields.next() else {
             continue;
         };
-        let code_blocks = field.structured_code.as_ref().and_then(|part| part.block_count);
-        let result_blocks = field.structured_result.as_ref().and_then(|part| part.block_count);
+        let code_blocks = field
+            .structured_code
+            .as_ref()
+            .and_then(|part| part.block_count);
+        let result_blocks = field
+            .structured_result
+            .as_ref()
+            .and_then(|part| part.block_count);
         if fields.next().is_some()
             || code_blocks.unwrap_or_default() != separate - begin - 1
             || result_blocks != Some(end - separate + 1)
@@ -325,9 +340,11 @@ pub(super) fn plan(
             })
             .collect();
         if let Some(runs) = runs {
-            replay.extend(live.into_iter().zip(runs).map(|(paragraph, runs)| {
-                (paragraph_key(paragraph), runs.to_owned())
-            }));
+            replay.extend(
+                live.into_iter()
+                    .zip(runs)
+                    .map(|(paragraph, runs)| (paragraph_key(paragraph), runs.to_owned())),
+            );
         }
     }
     replay

@@ -586,12 +586,8 @@ fn write_parts(
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
         {
             let splice = stories.spliced.get(&path).copied();
-            context.field_spans = FieldSpans::from_document(
-                xml,
-                &request.document.content,
-                splice,
-                |_, _| true,
-            );
+            context.field_spans =
+                FieldSpans::from_document(xml, &request.document.content, splice, |_, _| true);
             if splice.is_none() {
                 let ordinals = body_source_ordinals
                     .filter(|ordinals| {
@@ -4903,13 +4899,23 @@ mod tests {
         let saved = save_spanning_code(body, true, true, |content| {
             content[4] = serde_json::from_value(text_paragraph("edited", None)).unwrap();
         });
-        assert_eq!(saved, [
-            vec!["begin", " IF ", "separate", "end"],
-            vec!["begin", "PAGE", "separate", "1", "end"],
-            vec!["yes", " and ", "begin", "IF 1 = 1 \"again\" \"no\"", "separate", "end"],
-            vec!["again"],
-            vec!["edited"],
-        ]);
+        assert_eq!(
+            saved,
+            [
+                vec!["begin", " IF ", "separate", "end"],
+                vec!["begin", "PAGE", "separate", "1", "end"],
+                vec![
+                    "yes",
+                    " and ",
+                    "begin",
+                    "IF 1 = 1 \"again\" \"no\"",
+                    "separate",
+                    "end"
+                ],
+                vec!["again"],
+                vec!["edited"],
+            ]
+        );
     }
 
     #[test]
@@ -4920,11 +4926,14 @@ mod tests {
             r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>inner</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
             r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>outer</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
         );
-        assert_eq!(save_spanning_code(body, true, true, |_| {}), [
-            vec!["begin", "IF", "separate", "end"],
-            vec!["begin", "QUOTE", "separate", "end"],
-            vec!["inner", "outer"],
-        ]);
+        assert_eq!(
+            save_spanning_code(body, true, true, |_| {}),
+            [
+                vec!["begin", "IF", "separate", "end"],
+                vec!["begin", "QUOTE", "separate", "end"],
+                vec!["inner", "outer"],
+            ]
+        );
     }
 
     const SPANNING_CODE: &str = concat!(
@@ -4936,11 +4945,14 @@ mod tests {
     #[test]
     fn whole_save_replays_source_ordinals_only_with_equal_run_properties() {
         for projected in [false, true] {
-            assert_eq!(save_spanning_code(SPANNING_CODE, true, projected, |_| {}), [
-                vec!["begin", "IF"],
-                vec!["continued code"],
-                vec!["separate", "yes", "end"],
-            ]);
+            assert_eq!(
+                save_spanning_code(SPANNING_CODE, true, projected, |_| {}),
+                [
+                    vec!["begin", "IF"],
+                    vec!["continued code"],
+                    vec!["separate", "yes", "end"],
+                ]
+            );
         }
         let saved = save_spanning_code(SPANNING_CODE, true, true, |content| {
             let BlockContent::Paragraph(paragraph) = &mut content[2] else {
@@ -4953,7 +4965,10 @@ mod tests {
             };
             run.formatting.get_or_insert_with(Default::default).bold = Some(true);
         });
-        assert_eq!(saved, [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"]]);
+        assert_eq!(
+            saved,
+            [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"]]
+        );
     }
 
     #[test]
@@ -4980,7 +4995,10 @@ mod tests {
                 *text = result.into();
                 let mut empty_bold = run.clone();
                 empty_bold.content.clear();
-                empty_bold.formatting.get_or_insert_with(Default::default).bold = Some(true);
+                empty_bold
+                    .formatting
+                    .get_or_insert_with(Default::default)
+                    .bold = Some(true);
 
                 let BlockContent::Paragraph(paragraph) = &mut content[1] else {
                     panic!("expected the code paragraph");
@@ -4990,19 +5008,25 @@ mod tests {
                     .push(ParagraphContent::Inline(InlineNode::Run(empty_bold)));
             });
             if result == "yes" {
-                assert_eq!(saved, [
-                    vec!["begin", "IF"],
-                    vec!["continued code"],
-                    vec!["more code"],
-                    vec!["separate", "yes", "end"],
-                ]);
+                assert_eq!(
+                    saved,
+                    [
+                        vec!["begin", "IF"],
+                        vec!["continued code"],
+                        vec!["more code"],
+                        vec!["separate", "yes", "end"],
+                    ]
+                );
             } else {
-                assert_eq!(saved, [
-                    vec!["begin", "IF", "separate", "end"],
-                    vec![],
-                    vec![],
-                    vec!["edited"],
-                ]);
+                assert_eq!(
+                    saved,
+                    [
+                        vec!["begin", "IF", "separate", "end"],
+                        vec![],
+                        vec![],
+                        vec!["edited"],
+                    ]
+                );
             }
         }
     }
@@ -5016,12 +5040,18 @@ mod tests {
                 serde_json::from_value(json!({"type": "paragraph", "content": []})).unwrap(),
             );
         };
-        assert_eq!(save_spanning_code(SPANNING_CODE, false, false, replace_deleted), [
-            vec!["begin", "IF", "separate", "end"], vec![], vec!["separate", "yes"],
-        ]);
-        assert_eq!(save_spanning_code(SPANNING_CODE, false, true, replace_deleted), [
-            vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"],
-        ]);
+        assert_eq!(
+            save_spanning_code(SPANNING_CODE, false, false, replace_deleted),
+            [
+                vec!["begin", "IF", "separate", "end"],
+                vec![],
+                vec!["separate", "yes"],
+            ]
+        );
+        assert_eq!(
+            save_spanning_code(SPANNING_CODE, false, true, replace_deleted),
+            [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"],]
+        );
     }
 
     #[test]

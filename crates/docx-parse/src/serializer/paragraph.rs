@@ -51,11 +51,7 @@ pub fn serialize_paragraph(
     let enclosing = std::mem::take(&mut context.direction);
     let spanning = std::mem::take(&mut context.in_spanning_result);
     let key = paragraph_key(paragraph);
-    let plan = context
-        .field_spans
-        .paragraphs
-        .get(&key)
-        .cloned();
+    let plan = context.field_spans.paragraphs.get(&key).cloned();
     let replay = context.field_spans.replay.get(&key).cloned();
     let result = serialize_paragraph_inner(
         paragraph,
