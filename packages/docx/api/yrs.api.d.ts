@@ -149,6 +149,7 @@ files/yrs/residentSections.api.d.ts
 files/yrs/residentSource.api.d.ts
 files/yrs/residentSourceWorkerClient.api.d.ts
 files/yrs/residentToolbarMetadata.api.d.ts
+files/yrs/revisionGroups.api.d.ts
 files/yrs/saveYrsDocx.api.d.ts
 files/yrs/sectionBreak.api.d.ts
 files/yrs/sections.api.d.ts

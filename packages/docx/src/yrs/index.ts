@@ -146,6 +146,7 @@ export type {
   DocxDisplaySelectionText,
   DocxSelectionUnit,
 } from './viewerSelection';
+export type { DocxRevision } from './revisionGroups';
 export { readSidebar, readOutlineHeadings } from './sidebarReads';
 export type {
   DocxSidebarReader,

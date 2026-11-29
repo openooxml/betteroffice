@@ -86,6 +86,7 @@ import type {
 import type { DocxPageExportOptions } from './pagedExport';
 import type { DocxContentControlQuery, DocxContentControlsOptions, DocxContentControlsResult } from './contentControls';
 import type { DocxSourceOpenRequest, DocxSourcePreviewOptions } from './residentSource';
+import type { DocxRevision } from './revisionGroups';
 import type { DocxFontEnvironmentEvent, DocxFontEnvironmentSnapshot } from './residentFontEnvironment';
 
 /** @internal */
@@ -137,6 +138,7 @@ export type DocxDocumentRead =
   | { kind: 'paragraphIdentities' }
   | { kind: 'resolveParagraphAnchors'; anchors: DocxParagraphAnchor[] }
   | { kind: 'readParagraphs'; request: DocxReadParagraphsRequest }
+  | { kind: 'readRevisions' }
   | { kind: 'rawSelectionInfo'; selection: DocxCommandSelection }
   | {
       kind: 'clipboardSlice';
@@ -198,6 +200,7 @@ export interface DocxDocumentReadValues {
   paragraphIdentities: DocxParagraphIdentitySnapshot;
   resolveParagraphAnchors: { results: DocxParagraphAnchorResult[] };
   readParagraphs: DocxReadParagraphsResult;
+  readRevisions: { version: string; revisions: DocxRevision[] };
   rawSelectionInfo: YrsSelectionText;
   clipboardSlice: DocxClipboardSlice;
   listStories: DocxListStoriesResult;

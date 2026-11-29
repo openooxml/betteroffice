@@ -301,13 +301,75 @@ test('every public ref API is classified for replica access', async () => {
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
     'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'proposeChange',
-    'proposeChanges', 'readParagraphs', 'readPositionAtPoint', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
+    'proposeChanges', 'readParagraphs', 'readPositionAtPoint', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'whenLayoutComplete',
     'withdrawProposals', 'readSelectionInfo', 'findParagraphs', 'scrollToParagraph', 'scrollToComment',
     'scrollToChange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
   ].sort());
+});
+
+test('readRevisions groups tracked changes at the flushed version and keeps ids across untracked edits', async () => {
+  const { api, session, replica, release, pagedEditorRef } = await pendingReplica('editing');
+  const ready = api.readParagraphs({ view: 'accepted' });
+  replica.start();
+  await act(async () => {
+    release();
+    await ready;
+  });
+  const suggest = { author: 'Ann', date: '2026-09-29T12:00:00Z' };
+  let paraId!: string;
+  act(() => {
+    const last = session.paragraphs('body').at(-1)!;
+    const span = session.locateParagraph('body', last.paraId);
+    paraId = session.splitParagraph({ story: 'body', paraId: last.paraId, offset: span.end - span.start }).secondParaId;
+    session.insertText({ story: 'body', paraId, offset: 0 }, 'Alpha beta gamma');
+  });
+  const search = (text: string) => ({
+    kind: 'search' as const, text,
+    within: { kind: 'paragraph' as const, story: 'body', paraId },
+    view: 'accepted' as const,
+  });
+  const applied = await api.applyEdits({
+    expectVersion: session.version(),
+    steps: [
+      { op: 'replaceText', target: search('beta'), text: 'BETA', suggest },
+      { op: 'insertText', target: search('gamma'), at: 'end', text: '!', suggest },
+    ],
+  });
+  expect(applied).toMatchObject({ ok: true, applied: true });
+  let commentId: number | null = null;
+  act(() => {
+    commentId = api.addComment({ paraId, search: 'Alpha', text: 'Check', author: 'Ann' });
+  });
+  expect(commentId).toEqual(expect.any(Number));
+  expect(session.resolveComment(String(commentId))).toContainEqual(expect.objectContaining({ story: 'body' }));
+
+  const first = await api.readRevisions();
+  expect(first.version).toBe(session.version());
+  const byKind = new Map(first.revisions.map((revision) => [revision.kind, revision]));
+  expect(byKind.get('deletion')).toMatchObject({ author: 'Ann', date: suggest.date, preview: 'beta' });
+  expect(byKind.get('insertion')!.preview).toContain('BETA');
+  for (const revision of first.revisions) {
+    expect(revision.ranges.length).toBeGreaterThan(0);
+    expect(revision.id).toBe(session.listRevisions().find((site) => site.revisionId === revision.id)?.revisionId);
+  }
+  expect(new Set(first.revisions.map(({ id }) => id)).size).toBe(first.revisions.length);
+
+  const editor = pagedEditorRef.current!;
+  editor.scrollToChangeId = (revisionId) =>
+    session.listRevisions().some((site) => site.revisionId === String(revisionId));
+  expect(await api.scrollToChange(first.revisions[0]!.id)).toBe(true);
+  expect(await api.scrollToChange('no-such-revision')).toBe(false);
+
+  act(() => {
+    session.insertText({ story: 'body', paraId, offset: 0 }, 'Untracked ');
+  });
+  const second = await api.readRevisions();
+  expect(second.revisions.map(({ id }) => id)).toEqual(first.revisions.map(({ id }) => id));
+  expect(second.version).toBe(session.version());
+  expect(second.version).not.toBe(first.version);
 });
 
 test('async reads, exports and write refusals wait for the main replica while save stays independent', async () => {

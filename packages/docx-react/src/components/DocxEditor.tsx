@@ -34,6 +34,7 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
+  DocxRevision,
   DocxValidationResult,
   YrsLoc,
   YrsSession,
@@ -196,6 +197,7 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from '@betteroffice/docx/yrs';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -582,6 +584,11 @@ export interface DocxEditorRef {
    * edit targets and `expectVersion` from this result.
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
+  /**
+   * Flushes pending input, then reads the pending tracked changes with the version they were
+   * read at, one entry per revision id. Revisions owned by host proposals are left out.
+   */
+  readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -797,7 +804,7 @@ export interface DocxEditorRef {
   /** Selects and reveals a comment's anchored range, returning false when it no longer exists. */
   scrollToComment: (commentId: number) => Promise<boolean>;
   /** Selects and reveals a revision's range, returning false when it no longer exists. */
-  scrollToChange: (revisionId: number) => Promise<boolean>;
+  scrollToChange: (revisionId: string | number) => Promise<boolean>;
   /** Inserts an anchored comment after pending input commits. Returns null in viewer sessions. */
   insertComment: (options: DocxCommentInsertion) => Promise<number | null>;
   /** Adds a reply to an existing comment. Returns null in viewer sessions. */

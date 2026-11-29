@@ -489,6 +489,43 @@ test('sync model APIs fail loudly and async reads flush worker input', async () 
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+test('readRevisions flushes worker input and returns the worker revisions', async () => {
+  const { controller, binding, flush, read } = fixture();
+  const revisions = [{ id: '7', kind: 'insertion', author: 'Ann', date: '2026-09-29T12:00:00Z',
+    preview: 'new', ranges: [{ story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } }] }];
+  read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: '0',
+    value: request.kind === 'readRevisions' ? { version: '0', revisions } : { version: '0', paragraphs: [] } })) as never);
+  controller.attach(binding);
+  expect(await controller.ref.readRevisions()).toEqual({ version: '0', revisions });
+  expect(flush).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
+});
+
+test('scrollToChange matches a string revision id exactly and reports unknown ids', async () => {
+  const { controller, binding } = fixture();
+  const scrollToReviewTarget = mock(async (target: { kind: string; revisionId?: string }) =>
+    target.kind === 'revision' && target.revisionId === '7');
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, scrollToReviewTarget: scrollToReviewTarget as never });
+  controller.attach(binding);
+  expect(await controller.ref.scrollToChange('7')).toBe(true);
+  expect(scrollToReviewTarget).toHaveBeenCalledWith({ kind: 'revision', revisionId: '7' });
+  expect(await controller.ref.scrollToChange('unknown')).toBe(false);
+  expect(await controller.ref.scrollToChange(7)).toBe(true);
+});
+
+test('document change listeners fire once per applied version, not per frame', () => {
+  const { controller, binding, viewStore } = fixture();
+  controller.attach(binding);
+  const listener = mock(() => {});
+  controller.ref.onDocumentChange(listener);
+  const identity = viewStore.getSnapshot().identity;
+  for (const version of [1, 2]) {
+    viewStore.acceptWorkerState(identity, { ...viewStore.getSnapshot(), epoch: 1, version, throughSeq: version, selection: null });
+    viewStore.installFrameGeometry({ identity, coversThroughSeq: version, frameEpoch: version, layoutRevision: version, pages: [], caret: null, selectionRects: [] });
+  }
+  expect(listener.mock.calls).toEqual([[{ version: '1' }], [{ version: '2' }]]);
+});
+
 test('replacement during a worker read rejects instead of returning the prior document', async () => {
   const { controller, binding, read } = fixture();
   let finish!: () => void;

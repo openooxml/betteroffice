@@ -18,6 +18,7 @@ import type {
   WasmModuleMemory,
 } from '@betteroffice/docx/yrs';
 import { createStyleResolver } from '@betteroffice/docx/styles';
+import { groupRevisions } from '@betteroffice/docx/yrs/revisionGroups';
 import type { DocxInput, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
 import type { DocxDocumentChange, DocxEditorRef } from '../../DocxEditor';
@@ -107,6 +108,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   loadDocument: 'independent',
   loadDocumentBuffer: 'independent',
   readParagraphs: 'await',
+  readRevisions: 'await',
   getParagraphIdentities: 'await',
   resolveParagraphAnchors: 'await',
   listContentControls: 'await',
@@ -837,6 +839,17 @@ export function useDocxEditorRefApi({
         const authority = proposalAuthority();
         return authority ? authority.readParagraphs(request, main) : main(request);
       },
+      readRevisions: async () => {
+        if (held() && readWorkerDocument) {
+          await flush();
+          return (await readWorkerDocument({ kind: 'readRevisions' })).value;
+        }
+        const { session } = await mainSession();
+        const owned = new Set(
+          session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds)
+        );
+        return { version: session.version(), revisions: groupRevisions(session.listRevisions(), owned) };
+      },
       getParagraphIdentities: () => {
         const main = async () =>
           (await mainSession()).session.paragraphIdentities();
@@ -986,7 +999,7 @@ export function useDocxEditorRefApi({
       scrollToChange: async (revisionId) => {
         if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'revisionTarget', revisionId: String(revisionId) })) ?? false;
         await flush();
-        return api.scrollToChangeId(revisionId);
+        return (api.scrollToChangeId as (id: string | number) => boolean)(revisionId);
       },
       insertComment: async (options) => {
         await flush();

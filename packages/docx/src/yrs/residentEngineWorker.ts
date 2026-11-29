@@ -101,6 +101,7 @@ import {
   resolveSelectionUnit,
 } from './viewerSelection';
 import { readAdjacentRevision, readSidebar, readOutlineHeadings } from './sidebarReads';
+import { groupRevisions } from './revisionGroups';
 import { clipboardTablePayload, readClipboardSlice } from './clipboardFragment';
 import { isTableUnavailableRefusal, isUnavailableTablePayload, tableUnavailableError } from './tableUnavailable';
 import { storyOffsetForLoc, tableAnchors } from './storyPlainText';
@@ -2501,6 +2502,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
         break;
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
+        break;
+      case 'readRevisions':
+        value = {
+          version: engine.version(),
+          revisions: groupRevisions(session.geometryReader.listRevisions(),
+            new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds))),
+        };
         break;
       case 'listStories':
         value = session.listStories();

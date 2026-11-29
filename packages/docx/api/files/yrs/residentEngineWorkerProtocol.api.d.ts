@@ -41,6 +41,7 @@ import type { DocxPageExportOptions } from './pagedExport';
 import type { DocxContentControlQuery, DocxContentControlsOptions, DocxContentControlsResult } from './contentControls';
 import type { DocxSourceOpenRequest, DocxSourcePreviewOptions } from './residentSource';
 import type { DocxFontEnvironmentEvent, DocxFontEnvironmentSnapshot } from './residentFontEnvironment';
+import type { DocxRevision } from './revisionGroups';
 /** @internal */
 export interface ResidentEngineWorkerFontSync {
     fontsBaseRevision?: number;
@@ -155,6 +156,8 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readParagraphs';
     request: DocxReadParagraphsRequest;
+} | {
+    kind: 'readRevisions';
 } | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
@@ -297,6 +300,10 @@ export interface DocxDocumentReadValues {
         results: DocxParagraphAnchorResult[];
     };
     readParagraphs: DocxReadParagraphsResult;
+    readRevisions: {
+        version: string;
+        revisions: DocxRevision[];
+    };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;
