@@ -241,9 +241,9 @@ pub(crate) fn source_body_blocks(
         detect_variables: false,
         ..Default::default()
     };
-    let parsed = parse_s9_package(parts, data.unwrap_or_default(), options, limits, None, None)
-        .ok()??;
-    Some(parsed.document.package.document.content)
+    let (parsed, _) =
+        parse_s9_package(parts, data.unwrap_or_default(), options, limits, None, None).ok()?;
+    Some(parsed?.document.package.document.content)
 }
 
 /// [`parse_docx_s9_wire_parts_with_limits`] leaving the media in the package:
