@@ -8,7 +8,7 @@ import { decodeFontFace, type FontDecoder } from './decode';
 import { loadImplicitFontAsset } from './fontCdn';
 import { spyOnFontFetch } from './fontFetch.test-support';
 import { createFontProvider } from './index';
-import { openProgressiveFace, sliceSourceOf, type SliceLocation, type SliceRef, type SliceTransport } from './progressive';
+import { openProgressiveFace, sliceSourceOf, type ProgressiveFontFace, type SliceLocation, type SliceRef, type SliceTransport } from './progressive';
 import { openSlicedFace } from './progressive-entry';
 import { chunkEntries, parseSkeleton } from './slices';
 import { fontAssetResponse } from './test-assets';
@@ -69,6 +69,148 @@ function beforeFontLoadFinishes<T>(event: Promise<T>, load: Promise<unknown>, de
     throw new Error(`Font load finished before ${description}`);
   })]), description);
 }
+
+const sliceIndexFile = 'index.json';
+const skeletonFile = 'skeleton.zst';
+const coreFile = 'core.zst';
+const outlineFile = 'outline.zst';
+const sfntPrefixLength = 56;
+const outline = Uint8Array.of(0x8b, 0x16, 0x0e);
+
+function syntheticSlices(base: string, fetchedFiles: string[]) {
+  const glyphCount = 2;
+  const runOffset = 32 + glyphCount * 2;
+  const sfntOffset = runOffset + 12;
+  const skeleton = new DataView(new ArrayBuffer(sfntOffset + sfntPrefixLength));
+  skeleton.setUint32(0, 0x424f534b);
+  skeleton.setUint16(4, 1);
+  skeleton.setUint32(8, glyphCount);
+  skeleton.setUint32(12, 12);
+  skeleton.setUint32(16, sfntPrefixLength);
+  skeleton.setUint32(20, 44);
+  skeleton.setUint32(24, sfntPrefixLength);
+  skeleton.setUint32(28, 1);
+  skeleton.setUint16(34, 1);
+  skeleton.setUint32(runOffset, 'A'.codePointAt(0)!);
+  skeleton.setUint32(runOffset + 4, 1);
+  skeleton.setUint16(runOffset + 8, 1);
+  skeleton.setUint32(sfntOffset, 0x4f54544f);
+  skeleton.setUint16(sfntOffset + 4, 2);
+  skeleton.setUint32(sfntOffset + 12, 0x43464620);
+  skeleton.setUint32(sfntOffset + 20, sfntPrefixLength);
+  skeleton.setUint32(sfntOffset + 28, 0x68656164);
+  skeleton.setUint32(sfntOffset + 36, 44);
+  skeleton.setUint32(sfntOffset + 40, 12);
+
+  const chunk = new Uint8Array(12 + outline.length);
+  const chunkHeader = new DataView(chunk.buffer);
+  chunkHeader.setUint32(0, 1);
+  chunkHeader.setUint32(4, 1);
+  chunkHeader.setUint32(8, outline.length);
+  chunk.set(outline, 12);
+  const assets = new Map([
+    [skeletonFile, skeleton.buffer], [coreFile, new ArrayBuffer(4)], [outlineFile, chunk.buffer],
+  ]);
+  const entry = (file: string) => {
+    const bytes = assets.get(file)!;
+    return { file, encodedLength: bytes.byteLength, byteLength: bytes.byteLength, sha256: sha(bytes) };
+  };
+  const index = new TextEncoder().encode(JSON.stringify({
+    format: 1, skeleton: entry(skeletonFile), core: entry(coreFile), chunks: [{ id: 1, ...entry(outlineFile) }],
+  }));
+  assets.set(sliceIndexFile, index.buffer);
+  const ref: SliceRef = { format: 1, index: sliceIndexFile, indexSha256: sha(index.buffer) };
+  const transfers = new Map(fetchedFiles.map((file) => [file, { ready: deferred<void>(), arrivals: 0 }]));
+  const started = deferred<void>();
+  const fetch = spyOnFontFetch(async (input) => {
+    const href = String(input);
+    const file = href.slice(base.length);
+    const transfer = transfers.get(file);
+    if (!href.startsWith(base) || !transfer) throw new Error(`Unexpected font request ${href}`);
+    started.resolve();
+    await transfer.ready.promise;
+    return new Response(assets.get(file)!);
+  });
+  const transport: SliceTransport = {
+    read: async (file) => assets.get(file)!.slice(0),
+    url: Object.assign(async (file: string) => {
+      const transfer = transfers.get(file);
+      if (transfer && ++transfer.arrivals === 3) transfer.ready.resolve();
+      return new URL(file, base);
+    }, { implicitCdn: (file: string) => transfers.has(file) }),
+    decode: async (encoded) => encoded,
+  };
+  return { ref, transport, fetch, transfers, started };
+}
+
+function expectOwnedSliceFonts(faces: ProgressiveFontFace[], glyph: Uint8Array): void {
+  const buffers = faces.map((face) => face.bytes());
+  expect(new Set(buffers).size).toBe(3);
+  const charStrings = buffers.map((bytes) => new DataView(bytes, sfntPrefixLength));
+  const glyphBytes = (bytes: ArrayBuffer) => new Uint8Array(bytes, sfntPrefixLength + 16, glyph.length);
+  for (const index of charStrings) {
+    expect(index.getUint16(0)).toBe(2);
+    expect(index.getUint32(11)).toBe(2 + glyph.length);
+  }
+  expect(buffers.map(glyphBytes)).toEqual(Array(3).fill(glyph));
+  glyphBytes(buffers[0]!)[0] = 0;
+  expect(buffers.slice(1).map(glyphBytes)).toEqual(Array(2).fill(glyph));
+  expect(glyphBytes(faces[0]!.bytes())).toEqual(glyph);
+}
+
+test('count proof: three openProgressiveFace calls fetch each opening slice once and own their faces', async () => {
+  const base = 'https://concurrent-progressive-open.example/';
+  const files = [sliceIndexFile, skeletonFile, coreFile];
+  const { ref, transport, fetch, transfers } = syntheticSlices(base, files);
+  const openings = Array.from({ length: 3 }, () => openProgressiveFace(ref, transport));
+  try {
+    const faces = await withinTestBudget(Promise.all(openings), 'three synthetic progressive faces opening');
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual(files.map((file) => new URL(file, base).href));
+    expect(new Set(faces).size).toBe(3);
+    for (const face of faces) {
+      expect(face.revision).toBe(1);
+      expect([...face.loadedChunks()]).toEqual([0]);
+    }
+    expectOwnedSliceFonts(faces, Uint8Array.of(0x0e));
+  } finally {
+    for (const { ready } of transfers.values()) ready.resolve();
+    await Promise.allSettled(openings);
+    fetch.mockRestore();
+  }
+});
+
+test.each(['ensureGlyphs', 'ensureText', 'prefetch'] as const)(
+  'count proof: three %s callers fetch one outline and each face can draw it',
+  async (method) => {
+    const base = `https://concurrent-progressive.example/${method}/`;
+    const { ref, transport, fetch, transfers, started } = syntheticSlices(base, [outlineFile]);
+    const transfer = transfers.get(outlineFile)!;
+    let loads: Promise<number>[] = [];
+    try {
+      const faces = await Promise.all(Array.from({ length: 3 }, () => openProgressiveFace(ref, transport)));
+      expect(new Set(faces).size).toBe(3);
+      if (method === 'prefetch') {
+        for (const face of faces) face.prefetch('A');
+        await withinTestBudget(Promise.all([started.promise, transfer.ready.promise]), 'three prefetch callers requesting the outline');
+      }
+      loads = faces.map((face) => method === 'ensureGlyphs' ? face.ensureGlyphs([1]) : face.ensureText('A'));
+      const revisions = await withinTestBudget(Promise.all(loads), 'three synthetic outlines loading');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(String(fetch.mock.calls[0]![0])).toBe(new URL(outlineFile, base).href);
+      expect(revisions).toEqual([2, 2, 2]);
+      for (const face of faces) {
+        expect(face.revision).toBe(2);
+        expect(face.complete()).toBe(true);
+        expect([...face.loadedChunks()]).toEqual([0, 1]);
+      }
+      expectOwnedSliceFonts(faces, outline);
+    } finally {
+      transfer.ready.resolve();
+      await Promise.allSettled(loads);
+      fetch.mockRestore();
+    }
+  },
+);
 
 test.each(['implicit', 'configured'] as const)('count proof: three %s progressive readers fetch each slice once and own their buffers', async (mode) => {
   const base = 'https://concurrent-slices.example/assets/';
