@@ -1075,9 +1075,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
           };
           const byId = new Set<string>();
           const undoMode = session.undoCaptureMode();
+          const grouped = undoMode !== 'manual';
           session.beginUndoCapture();
-          session.addUndoBoundary();
-          session.setUndoCaptureMode('manual');
+          if (grouped) {
+            session.addUndoBoundary();
+            session.setUndoCaptureMode('manual');
+          }
           try {
             for (const [story, listed] of stories) {
               try {
@@ -1095,8 +1098,14 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
               if (byId.has(revisionId)) accept({ revisionId });
             }
           } finally {
-            session.setUndoCaptureMode(undoMode);
-            session.addUndoBoundary();
+            if (grouped && latest.current.session === session) {
+              try {
+                session.setUndoCaptureMode(undoMode);
+                session.addUndoBoundary();
+              } catch (error) {
+                console.error('[docx commands] reviewAccept failed', error);
+              }
+            }
             const currentEditor = latest.current.pagedEditorRef.current;
             if (changed && currentEditor?.getYrsSession() === session) {
               try {
