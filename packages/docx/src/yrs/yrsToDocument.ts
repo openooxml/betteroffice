@@ -382,7 +382,7 @@ function formattingAttrs(attributes: Attrs): Attrs {
 }
 
 /** Converts attributes without manufacturing mark objects. */
-function attrsToTextFormatting(attributes: Attrs): TextFormatting {
+function attrsToTextFormatting(attributes: Attrs, includeStyleUnderline = false): TextFormatting {
   const formatting: TextFormatting = {};
 
   if (attributes.bold) formatting.bold = true;
@@ -391,7 +391,8 @@ function attrsToTextFormatting(attributes: Attrs): TextFormatting {
   if (attributes.italicCs) formatting.italicCs = true;
 
   const underline = asObject(attributes.underline);
-  if (underline && underline.inheritedHyperlink !== true) {
+  if (underline && (underline.inheritedHyperlink !== true ||
+      (includeStyleUnderline && underline.style !== 'none'))) {
     formatting.underline = {
       style: (asString(underline.style) || 'single') as NonNullable<
         TextFormatting['underline']
@@ -4187,7 +4188,6 @@ class SaveContext {
   private readonly referenceRuns = new Map<number, Run>();
   private readonly commentParents = new Map<number, number>();
   private readonly hasCommentReferenceStyle: boolean;
-  private readonly hasHyperlinkStyle: boolean;
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
@@ -4256,8 +4256,6 @@ class SaveContext {
     }
     this.hasCommentReferenceStyle = (base.package.styles?.styles ?? [])
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
-    this.hasHyperlinkStyle = (base.package.styles?.styles ?? [])
-      .some(style => style.styleId?.toLowerCase() === 'hyperlink' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
@@ -4685,32 +4683,28 @@ class SaveContext {
     return (attributes) =>
       relativeFormatting(
         attributes,
-        this.inheritedRun(paragraphStyle, asString(asObject(attributes.runStyle)?.styleId) || null, this.cellRuns.get(story)),
+        this.inheritedRun(
+          paragraphStyle,
+          asString(asObject(attributes.runStyle)?.styleId) || null,
+          this.cellRuns.get(story),
+          attributes.underline == null
+        ),
         this.fontScheme
       );
   }
 
-  private inheritedRun(paragraphStyle: string | null, runStyle: string | null, tableRun: TextFormatting | undefined): TextFormatting {
-    const key = JSON.stringify([paragraphStyle, runStyle, tableRun]);
+  private inheritedRun(
+    paragraphStyle: string | null,
+    runStyle: string | null,
+    tableRun: TextFormatting | undefined,
+    includeStyleUnderline = false
+  ): TextFormatting {
+    const keepStyleUnderline = runStyle !== null && includeStyleUnderline;
+    const key = JSON.stringify([paragraphStyle, runStyle, tableRun, keepStyleUnderline]);
     let inherited = this.inheritedRuns.get(key);
     if (inherited === undefined) {
       const inheritance = this.inheritance();
-      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun));
-      if (runStyle === 'Hyperlink' && !this.hasHyperlinkStyle) {
-        inherited = {
-          ...inherited,
-          color: {
-            rgb: '0563C1',
-            themeColor: null as unknown as undefined,
-            themeTint: null as unknown as undefined,
-            themeShade: null as unknown as undefined,
-          },
-          underline: {
-            style: 'single',
-            color: null as unknown as undefined,
-          },
-        };
-      }
+      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun), keepStyleUnderline);
       this.inheritedRuns.set(key, inherited);
     }
     return inherited;

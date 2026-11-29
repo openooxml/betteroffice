@@ -1365,6 +1365,68 @@ fn story_paragraphs<T: ReadTxn>(diffs: &[Diff<YChange>], txn: &T) -> Vec<StoryPa
     paragraphs
 }
 
+fn hyperlink_style_id(index: &crate::identity::SourceIndex) -> Option<String> {
+    let package = ooxml_opc::RetainedPackage::from_bytes(index.bytes()).ok()?;
+    let limits = docx_parse::ParseLimits::default();
+    let (position, (part, _)) = package.parts().enumerate().find(|(_, (path, size))| {
+        path.eq_ignore_ascii_case("word/styles.xml") && *size <= limits.max_xml_bytes as u64
+    })?;
+    let xml = package.read(position).ok()?;
+    let definitions = docx_parse::parse_style_definitions(
+        &xml,
+        None,
+        part,
+        &mut docx_parse::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let mut styles = definitions
+        .styles
+        .iter()
+        .filter(|style| style.style_type == "character" && !style.style_id.is_empty());
+    styles
+        .clone()
+        .find(|style| style.style_id.eq_ignore_ascii_case("Hyperlink"))
+        .or_else(|| {
+            styles.find(|style| {
+                style
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Hyperlink"))
+            })
+        })
+        .map(|style| style.style_id.clone())
+}
+
+fn hyperlink_style_delta(
+    source: &crate::seed::SourceMetadata,
+    story: &str,
+    paragraph_style: Option<&str>,
+    run_style: &Any,
+    attrs: &BTreeMap<String, Any>,
+) -> OpResult<Attrs> {
+    let has_custom_style = matches!(
+        attrs.get("runStyle"),
+        Some(Any::Map(style))
+            if matches!(style.get("styleId"), Some(Any::String(id))
+                if !id.eq_ignore_ascii_case("DefaultParagraphFont"))
+    );
+    if has_custom_style || attrs.get(HYPERLINK).is_some_and(|value| *value != Any::Null) {
+        return Ok(Attrs::new());
+    }
+    let base = styled_run_base(source, story, paragraph_style, None)?;
+    let styled = styled_run_base(source, story, paragraph_style, Some(run_style))?;
+    let mut delta = Attrs::from([(Arc::from("runStyle"), run_style.clone())]);
+    for key in ["textColor", "underline"] {
+        if attrs.get(key) == base.get(key)
+            && let Some(value) = styled.get(key)
+            && Some(value) != base.get(key)
+        {
+            delta.insert(Arc::from(key), value.clone());
+        }
+    }
+    Ok(delta)
+}
+
 /// What a formatting pass writes over a range: the given attributes, or cleared character
 /// formatting. A clear with the document's source returns each run to what its paragraph style,
 /// and the table style around it, give; without a source it removes the attributes.
@@ -1375,157 +1437,6 @@ enum RunDelta<'a> {
         font_merge: Option<FontMerge<'a>>,
     },
     Clear(Option<&'a crate::seed::SourceMetadata>),
-}
-
-const DEFAULT_HYPERLINK_STYLE_ID: &str = "Hyperlink";
-const DEFAULT_HYPERLINK_COLOR_RGB: &str = "0563C1";
-
-fn default_hyperlink_run_style(style_id: &str) -> Any {
-    Any::Map(Arc::new(HashMap::from([(
-        "styleId".into(),
-        Any::from(style_id),
-    )])))
-}
-
-fn default_hyperlink_text_color() -> Any {
-    Any::Map(Arc::new(HashMap::from([
-        ("rgb".into(), Any::from(DEFAULT_HYPERLINK_COLOR_RGB)),
-        ("themeColor".into(), Any::Null),
-        ("themeTint".into(), Any::Null),
-        ("themeShade".into(), Any::Null),
-        ("inheritedHyperlink".into(), Any::Bool(true)),
-    ])))
-}
-
-fn default_hyperlink_underline() -> Any {
-    Any::Map(Arc::new(HashMap::from([
-        ("style".into(), Any::from("single")),
-        ("color".into(), Any::Null),
-        ("inheritedHyperlink".into(), Any::Bool(true)),
-    ])))
-}
-
-pub(crate) fn is_inherited_hyperlink_attr(value: Option<&Any>) -> bool {
-    matches!(
-        value,
-        Some(Any::Map(map)) if map.get("inheritedHyperlink") == Some(&Any::Bool(true))
-    )
-}
-
-pub(crate) fn run_style_id(value: Option<&Any>) -> Option<&str> {
-    match value {
-        Some(Any::Map(map)) => match map.get("styleId") {
-            Some(Any::String(id)) => Some(id.as_ref()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub(crate) fn is_hyperlink_run_style(
-    value: Option<&Any>,
-    source: Option<&crate::seed::SourceMetadata>,
-) -> bool {
-    let Some(style_id) = run_style_id(value) else {
-        return false;
-    };
-    match source {
-        Some(source) => source.is_hyperlink_style(style_id),
-        None => crate::seed::is_hyperlink_style_name(style_id),
-    }
-}
-
-struct HyperlinkStyleDefaults {
-    run_style: Any,
-    text_color: Option<Any>,
-    underline: Option<Any>,
-}
-
-fn hyperlink_style_defaults(
-    source: Option<&crate::seed::SourceMetadata>,
-    story_id: &str,
-    paragraph_style: Option<&str>,
-) -> OpResult<HyperlinkStyleDefaults> {
-    if let Some(source) = source
-        && let Some(style_id) = source.hyperlink_style_id()
-    {
-        let run_style = default_hyperlink_run_style(style_id);
-        let seeded = styled_run_base(source, story_id, paragraph_style, Some(&run_style))?;
-        return Ok(HyperlinkStyleDefaults {
-            run_style,
-            text_color: seeded.get("textColor").cloned(),
-            underline: seeded.get("underline").cloned(),
-        });
-    }
-    Ok(HyperlinkStyleDefaults {
-        run_style: default_hyperlink_run_style(DEFAULT_HYPERLINK_STYLE_ID),
-        text_color: Some(default_hyperlink_text_color()),
-        underline: Some(default_hyperlink_underline()),
-    })
-}
-
-fn hyperlink_style_delta_for_chunk(
-    chunk_attrs: &BTreeMap<String, Any>,
-    adding: bool,
-    story_id: &str,
-    paragraph_style: Option<&str>,
-    source: Option<&crate::seed::SourceMetadata>,
-) -> OpResult<Vec<(&'static str, Any)>> {
-    let had_hyperlink = chunk_attrs.get(HYPERLINK).is_some_and(|v| *v != Any::Null);
-    let mut delta = Vec::new();
-    if adding {
-        if had_hyperlink {
-            return Ok(delta);
-        }
-        let has_custom_run_style = run_style_id(chunk_attrs.get("runStyle"))
-            .is_some_and(|id| !id.eq_ignore_ascii_case("DefaultParagraphFont"));
-        if has_custom_run_style {
-            return Ok(delta);
-        }
-        let base = match source {
-            Some(source) => styled_run_base(source, story_id, paragraph_style, None)?,
-            None => BTreeMap::new(),
-        };
-        let defaults = hyperlink_style_defaults(source, story_id, paragraph_style)?;
-        delta.push(("runStyle", defaults.run_style));
-        if chunk_attrs.get("textColor") == base.get("textColor")
-            && let Some(color) = defaults.text_color
-            && Some(&color) != base.get("textColor")
-        {
-            delta.push(("textColor", color));
-        }
-        if chunk_attrs.get("underline") == base.get("underline")
-            && let Some(underline) = defaults.underline
-            && Some(&underline) != base.get("underline")
-        {
-            delta.push(("underline", underline));
-        }
-    } else if had_hyperlink {
-        let restore_color = is_inherited_hyperlink_attr(chunk_attrs.get("textColor"));
-        let restore_underline = is_inherited_hyperlink_attr(chunk_attrs.get("underline"));
-        if is_hyperlink_run_style(chunk_attrs.get("runStyle"), source) {
-            delta.push(("runStyle", Any::Null));
-        }
-        if restore_color || restore_underline {
-            let base = match source {
-                Some(source) => styled_run_base(source, story_id, paragraph_style, None)?,
-                None => BTreeMap::new(),
-            };
-            if restore_color {
-                delta.push((
-                    "textColor",
-                    base.get("textColor").cloned().unwrap_or(Any::Null),
-                ));
-            }
-            if restore_underline {
-                delta.push((
-                    "underline",
-                    base.get("underline").cloned().unwrap_or(Any::Null),
-                ));
-            }
-        }
-    }
-    Ok(delta)
 }
 
 impl<'a> RunDelta<'a> {
@@ -1554,7 +1465,7 @@ impl<'a> FontMerge<'a> {
 
 /// The run attributes the styles give an unformatted run of a paragraph styled `paragraph_style`
 /// in `story_id`.
-pub(crate) fn styled_run_base(
+fn styled_run_base(
     source: &crate::seed::SourceMetadata,
     story_id: &str,
     paragraph_style: Option<&str>,
@@ -1886,13 +1797,26 @@ impl EditingDoc {
         (range.start, range.end) =
             crate::ops::code_point_range(&story, &txn, range.start, range.end);
         let len = range.end - range.start;
-        let source = self.source_metadata();
-        let paragraphs = story_paragraphs(&story, &txn);
-        let paragraph_style_at = |offset: u32| -> Option<&str> {
-            paragraphs
-                .iter()
-                .find(|paragraph| paragraph.start <= offset && offset < paragraph.end)
-                .and_then(|paragraph| paragraph.style.as_deref())
+        let style = if hyperlink.is_some()
+            && let Some(source) = self.source_metadata()
+            && let Some(index) = self.source_index()
+            && let Some(id) = hyperlink_style_id(&index)
+        {
+            source.prepare_patch_table_styles(&range.story, &index);
+            let run_style = Any::Map(Arc::new(HashMap::from([("styleId".into(), Any::from(id))])));
+            let paragraphs = story_paragraphs(&story.diff(&txn, YChange::identity), &txn);
+            Some((source, run_style, paragraphs))
+        } else {
+            None
+        };
+        let style_delta = |start, attrs: &BTreeMap<String, Any>| {
+            let Some((source, run_style, paragraphs)) = &style else {
+                return Ok(Attrs::new());
+            };
+            let paragraph_style = paragraphs
+                .get(paragraphs.partition_point(|paragraph| paragraph.end <= start))
+                .and_then(|paragraph| paragraph.style.as_deref());
+            hyperlink_style_delta(source, &range.story, paragraph_style, run_style, attrs)
         };
         if ctx.is_suggesting() {
             let chunks = crate::ops::snapshot_range(&story, &txn, range.start, range.end);
@@ -1922,26 +1846,16 @@ impl EditingDoc {
                     &text.encode_utf16().collect::<Vec<_>>()
                         [(start - chunk.start) as usize..(end - chunk.start) as usize],
                 );
-                let style_delta = hyperlink_style_delta_for_chunk(
-                    &chunk.attrs,
-                    hyperlink.is_some(),
-                    &range.story,
-                    paragraph_style_at(start),
-                    source.as_deref(),
-                )?;
                 let mut attrs = chunk.attrs.clone();
                 changed |= attrs.get(HYPERLINK) != hyperlink.as_ref();
+                attrs.extend(
+                    style_delta(start, &chunk.attrs)?
+                        .into_iter()
+                        .map(|(key, value)| (key.to_string(), value)),
+                );
                 attrs.remove(HYPERLINK);
                 if let Some(value) = &hyperlink {
                     attrs.insert(HYPERLINK.to_owned(), value.clone());
-                }
-                for (key, value) in style_delta {
-                    if value == Any::Null {
-                        changed |= attrs.remove(key).is_some_and(|prev| prev != Any::Null);
-                    } else {
-                        changed |= attrs.get(key) != Some(&value);
-                        attrs.insert(key.to_owned(), value);
-                    }
                 }
                 runs.push(crate::RichRun {
                     text,
@@ -1961,31 +1875,23 @@ impl EditingDoc {
             return Ok(receipt);
         }
         let mut style_updates: Vec<(u32, u32, Attrs)> = Vec::new();
-        for chunk in crate::ops::snapshot_range(&story, &txn, range.start, range.end) {
-            let start = chunk.start.max(range.start);
-            let end = chunk.end().min(range.end);
-            if start >= end || !matches!(chunk.kind, crate::ops::ChunkKind::Text(_)) {
-                continue;
-            }
-            let delta = hyperlink_style_delta_for_chunk(
-                &chunk.attrs,
-                hyperlink.is_some(),
-                &range.story,
-                paragraph_style_at(start),
-                source.as_deref(),
-            )?;
-            if delta.is_empty() {
-                continue;
-            }
-            let attrs: Attrs = delta
-                .into_iter()
-                .map(|(key, value)| (Arc::from(key), value))
-                .collect();
-            match style_updates.last_mut() {
-                Some((_, last_end, last_attrs)) if *last_end == start && *last_attrs == attrs => {
-                    *last_end = end;
+        if style.is_some() {
+            for chunk in crate::ops::snapshot_range(&story, &txn, range.start, range.end) {
+                let start = chunk.start.max(range.start);
+                let end = chunk.end().min(range.end);
+                if start >= end || !matches!(chunk.kind, crate::ops::ChunkKind::Text(_)) {
+                    continue;
                 }
-                _ => style_updates.push((start, end, attrs)),
+                let attrs = style_delta(start, &chunk.attrs)?;
+                if attrs.is_empty() {
+                    continue;
+                }
+                match style_updates.last_mut() {
+                    Some((_, last_end, last_attrs)) if *last_end == start && *last_attrs == attrs => {
+                        *last_end = end;
+                    }
+                    _ => style_updates.push((start, end, attrs)),
+                }
             }
         }
         story.format(
