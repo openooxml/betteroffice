@@ -1330,12 +1330,8 @@ fn unlink_without_source_metadata_keeps_link_style_marks() {
     assert_eq!(expected[0].1["underline"]["inheritedHyperlink"], true);
     expected[0].1.as_object_mut().unwrap().remove("hyperlink");
 
-    doc.set_hyperlink(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, 4),
-        None,
-    )
-    .unwrap();
+    doc.set_hyperlink(&EditCtx::local("", ""), StoryRange::new("body", 0, 4), None)
+        .unwrap();
     assert_eq!(attrs(&engine), expected);
 }
 
@@ -1352,7 +1348,11 @@ fn suggested_hyperlink_applies_document_style_and_rejects_cleanly() {
     .unwrap();
     let receipt = engine
         .doc()
-        .set_hyperlink(&suggesting(), StoryRange::new("body", 1, 5), Some(link_target()))
+        .set_hyperlink(
+            &suggesting(),
+            StoryRange::new("body", 1, 5),
+            Some(link_target()),
+        )
         .unwrap();
     let inserted = attrs(&engine)
         .into_iter()

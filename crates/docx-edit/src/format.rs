@@ -1410,7 +1410,11 @@ fn hyperlink_style_delta(
             if matches!(style.get("styleId"), Some(Any::String(id))
                 if !id.eq_ignore_ascii_case("DefaultParagraphFont"))
     );
-    if has_custom_style || attrs.get(HYPERLINK).is_some_and(|value| *value != Any::Null) {
+    if has_custom_style
+        || attrs
+            .get(HYPERLINK)
+            .is_some_and(|value| *value != Any::Null)
+    {
         return Ok(Attrs::new());
     }
     let base = styled_run_base(source, story, paragraph_style, None)?;
@@ -1887,7 +1891,9 @@ impl EditingDoc {
                     continue;
                 }
                 match style_updates.last_mut() {
-                    Some((_, last_end, last_attrs)) if *last_end == start && *last_attrs == attrs => {
+                    Some((_, last_end, last_attrs))
+                        if *last_end == start && *last_attrs == attrs =>
+                    {
                         *last_end = end;
                     }
                     _ => style_updates.push((start, end, attrs)),
