@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::block::BlockContent;
+use crate::formatting::TextFormatting;
 use crate::inline::{InlineNode, RunContent};
 use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::paragraph_identity::{
@@ -188,6 +189,9 @@ fn seeded_content(paragraph: &Paragraph, clear_preserve_space: bool) -> Vec<Para
         let ParagraphContent::Inline(InlineNode::Run(run)) = child else {
             return true;
         };
+        if run.formatting == Some(TextFormatting::default()) {
+            run.formatting = None;
+        }
         run.content.retain_mut(|item| match item {
             RunContent::FieldChar { .. } | RunContent::InstrText { .. } => false,
             RunContent::Text { preserve_space, .. } if clear_preserve_space => {
