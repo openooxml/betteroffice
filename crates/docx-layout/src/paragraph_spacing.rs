@@ -347,6 +347,7 @@ pub fn apply_contextual_spacing_blocks(blocks: &mut [LayoutBlock]) {
 
 /// Zeroes the spacing that contextual, list and break rules suppress, as placement
 /// does before it reads any spacing. Applying it again changes nothing.
+#[doc(hidden)]
 pub fn apply_contextual_spacing_measured(measured: &mut [MeasuredBlock]) {
     let flow = flow_indices(measured, |entry| &entry.block);
     if let Some(&first) = flow.first() {
@@ -383,6 +384,7 @@ type SpacingPair = (Option<f64>, Option<f64>);
 /// [`apply_contextual_spacing_measured`]): flow paragraphs, and the paragraphs in
 /// table cells at any depth. Recorded before placement, it turns the placed blocks
 /// back into the blocks placement started from, without copying them first.
+#[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlacementSpacing(Vec<SpacingPair>);
 
