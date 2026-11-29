@@ -23,13 +23,17 @@ const STYLES = `<w:styles xmlns:w="${W}">` +
 const PLAIN = '<w:p><w:r><w:t>Visit Example</w:t></w:r></w:p>';
 const STYLE_REF = '<w:rStyle w:val="Hyperlink"/>';
 const UNDERLINE_OFF = '<w:u w:val="none"/>';
+const UNDERLINED_STYLE = '<w:style w:type="character" w:styleId="Underlined"><w:name w:val="Underlined"/>' +
+  '<w:rPr><w:u w:val="single"/></w:rPr></w:style>';
+const UNDERLINED_TABLE_STYLE = '<w:style w:type="table" w:styleId="UnderlinedTable"><w:name w:val="Underlined Table"/>' +
+  '<w:rPr><w:u w:val="single"/></w:rPr></w:style>';
 
 function wordLink(underline = ''): string {
   return '<w:p><w:r><w:t xml:space="preserve">Visit </w:t></w:r><w:hyperlink w:anchor="target">' +
     `<w:r><w:rPr>${STYLE_REF}${underline}</w:rPr><w:t>Example</w:t></w:r></w:hyperlink></w:p>`;
 }
 
-function makeDocx(body: string) {
+function makeDocx(body: string, extraStyles = '') {
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
@@ -38,16 +42,16 @@ function makeDocx(body: string) {
       '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')],
     ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)],
     ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/></Relationships>`)],
-    ['word/styles.xml', toBytes(STYLES)],
+    ['word/styles.xml', toBytes(STYLES.replace('</w:styles>', extraStyles + '</w:styles>'))],
     ['word/document.xml', toBytes(`<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body}<w:sectPr/></w:body></w:document>`)],
   ])));
 }
 
 type Session = Awaited<ReturnType<typeof createYrsSession>>;
 
-function exampleRange(session: Session, offset = 6) {
-  const paraId = session.paragraphs('body')[0]!.paraId;
-  return { story: 'body', start: { paraId, offset }, end: { paraId, offset: offset + 7 } };
+function exampleRange(session: Session, offset = 6, story = 'body') {
+  const paraId = session.paragraphs(story)[0]!.paraId;
+  return { story, start: { paraId, offset }, end: { paraId, offset: offset + 7 } };
 }
 
 function addLink(session: Session) {
@@ -56,10 +60,10 @@ function addLink(session: Session) {
   return range;
 }
 
-function rewriteBeforeLink(session: Session) {
-  const range = exampleRange(session);
+function rewriteBeforeLink(session: Session, story = 'body') {
+  const range = exampleRange(session, 6, story);
   session.insertText({ story: range.story, ...range.start }, '!');
-  return exampleRange(session, range.start.offset + 1);
+  return exampleRange(session, range.start.offset + 1, story);
 }
 
 async function savedParts(session: Session) {
@@ -111,6 +115,40 @@ test.each([
     const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
     expect(xml).toContain('Visit !');
     expect(linkRunXml(xml)).toBe(expected);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
+
+test.each([
+  ['inherited underline', '', '<w:r><w:rPr><w:rStyle w:val="Underlined"/></w:rPr><w:t>Example</w:t></w:r>'],
+  ['direct underline off', UNDERLINE_OFF, '<w:r><w:rPr><w:rStyle w:val="Underlined"/><w:u w:val="none"/></w:rPr><w:t>Example</w:t></w:r>'],
+])('rewriting a paragraph with the Underlined character style preserves its %s XML', async (_name, underline, expected) => {
+  const session = await createYrsSession();
+  try {
+    const paragraph = '<w:p><w:r><w:t xml:space="preserve">Visit </w:t></w:r>' +
+      `<w:r><w:rPr><w:rStyle w:val="Underlined"/>${underline}</w:rPr><w:t>Example</w:t></w:r></w:p>`;
+    session.openDocx(makeDocx(paragraph, UNDERLINED_STYLE), true);
+    rewriteBeforeLink(session);
+    const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
+    expect(xml).toContain('Visit !');
+    expect(xml).toContain(expected);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
+
+test('rewriting a Word hyperlink in an underlined table style preserves its run XML', async () => {
+  const session = await createYrsSession();
+  try {
+    const table = '<w:tbl><w:tblPr><w:tblStyle w:val="UnderlinedTable"/></w:tblPr>' +
+      `<w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc>${wordLink()}</w:tc></w:tr></w:tbl>`;
+    session.openDocx(makeDocx(table, UNDERLINED_TABLE_STYLE), true);
+    rewriteBeforeLink(session, 'body:t0:r0c0');
+    const xml = new TextDecoder().decode((await savedParts(session))['word/document.xml']);
+    expect(xml).toContain('Visit !');
+    expect(linkRunXml(xml))
+      .toBe('<w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>Example</w:t></w:r>');
   } finally {
     session.destroy();
   }
