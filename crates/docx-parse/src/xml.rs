@@ -8,7 +8,7 @@ use quick_xml::events::{BytesStart, Event};
 use thiserror::Error;
 
 /// Maximum block and inline nesting depth.
-pub const MAX_NESTING_DEPTH: usize = 64;
+pub const MAX_NESTING_DEPTH: usize = crate::nesting::MAX_NESTING_DEPTH;
 
 const MAX_GROUP_TEXT_BOX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GROUP_TEXT_BOX_NESTING: usize = 4;
@@ -63,7 +63,7 @@ impl Default for ParseLimits {
             max_xml_bytes: 128 * 1024 * 1024,
             max_xml_events: 4_000_000,
             max_xml_text_bytes: 128 * 1024 * 1024,
-            max_xml_depth: 256,
+            max_xml_depth: crate::nesting::MAX_XML_DEPTH,
             max_attributes_per_element: 1024,
             max_attribute_bytes: 4 * 1024 * 1024,
             max_relationships: 250_000,
@@ -412,11 +412,28 @@ impl<'a> ParseBudget<'a> {
 
     /// Check the shared story/container depth before descending.
     pub fn check_nesting_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
-        if depth > self.limits.max_nesting_depth {
+        if depth
+            > self
+                .limits
+                .max_nesting_depth
+                .min(crate::nesting::MAX_NESTING_CEILING)
+        {
             return Err(ParseError::ResourceLimit {
                 kind: "nestingDepth",
                 part: part.to_owned(),
             });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_inline_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
+        let limit = self
+            .limits
+            .max_nesting_depth
+            .min(crate::nesting::MAX_NESTING_CEILING)
+            + crate::nesting::MAX_INLINE_WRAPPERS;
+        if depth > limit {
+            return Err(crate::nesting::limit("nestingDepth", part));
         }
         Ok(())
     }

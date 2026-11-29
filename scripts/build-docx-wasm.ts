@@ -37,4 +37,18 @@ const MODULES: WasmModule[] = [
   },
 ];
 
-await buildWasmModules(MODULES);
+const nesting128 = process.argv.includes('--nesting-128');
+if (nesting128) {
+  process.env.BETTEROFFICE_DOCX_TEST_NESTING_DEPTH = '128';
+  await buildWasmModules(MODULES.filter(({ name }) => name !== 'ooxml_opc').map((module) => ({
+    ...module,
+    generated: module.generated.replace('/generated/', '/generated-nesting-128/'),
+    variant: 'nesting-128',
+  })));
+} else {
+  const bound = process.env.BETTEROFFICE_DOCX_TEST_NESTING_DEPTH;
+  if (bound !== undefined && bound !== '64') {
+    throw new Error('Use --nesting-128 to build separate DOCX test artifacts');
+  }
+  await buildWasmModules(MODULES);
+}
