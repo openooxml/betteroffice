@@ -143,7 +143,7 @@ test('a due checkpoint waits for preedit and recovery can still cancel over a se
   expect((await cancel.removal.ack).status).toBe('applied');
   expect(workers[1]!.sessions[0]!.paragraphs('body')[0]!.text).toBe(text);
   await waitFor(() => expect(checkpoints).toHaveLength(1));
-  expect((await checkpoints[0]!).throughSeq).toBe(cancel.removal.seq);
+  expect((await checkpoints[0]!).throughSeq).toBe(cancel.removal.seq!);
 }, 30_000);
 
 for (const clear of ['edit', 'dismiss'] as const) {
