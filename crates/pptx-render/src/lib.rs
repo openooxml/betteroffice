@@ -276,6 +276,8 @@ fn compile(slide: ComposedSlide) -> Result<SurfaceDisplayList, String> {
             })
         }),
         primitives,
+        alt_text: BTreeMap::new(),
+        title_shape: None,
     })
 }
 
@@ -288,7 +290,9 @@ fn geometry_path(
         .iter()
         .map(|(key, value)| (key.clone(), f64::from(*value)))
         .collect();
-    match ooxml_drawingml::preset_geometry_to_path(geometry, &adjustments, aspect_ratio) {
+    match ooxml_drawingml::connector_geometry_for_rendering(geometry, &adjustments)
+        .or_else(|| ooxml_drawingml::preset_geometry_to_path(geometry, &adjustments, aspect_ratio))
+    {
         Some(path) => (path, false),
         None => (
             ooxml_drawingml::preset_geometry_to_path("rect", &Default::default(), aspect_ratio)
@@ -333,6 +337,8 @@ fn composed_chart(base: ShapeBase, chart: &ChartSpace) -> Primitive {
             h: (text.font.size_px * 1.25) as f32,
             anchor: TextAnchor::Top,
             paragraphs: vec![TextParagraph {
+                languages: Vec::new(),
+                links: Vec::new(),
                 align: Some(match text.align {
                     PlotTextAlign::Center => TextAlign::Center,
                     PlotTextAlign::Start => TextAlign::Left,
@@ -395,6 +401,8 @@ fn text_primitive(
             .paragraphs
             .into_iter()
             .map(|paragraph| TextParagraph {
+                languages: Vec::new(),
+                links: Vec::new(),
                 align: paragraph.align.map(|align| match align {
                     ComposedAlign::L => TextAlign::Left,
                     ComposedAlign::Ctr => TextAlign::Center,

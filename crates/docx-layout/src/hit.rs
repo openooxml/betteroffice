@@ -57,6 +57,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+#[path = "hit_connector.rs"]
+mod connector;
+
 #[cfg(test)]
 thread_local! {
     static TEXT_HIT_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -80,6 +83,8 @@ const BLANK_LINE_SELECTION_WIDTH: f64 = 4.0;
 
 /// Tolerance (px) within which two band centres count as the same line.
 const LINE_CENTER_EPSILON: f64 = 0.5;
+
+const CARET_MIDPOINT_EPSILON: f64 = 0.001;
 
 /// parse the px size out of a CSS font shorthand ("700 16px Calibri, ...")
 fn font_px(font: &str) -> f64 {
@@ -111,10 +116,7 @@ struct TextHit<'a> {
 }
 
 enum StopsSource<'a> {
-    Text {
-        text: &'a str,
-        rtl: bool,
-    },
+    Text(&'a crate::display_list::TextRunPrimitive),
     Glyphs {
         text: &'a str,
         glyphs: &'a [crate::display_list::PlacedGlyph],
@@ -128,9 +130,17 @@ impl TextHit<'_> {
             #[cfg(test)]
             CARET_STOPS_BUILD_COUNT.with(|count| count.set(count.get() + 1));
             match self.stops_source {
-                StopsSource::Text { text, rtl } => {
-                    text_caret_stops(text, self.x, self.width, rtl, self.doc_start, self.doc_end)
-                }
+                StopsSource::Text(run) => canvas_caret_stops(run, self.doc_start, self.doc_end)
+                    .unwrap_or_else(|| {
+                        text_caret_stops(
+                            &run.text,
+                            self.x,
+                            self.width,
+                            is_rtl(&run.attrs, run.rtl),
+                            self.doc_start,
+                            self.doc_end,
+                        )
+                    }),
                 StopsSource::Glyphs { text, glyphs, rtl } => {
                     let stops = glyph_caret_stops(text, glyphs, rtl, self.doc_start, self.doc_end);
                     if stops.is_empty() {
@@ -215,8 +225,74 @@ fn text_caret_stops(
         .collect()
 }
 
-/// Caret stops taken from shaped cluster bounds, so ligatures and reordered
-/// clusters land on real boundaries rather than an even split.
+fn canvas_caret_stops(
+    run: &crate::display_list::TextRunPrimitive,
+    doc_start: i64,
+    doc_end: i64,
+) -> Option<Vec<CaretStop>> {
+    if is_rtl(&run.attrs, run.rtl) {
+        return None;
+    }
+    let clusters = run.attrs.canvas_clusters.as_ref()?;
+    let x = run.x.as_f64()?;
+    let scale = run
+        .horizontal_scale
+        .as_ref()
+        .and_then(Number::as_f64)
+        .unwrap_or(100.0)
+        / 100.0
+        * run
+            .substitute_scale
+            .as_ref()
+            .and_then(Number::as_f64)
+            .unwrap_or(1.0);
+    let utf16_len = run.text.encode_utf16().count() as i64;
+    let mut byte = 0;
+    let mut utf16 = 0;
+    let mut stops = Vec::with_capacity(clusters.len() + 1);
+    for cluster in clusters.iter() {
+        let range = if let Some(range) = &cluster.source_range {
+            range.clone()
+        } else {
+            if cluster.text.is_empty() || !run.text.get(byte..)?.starts_with(&cluster.text) {
+                return None;
+            }
+            byte..byte + cluster.text.len()
+        };
+        if range.start > byte || range.end < byte || run.text.get(range.clone())?.is_empty() {
+            return None;
+        }
+        if range.start == byte {
+            stops.push(CaretStop {
+                x: x + cluster.offset.as_f64()? * scale,
+                position: doc_position_at_utf16(doc_start, doc_end, utf16, utf16_len),
+            });
+        }
+        utf16 += run.text.get(byte..range.end)?.encode_utf16().count() as i64;
+        byte = range.end;
+    }
+    if byte != run.text.len() || stops.is_empty() {
+        return None;
+    }
+    stops.push(CaretStop {
+        x: x + run.width.as_f64()?,
+        position: doc_end,
+    });
+    stops.sort_by(|left, right| {
+        left.x
+            .total_cmp(&right.x)
+            .then(left.position.cmp(&right.position))
+    });
+    Some(stops)
+}
+
+/// Caret stops taken from shaped cluster bounds, so reordered clusters land on
+/// real boundaries rather than an even split across the run. Inside one Latin,
+/// Greek or Cyrillic cluster of several graphemes, such as an "ffi" ligature,
+/// Word splits the cluster's advance evenly between them; a base letter with
+/// its combining marks stays one grapheme and gains no stop. A run with fewer
+/// document positions than text units, such as a field result, has only its
+/// two outer edges, so its start and end never collapse onto an inner cluster.
 fn glyph_caret_stops(
     text: &str,
     glyphs: &[crate::display_list::PlacedGlyph],
@@ -241,6 +317,32 @@ fn glyph_caret_stops(
         })
         .collect();
     let utf16_len = text.encode_utf16().count() as i64;
+    if doc_end - doc_start < utf16_len && !clusters.is_empty() {
+        let left = clusters
+            .iter()
+            .map(|(_, left, _)| *left)
+            .fold(f64::INFINITY, f64::min);
+        let right = clusters
+            .iter()
+            .map(|(_, _, right)| *right)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let (left_position, right_position) = if rtl {
+            (doc_end, doc_start)
+        } else {
+            (doc_start, doc_end)
+        };
+        return vec![
+            CaretStop {
+                x: left,
+                position: left_position,
+            },
+            CaretStop {
+                x: right,
+                position: right_position,
+            },
+        ];
+    }
+    let one_position_per_unit = doc_end - doc_start == utf16_len;
     let mut stops = Vec::with_capacity(clusters.len() * 2);
     // clusters are byte-ordered and contiguous (each ends where the next
     // starts), so UTF-16 offsets accumulate in one linear pass — a per-cluster
@@ -269,6 +371,21 @@ fn glyph_caret_stops(
             x: right,
             position: if rtl { start_position } else { end_position },
         });
+        if !one_position_per_unit || ooxml_text::word_typography_mask(cluster_text).contains(&false)
+        {
+            continue;
+        }
+        let graphemes: Vec<&str> = cluster_text.graphemes(true).collect();
+        let count = graphemes.len();
+        let mut inner = logical_start;
+        for (index, grapheme) in graphemes.iter().enumerate().take(count.saturating_sub(1)) {
+            inner += grapheme.encode_utf16().count() as i64;
+            let share = (right - left) * (index + 1) as f64 / count as f64;
+            stops.push(CaretStop {
+                x: if rtl { right - share } else { left + share },
+                position: doc_position_at_utf16(doc_start, doc_end, inner, utf16_len),
+            });
+        }
     }
     stops.sort_by(|left, right| {
         left.x
@@ -310,10 +427,7 @@ fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
                 bottom: baseline + fp * 0.25,
                 doc_start: ds,
                 doc_end: de,
-                stops_source: StopsSource::Text {
-                    text: &t.text,
-                    rtl: is_rtl(&t.attrs, t.rtl),
-                },
+                stops_source: StopsSource::Text(t),
                 caret_stops: std::cell::OnceCell::new(),
             })
         }
@@ -375,7 +489,9 @@ fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
     let mut best_distance = (x - best.x).abs();
     for stop in stops.iter().copied().skip(1) {
         let distance = (x - stop.x).abs();
-        if distance < best_distance || (distance == best_distance && stop.x > best.x) {
+        if distance < best_distance - CARET_MIDPOINT_EPSILON
+            || ((distance - best_distance).abs() <= CARET_MIDPOINT_EPSILON && stop.x > best.x)
+        {
             best = stop;
             best_distance = distance;
         }
@@ -817,52 +933,108 @@ fn in_typeable_area(page: &DisplayPage, x: f64, y: f64) -> bool {
 /// header/footer band gets. An area stating no band, or a zero-height one, owns
 /// no point: the list does not say where its notes paint, so claiming the
 /// region would route a click out of the body with nowhere to send it.
-fn in_note_area(area: &NoteRegion, y: f64) -> bool {
+fn in_note_area(area: &NoteRegion, x: f64, y: f64) -> bool {
     let px = |value: &Option<Number>| value.as_ref().and_then(Number::as_f64);
     let (Some(top), Some(height)) = (px(&area.y), px(&area.height)) else {
         return false;
     };
-    height > 0.0 && y >= top && y <= top + height
+    let across = match (px(&area.x), px(&area.width)) {
+        (Some(left), Some(width)) => x >= left && x <= left + width,
+        _ => true,
+    };
+    height > 0.0 && y >= top && y <= top + height && across
 }
 
 /// Whether the topmost image under the point is one a click would select.
 /// Mirrors `displayListImages.ts`: reverse paint order, and no document
 /// position means nothing selects it (a picture watermark), so text painted
 /// over such an image stays readable through it.
-fn over_selectable_image(prims: &[Primitive], x: f64, y: f64) -> bool {
-    prims
-        .iter()
+fn over_selectable_image<'a>(
+    prims: &[Primitive],
+    candidates: impl DoubleEndedIterator<Item = (usize, &'a Primitive)>,
+    x: f64,
+    y: f64,
+) -> bool {
+    candidates
         .rev()
-        .find(|primitive| match primitive {
+        .find_map(|(index, primitive)| match primitive {
             Primitive::Image(img) => {
                 let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
                 let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
-                x >= ix && x <= ix + iw && y >= iy && y <= iy + ih
+                (x >= ix && x <= ix + iw && y >= iy && y <= iy + ih)
+                    .then_some(img.attrs.doc_start.is_some())
             }
-            Primitive::Shape(shape) => {
-                if shape.attrs.inline_shape_atom != Some(true) {
-                    return false;
-                }
-                if shape.attrs.doc_start.is_none() {
-                    return false;
-                }
-                let (sx, sy) = (
-                    shape.x.as_f64().unwrap_or(0.0),
-                    shape.y.as_f64().unwrap_or(0.0),
-                );
-                let (sw, sh) = (
-                    shape.w.as_f64().unwrap_or(0.0),
-                    shape.h.as_f64().unwrap_or(0.0),
-                );
-                x >= sx && x <= sx + sw && y >= sy && y <= sy + sh
+            Primitive::Shape(shape)
+                if shape_can_hit(shape) && shape_contains_point(shape, x, y) =>
+            {
+                shape_doc_start(&prims[..index], shape).map(|_| true)
             }
-            _ => false,
+            _ => None,
         })
-        .is_some_and(|primitive| match primitive {
-            Primitive::Image(img) => img.attrs.doc_start.is_some(),
-            Primitive::Shape(shape) => shape.attrs.doc_start.is_some(),
-            _ => false,
+        .unwrap_or(false)
+}
+
+fn is_connector(shape: &ShapePrimitive) -> bool {
+    shape
+        .attrs
+        .image_shape_type
+        .as_deref()
+        .is_some_and(ooxml_drawingml::is_corrected_connector_preset)
+}
+
+fn shape_doc_start(preceding: &[Primitive], shape: &ShapePrimitive) -> Option<i64> {
+    shape.attrs.doc_start.or_else(|| {
+        let mut child = shape.attrs.block_key.as_deref()?;
+        if !is_connector(shape) || !child.contains(":child:") {
+            return None;
+        }
+        preceding.iter().rev().find_map(|primitive| {
+            let Primitive::Shape(owner) = primitive else {
+                return None;
+            };
+            let key = owner.attrs.block_key.as_deref()?;
+            if !child.strip_prefix(key)?.starts_with(":child:") {
+                return None;
+            }
+            child = key;
+            owner.attrs.doc_start
         })
+    })
+}
+
+fn shape_can_hit(shape: &ShapePrimitive) -> bool {
+    is_connector(shape)
+        || (shape.attrs.inline_shape_atom == Some(true)
+            && (!shape
+                .attrs
+                .drawing_scene
+                .as_ref()
+                .is_some_and(|scene| scene.get("root").is_some_and(connector_group))
+                || shape_fill_paints(shape)))
+}
+
+fn connector_group(node: &Value) -> bool {
+    node.get("children")
+        .and_then(Value::as_array)
+        .is_some_and(|children| {
+            !children.is_empty()
+                && children.iter().all(|child| {
+                    child
+                        .pointer("/shape/shapeType")
+                        .and_then(Value::as_str)
+                        .is_some_and(ooxml_drawingml::is_corrected_connector_preset)
+                        || connector_group(child)
+                })
+        })
+}
+
+fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
+    if is_connector(shape) {
+        return connector::contains(shape, x, y, 3.0);
+    }
+    let px = |number: &Number| number.as_f64().unwrap_or(0.0);
+    let (sx, sy, w, h) = (px(&shape.x), px(&shape.y), px(&shape.w), px(&shape.h));
+    x >= sx && x <= sx + w && y >= sy && y <= sy + h
 }
 
 /// The shared point resolver over one primitive list — a page body or a single
@@ -870,10 +1042,23 @@ fn over_selectable_image(prims: &[Primitive], x: f64, y: f64) -> bool {
 /// point is in the region's typeable area (false for a band, which has no
 /// content box); it widens the target only, never the position.
 fn resolve_point(prims: &[Primitive], typeable: bool, x: f64, y: f64) -> PointResolution {
+    resolve_point_in(prims, prims.iter().enumerate(), typeable, x, y)
+}
+
+fn resolve_point_in<'a>(
+    prims: &[Primitive],
+    candidates: impl DoubleEndedIterator<Item = (usize, &'a Primitive)> + Clone,
+    typeable: bool,
+    x: f64,
+    y: f64,
+) -> PointResolution {
     // outranks text for the CURSOR only: the pointer path selects an image
     // before it asks for a position, so position resolution keeps its own order
-    let image_target = over_selectable_image(prims, x, y);
-    let hits = text_hits(prims);
+    let image_target = over_selectable_image(prims, candidates.clone(), x, y);
+    let hits: Vec<_> = candidates
+        .clone()
+        .filter_map(|(_, p)| text_hit(p))
+        .collect();
     // What the point earns once no run claims it. An area with no positionable
     // text is not typeable whatever it encloses: such a click is answered with
     // the document's end.
@@ -906,7 +1091,7 @@ fn resolve_point(prims: &[Primitive], typeable: bool, x: f64, y: f64) -> PointRe
     // 2. direct hit on an image with a doc position (caret parks before it).
     // Only the topmost image decides the target, so an unselectable one over
     // this leaves the area's answer standing.
-    for p in prims {
+    for (index, p) in candidates {
         match p {
             Primitive::Image(img) => {
                 let Some(ds) = img.attrs.doc_start else {
@@ -923,21 +1108,10 @@ fn resolve_point(prims: &[Primitive], typeable: bool, x: f64, y: f64) -> PointRe
                 }
             }
             Primitive::Shape(shape) => {
-                if shape.attrs.inline_shape_atom != Some(true) {
-                    continue;
-                }
-                let Some(ds) = shape.attrs.doc_start else {
-                    continue;
-                };
-                let (sx, sy) = (
-                    shape.x.as_f64().unwrap_or(0.0),
-                    shape.y.as_f64().unwrap_or(0.0),
-                );
-                let (sw, sh) = (
-                    shape.w.as_f64().unwrap_or(0.0),
-                    shape.h.as_f64().unwrap_or(0.0),
-                );
-                if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                if shape_can_hit(shape)
+                    && shape_contains_point(shape, x, y)
+                    && let Some(ds) = shape_doc_start(&prims[..index], shape)
+                {
                     return PointResolution {
                         pos: Some(ds),
                         target,
@@ -1148,7 +1322,13 @@ fn text_box_distance_squared(prims: &[Primitive], x: f64, y: f64) -> f64 {
 
 /// Whether `primitive` carries a document position and paints its hit box at
 /// the point, inside its clip as the canvas and raster painters draw it.
-fn painted_body_hit_at(primitive: &Primitive, x: f64, y: f64) -> bool {
+fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y: f64) -> bool {
+    if let Primitive::Shape(shape) = primitive
+        && is_connector(shape)
+    {
+        return connector::contains(shape, x, y, 0.0)
+            && shape_doc_start(preceding, shape).is_some();
+    }
     let Some(attrs) = doc_attrs(primitive) else {
         return false;
     };
@@ -1440,13 +1620,15 @@ pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> 
             && in_band(band)
         {
             // Only body content painted at the point takes it, and its own position answers.
-            let painted: Vec<Primitive> = page
+            let painted: Vec<_> = page
                 .primitives
                 .iter()
-                .filter(|primitive| painted_body_hit_at(primitive, x, y))
-                .cloned()
+                .enumerate()
+                .filter(|(index, primitive)| {
+                    painted_body_hit_at(primitive, &page.primitives[..*index], x, y)
+                })
                 .collect();
-            let body = resolve_point(&painted, false, x, y);
+            let body = resolve_point_in(&page.primitives, painted.into_iter(), false, x, y);
             if body.direct {
                 return Some(RegionHit {
                     region: HitRegion::Body,
@@ -1466,7 +1648,7 @@ pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> 
             });
         }
     }
-    if let Some(area) = page.note_areas.iter().find(|area| in_note_area(area, y)) {
+    if let Some(area) = page.note_areas.iter().find(|area| in_note_area(area, x, y)) {
         let story = note_stories(area)
             .into_iter()
             .map(|story| (text_box_distance_squared(story.primitives, x, y), story))
@@ -2801,6 +2983,58 @@ mod tests {
         assert!((caret_rect(&dl, 14).unwrap().x - 140.0).abs() < 0.01);
     }
 
+    #[test]
+    fn browser_cluster_carets_hits_and_ranges_follow_paint_offsets() {
+        for spacing in [40.0 / 15.0, -20.0 / 15.0] {
+            for (horizontal, substitute) in [(100.0, 1.0), (80.0, 0.9)] {
+                let scale = horizontal / 100.0 * substitute;
+                let mut pen = 0.0;
+                let mut clusters = Vec::new();
+                let mut origins = Vec::new();
+                for (text, advance) in [("W", 15.0), ("i", 4.0), ("m", 13.0), ("A", 11.0)] {
+                    origins.push(100.0 + pen * scale);
+                    clusters.push(serde_json::json!({ "text": text, "offset": pen }));
+                    pen += advance + spacing;
+                }
+                origins.push(100.0 + pen * scale);
+                let mut spaced = run(100.0, 200.0, pen * scale, 10);
+                spaced["text"] = "WimA".into();
+                spaced["docEnd"] = 14.into();
+                spaced["canvasClusters"] = serde_json::json!(clusters);
+                spaced["letterSpacing"] = serde_json::json!(spacing);
+                spaced["horizontalScale"] = serde_json::json!(horizontal);
+                spaced["substituteScale"] = serde_json::json!(substitute);
+                let dl = page(
+                    serde_json::Value::Null,
+                    vec![spaced, run(origins[4], 200.0, 50.0, 14)],
+                );
+                for (index, &x) in origins.iter().enumerate() {
+                    assert!((caret_rect(&dl, 10 + index as i64).unwrap().x - x).abs() < 0.01);
+                    assert_eq!(hit_test(&dl, 0, x, 195.0), Some(10 + index as i64));
+                    if let Some(&next) = origins.get(index + 1) {
+                        let midpoint = (x + next) / 2.0;
+                        assert_eq!(
+                            hit_test(&dl, 0, midpoint - 0.05, 195.0),
+                            Some(10 + index as i64)
+                        );
+                        assert_eq!(
+                            hit_test(&dl, 0, midpoint + 0.05, 195.0),
+                            Some(11 + index as i64)
+                        );
+                    }
+                }
+                for (from, to) in [(10, 14), (11, 13)] {
+                    let rects = range_rects(&dl, from, to);
+                    assert_eq!(rects.len(), 1);
+                    assert!((rects[0].x - origins[(from - 10) as usize]).abs() < 0.01);
+                    assert!(
+                        (rects[0].x + rects[0].width - origins[(to - 10) as usize]).abs() < 0.01
+                    );
+                }
+            }
+        }
+    }
+
     /// Content positioned outside the content box — a floating text box in a
     /// margin — reads as text over its glyphs but not over the blank tail of
     /// its lines, which no container rect in the display list describes. The
@@ -3615,5 +3849,365 @@ mod tests {
         assert_eq!(rects.len(), 1);
         assert_eq!((rects[0].x, rects[0].y), (100.0, 200.0));
         assert_eq!((rects[0].width, rects[0].height), (60.0, 18.0));
+    }
+
+    fn ligature_run(text: &str, doc_start: i64, glyphs: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "glyphRun", "fontId": 1, "size": 16, "color": "#000000",
+            "text": text, "docStart": doc_start,
+            "docEnd": doc_start + text.encode_utf16().count() as i64,
+            "blockId": doc_start, "lineIndex": 0, "glyphs": glyphs
+        })
+    }
+
+    fn office_glyphs() -> serde_json::Value {
+        serde_json::json!([
+            {"id": 1, "x": 100, "y": 200, "cluster": 0, "advance": 10},
+            {"id": 2, "x": 110, "y": 200, "cluster": 1, "advance": 30},
+            {"id": 3, "x": 140, "y": 200, "cluster": 4, "advance": 10},
+            {"id": 4, "x": 150, "y": 200, "cluster": 5, "advance": 10}
+        ])
+    }
+
+    #[test]
+    fn caret_stops_for_every_run_shape() {
+        let glyph = |x: f64, cluster: u32, advance: f64| serde_json::json!({"id": 1, "x": x, "y": 200, "cluster": cluster, "advance": advance});
+        let one = |advance: f64| vec![glyph(100.0, 0, advance)];
+        let office = || {
+            vec![
+                glyph(100.0, 0, 10.0),
+                glyph(110.0, 1, 30.0),
+                glyph(140.0, 4, 10.0),
+                glyph(150.0, 5, 10.0),
+            ]
+        };
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            i64,
+            i64,
+            Vec<serde_json::Value>,
+            bool,
+            Vec<(f64, i64)>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "plain",
+                "ab",
+                10,
+                12,
+                vec![glyph(100.0, 0, 10.0), glyph(110.0, 1, 10.0)],
+                false,
+                vec![(100.0, 10), (110.0, 11), (120.0, 12)],
+            ),
+            (
+                "ligature",
+                "fi",
+                10,
+                12,
+                one(20.0),
+                false,
+                vec![(100.0, 10), (110.0, 11), (120.0, 12)],
+            ),
+            (
+                "ligature rtl",
+                "fi",
+                10,
+                12,
+                one(20.0),
+                true,
+                vec![(100.0, 12), (110.0, 11), (120.0, 10)],
+            ),
+            (
+                "cyrillic",
+                "\u{444}\u{438}",
+                10,
+                12,
+                one(20.0),
+                false,
+                vec![(100.0, 10), (110.0, 11), (120.0, 12)],
+            ),
+            (
+                "field",
+                "office",
+                10,
+                11,
+                office(),
+                false,
+                vec![(100.0, 10), (160.0, 11)],
+            ),
+            (
+                "field one cluster",
+                "office",
+                10,
+                11,
+                one(60.0),
+                false,
+                vec![(100.0, 10), (160.0, 11)],
+            ),
+            (
+                "field rtl",
+                "office",
+                10,
+                11,
+                office(),
+                true,
+                vec![(100.0, 11), (160.0, 10)],
+            ),
+            (
+                "joining",
+                "\u{644}\u{627}",
+                10,
+                12,
+                one(20.0),
+                true,
+                vec![(100.0, 12), (120.0, 10)],
+            ),
+            (
+                "combining mark",
+                "e\u{301}",
+                10,
+                12,
+                one(20.0),
+                false,
+                vec![(100.0, 10), (120.0, 12)],
+            ),
+            (
+                "emoji",
+                "\u{1F469}\u{200D}\u{1F4BB}",
+                10,
+                15,
+                one(20.0),
+                false,
+                vec![(100.0, 10), (120.0, 15)],
+            ),
+            (
+                "tab",
+                "\t",
+                10,
+                11,
+                one(36.0),
+                false,
+                vec![(100.0, 10), (136.0, 11)],
+            ),
+            (
+                "zero width",
+                " ",
+                10,
+                10,
+                one(5.0),
+                false,
+                vec![(100.0, 10), (105.0, 10)],
+            ),
+            (
+                "expanded",
+                "fi",
+                10,
+                13,
+                one(20.0),
+                false,
+                vec![(100.0, 10), (120.0, 13)],
+            ),
+        ];
+        for (name, text, doc_start, doc_end, glyphs, rtl, expected) in cases {
+            let glyphs: Vec<crate::display_list::PlacedGlyph> =
+                serde_json::from_value(serde_json::Value::Array(glyphs)).unwrap();
+            let stops: Vec<(i64, i64)> = glyph_caret_stops(text, &glyphs, rtl, doc_start, doc_end)
+                .iter()
+                .map(|stop| ((stop.x * 1000.0).round() as i64, stop.position))
+                .collect();
+            let expected: Vec<(i64, i64)> = expected
+                .iter()
+                .map(|(x, position)| ((x * 1000.0).round() as i64, *position))
+                .collect();
+            assert_eq!(stops, expected, "{name}");
+        }
+        let mut link = ligature_run("office", 10, office_glyphs());
+        link["href"] = "https://example.com".into();
+        let dl = page(serde_json::Value::Null, vec![link]);
+        assert!((caret_rect(&dl, 12).unwrap().x - 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_field_result_keeps_its_outer_edges() {
+        let single_cluster = || {
+            let mut glyphs = office_glyphs();
+            for glyph in glyphs.as_array_mut().unwrap() {
+                glyph["cluster"] = 0.into();
+            }
+            glyphs
+        };
+        for (glyphs, rtl) in [
+            (office_glyphs(), false),
+            (single_cluster(), false),
+            (office_glyphs(), true),
+        ] {
+            let mut field = ligature_run("office", 10, glyphs);
+            field["docEnd"] = 11.into();
+            field["rtl"] = rtl.into();
+            let dl = page(serde_json::Value::Null, vec![field]);
+            let rects = range_rects(&dl, 10, 11);
+            assert_eq!(rects.len(), 1, "rtl={rtl}");
+            assert!((rects[0].x - 100.0).abs() < 0.01, "rtl={rtl} {rects:?}");
+            assert!((rects[0].width - 60.0).abs() < 0.01, "rtl={rtl} {rects:?}");
+            let (start_x, end_x) = if rtl { (158.0, 102.0) } else { (102.0, 158.0) };
+            assert_eq!(hit_test(&dl, 0, start_x, 195.0), Some(10), "rtl={rtl}");
+            assert_eq!(hit_test(&dl, 0, end_x, 195.0), Some(11), "rtl={rtl}");
+        }
+    }
+
+    #[test]
+    fn a_ligature_splits_its_advance_evenly_between_its_characters() {
+        let dl = page(
+            serde_json::Value::Null,
+            vec![ligature_run("office", 10, office_glyphs())],
+        );
+        for (position, x) in [(11, 110.0), (12, 120.0), (13, 130.0), (14, 140.0)] {
+            assert!(
+                (caret_rect(&dl, position).unwrap().x - x).abs() < 0.01,
+                "{position}"
+            );
+        }
+        for (x, position) in [
+            (114.0, 11),
+            (118.0, 12),
+            (124.0, 12),
+            (126.0, 13),
+            (136.0, 14),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, 195.0), Some(position), "{x}");
+        }
+        for (from, to, x, width) in [
+            (11, 12, 110.0, 10.0),
+            (12, 13, 120.0, 10.0),
+            (13, 14, 130.0, 10.0),
+            (11, 14, 110.0, 30.0),
+        ] {
+            let rects = range_rects(&dl, from, to);
+            assert_eq!(rects.len(), 1);
+            assert!((rects[0].x - x).abs() < 0.01, "{from}..{to}: {rects:?}");
+            assert!(
+                (rects[0].width - width).abs() < 0.01,
+                "{from}..{to}: {rects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn joining_mark_and_emoji_clusters_keep_only_their_edges() {
+        for text in ["\u{644}\u{627}", "e\u{301}", "\u{1F469}\u{200D}\u{1F4BB}"] {
+            let end = 10 + text.encode_utf16().count() as i64;
+            let dl = page(
+                serde_json::Value::Null,
+                vec![ligature_run(
+                    text,
+                    10,
+                    serde_json::json!([{"id": 1, "x": 100, "y": 200, "cluster": 0, "advance": 20}]),
+                )],
+            );
+            for position in 11..end {
+                let x = caret_rect(&dl, position).unwrap().x;
+                assert!(
+                    (x - 100.0).abs() < 0.01 || (x - 120.0).abs() < 0.01,
+                    "{text:?} {position}: {x}"
+                );
+            }
+            assert_eq!(hit_test(&dl, 0, 109.0, 195.0), Some(10), "{text:?}");
+            assert_eq!(hit_test(&dl, 0, 111.0, 195.0), Some(end), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn connector_band_ownership_follows_dashes_and_arrowhead_wings() {
+        for (kind, top, region) in [
+            ("header", 0.0, HitRegion::Header),
+            ("footer", 420.0, HitRegion::Footer),
+        ] {
+            let y = top + 35.0;
+            let connector = serde_json::json!({
+                "kind": "shape", "shapeType": "bentConnector2",
+                "x": 100, "y": y, "w": 80, "h": 30, "docStart": 10, "docEnd": 11,
+                "geometryPath": [
+                    {"type": "move", "x": 100, "y": y},
+                    {"type": "line", "x": 180, "y": y}
+                ],
+                "stroke": {"color": "#000000", "width": 8, "dash": "dash"},
+                "strokePaint": {"tailEnd": {"type": "triangle"}}
+            });
+            let dl = band_page(kind, top, vec![connector]);
+            let hit = |x, y| hit_test_regions(&dl, 0, x, y).unwrap();
+            assert_eq!(hit(132.0, y).region, region);
+            assert_eq!(hit_test(&dl, 0, 132.0, y), None);
+            for (x, y) in [(110.0, y), (151.0, y + 13.0)] {
+                let painted = hit(x, y);
+                assert_eq!(
+                    (painted.region, painted.pos, painted.target),
+                    (HitRegion::Body, Some(10), HoverTarget::Image)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_tolerance_does_not_claim_a_band_click_for_the_body() {
+        let connector = serde_json::json!({
+            "kind": "shape", "shapeType": "bentConnector2",
+            "x": 180, "y": 35, "w": 80, "h": 30, "docStart": 10,
+            "geometryPath": [
+                {"type": "move", "x": 180, "y": 35}, {"type": "line", "x": 260, "y": 35}
+            ],
+            "stroke": {"color": "#000000", "width": 1}
+        });
+        let dl = band_page("header", 0.0, vec![connector]);
+        assert_eq!(
+            hit_test_regions(&dl, 0, 200.0, 37.0).unwrap().region,
+            HitRegion::Header
+        );
+        assert_eq!(hit_test(&dl, 0, 200.0, 37.0), Some(10));
+    }
+
+    #[test]
+    fn zero_alpha_connector_arrowhead_leaves_band_clicks_to_the_band() {
+        for (kind, top, region) in [
+            ("header", 0.0, HitRegion::Header),
+            ("footer", 420.0, HitRegion::Footer),
+        ] {
+            let y = top + 35.0;
+            let connector = serde_json::json!({
+                "kind": "shape", "shapeType": "bentConnector2",
+                "x": 100, "y": y, "w": 80, "h": 30, "docStart": 10,
+                "geometryPath": [
+                    {"type": "move", "x": 100, "y": y}, {"type": "line", "x": 180, "y": y}
+                ],
+                "stroke": {"color": "#000000", "width": 8},
+                "strokePaint": {"color": "#00000000", "tailEnd": {"type": "triangle"}}
+            });
+            let dl = band_page(kind, top, vec![connector]);
+            assert_eq!(
+                hit_test_regions(&dl, 0, 151.0, y + 13.0).unwrap().region,
+                region
+            );
+        }
+    }
+
+    #[test]
+    fn flat_cap_connectors_keep_pointer_tolerance_beyond_both_endpoints() {
+        let connector = serde_json::json!({
+            "kind": "shape", "shapeType": "bentConnector2",
+            "x": 100, "y": 35, "w": 80, "h": 30, "docStart": 10,
+            "geometryPath": [
+                {"type": "move", "x": 100, "y": 35}, {"type": "line", "x": 180, "y": 35}
+            ],
+            "stroke": {"color": "#000000", "width": 1},
+            "strokePaint": {"cap": "flat"}
+        });
+        let dl = band_page("header", 0.0, vec![connector]);
+        for x in [98.0, 182.0] {
+            assert_eq!(hit_test(&dl, 0, x, 35.0), Some(10));
+            assert_eq!(
+                hit_test_regions(&dl, 0, x, 35.0).unwrap().region,
+                HitRegion::Header
+            );
+        }
     }
 }

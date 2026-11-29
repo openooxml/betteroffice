@@ -3,7 +3,7 @@ import {
   PptxWorkerEditorFailedError,
 } from '@betteroffice/pptx/worker';
 import { sizeCanvasForSlide } from '@betteroffice/pptx';
-import type { DeckSnapshot, PptxFontFace } from '@betteroffice/pptx';
+import type { DeckSnapshot, PaintFontCoverage, PptxFontFace } from '@betteroffice/pptx';
 import type {
   PptxWorkerSession, PresentationCommandClient, PresentationCommandFrame, PresentationCommandAck,
 } from '@betteroffice/pptx/worker';
@@ -11,7 +11,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
-import { createWorkerFramePainter } from './workerFramePainter';
+import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
 import type { SlideFit } from '../fitSlideScale';
@@ -68,14 +68,46 @@ export interface PeerlessPresentation {
   readonly hydrated: boolean;
   readonly failure: PptxWorkerEditorFailedError | undefined;
   getVisualSnapshot(): PeerlessVisualSnapshot | null;
+  /** @internal */
+  pluginVisual(): PeerlessVisualSnapshot | null;
   subscribeVisual(listener: () => void): () => void;
   require(): void;
+  /** Resolves after a visible stage frame covers the command sequence. */
+  whenPaintedThrough(throughSeq: number): Promise<void>;
   fit(value: SlideFit): void;
+  /** Rasters a slide ahead of its expected activation, such as a press on its thumbnail; a later request replaces it. */
+  prerenderSlide?(slideId: string): void;
+  dropPrerender?(): void;
+  /** Paints the prerendered slide on the stage at once if the deck and stage are unchanged since it was rastered. */
+  presentPrerendered?(slideId: string): boolean;
+  /** After the activation settles, shows the confirmed slide again if it is not the presented prerender. */
+  settlePrerendered?(slideId: string): void;
+  /** Prepares a main-thread paint's text in the worker's sliced faces. */
+  readonly fontCoverage?: PaintFontCoverage & { readonly thumbnails: PaintFontCoverage };
   installFont(face: PptxFontFace): Promise<void>;
   setReadOnly(readOnly: boolean): void;
   setChangeObserver(enabled: boolean): void;
-  recover(): Promise<{ bytes: Uint8Array; recovery: true; throughSeq: number; version: string }>;
+  recover(): Promise<PeerlessRecoveryResult>;
 }
+
+/** An edit sent just before the worker failed whose outcome never arrived, so recovery left it out. */
+export interface PeerlessUnrecoveredIntent {
+  seq: number;
+  kind: string;
+  reason: 'unknown-outcome';
+}
+
+export interface PeerlessRecoveryResult {
+  bytes: Uint8Array;
+  recovery: true;
+  throughSeq: number;
+  version: string;
+  /** Document edits left out because their outcome is unknown; recovery does not replay them. */
+  unrecoveredIntents?: PeerlessUnrecoveredIntent[];
+}
+
+/** Writes that change nothing a reader would miss when left out. */
+const UNREPORTED_WRITES = new Set<string>(['registerFont', 'compositionStart']);
 
 const THUMBNAIL_IMAGE_DIMENSION = 512;
 
@@ -90,8 +122,8 @@ export function usePeerlessPresentation(
     initialUpdate.current.length !== update.length || !initialUpdate.current.every((byte, index) => byte === update[index]))) {
     initialUpdate.current = update;
   }
-  const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.clientId, Boolean(collaboration),
-    collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
+  const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
+    props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
   const warnFonts = useFontWarning(fileGeneration);
   const latestFile = useRef(fileGeneration);
   latestFile.current = fileGeneration;
@@ -132,6 +164,8 @@ export function usePeerlessPresentation(
     let fit: SlideFit | undefined;
     let queuedFrame: PeerlessConfirmedFrame | undefined;
     let visual: PeerlessVisualSnapshot | null = null;
+    let prerenderPresented = false;
+    let rolledBackThroughSeq = -1;
     let cancelIdle: (() => void) | undefined;
     let draining = false;
     let changeSeq: number | undefined;
@@ -233,12 +267,24 @@ export function usePeerlessPresentation(
       }
     }
 
+    async function whenPaintedThrough(throughSeq: number): Promise<void> {
+      while (true) {
+        require();
+        const next = changed;
+        if (firstPainted && paintedView && paintedView.confirmed === queuedFrame &&
+          paintedView.presentedThroughSeq >= throughSeq) return;
+        if (rolledBackThroughSeq >= throughSeq) throw new Error('Slide paint was rolled back');
+        await next;
+      }
+    }
+
     async function waitForMode(token: SlideFit, currentPaint: () => boolean): Promise<void> {
       while (current() && fit === token && currentPaint() && !modeReady()) await changed;
     }
 
     function paintLocal(view: PeerlessViewSnapshot, restore = false): void {
       if (!current() || !firstPainted || !visual || fit !== visual.fit || view.confirmed !== visual.view.confirmed) return;
+      if (prerenderPresented) return;
       if (restore) echoPainter?.restoreLine(view); else echoPainter?.paintEcho(view);
       paintedView = view;
       visual = { ...visual, view };
@@ -256,6 +302,7 @@ export function usePeerlessPresentation(
       firstPainted = false;
       cancelIdle?.(); cancelIdle = undefined;
       signal();
+      if (visual?.view.confirmed?.frame.slideId !== frame.frame.slideId) notifyVisual();
       if (!fit?.scale || !framePainter) return;
       const supplied = [...pendingMedia].map(([assetId, bytes]) => ({ assetId, bytes }));
       pendingMedia.clear();
@@ -392,7 +439,7 @@ export function usePeerlessPresentation(
 
     try {
       session = peerlessSessionOpener.open(props.file, Object.assign({
-        fonts, defaultFonts: props.defaultFonts, clientId: props.clientId, collaboration: sessionCollaboration,
+        fonts, defaultFonts: props.defaultFonts, slicedFonts: props.experimentalSlicedFonts, clientId: props.clientId, collaboration: sessionCollaboration,
         readOnly: mode.current, observeChanges: observedChanges,
         activeSlideIndex: Number.isInteger(props.initialSlide) ? Math.max(0, props.initialSlide! - 1) : 0,
       }, { pptxDefaultFontInstaller: (faces: Parameters<typeof installDefaultFonts>[0], allowed?: (family: string) => boolean) =>
@@ -420,7 +467,8 @@ export function usePeerlessPresentation(
         }
         sendModes();
       }).catch(report);
-      void Promise.all([owner.ready, fontsReady]).then(async ([client]) => {
+      const slicedModule = props.experimentalSlicedFonts ? import('./peerlessFontCoverage') : undefined;
+      void Promise.all([owner.ready, fontsReady, slicedModule]).then(async ([client, , sliced]) => {
         while (current() && openingModes.size) await Promise.all([...openingModes]);
         if (!current()) return;
         base = peerlessViewStoreFactory.create(client, {
@@ -428,7 +476,7 @@ export function usePeerlessPresentation(
             const restoreFrame = framePainter?.checkpoint(pixels);
             const restoreEcho = echoPainter?.checkpoint();
             const savedImages = activeImages?.retain();
-            const saved = { queuedFrame, paintedFrame, paintedView, firstPainted, fit, visual,
+            const saved = { queuedFrame, paintedFrame, paintedView, firstPainted, fit, visual, prerenderPresented,
               pendingMedia: new Map(pendingMedia) };
             let settled = false;
             const finish = () => {
@@ -439,7 +487,7 @@ export function usePeerlessPresentation(
             return Object.assign(() => {
               if (settled) return;
               if (current() && fit === saved.fit) {
-                ({ queuedFrame, paintedFrame, paintedView, firstPainted, visual } = saved);
+                ({ queuedFrame, paintedFrame, paintedView, firstPainted, visual, prerenderPresented } = saved);
                 activeImages?.release(); activeImages = savedImages?.retain();
                 pendingMedia.clear();
                 for (const [assetId, bytes] of saved.pendingMedia) pendingMedia.set(assetId, bytes);
@@ -452,6 +500,10 @@ export function usePeerlessPresentation(
             }, { commit: finish });
           },
           paintFrame,
+          onPaintRollback(throughSeq) {
+            rolledBackThroughSeq = Math.max(rolledBackThroughSeq, throughSeq);
+            signal();
+          },
           paintEcho: (view) => paintLocal(view),
           restoreLine: (view) => paintLocal(view, true),
           resync: () => framePainter?.resync?.(),
@@ -544,17 +596,23 @@ export function usePeerlessPresentation(
           visualListeners.add(listener);
           return () => { visualListeners.delete(listener); };
         };
+        const fontCoverage = sliced?.createPeerlessFontCoverage(client, current);
+        if (fontCoverage) disposers.push(() => fontCoverage.dispose());
         run = {
+          fontCoverage,
           fileGeneration, session: owner, client, store, images, thumbnailImages, collaborationClientId: sessionCollaboration?.clientId,
           visual: { subscribePresentation: subscribeVisual, getSnapshot: () => failedView ?? paintedView ?? getSnapshot() },
-          getVisualSnapshot: () => visual, subscribeVisual,
+          getVisualSnapshot: () => visual,
+          pluginVisual: () => prerenderPresented ||
+            visual?.view.confirmed?.frame.slideId !== getSnapshot().confirmed?.frame.slideId ? null : visual,
+          subscribeVisual,
           get ready() { return whenPainted(); },
           get current() { return current(); },
           get selectionEnabled() { return selectionEnabled(); },
           get inputEnabled() { return inputEnabled(); },
           get hydrated() { return hydrated(); },
           get failure() { return fatal; },
-          require, setReadOnly,
+          require, whenPaintedThrough, setReadOnly,
           setChangeObserver(enabled) {
             if (!current() || observedChanges === enabled) return;
             observedChanges = enabled;
@@ -566,17 +624,29 @@ export function usePeerlessPresentation(
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
             const baseline = recovery.baseline && recovery.validate();
             if (baseline?.kind === 'source' && !recoveryBase?.size) throw new Error('Recovery baseline is unavailable');
+            const unrecoveredIntents: PeerlessUnrecoveredIntent[] = (client.pendingIntents?.() ?? [])
+              .filter(({ intent }) => PRESENTATION_COMMAND_ADMISSION[intent.kind] === 'local-write' && !UNREPORTED_WRITES.has(intent.kind))
+              .map(({ seq, intent }) => ({ seq, kind: intent.kind, reason: 'unknown-outcome' }));
+            const reported = <T extends object>(result: T): T & { unrecoveredIntents?: PeerlessUnrecoveredIntent[] } => {
+              if (!unrecoveredIntents.length) return result;
+              try {
+                callbacks.current.onError?.(new Error(`Recovery left out ${unrecoveredIntents.length} edit(s) made just before the failure, `
+                  + 'because whether they were applied is unknown'));
+              } catch {}
+              return { ...result, unrecoveredIntents };
+            };
             if (!recovery.hasUncheckpointedUpdates()) {
               const saved = recovery.saved;
               const bytes = saved.bytes?.slice() ?? await readRecoveryBase();
               if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-              return { ...saved, bytes, recovery: true };
+              return reported({ ...saved, bytes, recovery: true as const });
             }
             if (!baseline) throw new Error('Recovery baseline is unavailable');
             const journal = recovery.journal.slice();
             let source: Uint8Array | undefined = await readRecoveryBase();
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-            const recovering = peerlessSessionOpener.open(source, { fonts, defaultFonts: callbacks.current.defaultFonts,
+            const recovering = peerlessSessionOpener.open(source, { fonts, defaultFonts: props.defaultFonts,
+              slicedFonts: props.experimentalSlicedFonts,
               ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) });
             source = undefined;
             try {
@@ -595,7 +665,7 @@ export function usePeerlessPresentation(
               const bytes = await replay.save();
               if (!currentFile()) throw new PptxWorkerEditorDisposedError();
               const latest = journal[journal.length - 1]!;
-              return { bytes, throughSeq: latest.throughSeq, version: latest.version, recovery: true };
+              return reported({ bytes, throughSeq: latest.throughSeq, version: latest.version, recovery: true as const });
             } finally { await recovering.dispose(); }
           },
           async installFont(face) {
@@ -603,6 +673,26 @@ export function usePeerlessPresentation(
             suppliedFamilies.add(face.family.trim().toLowerCase());
             await installFonts([face], installedFonts, current, warnFonts, paintFonts.installed);
             require();
+          },
+          prerenderSlide(slideId) {
+            if (current() && framePainter) peerlessPrerenders.get(framePainter)?.request(slideId);
+          },
+          dropPrerender() {
+            if (framePainter) peerlessPrerenders.get(framePainter)?.drop();
+          },
+          presentPrerendered(slideId) {
+            const presented = Boolean(current() && framePainter && peerlessPrerenders.get(framePainter)?.present(slideId, client.state.version));
+            if (presented) { prerenderPresented = true; notifyVisual(); }
+            return presented;
+          },
+          settlePrerendered(slideId) {
+            const prerender = framePainter && peerlessPrerenders.get(framePainter);
+            if (!current() || !prerender?.presented() || getSnapshot().confirmed?.frame.slideId === slideId) return;
+            if (prerender.restore()) {
+              prerenderPresented = false;
+              paintLocal(getSnapshot());
+              notifyVisual();
+            }
           },
           fit(token) {
             if (!current() || !getSnapshot().confirmed || fit === token) return;
@@ -620,7 +710,7 @@ export function usePeerlessPresentation(
               ? (target, options) => createWorkerFramePainter(target, render, { ...options, mainFirstFrame: true })
               : peerlessPainterFactories.frame;
             framePainter = factory(surface, {
-              ...token, images, current: (frame) => current() && fit === token && (!frame || frame === queuedFrame),
+              ...token, images, fontCoverage, current: (frame) => current() && fit === token && (!frame || frame === queuedFrame),
               beforeCommit: (currentPaint) => waitForMode(token, currentPaint),
               compose(raster, frame) {
                 if (!current() || fit !== token || getSnapshot().confirmed !== frame) return;
@@ -663,6 +753,7 @@ export function usePeerlessPresentation(
                 paintedView = view;
                 firstPainted = true;
                 visual = { view, fit: token };
+                prerenderPresented = false;
                 echoPainter = preparedEcho ?? peerlessPainterFactories.echo(surface, { ...token,
                   current: () => current() && firstPainted && fit === token });
                 if (preparedEcho) { preparedEcho.attach(surface); preparedEcho = undefined; }

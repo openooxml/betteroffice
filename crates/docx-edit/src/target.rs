@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
 
 use crate::batch::{
-    DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget, failure, refusal,
+    DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget, cell_has_no_story,
+    failure, refusal,
 };
 use crate::content_controls::Inventory;
-use crate::format::InlineFormatDelta;
+use crate::format::{InlineFormatDelta, RPR_CHANGE};
 use crate::ops::{ChunkKind, capture_pilcrow, utf16_len};
 use crate::policy::Ownership;
 use crate::queries::SelectionInfo;
@@ -104,6 +105,20 @@ pub enum TextTarget {
         within: SearchScope,
         view: EditTextView,
     },
+}
+
+impl TextTarget {
+    /// The story the target addresses.
+    pub(crate) fn story(&self) -> &str {
+        match self {
+            Self::Paragraph(paragraph) => paragraph.story.as_str(),
+            Self::Range(range) => range.story.as_str(),
+            Self::Search { within, .. } => match within {
+                SearchScope::Story { story } => story.as_str(),
+                SearchScope::Paragraph(paragraph) => paragraph.story.as_str(),
+            },
+        }
+    }
 }
 
 /// What an inline atom in projected text stands for.
@@ -456,8 +471,9 @@ pub(crate) struct ParagraphView {
     pub text: String,
     pub atoms: Vec<TextAtom>,
     spans: Vec<Span>,
-    /// Raw intervals of inline units carrying `ins` or `del`, visible or hidden.
+    /// Raw intervals of inline units carrying revisions, visible or hidden.
     stamped: Vec<(u32, u32)>,
+    suggested_formatting: Vec<(u32, u32)>,
     /// Story index after the previous paragraph mark.
     pub start: u32,
     /// Story index of the first inline unit, after any leading block embeds.
@@ -547,6 +563,19 @@ impl ParagraphView {
         self.spans
             .iter()
             .any(|span| span.stamped && span.view < end && start < span.view + span.len)
+    }
+
+    pub fn has_suggested_formatting_in(&self, start: u32, end: u32) -> bool {
+        start < end
+            && self.raw_ranges(start..end).any(|range| {
+                self.suggested_formatting
+                    .iter()
+                    .any(|(start, end)| *start < range.end && range.start < *end)
+            })
+    }
+
+    pub fn has_suggested_formatting(&self) -> bool {
+        !self.suggested_formatting.is_empty()
     }
 
     pub fn has_revisions(&self) -> bool {
@@ -660,6 +689,7 @@ struct ParagraphBuilder {
     atoms: Vec<TextAtom>,
     spans: Vec<Span>,
     stamped: Vec<(u32, u32)>,
+    suggested_formatting: Vec<(u32, u32)>,
     embeds: Vec<(String, Option<MapRef>)>,
     start: u32,
     node_start: u32,
@@ -673,6 +703,7 @@ impl ParagraphBuilder {
             atoms: Vec::new(),
             spans: Vec::new(),
             stamped: Vec::new(),
+            suggested_formatting: Vec::new(),
             embeds: Vec::new(),
             start,
             node_start: start,
@@ -799,7 +830,15 @@ impl StoryView {
         view: EditTextView,
         limit: u32,
     ) -> Option<(Self, bool)> {
-        let story = story_ref(txn, story_id).ok()?;
+        let story = match story_ref(txn, story_id) {
+            Ok(story) => story,
+            Err(crate::EditError::CellHasNoStory(_)) => {
+                let cell = crate::empty_cells::EmptyCell::new(story_id);
+                let scratch = cell.doc().yrs_doc().transact();
+                return Self::build_within(cell.doc(), &scratch, story_id, view, limit);
+            }
+            Err(_) => return None,
+        };
         let chunks = doc.chunk_snapshot(story_id, &story, txn);
         Self::from_chunks(doc, txn, story_id, view, limit, &chunks, false)
     }
@@ -836,6 +875,7 @@ impl StoryView {
             }
             let ins = chunk.attr_active(INS);
             let del = chunk.attr_active(DEL);
+            let stamped = ins || del;
             match &chunk.kind {
                 ChunkKind::Pilcrow(map) => {
                     if projection.joined_pilcrows.contains(&chunk.start) {
@@ -873,6 +913,7 @@ impl StoryView {
                         atoms: built.atoms,
                         spans: built.spans,
                         stamped: built.stamped,
+                        suggested_formatting: built.suggested_formatting,
                         start: built.start,
                         node_start: built.node_start,
                         pilcrow: chunk.start,
@@ -882,12 +923,17 @@ impl StoryView {
                     });
                 }
                 ChunkKind::Text(text) => {
-                    if ins || del {
+                    if chunk.attr_active(RPR_CHANGE) {
+                        current
+                            .suggested_formatting
+                            .push((chunk.start, chunk.end()));
+                    }
+                    if stamped {
                         current.stamp(chunk.start, chunk.end());
                     }
                     if visible(view, ins, del) {
                         current.text.push_str(text);
-                        current.push(chunk.start, chunk.len, ins || del, false);
+                        current.push(chunk.start, chunk.len, stamped, false);
                     }
                 }
                 ChunkKind::Embed(map) => {
@@ -902,7 +948,12 @@ impl StoryView {
                         continue;
                     }
                     current.embeds.push((kind.clone(), map.clone()));
-                    if ins || del {
+                    if chunk.attr_active(RPR_CHANGE) {
+                        current
+                            .suggested_formatting
+                            .push((chunk.start, chunk.end()));
+                    }
+                    if stamped {
                         current.stamp(chunk.start, chunk.end());
                     }
                     if visible(view, ins, del) {
@@ -913,7 +964,7 @@ impl StoryView {
                             drawings: control_drawings(&kind, map.as_ref(), txn, view),
                         });
                         current.text.push('\u{FFFC}');
-                        current.push(chunk.start, 1, ins || del, true);
+                        current.push(chunk.start, 1, stamped, true);
                     }
                 }
             }
@@ -1080,7 +1131,9 @@ impl<'a, T: ReadTxn> Views<'a, T> {
             .entry((story.to_owned(), view))
             .or_insert_with(|| {
                 if fresh {
-                    let text = story_ref(txn, story).ok()?;
+                    let Some(text) = crate::story_text(txn, story) else {
+                        return StoryView::build(doc, txn, story, view).map(Arc::new);
+                    };
                     let chunks = crate::ops::snapshot(&text, txn);
                     StoryView::from_chunks(doc, txn, story, view, u32::MAX, &chunks, false)
                         .map(|(view, _)| Arc::new(view))
@@ -1124,9 +1177,11 @@ impl<'a, T: ReadTxn> Views<'a, T> {
                     .get(&story_view_key(story, view), epoch)
                     .is_some()
             });
-        let units = yrs::Text::len(&story_ref(self.txn, story).ok()?, self.txn);
+        let Some(text) = crate::story_text(self.txn, story) else {
+            return self.story(story, view).map(|built| (built, true));
+        };
+        let units = yrs::Text::len(&text, self.txn);
         if self.fresh {
-            let text = story_ref(self.txn, story).ok()?;
             let chunks = crate::ops::snapshot(&text, self.txn);
             return StoryView::from_chunks(self.doc, self.txn, story, view, limit, &chunks, false)
                 .map(|(view, complete)| (Arc::new(view), complete));
@@ -1388,6 +1443,9 @@ impl<'a, T: ReadTxn> Views<'a, T> {
         story: &str,
         target: &EditTarget,
     ) -> Result<(), EditFailure> {
+        if crate::empty_cells::is_empty_cell(self.txn, story) {
+            return Err(cell_has_no_story(story, Some(target.clone())));
+        }
         let ownership = self.ownership();
         let chain = ownership
             .chain(story)
@@ -1539,6 +1597,13 @@ impl EditingDoc {
     ) -> Result<ReadParagraphsResponse, EditRefusal> {
         let story_id = request.story.as_deref().unwrap_or("body");
         let (version, paragraphs) = self.read_scope(|views| {
+            // Hosts read no paragraphs of the body to get the version, on every document read.
+            if story_id == "body"
+                && request.para_ids.as_ref().is_some_and(Vec::is_empty)
+                && story_ref(views.txn(), story_id).is_ok()
+            {
+                return Ok(Vec::new());
+            }
             read_story(
                 views,
                 story_id,
@@ -1726,19 +1791,39 @@ impl EditingDoc {
         &self,
         target: &TextTarget,
         delta: &InlineFormatDelta,
-    ) -> OpResult<Result<(), EditRefusal>> {
+    ) -> OpResult<Result<crate::KeptUnchanged, EditRefusal>> {
+        if let Err(refusal) = self.refuse_empty_cell(target) {
+            return Ok(Err(refusal));
+        }
         let span = match self.resolve_text_span(target) {
             Ok(span) => span,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let Some(span) = span else {
-            return Ok(Ok(()));
+        let paragraph = match target {
+            TextTarget::Paragraph(paragraph) => Some(paragraph),
+            _ => None,
         };
-        if let Err(refusal) = self.writable(&span.story, target) {
+        let story = span
+            .as_ref()
+            .map(|span| span.story.as_str())
+            .or_else(|| paragraph.map(|paragraph| paragraph.story.as_str()));
+        if let Some(story) = story
+            && let Err(refusal) = self.writable(story, target)
+        {
             return Ok(Err(refusal));
         }
-        self.format_range(&EditCtx::local(String::new(), String::new()), span, delta)?;
-        Ok(Ok(()))
+        let attrs = delta.to_attrs()?;
+        let ctx = EditCtx::local("", "");
+        let kept = match span {
+            Some(span) => self.format_range_keeping(&ctx, span, delta)?.1,
+            None => crate::KeptUnchanged::new(),
+        };
+        if let Some(paragraph) = paragraph
+            && let Some(language) = attrs.get("language")
+        {
+            self.set_paragraph_language(&ctx, paragraph, language)?;
+        }
+        Ok(Ok(kept))
     }
 
     /// Resolves `target` and anchors side-map comment `id` over it in one call.
@@ -1750,6 +1835,9 @@ impl EditingDoc {
         date: &str,
         body: Any,
     ) -> OpResult<Result<(), EditRefusal>> {
+        if let Err(refusal) = self.refuse_empty_cell(target) {
+            return Ok(Err(refusal));
+        }
         let span = match self.resolve_text_span(target) {
             Ok(span) => span,
             Err(refusal) => return Ok(Err(refusal)),
@@ -1778,6 +1866,19 @@ impl EditingDoc {
         Ok(Ok(()))
     }
 
+    /// Refuses a target in a cell that a live table names while its story is missing or removed.
+    fn refuse_empty_cell(&self, target: &TextTarget) -> Result<(), EditRefusal> {
+        let story = target.story();
+        if !crate::empty_cells::is_empty_cell(&self.yrs_doc().transact(), story) {
+            return Ok(());
+        }
+        let target = EditTarget::from(target.clone());
+        Err(refusal(
+            self.version(),
+            cell_has_no_story(story, Some(target)),
+        ))
+    }
+
     fn writable(&self, story: &str, target: &TextTarget) -> Result<(), EditRefusal> {
         self.read_scope(|views| {
             views.check_story_writable(story, &EditTarget::from(target.clone()))
@@ -1790,7 +1891,6 @@ impl EditingDoc {
     pub fn selection_text(&self, range: &LocRange, view: EditTextView) -> OpResult<SelectionInfo> {
         let txn = self.yrs_doc().transact();
         let story_id = &range.start.story;
-        story_ref(&txn, story_id)?;
         let story = StoryView::build(self, &txn, story_id, view)
             .ok_or_else(|| OpError::UnknownStory(story_id.clone()))?;
         let locate = |loc: &Loc| -> OpResult<(usize, u32)> {
@@ -2086,6 +2186,7 @@ mod tests {
             source: EditSource::Host,
             history: EditHistory::Separate,
             steps: vec![EditStep::new(EditOperation::ReplaceText {
+                runs: None,
                 target: TextTarget::Paragraph(ParagraphTarget {
                     story: "body".to_owned(),
                     para_id,

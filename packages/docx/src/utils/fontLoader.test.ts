@@ -1,6 +1,9 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, expect, jest, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, jest, mock, spyOn, test } from 'bun:test';
 import * as fontManager from '@betteroffice/fonts';
+import { fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
+import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -16,6 +19,11 @@ const {
   onFontsLoaded,
   registerDocumentFaces,
   setGoogleFontsEnabled,
+  setRemoteFontProvider,
+  getRemoteFontProvider,
+  isGoogleFontsEnabled,
+  getGoogleFontEquivalent,
+  FONT_MAPPING,
 } = await import('./fontLoader');
 type BufferFaceInput = import('./fontLoader').BufferFaceInput;
 
@@ -65,7 +73,7 @@ class FakeFontFaceSetLoadEvent extends Event {
 }
 
 beforeAll(() => {
-  setGoogleFontsEnabled(true);
+  setRemoteFontProvider('bunny');
   Object.assign(globalThis, { FontFace: FakeFontFace, FontFaceSetLoadEvent: FakeFontFaceSetLoadEvent });
   const probe = {
     font: '',
@@ -101,7 +109,7 @@ beforeAll(() => {
 afterEach(() => {
   jest.useRealTimers();
   configureDefaultFonts({});
-  setGoogleFontsEnabled(true);
+  setRemoteFontProvider('bunny');
   added.length = 0;
   dispatched.length = 0;
   statusAtConstruction = 'loaded';
@@ -169,6 +177,62 @@ test('a mapped CJK family registers its bundled equivalent under the equivalent 
   expect(googleLinks()).toHaveLength(0);
 });
 
+test.each([
+  { family: 'Noto Sans JP', pack: 'cjk' },
+  { family: 'Noto Sans Devanagari', pack: 'intl' },
+])('a blocked default CDN leaves $family on fallback without an editor error', async ({ family, pack }) => {
+  const previous = getFontCdnConfiguration();
+  const restoreBrowser = withBrowserFontGlobals();
+  const create = spyOn(fontManager, 'createFontProvider').mockImplementation(fontRuntimeWithoutPacks().createFontProvider);
+  const failure = new TypeError('Failed to fetch');
+  const fetch = spyOnFontFetch(async () => { throw failure; });
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  const dispatch = Object.getOwnPropertyDescriptor(globalThis, 'dispatchEvent');
+  const diagnostic = mock((_event: Event) => true);
+  Object.defineProperty(globalThis, 'dispatchEvent', { configurable: true, value: diagnostic });
+  const scope = createFontLoadScope();
+  const onError = mock((_error: Error) => {});
+  scope.onFontError(onError);
+  const load = () => loadFont(family, { weights: [400], styles: ['normal'] });
+  const explicitCdn = 'https://configured-fonts.example/';
+  try {
+    fontManager.configureFontCdn({ baseUrl: explicitCdn });
+    expect(await load()).toBe(false);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([expect.stringContaining(`${explicitCdn}${pack}/`)]);
+    expect(warning).not.toHaveBeenCalled();
+    expect(diagnostic).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    fetch.mockClear();
+    setFontCdnConfiguration(undefined);
+    expect(await load()).toBe(false);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining(`https://cdn.jsdelivr.net/npm/@betteroffice/fonts-${pack}@`),
+    ]);
+    const detail = `Cannot load @betteroffice/fonts-${pack} from cdn.jsdelivr.net: Failed to fetch. To opt out, install @betteroffice/fonts-${pack} or call configureFontCdn({ baseUrl: false }).`;
+    expect(warning.mock.calls).toEqual([[detail]]);
+    expect(diagnostic.mock.calls).toEqual([[expect.objectContaining({
+      type: 'betteroffice:font-pack-diagnostic', detail: { pack, reason: 'cdn-unavailable', detail },
+    })]]);
+    expect(onError).not.toHaveBeenCalled();
+
+    configureDefaultFonts({ baseUrl: explicitCdn });
+    expect(await load()).toBe(false);
+    expect(onError.mock.calls).toEqual([[expect.objectContaining({
+      message: `[font] failed to register bundled "${family}": Failed to fetch`, cause: failure,
+    })]]);
+  } finally {
+    scope.dispose();
+    if (dispatch) Object.defineProperty(globalThis, 'dispatchEvent', dispatch);
+    else Reflect.deleteProperty(globalThis, 'dispatchEvent');
+    warning.mockRestore();
+    fetch.mockRestore();
+    create.mockRestore();
+    restoreBrowser();
+    setFontCdnConfiguration(previous);
+  }
+});
+
 test('a family without italics registers only its upright faces, leaving italics to synthesis', async () => {
   configureDefaultFonts({
     fonts: {
@@ -211,6 +275,32 @@ test('a stalled load settles false at the deadline, without Google, and a later 
   release();
   expect(await loadFont('Stalled Sans')).toBe(true);
   expect(added).toHaveLength(4);
+});
+
+test('families arriving during a provider import register even after the deadline', async () => {
+  let arrive!: (module: ReturnType<typeof bundle>) => void;
+  const imported = new Promise<ReturnType<typeof bundle>>((resolve) => { arrive = resolve; });
+  const load = jest.fn(() => imported);
+  configureDefaultFonts({ load });
+  const timeout = globalThis.setTimeout;
+  const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
+    timeout(callback, delay === 5000 ? 10 : delay, ...args)) as typeof setTimeout);
+  try {
+    expect(await loadFont('Import Sans')).toBe(false);
+    expect(added).toHaveLength(0);
+    const second = loadFont('Import Serif');
+    expect(load).toHaveBeenCalledTimes(1);
+    arrive(bundle(['Import Sans', 'Import Serif']));
+    expect(await second).toBe(true);
+    expect(await loadFont('Import Sans')).toBe(true);
+    expect(added.map((face) => face.family).sort()).toEqual([
+      ...Array(4).fill('Import Sans'), ...Array(4).fill('Import Serif'),
+    ]);
+    expect(new Set(dispatched.flatMap((event) => event.fontfaces.map((face) => face.family))))
+      .toEqual(new Set(['Import Sans', 'Import Serif']));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(googleLinks()).toHaveLength(0);
+  } finally { timer.mockRestore(); }
 });
 
 test('a face that fails to load is removed and retried on the next call', async () => {
@@ -412,7 +502,7 @@ test('a mapped retry after an absent equivalent keeps the deadline it started wi
     },
   });
   let settled = false;
-  const direct = loadFont('Fira Code');
+  const direct = loadFont('Fira Mono');
   const mapped = loadFontWithMapping('Monaco').finally(() => {
     settled = true;
   });
@@ -512,7 +602,7 @@ test('a hosted family skips implicit browser faces through its mapped name while
     await scope.loadFontsWithMapping(['Georgia', 'DM Serif Display']);
     expect(new Set(added.map(face => face.family))).toEqual(new Set(['DM Serif Display']));
     expect(added.map(face => face.style)).toEqual(['normal', 'italic']);
-    expect(resolveFamily.mock.calls.some(([family]) => family === 'Georgia' || family === 'Tinos')).toBe(false);
+    expect(resolveFamily.mock.calls.some(([family]) => family === 'Georgia' || family === 'Gelasio')).toBe(false);
     expect(document.head.textContent).toContain('/georgia-bold.woff2');
     expect(googleLinks()).toHaveLength(0);
   } finally { scope.dispose(); create.mockRestore(); resolveFamily.mockRestore(); }
@@ -619,17 +709,41 @@ const googleRequests = (append: { mock: { calls: unknown[][] } }) =>
     node instanceof HTMLLinkElement && node.href.includes('fonts.googleapis.com')
   ).length;
 
-test('without configuration a family the fonts manager lacks still asks Google', async () => {
+test('a family the fonts manager lacks never adds a remote stylesheet, whatever the provider', async () => {
   const create = lackingManager();
   const append = spyOn(document.head, 'appendChild');
   try {
-    expect(await loadFont('Unbundled Sans Local')).toBe(false);
-    expect(googleRequests(append)).toBe(1);
+    for (const provider of ['bunny', 'google', { cssUrl: 'https://fonts.example.eu/css' }] as const) {
+      setRemoteFontProvider(provider);
+      expect(await loadFont(`Unbundled Sans ${JSON.stringify(provider)}`)).toBe(false);
+      await loadFontWithMapping('Tahoma');
+    }
+    expect(append.mock.calls.filter(([node]) => node instanceof HTMLLinkElement)).toHaveLength(0);
+    expect(googleLinks()).toHaveLength(0);
     expect(added).toHaveLength(0);
   } finally {
     append.mockRestore();
     create.mockRestore();
   }
+});
+
+test('the remote provider defaults to Bunny and the Google toggle is sugar for it', () => {
+  expect(getRemoteFontProvider()).toBe('bunny');
+  expect(isGoogleFontsEnabled()).toBe(false);
+  setGoogleFontsEnabled(true);
+  expect(getRemoteFontProvider()).toBe('google');
+  expect(isGoogleFontsEnabled()).toBe(true);
+  setGoogleFontsEnabled(false);
+  expect(getRemoteFontProvider()).toBe('off');
+  setRemoteFontProvider({ cssUrl: new URL('https://fonts.example.eu/css') });
+  expect(getRemoteFontProvider()).toEqual({ cssUrl: 'https://fonts.example.eu/css' });
+});
+
+test('look-alikes come from the shared substitution table', () => {
+  expect(getGoogleFontEquivalent(' Georgia ')).toBe('Gelasio');
+  expect(getGoogleFontEquivalent('pmingliu')).toBe('Noto Serif TC');
+  expect(getGoogleFontEquivalent('Brand Sans')).toBe('Brand Sans');
+  for (const [family, remote] of Object.entries(FONT_MAPPING)) expect([family, getGoogleFontEquivalent(family)]).toEqual([family, remote]);
 });
 
 test('an unknown family stays absent across implicit manager loaders', async () => {
@@ -642,30 +756,9 @@ test('an unknown family stays absent across implicit manager loaders', async () 
   const append = spyOn(document.head, 'appendChild');
   try {
     expect(await loadFontWithMapping('Brand Sans')).toBe(false);
-    expect(googleRequests(append)).toBe(1);
+    expect(googleRequests(append)).toBe(0);
     expect(added).toHaveLength(0);
   } finally { append.mockRestore(); }
-});
-
-test('a family neither the manager nor Google serves is asked for once, and its link removed', async () => {
-  const create = lackingManager();
-  const append = spyOn(document.head, 'appendChild');
-  const now = Date.now;
-  try {
-    expect(await loadFont('Unserved Google Face')).toBe(false);
-    expect(googleRequests(append)).toBe(1);
-    expect(googleLinks()).toHaveLength(0);
-    expect(await loadFont('Unserved Google Face')).toBe(false);
-    expect(googleRequests(append)).toBe(1);
-    Date.now = () => now() + 5 * 60_000;
-    expect(await loadFont('Unserved Google Face')).toBe(false);
-    expect(googleRequests(append)).toBe(2);
-    expect(googleLinks()).toHaveLength(0);
-  } finally {
-    Date.now = now;
-    append.mockRestore();
-    create.mockRestore();
-  }
 });
 
 test('a document declaring thousands of embedded families registers only the first 256', async () => {

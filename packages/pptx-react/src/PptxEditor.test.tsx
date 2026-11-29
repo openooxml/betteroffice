@@ -9,9 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { useState } from 'react';
+import JSZip from 'jszip';
 import type { ComponentProps } from 'react';
 import { initWasm } from '@betteroffice/pptx';
 import * as pptx from '@betteroffice/pptx';
+import { presentationStoryFormatting } from '@betteroffice/pptx/worker';
 import type {
   DeckSnapshot,
   PptxEditRequest,
@@ -24,7 +26,8 @@ import type { PptxEditorApi, PptxEditorProps, PptxInThreadEditorProps, PptxWorke
 import { PptxEditor, pptxLegacyEditorLoader } from './PptxEditor';
 import { paintSelection, SelectionOverlay } from './PptxEditorContent';
 import { EditorToolbar, PptxCommandProvider, ToolbarCommandButton } from './index';
-import { isMacPlatform, matchesChord } from './commands/descriptors';
+import { isMacPlatform } from './commands/descriptors';
+import { matchesChord } from '../../../shared/keyboard/match';
 import * as presenceRendering from './presence-rendering';
 import { workerEditorSessionOpener } from './worker/useEditableSessionPresentation';
 import { LEGACY_SYNC_API } from './runtimeOptions';
@@ -811,13 +814,13 @@ describe('PptxEditor PNG export', () => {
         });
         const createUrl = spyOn(URL, 'createObjectURL').mockReturnValue('blob:slide-png');
         const revokeUrl = spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-        let finishEncoding: ((blob: Blob) => void) | undefined;
-        let failEncoding: ((error: Error) => void) | undefined;
-        const encoded = new Promise<Blob>((resolve, reject) => {
-          finishEncoding = resolve;
-          failEncoding = reject;
+        let finishRender: (() => void) | undefined;
+        let failRender: ((error: Error) => void) | undefined;
+        const released = new Promise<void>((resolve, reject) => {
+          finishRender = resolve;
+          failRender = reject;
         });
-        let encoding = false;
+        const rendered: Uint8Array[] = [];
         class ExportCanvas {
           getContext() {
             return new Proxy({} as Record<string, unknown>, {
@@ -831,13 +834,21 @@ describe('PptxEditor PNG export', () => {
             });
           }
           convertToBlob() {
-            encoding = true;
-            return encoded;
+            return Promise.resolve(new Blob(['png'], { type: 'image/png' }));
           }
         }
         globalThis.OffscreenCanvas = ExportCanvas as unknown as typeof OffscreenCanvas;
         globalThis.createImageBitmap = (() =>
           Promise.resolve({} as ImageBitmap)) as typeof createImageBitmap;
+        const originalFontFace = globalThis.FontFace;
+        const fontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
+        const held: { family: string }[] = [];
+        globalThis.FontFace = class { family: string; constructor(family: string) { this.family = family; } load() { return Promise.resolve(this); } } as unknown as typeof FontFace;
+        Object.defineProperty(document, 'fonts', { configurable: true, value: {
+          add(face: { family: string }) { held.push(face); },
+          delete(face: { family: string }) { held.splice(held.indexOf(face), 1); return true; },
+          load(font: string) { return Promise.resolve(held.filter((face) => font.includes(`"${face.family}"`))); },
+        } });
         try {
           const opened: PptxEditorApi[] = [];
           const view = render(
@@ -851,8 +862,17 @@ describe('PptxEditor PNG export', () => {
             />
           );
           await waitFor(() => expect(opened.length).toBe(1), { timeout: 15_000 });
+          const handle = opened[0].handle;
+          const renderPng = handle.renderPng.bind(handle);
+          spyOn(handle, 'renderPng').mockImplementation(async (target, options) => {
+            const bytes = await renderPng(target, options);
+            rendered.push(bytes);
+            await released;
+            return bytes;
+          });
           const exported = opened[0].commands.execute('exportPng', null);
-          await waitFor(() => expect(encoding).toBe(true));
+          await waitFor(() => expect(rendered).toHaveLength(1));
+          expect(rendered[0].byteLength).toBeGreaterThan(0);
           if (scenario === 'unmount') view.unmount();
           if (scenario === 'replace' || scenario === 'stale-error') {
             view.rerender(
@@ -870,11 +890,11 @@ describe('PptxEditor PNG export', () => {
           const encodingError = new Error('PNG encoding failed');
           await act(async () => {
             if (scenario === 'stale-error' || scenario === 'error') {
-              failEncoding!(encodingError);
+              failRender!(encodingError);
             } else {
-              finishEncoding!(new Blob(['png'], { type: 'image/png' }));
+              finishRender!();
             }
-            await encoded.catch(() => {});
+            await released.catch(() => {});
           });
           expect(downloads).toEqual(scenario === 'download' ? ['report-slide-1.png'] : []);
           expect(errors).toEqual(scenario === 'error' ? [encodingError] : []);
@@ -890,6 +910,9 @@ describe('PptxEditor PNG export', () => {
           revokeUrl.mockRestore();
           globalThis.OffscreenCanvas = originalCanvas;
           globalThis.createImageBitmap = originalBitmap;
+          globalThis.FontFace = originalFontFace;
+          if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor);
+          else Reflect.deleteProperty(document, 'fonts');
         }
       },
       60_000
@@ -1295,6 +1318,30 @@ describe('PptxEditor caret painting', () => {
     );
 
     expect(calls).toEqual([[120, 10, 1.5, 20]]);
+  });
+
+  it('paints the caret black or white against the fill', () => {
+    const fills: string[] = [];
+    const ctx = {
+      save: () => undefined,
+      restore: () => undefined,
+      setTransform: () => undefined,
+      fillRect: () => fills.push(String(ctx.fillStyle)),
+      fillStyle: '',
+    } as unknown as CanvasRenderingContext2D;
+    const withRun = (color: string, background: string): SlideDisplayList => ({
+      ...frame,
+      background: { kind: 'solid', color: background },
+      primitives: frame.primitives.map((primitive) => primitive.kind === 'textBox'
+        ? { ...primitive, lines: primitive.lines.map((line) => ({ ...line, runs: [{ start: line.start, end: line.end, text: 'xxxxx', color }] as typeof line.runs })) }
+        : primitive),
+    });
+    const caret = { shapeId: 'shape', storyId: 'story', anchor: 2, focus: 2, focusLine: 0 };
+
+    paintSelection(ctx, withRun('#ffffff', '#101828'), caret, 1, 1);
+    paintSelection(ctx, withRun('#101828', '#ffffff'), caret, 1, 1);
+
+    expect(fills).toEqual(['#ffffff', '#000000']);
   });
 
   it('stops caret blinking while blurred or hidden', async () => {
@@ -1846,6 +1893,50 @@ describe('PptxEditor commands', () => {
       images.restore();
     }
   }, 30_000);
+
+  for (const target of ['caret', 'range'] as const) {
+    for (const strike of ['sngStrike', 'dblStrike']) {
+      it(`clears inherited ${strike} through in-thread ${target} commands`, async () => {
+        const zip = await JSZip.loadAsync(fixture);
+        const path = 'ppt/slides/slide1.xml';
+        const xml = await zip.file(path)!.async('string');
+        zip.file(path, xml.replace(/<a:lstStyle\s*\/>/g,
+          `<a:lstStyle><a:lvl1pPr><a:defRPr strike="${strike}"/></a:lvl1pPr></a:lstStyle>`));
+        const { view, api, shape, story } = await open({ file: await zip.generateAsync({ type: 'uint8array' }) });
+        const slide = api.handle.snapshot().slides[0];
+        const format = spyOn(api.handle, 'formatText');
+        try {
+          expect(api.handle.story(story.id).paragraphs[0].runs[0].style.strike).toBeUndefined();
+          expect(presentationStoryFormatting(api.handle, {
+            slideId: slide.id, shapeId: shape.id, storyId: story.id,
+          }).paragraphs[0].runs[0].style.strike).toBe(strike);
+          await act(async () => {
+            api.selectText({ slide: 1, shapeId: shape.id, storyId: story.id,
+              start: 0, end: target === 'caret' ? 0 : 1 });
+          });
+          await waitFor(() => expect(api.commands.getState('strikethrough').active).toBe(true));
+          await act(async () => {
+            expect(await api.commands.execute('strikethrough', null)).toEqual({ ok: true, status: 'executed' });
+          });
+          if (target === 'caret') {
+            await act(async () => {
+              fireEvent.keyDown(view.getByRole('application'), { key: 'X' });
+              await api.flushPendingInput();
+            });
+          }
+          if (target !== 'caret') expect(format.mock.calls.some((call) => call[3].strike === 'noStrike')).toBe(true);
+          const saved = pptx.openPresentation(api.save(), { fonts: faces() });
+          try {
+            const resolved = presentationStoryFormatting(saved, {
+              slideId: slide.id, shapeId: shape.id, storyId: story.id,
+            });
+            expect(resolved.paragraphs[0].runs[0].style.strike).toBe('noStrike');
+            if (target === 'caret') expect(resolved.paragraphs[0].runs[0].text).toContain('X');
+          } finally { saved.dispose(); }
+        } finally { format.mockRestore(); }
+      }, 60_000);
+    }
+  }
 
   it('formats through api.commands and the platform-aware shortcuts', async () => {
     const { view, api, shape, story } = await open();

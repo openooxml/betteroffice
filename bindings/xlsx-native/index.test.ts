@@ -1,3 +1,4 @@
+import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/fontPreflight';
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
@@ -23,7 +24,9 @@ describe('@betteroffice/xlsx-native', () => {
         types: conditions.types,
         browser: './dist/browser.js',
         import: conditions.import,
+        default: conditions.import,
       });
+      expect(Object.keys(manifest.exports[name])).toEqual(['types', 'browser', 'import', 'default']);
     }
     expect(manifest.dependencies).toEqual({
       ...wasmManifest.dependencies,
@@ -34,8 +37,7 @@ describe('@betteroffice/xlsx-native', () => {
     expect(JSON.parse(readFileSync(new URL('package.json', dist), 'utf8'))).toEqual({
       type: 'module',
       imports: {
-        '#session-worker': { node: './sessionWorker.node.js', default: './sessionWorker.browser.js' },
-        '#session-scope': { node: './sessionScope.node.js', default: './sessionScope.browser.js' },
+        '#session-worker': { node: './sessionWorker.node.js', default: './sessionWorker.missing.js' },
       },
     });
   });
@@ -134,4 +136,25 @@ describe('@betteroffice/xlsx-native', () => {
       finally { restored.dispose(); }
     } finally { await session.dispose(); }
   });
+});
+
+test('font preflight works without initializing an engine or fetching wasm', async () => {
+  const instantiate = spyOn(WebAssembly, 'instantiate');
+  const compile = spyOn(WebAssembly, 'compile');
+  const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network disabled'));
+  try {
+    const bytes = await fontPreflightFixture();
+    const core = await entry('.') as typeof import('../../packages/xlsx/src/index');
+    await core.preloadPreflightWasm();
+    const result = await core.fontPreflight(bytes);
+    expect(result.complete).toBe(true);
+    expect(result.faces.length).toBeGreaterThan(0);
+    expect(instantiate).not.toHaveBeenCalled();
+    expect(compile).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    instantiate.mockRestore();
+    compile.mockRestore();
+    fetch.mockRestore();
+  }
 });

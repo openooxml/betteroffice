@@ -122,6 +122,7 @@ impl Presentation {
             proposal: preview.proposal,
             snapshot: preview.snapshot,
             text_changes: preview.text_changes,
+            shape_changes: preview.shape_changes,
             frame: rendered.display_list,
         })
     }
@@ -147,6 +148,7 @@ impl Presentation {
             proposal: preview.proposal,
             snapshot: preview.snapshot,
             text_changes: preview.text_changes,
+            shape_changes: preview.shape_changes,
             frame: rendered.display_list,
         })
     }
@@ -184,7 +186,7 @@ impl Presentation {
     }
 
     pub fn open_collaborative(bytes: &[u8], client_id: u64) -> Result<Self> {
-        Self::open_with_limits_internal(bytes, &ParseLimits::default(), client_id)
+        Self::open_collaborative_with_limits(bytes, client_id, &ParseLimits::default())
     }
 
     pub fn open_from_update(update: &[u8], client_id: u64, source: Option<&[u8]>) -> Result<Self> {
@@ -193,6 +195,7 @@ impl Presentation {
             Some(source) => session.attach_source_if_matching(source)?,
             None => session,
         };
+        session.set_collaborative()?;
         let presentation = Self {
             session,
             renderer: Mutex::new(SlideRenderer::new()),
@@ -226,7 +229,9 @@ impl Presentation {
         client_id: u64,
         limits: &ParseLimits,
     ) -> Result<Self> {
-        Self::open_with_limits_internal(bytes, limits, client_id)
+        let presentation = Self::open_with_limits_internal(bytes, limits, client_id)?;
+        presentation.session.set_collaborative()?;
+        Ok(presentation)
     }
 
     fn open_with_limits_internal(
@@ -1142,7 +1147,7 @@ impl Presentation {
     pub fn save(&self) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
-            let scopes = (0..self.slides().len())
+            let scopes = (0..self.slide_ids()?.len())
                 .map(|index| slide_scope(&self.session, index))
                 .collect::<Result<Vec<_>>>()?;
             self.prepare_fonts(self.session.package(), &scopes)?;

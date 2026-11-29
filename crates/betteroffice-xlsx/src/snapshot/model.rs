@@ -4,8 +4,8 @@ use std::ops::Bound::{Excluded, Unbounded};
 use xlsx_model::{
     Alignment, AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, Border, BorderEdge, BorderStyle,
     Cell, CellRef, ChartAnchor, ChartRef, ChartRefKind, ColStyle, Color, DefinedName, Fill, Font,
-    FreezePane, HAlign, Hyperlink, PatternType, Protection, Sheet, SheetChart, SheetFormat,
-    SheetId, Table, Theme, VAlign, Workbook, Xf,
+    FreezePane, HAlign, Hyperlink, PatternType, Protection, RunUnderline, Sheet, SheetChart,
+    SheetFormat, SheetId, Table, TableStyleElement, Theme, VAlign, Workbook, Xf,
 };
 
 use super::cells::{CellCursor, read_cell, read_range, read_ref, write_range, write_ref};
@@ -56,6 +56,23 @@ const CONDITIONAL_FORMATS_V2: u8 = 33;
 /// A chart record that also carries the edited part XML it saves; a chart
 /// without any keeps the `CHART` layout.
 const CHART_XML: u8 = 34;
+/// A sheet record laid out as `HIDDEN_SHEET` whose format also carries the
+/// default column widths; a sheet without any keeps its other layouts.
+const SIZED_SHEET: u8 = 35;
+/// A sheet record laid out as `SIZED_SHEET` whose sheet hides its gridlines.
+const GRIDLESS_SHEET: u8 = 36;
+/// A table record that also carries the table's style; a table without one
+/// keeps the `TABLE` layout.
+const STYLED_TABLE: u8 = 37;
+
+/// A `STYLED_TABLE` record: the `TABLE` layout, then the style.
+type StyledTableRecord = (
+    (
+        String,
+        (SheetId, (xlsx_model::CellRange, (u32, (u32, usize)))),
+    ),
+    Vec<TableStyleElement>,
+);
 
 const XF_V2: u8 = 21;
 const FILL_V2: u8 = 22;
@@ -64,8 +81,9 @@ const BORDER_V2: u8 = 23;
 fn run_tag(tag: u8) -> u8 {
     match tag {
         CONDITIONAL_HEADER | AUTO_FILTER_HEADER => HEADER,
-        STYLED_SHEET | HIDDEN_SHEET => SHEET,
+        STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => SHEET,
         CHART_XML => CHART,
+        STYLED_TABLE => TABLE,
         XF_V2 => XF,
         CONDITIONAL_FORMATS_V2 => CONDITIONAL_FORMATS,
         FILL_V2 => FILL,
@@ -182,6 +200,7 @@ fn global_counts(model: &Workbook) -> [usize; 10] {
         sheets,
         date_system: _,
         full_precision: _,
+        iterate: _,
         defined_names,
         shared_strings,
         styles,
@@ -242,6 +261,7 @@ fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
         sheets,
         date_system,
         full_precision,
+        iterate,
         defined_names: _,
         shared_strings: _,
         styles: _,
@@ -277,7 +297,7 @@ fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
     } else {
         HEADER
     });
-    CalculationSettings(*date_system, Some(*full_precision)).write(w);
+    CalculationSettings(*date_system, Some(*full_precision), *iterate).write(w);
     w.var_usize(records);
     w.var_usize(cells);
     for count in counts {
@@ -382,6 +402,7 @@ impl MetadataCursor {
             }
             let tag = match self.phase {
                 TABLE if self.child != 0 => TABLE_COLUMN,
+                TABLE if !model.tables[self.index].style.is_empty() => STYLED_TABLE,
                 FILL => FILL_V2,
                 BORDER => BORDER_V2,
                 XF if model.styles.is_released_xf(self.index) => XF,
@@ -411,6 +432,9 @@ impl MetadataCursor {
                     let table = &model.tables[self.index];
                     if self.child == 0 {
                         write_table(w, table);
+                        if tag == STYLED_TABLE {
+                            table.style.write(w);
+                        }
                     } else {
                         w.str(&table.columns[self.child - 1]);
                     }
@@ -459,6 +483,10 @@ impl MetadataCursor {
                 CHART_REF
             } else if self.sheet_phase == CHART && sheet.charts[self.index].raw_xml.is_some() {
                 CHART_XML
+            } else if self.sheet_phase == SHEET && sheet.format.hide_gridlines {
+                GRIDLESS_SHEET
+            } else if self.sheet_phase == SHEET && sized(&sheet.format) {
+                SIZED_SHEET
             } else if self.sheet_phase == SHEET
                 && (!sheet.hidden_col_widths.is_empty() || !sheet.hidden_row_heights.is_empty())
             {
@@ -473,8 +501,14 @@ impl MetadataCursor {
                     w.str(&sheet.name);
                     w.option(sheet.freeze_pane.as_ref(), write_pane);
                     write_format(w, &sheet.format);
+                    let sized = sheet.format.hide_gridlines || sized(&sheet.format);
+                    if sized {
+                        w.option(sheet.format.default_col_width, Writer::f64);
+                        w.option(sheet.format.base_col_width, Writer::var_u32);
+                    }
                     let counts = sheet_counts(sheet)?;
-                    let count = if !sheet.hidden_col_widths.is_empty()
+                    let count = if sized
+                        || !sheet.hidden_col_widths.is_empty()
                         || !sheet.hidden_row_heights.is_empty()
                     {
                         11
@@ -582,6 +616,10 @@ pub(crate) struct ModelSnapshotBuilder {
 impl ModelSnapshotBuilder {
     pub(crate) fn full_precision_setting(&self) -> Option<bool> {
         self.full_precision
+    }
+
+    pub(crate) fn iterate_setting(&self) -> Option<bool> {
+        self.model.iterate.then_some(true)
     }
 
     #[cfg(test)]
@@ -771,6 +809,7 @@ impl ModelSnapshotBuilder {
                 String,
                 (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
             )),
+            STYLED_TABLE => preflight!(StyledTableRecord),
             CHART => preflight!((String, (String, (usize, (ChartAnchor, usize))))),
             CHART_XML => preflight!((String, (String, (usize, (ChartAnchor, (usize, String)))))),
             _ => Err(SnapshotError::new(
@@ -907,12 +946,18 @@ impl ModelSnapshotBuilder {
                     .push(value);
                 end
             }
-            TABLE => {
-                let ((name, (sheet, (range, (header_rows, (totals_rows, columns))))), end) =
-                    decoded!((
-                        String,
-                        (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
-                    ));
+            TABLE | STYLED_TABLE => {
+                let ((name, (sheet, (range, (header_rows, (totals_rows, columns))))), style, end) =
+                    if tag == STYLED_TABLE {
+                        let ((table, style), end) = decoded!(StyledTableRecord);
+                        (table, style, end)
+                    } else {
+                        let (table, end) = decoded!((
+                            String,
+                            (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
+                        ));
+                        (table, Vec::new(), end)
+                    };
                 self.model.tables.push(Table {
                     name,
                     sheet,
@@ -920,6 +965,7 @@ impl ModelSnapshotBuilder {
                     header_rows,
                     totals_rows,
                     columns: Vec::new(),
+                    style,
                 });
                 if columns != 0 {
                     self.runs.push_front((TABLE_COLUMN, columns));
@@ -965,7 +1011,7 @@ impl ModelSnapshotBuilder {
                 ));
             }
         };
-        let index = if matches!(tag, TABLE | CHART | CHART_XML) {
+        let index = if matches!(tag, TABLE | STYLED_TABLE | CHART | CHART_XML) {
             usize::from(
                 self.runs
                     .front()
@@ -1018,7 +1064,9 @@ impl ModelSnapshotBuilder {
             INDEXED => g.ensure(m, |m| Ok(&mut m.styles.indexed_colors), budget),
             TABLE => g.ensure(m, |m| Ok(&mut m.tables), budget),
             TABLE_COLUMN => g.ensure(m, |m| Ok(&mut m.tables.last_mut().unwrap().columns), budget),
-            SHEET | STYLED_SHEET | HIDDEN_SHEET => g.ensure(m, |m| Ok(&mut m.sheets), budget),
+            SHEET | STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => {
+                g.ensure(m, |m| Ok(&mut m.sheets), budget)
+            }
             HYPERLINK => g.ensure(
                 m,
                 |m| Ok(&mut m.sheets.last_mut().unwrap().hyperlinks),
@@ -1121,9 +1169,10 @@ impl ModelSnapshotBuilder {
         conditional: bool,
         auto_filters: bool,
     ) -> SnapshotResult<()> {
-        let CalculationSettings(date, precision) = CalculationSettings::read(r)?;
+        let CalculationSettings(date, precision, iterate) = CalculationSettings::read(r)?;
         self.model.date_system = date;
         self.model.full_precision = precision.unwrap_or(true);
+        self.model.iterate = iterate;
         self.full_precision = precision;
         self.remaining_records = r
             .var_usize()?
@@ -1230,8 +1279,11 @@ impl ModelSnapshotBuilder {
                 self.theme_index += 1;
             }
             INDEXED => self.model.styles.indexed_colors.push(r.str()?.to_owned()),
-            TABLE => {
-                let (table, columns) = read_table(r)?;
+            TABLE | STYLED_TABLE => {
+                let (mut table, columns) = read_table(r)?;
+                if raw == STYLED_TABLE {
+                    table.style = Codec::read(r)?;
+                }
                 self.model.tables.push(table);
                 if columns != 0 {
                     self.runs.push_front((TABLE_COLUMN, columns));
@@ -1244,7 +1296,9 @@ impl ModelSnapshotBuilder {
                 .ok_or_else(|| SnapshotError::new("snapshot table column has no table"))?
                 .columns
                 .push(r.str()?.to_owned()),
-            SHEET | STYLED_SHEET | HIDDEN_SHEET => self.read_sheet(r, raw)?,
+            SHEET | STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => {
+                self.read_sheet(r, raw)?
+            }
             CHART_XML => self.read_sheet_record(raw, r)?,
             _ => self.read_sheet_record(tag, r)?,
         }
@@ -1270,9 +1324,14 @@ impl ModelSnapshotBuilder {
         sheet.auto_filter = self.auto_filters.next().unwrap_or_default();
         sheet.freeze_pane = r.option(read_pane)?;
         sheet.format = read_format(r)?;
+        sheet.format.hide_gridlines = tag == GRIDLESS_SHEET;
+        if matches!(tag, SIZED_SHEET | GRIDLESS_SHEET) {
+            sheet.format.default_col_width = r.option(Reader::f64)?;
+            sheet.format.base_col_width = r.option(Reader::var_u32)?;
+        }
         let mut counts = [0; 11];
         let count = match tag {
-            HIDDEN_SHEET => 11,
+            HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => 11,
             STYLED_SHEET => 9,
             _ => 8,
         };
@@ -1625,6 +1684,7 @@ fn write_table(w: &mut Writer, value: &Table) {
         header_rows,
         totals_rows,
         columns,
+        style: _,
     } = value;
     let SheetId(index) = sheet;
     w.str(name);
@@ -1643,6 +1703,7 @@ fn read_table(r: &mut Reader<'_>) -> SnapshotResult<(Table, usize)> {
         header_rows: r.var_u32()?,
         totals_rows: r.var_u32()?,
         columns: Vec::new(),
+        style: Vec::new(),
     };
     Ok((table, r.var_usize()?))
 }
@@ -1671,6 +1732,9 @@ fn write_format(w: &mut Writer, value: &SheetFormat) {
         default_row_height_pt,
         custom_height,
         zero_height,
+        default_col_width: _,
+        base_col_width: _,
+        hide_gridlines: _,
     } = value;
     w.option(*default_row_height_pt, Writer::f64);
     w.bool(*custom_height);
@@ -1682,7 +1746,12 @@ fn read_format(r: &mut Reader<'_>) -> SnapshotResult<SheetFormat> {
         default_row_height_pt: r.option(Reader::f64)?,
         custom_height: r.bool()?,
         zero_height: r.bool()?,
+        ..SheetFormat::default()
     })
+}
+
+fn sized(format: &SheetFormat) -> bool {
+    format.default_col_width.is_some() || format.base_col_width.is_some()
 }
 
 fn write_hyperlink(w: &mut Writer, value: &Hyperlink) {
@@ -1755,7 +1824,7 @@ fn write_font(w: &mut Writer, value: &Font) {
     w.option(*size_pt, Writer::f64);
     w.bool(*bold);
     w.bool(*italic);
-    w.bool(*underline);
+    write_underline(w, underline);
     w.bool(*strike);
     w.option(color.as_ref(), write_color);
 }
@@ -1766,7 +1835,7 @@ fn read_font(r: &mut Reader<'_>) -> SnapshotResult<Font> {
         size_pt: r.option(Reader::f64)?,
         bold: r.bool()?,
         italic: r.bool()?,
-        underline: r.bool()?,
+        underline: read_underline(r)?,
         strike: r.bool()?,
         color: r.option(read_color)?,
     })
@@ -1858,6 +1927,15 @@ enum_codec!(write_valign, read_valign, VAlign, {
     Bottom => 2,
     Justify => 3,
     Distributed => 4,
+});
+
+// none and single keep the bytes of the boolean they replace.
+enum_codec!(write_underline, read_underline, RunUnderline, {
+    None => 0,
+    Single => 1,
+    Double => 2,
+    SingleAccounting => 3,
+    DoubleAccounting => 4,
 });
 
 enum_codec!(write_edit_as, read_edit_as, AnchorEditAs, {
@@ -2206,6 +2284,40 @@ mod tests {
     use xlsx_model::{CellRange, CellValue, ErrorValue, Stylesheet};
 
     use super::*;
+
+    #[test]
+    fn scheme_bound_fonts_use_released_snapshot_records() {
+        let model = xlsx_parse::parse_workbook(&[
+            ("xl/workbook.xml".into(), b"<workbook/>".to_vec()),
+            (
+                "xl/styles.xml".into(),
+                concat!(
+                    r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+                    r#"<fonts count="2"><font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font>"#,
+                    r#"<font><i/><u/><strike/><color indexed="5"/><scheme val="major"/></font></fonts></styleSheet>"#,
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+        ])
+        .unwrap();
+        let chunks = encode(&model, SnapshotBudget::new(1, 16384).unwrap());
+        let records = chunks
+            .iter()
+            .filter_map(|chunk| {
+                let (kind, _, payload) = unframe(chunk).unwrap();
+                (kind == ChunkKind::Model && payload[0] == FONT).then_some(payload)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            records,
+            [
+                b"\x03\x01\x07Calibri\x01\x00\x00\x00\x00\x00\x00\x26\x40\x00\x00\x00\x00\x00"
+                    .as_slice(),
+                b"\x03\x00\x00\x00\x01\x01\x01\x01\x02\x05".as_slice(),
+            ]
+        );
+    }
 
     #[test]
     fn binary_model_decodes_conditional_formats_without_italic() {
@@ -2597,7 +2709,7 @@ mod tests {
                 .unwrap();
             let (kind, ordinal, payload) = unframe(chunk).unwrap();
             let mut payload = payload.to_vec();
-            payload[0] = 35;
+            payload[0] = STYLED_TABLE + 1;
             *chunk = frame(kind, ordinal, &payload);
             let mut builder = ModelSnapshotBuilder::new();
             let refused = unknown
@@ -3165,7 +3277,7 @@ mod tests {
                 size_pt: None,
                 bold: false,
                 italic: false,
-                underline: false,
+                underline: RunUnderline::None,
                 strike: false,
                 color: None,
             },
@@ -3174,7 +3286,7 @@ mod tests {
                 size_pt: Some(-0.0),
                 bold: true,
                 italic: true,
-                underline: true,
+                underline: RunUnderline::DoubleAccounting,
                 strike: true,
                 color: Some(Color::Theme { idx: 0, tint: -0.0 }),
             },
@@ -3183,7 +3295,7 @@ mod tests {
                 size_pt: Some(11.25),
                 bold: true,
                 italic: false,
-                underline: true,
+                underline: RunUnderline::Single,
                 strike: false,
                 color: Some(Color::Rgb(String::new())),
             },
@@ -3300,6 +3412,7 @@ mod tests {
             default_row_height_pt: Some(-0.0),
             custom_height: true,
             zero_height: true,
+            ..SheetFormat::default()
         };
         sheet.col_styles = vec![
             ColStyle {
@@ -3394,6 +3507,7 @@ mod tests {
             sheets: vec![sheet, Sheet::new(""), Sheet::new("Last")],
             date_system: DateSystem::V1904,
             full_precision: true,
+            iterate: false,
             defined_names: vec![
                 DefinedName {
                     name: String::new(),
@@ -3418,6 +3532,7 @@ mod tests {
                     header_rows: 0,
                     totals_rows: u32::MAX,
                     columns: vec!["same".into(), String::new(), "same".into()],
+                    style: Vec::new(),
                 },
                 Table {
                     name: "Empty".into(),
@@ -3426,6 +3541,14 @@ mod tests {
                     header_rows: u32::MAX,
                     totals_rows: 0,
                     columns: Vec::new(),
+                    style: vec![xlsx_model::TableStyleElement {
+                        kind: xlsx_model::TableStyleElementType::SecondRowStripe,
+                        size: 2,
+                        format: xlsx_model::DifferentialFormat {
+                            fill: Some("#dde4f0".into()),
+                            ..Default::default()
+                        },
+                    }],
                 },
             ],
         }
@@ -3492,6 +3615,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Tail")],
             date_system: DateSystem::V1900,
             full_precision: true,
+            iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
             styles: Stylesheet::default(),
@@ -3566,6 +3690,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Gap"), tail],
             date_system: DateSystem::V1900,
             full_precision: true,
+            iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
             styles: Stylesheet::default(),
@@ -3765,6 +3890,7 @@ mod tests {
             sheets: Vec::new(),
             date_system: DateSystem::V1900,
             full_precision: true,
+            iterate: false,
             defined_names: Vec::new(),
             shared_strings: vec!["x".repeat(400)],
             styles: Stylesheet::default(),
@@ -3837,6 +3963,28 @@ mod tests {
         let decoded = decode(&chunks);
         assert_eq!(&decoded, opened.model());
         assert_eq!(encode(&decoded, budget), chunks);
+    }
+
+    #[test]
+    fn column_defaults_use_their_own_sheet_record_only_when_declared() {
+        let mut model = sample_model();
+        let budget = SnapshotBudget::new(1, 64 * 1024).unwrap();
+        let sheet_tags = |model: &Workbook| {
+            encode(model, budget)
+                .iter()
+                .filter_map(|chunk| {
+                    let (kind, _, payload) = unframe(chunk).unwrap();
+                    (kind == ChunkKind::Model && run_tag(payload[0]) == SHEET).then_some(payload[0])
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!sheet_tags(&model).contains(&SIZED_SHEET));
+        model.sheets[0].format.default_col_width = Some(22.86);
+        model.sheets[0].format.base_col_width = Some(10);
+        assert_eq!(sheet_tags(&model)[0], SIZED_SHEET);
+        let chunks = encode(&model, budget);
+        assert_eq!(decode(&chunks), model);
+        assert_eq!(advance_all(&chunks, budget).unwrap(), model);
     }
 
     #[test]

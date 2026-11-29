@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::*;
@@ -12,6 +12,7 @@ pub(crate) struct LocalLowering {
     pub(crate) deferred: bool,
     pub(crate) legacy: bool,
     pub(super) source: std::sync::Weak<crate::seed::SourceMetadata>,
+    pub(super) shape_styles: ShapeStyles,
     pub(super) source_font_scheme: Option<docx_parse::ThemeFontScheme>,
     pub(super) seeds: BTreeMap<String, ParagraphSeed>,
     pub(super) chunks: Option<Rc<SeedChunks>>,
@@ -19,9 +20,12 @@ pub(crate) struct LocalLowering {
     validation_epoch: u64,
     dependent: BTreeSet<String>,
     pub(crate) edit: Option<TextEdit>,
+    /// The body's top-level table embeds, by table block id.
+    pub(crate) table_embeds: HashMap<String, MapRef>,
     #[cfg(test)]
     pub(crate) materialized_text_units: u32,
-    #[cfg(test)]
+    /// Paragraphs whose seeds an edit dropped since this lowering recorded
+    /// them.
     discarded: BTreeSet<String>,
 }
 
@@ -219,6 +223,7 @@ fn unsafe_value(key: &str, value: &Any) -> bool {
         "pPrDel",
         "pPrChange",
         crate::format::RPR_CHANGE,
+        crate::format::DIRECTION_SCOPES,
     ]
     .contains(&key)
         || ["trPrChange", "tcPrChange"].contains(&key)
@@ -294,7 +299,7 @@ fn preview_touches_state_inner<T: ReadTxn>(
                         if !active_stories.insert(story_id.clone()) {
                             return true;
                         }
-                        let Ok(story) = story_ref(txn, &story_id) else {
+                        let Some(story) = crate::story_text(txn, &story_id) else {
                             return true;
                         };
                         let stateful = story
@@ -424,7 +429,6 @@ impl LocalLowering {
 
     pub(super) fn replace_seeds(&mut self, pm: &std::ops::Range<u64>, replacement: Self) {
         self.seeds.retain(|_, seed| !pm.contains(&seed.pm_start));
-        #[cfg(test)]
         for id in replacement.seeds.keys() {
             self.discarded.remove(id);
         }
@@ -435,6 +439,20 @@ impl LocalLowering {
         self.blocked == replacement.blocked
             && (self.preview_blocked || !replacement.preview_blocked)
             && replacement.dependent.is_empty()
+    }
+
+    /// Moves the seeds of the paragraphs at or after `end` by `delta` display
+    /// positions, for a table ending at `end` whose cells grew by `delta`.
+    pub(crate) fn shift_after(&mut self, end: u64, delta: i64) {
+        self.edit = None;
+        if self.deferred {
+            return;
+        }
+        for seed in self.seeds.values_mut() {
+            if seed.pm_start >= end {
+                seed.pm_start = seed.pm_start.saturating_add_signed(delta);
+            }
+        }
     }
 
     pub(crate) fn refresh_seeds(&mut self, blocks: &[Rc<LayoutBlock>], map: &LoweringMap) {
@@ -493,7 +511,10 @@ impl LocalLowering {
             if paragraph.id != BlockId::Str(id.clone())
                 || paragraph.attrs.is_none()
                 || !shiftable(&blocks[slot])
-                || page_break_depends_on_paragraph(paragraph, blocks.get(slot + 1).map(Rc::as_ref))
+                || page_break_depends_on_paragraph(
+                    paragraph,
+                    blocks[slot + 1..].iter().map(Rc::as_ref),
+                )
             {
                 return false;
             }
@@ -674,7 +695,7 @@ impl LocalLowering {
             paragraph.pm_start == Some(seed.pm_start as f64)
                 && paragraph.attrs.is_some()
                 && shiftable(&blocks[seed.slot])
-                && !page_break_depends_on_paragraph(paragraph, blocks.get(seed.slot + 1))
+                && !page_break_depends_on_paragraph(paragraph, &blocks[seed.slot + 1..])
         });
     }
 
@@ -682,6 +703,7 @@ impl LocalLowering {
         let source = doc.source_metadata();
         self.source
             .ptr_eq(&source.as_ref().map(Arc::downgrade).unwrap_or_default())
+            && self.shape_styles == ShapeStyles::new(doc)
             && self.source_font_scheme == source_font_theme(doc).map(|theme| theme.font_scheme)
     }
 
@@ -792,6 +814,34 @@ impl LocalLowering {
         Some(())
     }
 
+    pub(crate) fn seed_matches_after_edit(&self, unit: &[(Out, Option<Box<Attrs>>)]) -> bool {
+        let Some(edit) = self.edit.as_ref() else {
+            return false;
+        };
+        let Some(seed) = self.seeds.get(&edit.paragraph) else {
+            return false;
+        };
+        let mut stored = Vec::new();
+        for part in seed.parts() {
+            push_segment(&mut stored, part.text, part.attrs, part.units);
+        }
+        let mut current = Vec::new();
+        for (value, attrs) in unit {
+            if let Out::Any(Any::String(text)) = value {
+                push_segment(&mut current, text, attrs.as_deref(), utf16_len(text));
+            }
+        }
+        let Some(expected) = patch_segments(&stored, edit) else {
+            return false;
+        };
+        expected.len() == current.len()
+            && expected.iter().zip(&current).all(|(left, right)| {
+                left.text == right.text
+                    && left.units == right.units
+                    && same_attributes(&left.attrs, Some(&right.attrs))
+            })
+    }
+
     pub(crate) fn refresh_seed<T: ReadTxn>(
         &mut self,
         id: &str,
@@ -873,8 +923,13 @@ impl LocalLowering {
             work.set(counts);
         });
         self.seeds.remove(paragraph);
-        #[cfg(test)]
         self.discarded.insert(paragraph.to_owned());
+    }
+
+    /// Whether an edit dropped the seed of `paragraph` since this lowering
+    /// recorded it.
+    pub(crate) fn dropped(&self, paragraph: &str) -> bool {
+        self.discarded.contains(paragraph)
     }
 
     pub(crate) fn patch<T: ReadTxn>(
@@ -1307,9 +1362,33 @@ fn shift_pair(start: &mut Option<f64>, end: &mut Option<f64>, delta: i64) {
     }
 }
 
-fn page_break_depends_on_paragraph(paragraph: &ParagraphBlock, next: Option<&LayoutBlock>) -> bool {
-    matches!(next, Some(LayoutBlock::PageBreak(page_break))
-        if page_break.pm_start == paragraph.pm_end)
+fn page_break_depends_on_paragraph<'a>(
+    paragraph: &ParagraphBlock,
+    following: impl IntoIterator<Item = &'a LayoutBlock>,
+) -> bool {
+    let mut following = following.into_iter();
+    match following.next() {
+        Some(LayoutBlock::PageBreak(page_break)) => page_break.pm_start >= paragraph.pm_end,
+        Some(LayoutBlock::ColumnBreak(column_break))
+            if column_break.pm_start >= paragraph.pm_end =>
+        {
+            following
+                .take_while(|block| {
+                    matches!(
+                        block,
+                        LayoutBlock::PageBreak(_) | LayoutBlock::ColumnBreak(_)
+                    )
+                })
+                .any(|block| matches!(block, LayoutBlock::PageBreak(_)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether legacy seeds can hold over a body of `blocks`: they need every
+/// block to shift.
+pub(crate) fn legacy_seeds_hold(blocks: &[Rc<LayoutBlock>]) -> bool {
+    blocks.iter().all(|block| shiftable(block))
 }
 
 fn shiftable(block: &LayoutBlock) -> bool {

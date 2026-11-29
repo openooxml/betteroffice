@@ -271,6 +271,12 @@ function numberingOf(env: DocxCommandEnvironment): { numId?: number; ilvl?: numb
     : null;
 }
 
+function listKindOf(env: DocxCommandEnvironment): 'bullet' | 'numbered' | null {
+  if (!numberingOf(env)?.numId || !env.selection || env.selection === 'unsupported') return null;
+  const properties = env.selection.context.paragraphProperties;
+  return properties.listIsBullet === true || properties.listNumFmt === 'bullet' ? 'bullet' : 'numbered';
+}
+
 function documentGate(env: DocxCommandEnvironment): Gate {
   switch (env.status) {
     case 'unavailable':
@@ -367,6 +373,11 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
     default:
       return value === null;
   }
+}
+
+/** Whether `id` runs without arguments, so a shortcut can trigger it directly. */
+export function acceptsNullArgs(id: DocxCommandId): boolean {
+  return validArgs(id, null);
 }
 
 function validTableAction(value: unknown): boolean {
@@ -569,11 +580,9 @@ function evaluate<K extends DocxCommandId>(
     case 'paragraphSpacingDialog':
       return { gate: textGate(env) };
     case 'bulletList':
-      return { gate: textGate(env), active: numberingOf(env)?.numId === 1 };
-    case 'numberedList': {
-      const numbering = numberingOf(env);
-      return { gate: textGate(env), active: numbering?.numId != null && numbering.numId !== 1 };
-    }
+      return { gate: textGate(env), active: listKindOf(env) === 'bullet' };
+    case 'numberedList':
+      return { gate: textGate(env), active: listKindOf(env) === 'numbered' };
     case 'indent':
       return { gate: textGate(env) };
     case 'outdent': {
@@ -675,8 +684,13 @@ function evaluate<K extends DocxCommandId>(
     case 'save':
     case 'print':
     case 'find':
+    case 'copy':
+    case 'selectAll':
       return { gate: documentGate(env) };
     case 'replace':
+    case 'cut':
+    case 'paste':
+    case 'pasteAsPlainText':
       return { gate: writeGate(env) };
     case 'zoom': {
       const zoomArgs = args as DocxCommandArgs['zoom'] | undefined;

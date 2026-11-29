@@ -2,6 +2,7 @@ import type { PositionedTextRun } from '@betteroffice/pptx';
 import type { CommandGeometryLine } from '@betteroffice/pptx/worker';
 import { applyPrimitiveTransform, retainCommandFrameRaster, type CommandFrameLease } from './commandFramePainter';
 import { invalidateCommandFrameCanvas } from './commandFrameRasters';
+import { pptxCaretColors } from './caretColor';
 import type {
   PeerlessActiveLine, PeerlessConfirmedFrame, PeerlessEcho, PeerlessPaintCheckpoint, PeerlessRect,
   PeerlessViewPainters, PeerlessViewSnapshot,
@@ -163,6 +164,11 @@ export function createLocalEchoPainter(
           ctx.fillRect(x, active.line.baseline + run.style.fontSizePx * 0.08,
             width, Math.max(1, run.style.fontSizePx * 0.05));
         }
+        const thickness = Math.max(1, run.style.fontSizePx * 0.05);
+        const strikeY = active.line.baseline - (run.style.baselineOffsetPx ?? 0) - run.style.fontSizePx * 0.3;
+        const offsets = run.style.strike === 'sngStrike' ? [0]
+          : run.style.strike === 'dblStrike' ? [-thickness, thickness] : [];
+        for (const offset of offsets) ctx.fillRect(x, strikeY + offset, width, thickness);
         x += width;
       }
       ctx.shadowColor = 'transparent';
@@ -173,7 +179,9 @@ export function createLocalEchoPainter(
         const start = Math.min(view.composition.selection.anchor, view.composition.selection.focus);
         const left = measure(start);
         const right = measure(start + view.composition.text.length);
-        ctx.fillStyle = '#111827';
+        ctx.fillStyle = pptxCaretColors(view.confirmed?.displayList, active.line,
+          view.selection && view.selection.kind !== 'object' ? view.selection.focus : null, view.caret,
+          view.editState?.toolbar?.formatting?.color).color;
         ctx.fillRect(active.line.x + Math.min(left, right), active.line.baseline + 2,
           Math.abs(right - left), 1);
       }

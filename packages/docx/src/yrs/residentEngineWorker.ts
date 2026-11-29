@@ -1,9 +1,11 @@
 /// <reference lib="webworker" />
 
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
+import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
+import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
 import { readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
@@ -12,13 +14,14 @@ import { isCommandOutcomeUnknownError } from '../../../../shared/office-session/
 import { isTransferResult, type TransferResult } from '../../../../shared/office-session/protocol';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { buildCommandFrame, exactFrameBuffer, packResidentFrame } from './residentCommandFrame';
-import { createResidentCommandHost } from './residentCommandHost';
+import { createResidentCommandHost, isSelectionStepCommand } from './residentCommandHost';
 import { createResidentDocxCommandHooks } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
 import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
 import { projectCommandEchoContext } from './residentCommandViewProjection';
 import { EchoGlyphSources, type EchoGlyphEngine } from './residentEchoGlyphSource';
 import { echoBackgroundPage, stageCommandPresentation } from './residentCommandPresentation';
+import { StagedEchoPages } from './residentStagedEcho';
 import { registerCommandFonts } from './residentCommandFonts';
 import { residentSourceMetadata, validateResidentSource, type DocxSourceOpenRequest, type DocxSourcePreviewOptions } from './residentSource';
 import { decodeDocxHostJson } from './yrsSessionFacade';
@@ -32,6 +35,7 @@ import type {
   DocxCommandEnvelope,
   DocxCommandFramePayload,
   DocxCommandPageIdentity,
+  DocxCommandReply,
   DocxCommandSelection,
   DocxFrameReservations,
   DocxNavigationIntent,
@@ -48,7 +52,7 @@ import type {
 import type { CollaborationCursor } from '../collaboration/types';
 import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
-import { CANVAS_PAGE_GAP_PX } from '../layout/render/canvasPageMetrics';
+import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
   createResidentEngineSession,
   type ResidentEngineSession,
@@ -56,7 +60,9 @@ import {
 import { finalPreviewDisplayWindow, finalPreviewPageCount } from './previewDisplayWindow';
 import { decodePackedFontFace, preloadEditWasm, preloadEditWasmFrom } from './wasm/index';
 import { shipsWasmAsset } from '../wasm/assetEdit';
+import { engineKind } from '../wasm/engineEdit';
 import { copyDecodedFace, fontBytes } from '../../../../shared/office-session/fontDecoder';
+import { glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec } from './residentProgressiveFonts';
 import {
   createProposalRegistry,
   proposalRevisionPreview,
@@ -82,8 +88,8 @@ import { readCommentInsertionRange } from './residentCommentProjection';
 import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
-import { readResidentFrameGeometry, readResidentCellSelectionRects, resetResidentObjectHandles } from './residentObjectGeometry';
-import { cellSelectionHeadPosition, readCellSelection } from './residentCommandTableSelection';
+import { readResidentFrameGeometry, readResidentCellSelectionRects, resetResidentObjectHandles, selectsImage } from './residentObjectGeometry';
+import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
   resolveBookmarkTarget,
@@ -96,6 +102,7 @@ import {
 } from './viewerSelection';
 import { readAdjacentRevision, readSidebar, readOutlineHeadings } from './sidebarReads';
 import { clipboardTablePayload, readClipboardSlice } from './clipboardFragment';
+import { isTableUnavailableRefusal, isUnavailableTablePayload, tableUnavailableError } from './tableUnavailable';
 import { storyOffsetForLoc, tableAnchors } from './storyPlainText';
 import { createResidentScheduler, type SchedulerMessage } from './residentScheduler';
 import { hasCachedYrsSidebarProjection } from '../layout/render/yrsSidebarProjection';
@@ -113,7 +120,8 @@ import {
   type RetainedFrame,
 } from '../layout/render/frameDelta';
 import { GlyphCache } from '../layout/render/glyphCache';
-import { WASM32_MEMORY_LIMIT_BYTES, wasmModuleMemories } from '../wasm/loadWasmAsset';
+import { wasmModuleMemories } from '../wasm/loadWasmAsset';
+import { saveWarmupPolicy, type SaveWarmupPolicy } from './saveWarmupPolicy';
 import {
   encodeDisplayListFrameExtras,
   loadRustDisplayListQueryEngine,
@@ -132,7 +140,6 @@ import {
   type ResidentCaretPaintStyle,
 } from './residentCaret';
 
-import { sessionWorkerScope } from '#session-scope';
 
 let scope: DedicatedWorkerGlobalScope;
 let resolveHostEditModule: (module: WebAssembly.Module | null) => void;
@@ -193,6 +200,8 @@ let commandFrameChanges: {
     frameEpoch: number; docEpoch: number; layoutEpoch: number; documentVersion: string;
     layoutRevision: number; layoutInput: string; extras: string; pixelRatio: number;
     provisional: boolean; parts: ReturnType<ResidentEngineSession['partGeometry']>;
+    /** Main holds object geometry for this frame; `selectedImage` when a picture in it is selected. */
+    objects: boolean; selectedImage: boolean;
   };
   selectionContext?: boolean;
   /** The document changed outside a command and its layout has not followed yet. */
@@ -218,6 +227,19 @@ function reportQueryParseFailure(frame: RetainedFrame, version: string, error: u
   console.error('[docx] display-list query parse failure', {
     error: error instanceof Error ? error.message : String(error), queryParseFailures: ++queryParseFailures,
   });
+}
+
+function buildPreviewLayoutInput(
+  source: string, layoutWithRegions: boolean, preview: ReturnType<typeof proposalRevisionPreview>,
+): string {
+  const input = JSON.parse(source);
+  const owner = layoutWithRegions ? input : input.workerOwned;
+  if (preview !== undefined || owner.renderEnv?.revisionPreview !== undefined) {
+    owner.renderEnv = { ...owner.renderEnv };
+    if (preview) owner.renderEnv.revisionPreview = preview;
+    else delete owner.renderEnv.revisionPreview;
+  }
+  return JSON.stringify(input);
 }
 
 function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
@@ -257,19 +279,22 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     clearProvisionalFinalPages();
     selectionLayout = undefined;
   };
+  let previewInput: { key: readonly [source: string, layoutWithRegions: boolean, preview: string]; input: string } | undefined;
   const layoutWithPreview = () => {
     laidOutReservations = appliedReservations;
-    const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
-    const owner = init.layoutWithRegions ? input : input.workerOwned;
+    const { layoutWithRegions } = init;
+    const source = layoutWithRegions ? init.layoutInput : layoutInput;
     const snapshot = registry.snapshot();
     const preview = proposalRevisionPreview(snapshot);
-    if (preview !== undefined || owner.renderEnv?.revisionPreview !== undefined) {
-      owner.renderEnv = { ...owner.renderEnv };
-      if (preview) owner.renderEnv.revisionPreview = preview;
-      else delete owner.renderEnv.revisionPreview;
+    const previewKey = preview === undefined ? '' : JSON.stringify(preview);
+    if (previewInput?.key[0] !== source || previewInput.key[1] !== layoutWithRegions || previewInput.key[2] !== previewKey) {
+      previewInput = {
+        key: [source, layoutWithRegions, previewKey],
+        input: buildPreviewLayoutInput(source, layoutWithRegions, preview),
+      };
     }
-    if (init.layoutWithRegions) engine.layoutDocumentWithRegionsAfterEdit(JSON.stringify(input));
-    else engine.layoutDocumentJson(JSON.stringify(input));
+    if (layoutWithRegions) engine.layoutDocumentWithRegionsAfterEdit(previewInput.input);
+    else engine.layoutDocumentJson(previewInput.input);
     layoutPreviewVersion = snapshot.previewVersion;
     if (commandFrameChanges) {
       commandFrameChanges.layoutPreviewVersion = layoutPreviewVersion;
@@ -501,11 +526,11 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           }
           if (caret && caret.height > 0 && !frame.pages[caret.pageIndex]?.page.unbuilt) {
             if (distance !== undefined) {
-              let top = 0;
-              const entries = frame.pages.map(({ page, pageIndex }) => {
-                const entry = { pageIndex, top, bottom: top + page.height };
-                top += page.height + CANVAS_PAGE_GAP_PX;
-                return entry;
+              const rasterScale = offscreenDpr * offscreenZoom;
+              const boxes = canvasPageStack(frame.pages.map(({ page }) => page), { scale: { rasterScale, unitScale: rasterScale } });
+              const entries = frame.pages.map(({ pageIndex }, index) => {
+                const { top, height } = boxes[index]!;
+                return { pageIndex, top, bottom: top + height };
               });
               const origin = entries[caret.pageIndex]!.top + caret.y + caret.height / 2;
               const target = origin + (direction === 'down' ? distance : -distance);
@@ -524,7 +549,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
       }
       buildPages();
       if (selectionNavigation) selectionNavigation.queryFrame = { frame, version };
-      return { frame, layoutRevision };
+      return { frame, layoutRevision, rasterScale: offscreenDpr * offscreenZoom };
     },
   });
   const changes: NonNullable<typeof commandFrameChanges> = {
@@ -613,6 +638,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     }
   };
   let revision = 0;
+  const stagedEcho = new StagedEchoPages();
   const host = createResidentCommandHost({
     init,
     registry: { handlers: {}, policies: {} },
@@ -626,7 +652,8 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           layout: { frame: retainedFrame, layoutRevision },
           glyphs: echoGlyphState.sources.provider(offscreenDpr * offscreenZoom, true),
         });
-        return projected?.glyphs ? projected : undefined;
+        return projected?.glyphs
+          ? stagedEcho.reuse(projected, retainedFrame, layoutRevision, offscreenDpr * offscreenZoom) : undefined;
       },
       deferFrame(ack) { deferredSelectionFrames.add(ack); },
     },
@@ -698,11 +725,17 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         if (command.command.kind === 'setFontEnvironment') {
           const prepared = preparedFonts.get(command);
           if (!prepared) throw new Error('Worker font environment was not prepared');
-          const snapshot = fonts.commit(prepared, (faces, chains) => {
+          const snapshot = fonts.commit(prepared, (faces, chains, progressive) => {
             engine.clearFonts();
             glyphCache = null;
+            setProgressiveFonts(null);
             const registered = registerCommandFonts(engine, faces);
             if (registered.ids.some(id => id === null)) throw new Error('Worker font registration failed');
+            commandFontSlots = {
+              ids: registered.ids,
+              substituteOf: faces.map((font) => font instanceof Uint8Array ? undefined : font.substituteOf),
+            };
+            setProgressiveFonts(openProgressiveFonts(progressive, init));
             const input = JSON.parse(init.layoutInput);
             input.measurement = { ...input.measurement, fontChains: chains };
             init.layoutInput = registered.remap(JSON.stringify(input));
@@ -791,6 +824,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         const relaid = layoutDirty;
         if (relaid) extras = frameExtras();
         layoutDirty = false;
+        const selectionStep = selectionOnly ||
+          (!!selectionContext && !full && !relaid && !updates.length && !pages.length && !viewport);
+        let enteredPages: readonly number[] = [];
         const preceding: Uint8Array[] = selectionOnly ? selectionFrames : [];
         let reuseGeometry = selectionOnly;
         const geometryPages = new Set<number>();
@@ -874,10 +910,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             }
             const caretPosition = position ?? displayPositionIndex(engine).positionOf(focus, 'body');
             if (caretPosition !== null) {
-              const version = engine.proposalEngine.version();
               const trailingCaretOnPage = (pageIndex: number) => {
                 const rect = focus.offset === length && caretPosition > 0
-                  ? queriesFor(retainedFrame!, version).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
+                  ? residentDisplayListQueries(engine, retainedFrame!.displayList).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
                 return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
               };
@@ -888,7 +923,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 trackBuilt(finalized.delta);
                 probed = true;
               };
-              let caret = queriesFor(retainedFrame, version).caretRect(caretPosition);
+              let caret = residentDisplayListQueries(engine, retainedFrame.displayList).caretRect(caretPosition);
               if (!caret || caret.height <= 0 || retainedFrame.pages[caret.pageIndex]?.page.unbuilt) {
                 for (const [pageId, pageIndex] of builtPages!) {
                   const page = retainedFrame.pages[pageIndex];
@@ -906,7 +941,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 if (caret && retainedFrame.pages[caret.pageIndex]?.page.unbuilt) candidates.add(caret.pageIndex);
                 for (const index of candidates) {
                   await install(engine.buildDisplayPagesFrame([index], retainedFrame!.frameEpoch));
-                  caret = queriesFor(retainedFrame!, version).caretRect(caretPosition);
+                  caret = residentDisplayListQueries(engine, retainedFrame!.displayList).caretRect(caretPosition);
                   if (!caret || caret.height <= 0 || retainedFrame!.pages[caret.pageIndex]?.page.unbuilt) {
                     caret = trailingCaretOnPage(index) ?? caret;
                   }
@@ -933,6 +968,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           if (caretPage !== undefined) keep.add(caretPage);
           for (let index = start; index < Math.min(end, retainedFrame.pages.length); index += 1) keep.add(index);
           const entering = [...keep].filter((index) => retainedFrame!.pages[index]?.page.unbuilt);
+          enteredPages = entering;
           if (entering.length) {
             first ??= finalized.delta;
             preceding.push(finalized.bytes);
@@ -974,7 +1010,11 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         if (viewport && !scaleOnlyViewport) {
           for (let index = viewport.start; index < Math.min(viewport.end, layout.frame.pages.length); index += 1) requestedPages.add(index);
         }
-        if ((frameWindow || viewport) && caretPage !== undefined && !scaleOnlyViewport) requestedPages.add(caretPage);
+        const caretPageId = caretPage === undefined ? undefined : layout.frame.pages[caretPage]?.pageId.toString();
+        if ((frameWindow || viewport) && caretPage !== undefined && !scaleOnlyViewport && (!selectionStep || probed ||
+          enteredPages.includes(caretPage) || (caretPageId !== undefined && pendingOffscreenPageIds.has(caretPageId)))) {
+          requestedPages.add(caretPage);
+        }
         if (!glyphCache) glyphCache = new GlyphCache({ provider: (fontId, glyphId) => engine.outlineGlyphJson(fontId, glyphId) });
         const pixelRatio = offscreenDpr * offscreenZoom;
         const echoRaster = changes.echoRaster;
@@ -984,10 +1024,14 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           engine: engine as DocxWorkerCommandEngine, selection: hooks.selection(), layout,
           glyphs: echoGlyphs.provider(pixelRatio),
         });
-        if (selectionContext && projectedEcho?.glyphs) requestedPages.add(projectedEcho.page.pageIndex);
-        const echoContext = projectedEcho?.glyphs && (full || requestedPages.has(projectedEcho.page.pageIndex) ||
+        const heldEcho = projectedEcho?.glyphs && !full && !requestedPages.has(projectedEcho.page.pageIndex) &&
+          !pendingOffscreenPageIds.has(projectedEcho.page.pageId)
+          ? stagedEcho.reuse(projectedEcho, layout.frame, layoutRevision, pixelRatio) : undefined;
+        if (selectionContext && projectedEcho?.glyphs && !heldEcho) requestedPages.add(projectedEcho.page.pageIndex);
+        const stagedEchoContext = projectedEcho?.glyphs && (full || requestedPages.has(projectedEcho.page.pageIndex) ||
           pendingOffscreenPageIds.has(projectedEcho.page.pageId))
           ? projectedEcho : undefined;
+        const echoContext = stagedEchoContext ?? heldEcho;
         const echoGlyphSets = echoGlyphs.unsent(echoContext);
         const images = new Map<string, ImageBitmap>();
         const failedImages = new Set<string>();
@@ -1042,13 +1086,13 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           return [{ pageId, pageIndex: retained.pageIndex }];
         });
         const presentation = await stageCommandPresentation({
-          layout, pixelRatio, echoContext,
+          layout, pixelRatio, echoContext: stagedEchoContext,
           pages: stagedPages,
           async rasterizePage(page) {
             const retained = retainedPageByKey(layout.frame, page.pageId);
             if (!retained) throw new Error('Command page is unavailable');
             const buffer = new OffscreenCanvas(1, 1);
-            await rasterizeDisplayPageToBackBuffer(buffer, retained.page, rasterOptions, pixelRatio);
+            await rasterizePage(buffer, retained.page, rasterOptions, pixelRatio);
             return buffer.transferToImageBitmap();
           },
           async rasterizeBackground(dependency) {
@@ -1058,11 +1102,12 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             const device = [rect.x, rect.y, rect.width, rect.height].map((value) => Math.round(value * pixelRatio)) as
               [number, number, number, number];
             const buffer = new OffscreenCanvas(device[2], device[3]);
-            await rasterizeDisplayPageToBackBuffer(buffer, echoBackgroundPage(retained, dependency), rasterOptions,
+            await rasterizePage(buffer, echoBackgroundPage(retained, dependency), rasterOptions,
               pixelRatio, 1, { x: device[0], y: device[1], width: device[2], height: device[3] });
             return buffer.transferToImageBitmap();
           },
         }).finally(() => { for (const image of images.values()) image.close(); });
+        stagedEcho.record(presentation.value, layout.frame, layoutRevision, pixelRatio, stagedEchoContext, full);
         if (echoContext) changes.echoRaster = { pageId: echoContext.page.pageId, pixelRatio };
         else if (stagedPages.some((page) => page.pageId === echoRaster?.pageId)) changes.echoRaster = undefined;
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
@@ -1081,6 +1126,11 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             ...retainedFrame!, pages: [...geometryPages].map(index => retainedFrame!.pages[index]!),
           })].sort((a, b) => a.pageIndex - b.pageIndex);
         }
+        const readOnly = hooks.editState().readOnly;
+        const geometryKept = selectionOnly && reuseGeometry && !geometryPages.size && !shown.layoutProvisional && !readOnly &&
+          publishedGeometry!.objects && !publishedGeometry!.selectedImage && !selectsImage(engine, selected);
+        const geometry = geometryKept || readOnly || shown.layoutProvisional ? undefined
+          : await readResidentFrameGeometry(engine, retainedFrame!, selected, layoutRevision);
         const built = buildCommandFrame({
           frame: finalized.bytes,
           metadata: first
@@ -1093,8 +1143,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             ? readDocxSelectionFocus(engine, selected, layout) ?? undefined : undefined,
           ...(fonts.snapshot ? { fontEnvironment: fonts.snapshot } : {}),
           parts,
-          geometry: hooks.editState().readOnly || shown.layoutProvisional ? undefined
-            : await readResidentFrameGeometry(engine, retainedFrame!, hooks.selection(), layoutRevision),
+          ...(geometry ? { geometry } : {}), ...(geometryKept ? { geometryKept: true as const } : {}),
           ...shown, echoContext, ...(echoGlyphSets.length ? { echoGlyphSets } : {}), stagedPresentation: presentation.value,
           ...(laidOutReservations ? { reservations: laidOutReservations } : {}),
         });
@@ -1104,6 +1153,8 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           frameEpoch: retainedFrame!.frameEpoch, docEpoch: retainedFrame!.docEpoch, layoutEpoch: retainedFrame!.layoutEpoch,
           documentVersion, layoutRevision, layoutInput: init.layoutInput, extras, pixelRatio,
           provisional: prefix !== null, parts,
+          objects: geometryKept || geometry !== undefined,
+          selectedImage: !geometryKept && !!geometry?.objects.some((object) => object.kind === 'image' && object.selected === true),
         };
         changes.reviewFrame = { frameEpoch: retainedFrame!.frameEpoch, previewVersion: framePreviewVersion };
         pendingUpdates = [];
@@ -1113,7 +1164,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     },
   });
   commandInit = init;
-  commandQueries = queriesFor;
+  commandQueries = (frame) => residentDisplayListQueries(engine, frame.displayList);
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
@@ -1124,6 +1175,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     commandShownText = null;
     selectionQueries?.queries.dispose();
     selectionQueries = undefined;
+    releaseResidentDisplayListQueries(engine);
     releaseResidentSelectionReads(engine);
   };
   commandHost = host;
@@ -1228,14 +1280,37 @@ function postCommandFrame(
       ...(frame.payload.pageFrames ? { pageFrames: [...frame.payload.pageFrames, frame.payload.frame] } : {}),
       commandFrame: { session: init.session, incarnation: init.incarnation, epoch: init.epoch, frame },
     }, [...transfer, ...(isTransferResult(result) ? result.transfer : [])]);
-  }).catch((error: unknown) => {
+  }).catch((error: unknown) => commandFrameFailed(id, host, error));
+}
+
+/** Answers `id` with the ack in `result` and the next command frame on it, in one message. */
+function replyCommandWithFrame(id: number, result: DocxCommandReply): void {
+  const host = requireCommandHost();
+  const ack = isTransferResult(result) ? result.value : result;
+  void host.frame().then((rendered) => {
     if (commandHost !== host) {
       replyFailure(id, new SessionFailure('disposed', 'Worker command document was replaced'));
       return;
     }
-    reply({ id, ok: false, terminal: true, error: error instanceof Error ? error.message : String(error),
-      failureCode: error instanceof SessionFailure ? error.code : 'message' });
-  });
+    const frame = isTransferResult(rendered) ? rendered.value : rendered;
+    const { echoContext: _early, ...withoutContext } = ack;
+    reply({ id, ok: true, commandAck: { ...(frame.payload.echoContext ? withoutContext : ack), frame } },
+      [...(isTransferResult(result) ? result.transfer : []), ...(isTransferResult(rendered) ? rendered.transfer : [])]);
+  }).catch((error: unknown) => commandFrameFailed(id, host, error));
+}
+
+function commandFrameFailed(id: number, host: DocxCommandHost, error: unknown): void {
+  if (commandHost !== host) {
+    replyFailure(id, new SessionFailure('disposed', 'Worker command document was replaced'));
+    return;
+  }
+  if (isEngineTrap(error)) {
+    trapped(id, error as Error);
+    return;
+  }
+  if (isCommandOutcomeUnknownError(error) && isEngineTrap(error.cause)) commandEnginePoisoned = true;
+  reply({ id, ok: false, terminal: true, error: error instanceof Error ? error.message : String(error),
+    failureCode: error instanceof SessionFailure ? error.code : 'message' });
 }
 let positionIndex: { session: ResidentEngineSession; index: DisplayPositionIndex } | null = null;
 
@@ -1296,14 +1371,27 @@ interface SaveWarmup {
 let saveWarmup: SaveWarmup | null = null;
 const SAVE_WARMUP_IDLE_MS = 300;
 const SAVE_WARMUP_INPUT_IDLE_MS = 600;
-const SAVE_WARMUP_MIN_HEADROOM_BYTES = 64 * 1024 * 1024;
-const SAVE_WARMUP_HEADROOM_FRACTION = 0.25;
 const SAVE_SEED_MAX_PARAGRAPHS = 4096;
 const SAVE_SEED_MAX_INFLATED_BYTES = 16 * 1024 * 1024;
-const SAVE_SEED_SLICE_BYTES = 16 * 1024;
-const SAVE_SEED_MIN_SLICE_BYTES = 2 * 1024;
-const SAVE_SEED_MAX_SLICE_BYTES = 1024 * 1024;
+export const SAVE_SEED_SLICE_BYTES = 16 * 1024;
+export const SAVE_SEED_MIN_SLICE_BYTES = 2 * 1024;
+export const SAVE_SEED_MAX_SLICE_BYTES = 1024 * 1024;
 const SAVE_SEED_SLICE_TARGET_MS = 10;
+export const SAVE_SEED_MAX_GROWTH = 2;
+
+/**
+ * The budget of the next save seed prime slice: `targetMs` at the rate the last slice charged
+ * its cost, at most `maxGrowth` times `current`, between the floor and the cap; a slice that
+ * charged nothing keeps `current`.
+ */
+export function nextPrimeByteBudget(
+  current: number, charged: number, elapsedMs: number, targetMs: number, maxGrowth: number,
+): number {
+  if (charged <= 0) return current;
+  const measured = Math.round((targetMs * charged) / Math.max(elapsedMs, 1));
+  return Math.min(SAVE_SEED_MAX_SLICE_BYTES, Math.max(SAVE_SEED_MIN_SLICE_BYTES,
+    Math.min(measured, current * maxGrowth)));
+}
 /** Toolbar metadata of the parsed document a source open seeded, read once. */
 let openedParsedToolbar: (() => DocxToolbarMetadata) | null = null;
 let sourcePreviewing = false;
@@ -1311,6 +1399,7 @@ let editorSaves: ResidentSaveRecord = { full: false };
 let saveSeedStatesPrimed = false;
 class SaveUnavailableError extends Error {}
 class SourceCutKeptError extends Error {}
+class InvalidSelectionError extends Error {}
 let openedVersion: string | null | undefined;
 /** A change before the whole document's first frame leaves no frame as opened. */
 function noteDocumentChange(): void {
@@ -1344,6 +1433,32 @@ let fontsRevision = -1;
 let retainedFrame: RetainedFrame | null = null;
 let glyphCache: GlyphCache | null = null;
 let echoGlyphState: EchoGlyphState | null = null;
+let progressiveFonts: ResidentProgressiveFonts | null = null;
+/** Set while `commandInit` builds and sends its reply: whole-face requests wait until the host knows the session. */
+let holdWholeFaceRequests = false;
+let heldWholeFaceRequest: { session: string; incarnation: number; epoch: number } | null = null;
+
+/** Replaces the sliced faces of the registered fonts; the old ones stop installing outlines. */
+function setProgressiveFonts(next: ResidentProgressiveFonts | null): void {
+  if (progressiveFonts !== next) progressiveFonts?.dispose();
+  progressiveFonts = next;
+}
+
+function requestWholeFaces(identity: { session: string; incarnation: number; epoch: number }): void {
+  if (holdWholeFaceRequests) {
+    heldWholeFaceRequest = identity;
+    return;
+  }
+  reply({ id: 0, ok: true, fontRequirementsHint: { ...identity, wholeFaces: true } });
+}
+
+function releaseWholeFaceRequests(): void {
+  holdWholeFaceRequests = false;
+  const held = heldWholeFaceRequest;
+  heldWholeFaceRequest = null;
+  if (held) requestWholeFaces(held);
+}
+let commandFontSlots: { ids: (number | null)[]; substituteOf: (number | undefined)[] } | null = null;
 let echoGlyphGeneration = 0;
 const offscreenCanvases = new Map<string, OffscreenCanvas>();
 const offscreenBackBuffers = new Map<string, OffscreenCanvas>();
@@ -1364,6 +1479,7 @@ let paintedCaretKey: string | null = null;
 let caretStage: OffscreenCanvas | null = null;
 const intactBackBuffers = new Set<string>();
 let trap: Error | null = null;
+let commandEnginePoisoned = false;
 let projectionFailure: SessionFailure | null = null;
 // A bootstrap laid out only the body's first pages: the request to finish
 // it, then the finished layout until `completeLayout` hands it over.
@@ -1433,7 +1549,12 @@ function reportProgress(): void {
 }
 Object.assign(globalThis, { __betterofficeEngineProgress: reportProgress });
 
-function startWorker(workerScope: DedicatedWorkerGlobalScope): void {
+const WORKER_STARTED = Symbol.for('betteroffice.docx.worker.started');
+
+export function startWorker(workerScope: DedicatedWorkerGlobalScope): void {
+  const flags = workerScope as unknown as Record<symbol, unknown>;
+  if (flags[WORKER_STARTED]) return;
+  flags[WORKER_STARTED] = true;
   scope = workerScope;
   scope.onmessage = (
     event: MessageEvent<DocxEngineWorkerRequest | DocxEngineWorkerHostModule>
@@ -1455,7 +1576,6 @@ function startWorker(workerScope: DedicatedWorkerGlobalScope): void {
   scope.onmessageerror = () => resolveHostEditModule(null);
 }
 
-startWorker(sessionWorkerScope() as unknown as DedicatedWorkerGlobalScope);
 
 function nextHostEditModule(): Promise<WebAssembly.Module | null> {
   if (!shipsWasmAsset) return Promise.resolve(null);
@@ -1548,6 +1668,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
     kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
+    kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
     kind === 'setTableBorders' || kind === 'setTableProperties';
 }
@@ -1591,25 +1712,27 @@ function replyDropped(response: DocxEngineWorkerResponse & { ok: true }): void {
 function replyFailure(id: number, error: unknown): void {
   // Once trapped, every failure is the trap's, answered once per request.
   const failure = trap ?? error;
-  if (!trap && projectionFailure) {
+  if (isEngineTrap(failure)) {
+    trapped(id, failure as Error);
+    return;
+  }
+  const unknownOutcome = isCommandOutcomeUnknownError(failure);
+  if (unknownOutcome && isEngineTrap(failure.cause)) commandEnginePoisoned = true;
+  if (projectionFailure) {
     reply({ id, ok: false, terminal: true, error: projectionFailure.message, failureCode: projectionFailure.code });
     return;
   }
-  if (isCommandOutcomeUnknownError(failure) || failure instanceof SessionFailure) {
-    const message = collaboration && isCommandOutcomeUnknownError(failure)
+  if (unknownOutcome || failure instanceof SessionFailure) {
+    const message = collaboration && unknownOutcome
       ? `Command ${failure.refusal.seq} has an unknown outcome` : failure.message;
     reply({
       id, ok: false, error: message,
       commandError: {
         name: failure.name, message,
-        ...(isCommandOutcomeUnknownError(failure) ? { refusal: failure.refusal } : {}),
+        ...(unknownOutcome ? { refusal: failure.refusal } : {}),
       },
       ...(failure instanceof SessionFailure ? { failureCode: failure.code } : {}),
     });
-    return;
-  }
-  if (isEngineTrap(failure)) {
-    trapped(id, failure as Error);
     return;
   }
   reply({
@@ -1618,6 +1741,8 @@ function replyFailure(id: number, error: unknown): void {
     error: error instanceof Error ? error.message : String(error),
     ...(failure instanceof SaveUnavailableError ? { code: 'save-unavailable' as const } : {}),
     ...(failure instanceof SourceCutKeptError ? { code: 'cut-kept' as const } : {}),
+    ...(failure instanceof InvalidSelectionError ? { code: 'invalid-selection' as const } : {}),
+    ...(isTableUnavailableRefusal(failure) ? { code: 'table-unavailable' as const } : {}),
   });
 }
 
@@ -1628,7 +1753,7 @@ function trapped(id: number, error: Error): void {
   trap = error;
   let memory: ReturnType<typeof wasmModuleMemories> = [];
   try { memory = wasmModuleMemories(); } catch {}
-  const failed = memory.find((module) => module.label === 'docx-edit')?.failedAllocationBytes ?? 0;
+  const failed = outOfMemoryBytes(error, memory);
   reply({
     id,
     ok: false,
@@ -1730,18 +1855,30 @@ async function handle(request: ScheduledRequest): Promise<void> {
     unsubscribe?.();
     unsubscribe = null;
     pendingUpdates = [];
-    replyCommand(request.id, 'commandInitial', await bindResidentCommands(init).initial());
+    setProgressiveFonts(openProgressiveFonts(init.progressiveFonts, init));
+    holdWholeFaceRequests = true;
+    try {
+      replyCommand(request.id, 'commandInitial', await bindResidentCommands(init).initial());
+    } finally {
+      releaseWholeFaceRequests();
+    }
     return;
   }
   if (request.type === 'edit') {
     if (!commandLayout) await completeProvisionalLayout();
-    noteDocumentChange();
-    fontRequirements = null;
-    completedLayout = null;
+    if (!isSelectionStepCommand(request.command.kind)) {
+      noteDocumentChange();
+      fontRequirements = null;
+      completedLayout = null;
+    }
     const result = await requireCommandHost().handler(undefined, request.command);
-    replyCommand(request.id, 'commandAck', result);
     const ack = isTransferResult(result) ? result.value : result;
-    if (deferredSelectionFrames.delete(ack)) postCommandFrame(0);
+    if (!deferredSelectionFrames.delete(ack)) replyCommand(request.id, 'commandAck', result);
+    else if (scheduler.pending().foreground === 0) replyCommandWithFrame(request.id, result);
+    else {
+      replyCommand(request.id, 'commandAck', result);
+      postCommandFrame(0);
+    }
     return;
   }
   if (request.type === 'checkpoint') {
@@ -2251,29 +2388,29 @@ async function handle(request: ScheduledRequest): Promise<void> {
           mediaDataUrl: (source: string) => resident.mediaDataUrl(source),
         };
         const { anchor, focus } = request.read.selection;
-        const cells = session.cellSelection();
+        const cells = request.read.cells === undefined ? session.cellSelection() : request.read.cells;
         const multiCell = !!cells && (cells.anchor.story !== cells.head.story ||
           cells.anchor.tableIndex !== cells.head.tableIndex ||
           cells.anchor.row !== cells.head.row || cells.anchor.column !== cells.head.column);
         if (multiCell && cells) {
-          const payload = clipboardTablePayload(
-            session.tablePayload(cells.anchor.story, cells.anchor.tableIndex),
-          );
-          const holds = !!payload &&
-            tableAnchors(payload).anchors.some(
-              (cell) => focus.story === cell.story || focus.story.startsWith(`${cell.story}:`),
-            );
+          const raw = session.tablePayload(cells.anchor.story, cells.anchor.tableIndex);
+          if (raw && isUnavailableTablePayload(raw)) throw tableUnavailableError();
+          const payload = clipboardTablePayload(raw);
+          const anchors = payload ? tableAnchors(payload).anchors : [];
+          const holds = anchors.some((cell) => focus.story === cell.story) ||
+            (anchors.some((cell) => focus.story.startsWith(`${cell.story}:`)) &&
+              shownStory(session, rootOf(focus.story), null, focus.story));
           if (holds) {
             value = readClipboardSlice(reader, { cells });
             break;
           }
         }
-        if (anchor.story !== focus.story) throw new Error('Cross-story selection is unavailable');
+        if (anchor.story !== focus.story) throw new InvalidSelectionError('Cross-story selection is unavailable');
         value = readClipboardSlice(reader, {
           story: anchor.story,
           from: storyOffsetForLoc(session.geometryReader, anchor),
           to: storyOffsetForLoc(session.geometryReader, focus),
-        });
+        }, commandInit ? (JSON.parse(commandInit.layoutInput) as { renderEnv?: YrsRenderEnv }).renderEnv?.themeColors : undefined);
         break;
       }
       case 'validateEdits':
@@ -2288,6 +2425,10 @@ async function handle(request: ScheduledRequest): Promise<void> {
         } finally { queries?.dispose(); }
         break;
       }
+      case 'fontOutlinesInstalled':
+        await progressiveFonts?.whenInstalled();
+        value = { lateInstalls: progressiveFonts?.lateInstalls ?? 0 };
+        break;
       case 'partSnapshot':
         value = { metadata: partMetadata(session.partDocument()), geometry: retainedFrame && retainedLayoutVersion === engine.version() ? session.partGeometry(retainedFrame) : [],
           frameEpoch: retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame.frameEpoch : null, layoutRevision };
@@ -2296,7 +2437,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = readResidentProperties(session, request.read.target);
         break;
       case 'sectionProperties':
-        value = session.sectionProperties();
+        value = session.sectionProperties(request.read.paragraphs);
         break;
       case 'exportStructuredWithPages': {
         if (commandLayout?.complete()) postCommandFrame(0);
@@ -2485,6 +2626,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
         break;
       case 'headings':
         value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        break;
+      case 'pageTexts':
+        value = !retainedFrame || retainedLayoutVersion !== engine.version() ||
+          (request.read.expectFrameEpoch !== undefined && request.read.expectFrameEpoch !== retainedFrame.frameEpoch) ||
+          (request.read.expectLayoutRevision !== undefined && request.read.expectLayoutRevision !== layoutRevision)
+          ? null : { pages: JSON.parse(session.pageTextsJson(Uint32Array.from(request.read.pages))),
+            frameEpoch: retainedFrame.frameEpoch, layoutRevision };
         break;
       case 'adjacentRevision':
         value = readAdjacentRevision(session.geometryReader, request.read.selection, request.read.direction,
@@ -2812,7 +2960,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
       id: request.id,
       ok: false,
       error: message,
-      residentUnavailable: message.includes('resident input state is not ready'),
+      // A write into a table cell with no story is refused before the engine changes anything.
+      residentUnavailable: message.includes('resident input state is not ready') ||
+        (pendingUpdates.length === 0 && isCellHasNoStoryRefusal(error)),
       // The edit committed here but never reached the host: this replica is
       // no longer the host's, so the host must replace it.
       ...(pendingUpdates.length > 0 ? { terminal: true } : {}),
@@ -2902,12 +3052,17 @@ function hydrate(
     if (snapshot.fontsBaseRevision === undefined) {
       session.clearFonts();
       glyphCache = null;
+      setProgressiveFonts(null);
       for (const pageId of activeOffscreenPageIds) pendingOffscreenPageIds.add(pageId);
       intactBackBuffers.clear();
     }
     fontsRevision = -1;
     if (commandFonts) {
       const registered = registerCommandFonts(session, snapshot.fonts);
+      commandFontSlots = {
+        ids: registered.ids,
+        substituteOf: snapshot.fonts.map((font) => font instanceof Uint8Array ? undefined : font.substituteOf),
+      };
       const chains = typeof commandFonts.fontRegistrationSlots === 'object'
         ? commandFonts.fontRegistrationSlots.fontChains : undefined;
       snapshot.layoutInput = registered.remap(snapshot.layoutInput, chains);
@@ -3203,6 +3358,58 @@ const scheduler = createResidentScheduler({
   failed: () => {},
 });
 
+/**
+ * The sliced font slots of the fonts just registered; null without any. A face
+ * whose outlines the engine refuses asks the host, which owns `identity`, for
+ * its whole faces.
+ */
+function openProgressiveFonts(
+  specs: readonly ProgressiveFontSpec[] | undefined,
+  identity: { session: string; incarnation: number; epoch: number } | null,
+): ResidentProgressiveFonts | null {
+  const owner = session;
+  const slots = commandFontSlots;
+  if (!owner || !slots || !specs?.length) return null;
+  const fonts = new ResidentProgressiveFonts(
+    specs, slots.ids, slots.substituteOf,
+    { updateFontOutlines: (fontId, bytes) => owner.updateFontOutlines(fontId, bytes) },
+    async (encoded, maxOutput) => copyDecodedFace(decodePackedFontFace(new Uint8Array(encoded), 'zstd', undefined, maxOutput)).font,
+  );
+  if (fonts.size === 0) return null;
+  fonts.onLateInstall(() => {
+    if (session !== owner || progressiveFonts !== fonts) return;
+    glyphCache = null;
+    echoGlyphState = null;
+    if (commandFrameChanges) commandFrameChanges.repaintPictures = true;
+    if (commandHost) postCommandFrame(0);
+  });
+  if (identity) {
+    fonts.onRefused(() => {
+      if (session !== owner || progressiveFonts !== fonts) return;
+      requestWholeFaces(identity);
+    });
+  }
+  return fonts;
+}
+
+/** Rasterizes a page once the outlines it draws from sliced faces are installed, or their wait runs out. */
+async function rasterizePage(...args: Parameters<typeof rasterizeDisplayPageToBackBuffer>): Promise<void> {
+  await ensureProgressiveOutlines([args[1]]);
+  await rasterizeDisplayPageToBackBuffer(...args);
+}
+
+/** Installs the outlines `pages` draw from sliced faces, then drops their stale cached outlines. */
+async function ensureProgressiveOutlines(pages: Iterable<unknown>): Promise<void> {
+  const fonts = progressiveFonts;
+  if (!fonts) return;
+  const glyphs = new Map<number, Set<number>>();
+  for (const page of pages) glyphsByFont(page, glyphs);
+  const changed = await fonts.ensure(glyphs);
+  if (changed.size === 0 || fonts !== progressiveFonts) return;
+  glyphCache?.invalidateFonts(fonts.fontIdsOf(changed));
+  echoGlyphState = null;
+}
+
 function supersedeBackgroundPageBuild(): void {
   const build = backgroundPageBuild;
   if (!build) return;
@@ -3430,6 +3637,7 @@ function destroySession(keepSurfaces = false): void {
   scheduler.cancel((task) => task.kind === 'saveSeedPrime');
   saveWarmupOwner = null;
   collaboration?.dispose(); collaboration = null;
+  commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
   forgetRequirementsCache();
@@ -3441,6 +3649,7 @@ function destroySession(keepSurfaces = false): void {
   proposals = null;
   releaseCommandHost?.();
   releaseCommandHost = null;
+  if (session) releaseResidentDisplayListQueries(session);
   session?.destroy();
   closeHostImages();
   lastProposalMirrorVersion = null;
@@ -3478,6 +3687,8 @@ function destroySession(keepSurfaces = false): void {
   completedLayout = null;
   retainedFrame = null;
   glyphCache = null;
+  setProgressiveFonts(null);
+  commandFontSlots = null;
   offscreenBackBuffers.clear();
   pendingOffscreenPageIds.clear();
   if (!keepSurfaces) {
@@ -3667,6 +3878,7 @@ async function replySourcePreview(
     fonts: init.fonts, fontsRevision: 0, renderInputs: [], measureInputs: [],
     layoutInput: init.layoutInput, layoutWithRegions: true, layoutRevision: 1, partialDocument: cutPartial,
   }, pages, true, false, undefined, undefined, init.fontRegistrationSlots ? init : undefined);
+  setProgressiveFonts(openProgressiveFonts(preview.progressiveFonts, null));
   if (layout.provisional) incompleteLayout = {
     layoutInput: init.layoutInput, workerAuthoritative: true, extras: init.extras,
   };
@@ -3804,7 +4016,7 @@ async function replayOffscreen(
           return session!.outlineGlyphJson(fontId, glyphId);
         } catch (error) {
           // The raster paints on with browser text, so running out of memory is answered here.
-          if (isEngineTrap(error) && editFailedAllocationBytes() > 0) {
+          if (isEngineTrap(error) && outOfMemoryBytes(error as Error, wasmModuleMemories()) > 0) {
             trapped(handlingId, error as Error);
           }
           throw error;
@@ -3859,7 +4071,7 @@ async function replayOffscreen(
       continue;
     }
     preparations.push(
-      rasterizeDisplayPageToBackBuffer(
+      rasterizePage(
         resolvedBuffer,
         page,
         { glyphCache: glyphCache ?? undefined, ...(images ? { resolveImage: images.resolve } : {}) },
@@ -3904,8 +4116,16 @@ function exactBuffer(bytes: Uint8Array): ArrayBuffer {
   return exactFrameBuffer(bytes);
 }
 
-function editFailedAllocationBytes(): number {
-  return wasmModuleMemories().find((module) => module.label === 'docx-edit')?.failedAllocationBytes ?? 0;
+/**
+ * The size of the allocation a trap ran out of memory on, or 0 for any other trap. A native call
+ * past its heap limit names the allocation in its own error, while the native failed-bytes
+ * counter outlives the call; a wasm module that trapped is dead, so its counter is this trap's.
+ */
+function outOfMemoryBytes(error: Error, memory: ReturnType<typeof wasmModuleMemories>): number {
+  const budget = nativeBudgetFailure(error.message);
+  if (budget) return budget.bytes;
+  const edit = memory.find((module) => module.label === 'docx-edit');
+  return edit && !edit.native ? edit.failedAllocationBytes ?? 0 : 0;
 }
 
 let pipeOutputTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3941,7 +4161,7 @@ function preloadSaveWasm(): Promise<void> {
 
 function canPreloadSaveWasm(): boolean {
   return !!session && !previewing && !sourcePreviewing && commandInit?.readOnly !== true &&
-    (!!openedSource || openedParsed) && !trap && !projectionFailure;
+    (!!openedSource || openedParsed) && !trap && !commandEnginePoisoned && !projectionFailure;
 }
 
 /**
@@ -3954,7 +4174,7 @@ function primeSaveSeedStatesOnce(): void {
   if (saveSeedStatesPrimed || !session || !commandHost || !canPreloadSaveWasm() || slicedCompletion ||
     incompleteLayout || commandLayout?.certifiedPages() != null) return;
   saveSeedStatesPrimed = true;
-  if (!saveWarmupHasHeadroom()) return;
+  if (!currentSaveWarmupPolicy().primeSeeds) return;
   const owner = session;
   let maxBytes = SAVE_SEED_SLICE_BYTES;
   scheduler.schedule({
@@ -3969,9 +4189,8 @@ function primeSaveSeedStatesOnce(): void {
       const started = performance.now();
       const state = owner.primeSaveSeedStatesSlice(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES, maxBytes);
       const elapsed = performance.now() - started;
-      const target = Math.min(budgetMs, SAVE_SEED_SLICE_TARGET_MS);
-      maxBytes = Math.min(SAVE_SEED_MAX_SLICE_BYTES, Math.max(SAVE_SEED_MIN_SLICE_BYTES,
-        Math.round((maxBytes * target) / Math.max(1, elapsed))));
+      maxBytes = nextPrimeByteBudget(maxBytes, owner.primeLastSliceCost(), elapsed,
+        Math.min(budgetMs, SAVE_SEED_SLICE_TARGET_MS), SAVE_SEED_MAX_GROWTH);
       return state === 1 ? 'yield' : 'done';
     },
   });
@@ -4020,25 +4239,21 @@ function interruptSaveWarmup(type: string): void {
 
 function saveWarmupCurrent(attempt: SaveWarmup): boolean {
   return !attempt.cancelled && session === attempt.owner && saveWarmupOwner === attempt.owner &&
-    canPreloadSaveWasm() && saveWarmupHasHeadroom();
+    canPreloadSaveWasm() && currentSaveWarmupPolicy().warm;
 }
 
-function saveWarmupHasHeadroom(): boolean {
+function currentSaveWarmupPolicy(): SaveWarmupPolicy {
   const configured = openedDocument?.heapLimitBytes;
-  if (configured !== undefined && (!Number.isSafeInteger(configured) || configured <= 0)) return false;
+  const unread = saveWarmupPolicy(engineKind, configured, undefined);
+  if (unread.reason === 'no-limit') return unread;
   let memory: ReturnType<typeof wasmModuleMemories>[number] | undefined;
   try {
     memory = wasmModuleMemories().find((module) => module.label === 'docx-edit');
   } catch (error) {
     if (isEngineTrap(error)) trapped(0, error as Error);
-    return false;
+    return unread;
   }
-  const limit = Math.min(configured ?? WASM32_MEMORY_LIMIT_BYTES,
-    memory?.maximumBytes ?? WASM32_MEMORY_LIMIT_BYTES, WASM32_MEMORY_LIMIT_BYTES);
-  if (!Number.isSafeInteger(limit) || limit <= 0) return false;
-  const live = memory?.liveBytes;
-  return typeof live === 'number' && Number.isSafeInteger(live) && live >= 0 &&
-    limit - live >= Math.max(SAVE_WARMUP_MIN_HEADROOM_BYTES, limit * SAVE_WARMUP_HEADROOM_FRACTION);
+  return saveWarmupPolicy(engineKind, configured, memory);
 }
 
 function yieldSaveWarmup(attempt: SaveWarmup): Promise<void> {
@@ -4065,13 +4280,13 @@ function yieldSaveWarmup(attempt: SaveWarmup): Promise<void> {
 
 function scheduleSaveWarmup(): void {
   if (saveWarmupTimer !== null || saveWarmup || !saveWarmupOwner || session !== saveWarmupOwner ||
-    saveWarmupFinished || saveWarmupAttempts >= 2 || !canPreloadSaveWasm() || !saveWarmupHasHeadroom()) return;
+    saveWarmupFinished || saveWarmupAttempts >= 2 || !canPreloadSaveWasm() || !currentSaveWarmupPolicy().warm) return;
   const owner = saveWarmupOwner;
   const delay = Math.max(0, saveWarmupRequestAt + SAVE_WARMUP_IDLE_MS - performance.now(),
     saveWarmupInputAt + SAVE_WARMUP_INPUT_IDLE_MS - performance.now());
   saveWarmupTimer = setTimeout(() => {
     saveWarmupTimer = null;
-    if (session !== owner || !canPreloadSaveWasm() || saveWarmupFinished || !saveWarmupHasHeadroom()) return;
+    if (session !== owner || !canPreloadSaveWasm() || saveWarmupFinished || !currentSaveWarmupPolicy().warm) return;
     const attempt: SaveWarmup = { owner, cancelled: false };
     saveWarmup = attempt;
     void yieldSaveWarmup(attempt).then(async () => {
@@ -4103,9 +4318,19 @@ function reply(
   // A trap the raster painted past fails the request that would succeed, and
   // every request waiting on it, through the paths that answer failures.
   if (trap && response.ok) throw trap;
-  const drained = collaboration?.drain();
+  if (!response.ok && response.failureCode === 'trap') commandEnginePoisoned = true;
+  const canReadEngine = trap === null && !commandEnginePoisoned;
+  let drained;
+  try {
+    drained = collaboration?.drain(canReadEngine);
+  } catch (error) {
+    if (trap || !isEngineTrap(error)) throw error;
+    trapped(response.id, error as Error);
+    return;
+  }
   const { transfer: piped = [], ...collabUpdates } = drained ?? {};
+  const memories = memory ?? (canReadEngine ? wasmModuleMemories() : undefined);
   scope.postMessage({ ...response, ...(drained ? { collabUpdates: { ...collabUpdates,
     ...(commandInit ? { session: commandInit.session, incarnation: commandInit.incarnation, epoch: commandInit.epoch } : {}) } } : {}),
-    memory: memory ?? wasmModuleMemories() }, [...transfer, ...(drained?.updates ?? []), ...piped]);
+    ...(memories && { memory: memories }) }, [...transfer, ...(drained?.updates ?? []), ...piped]);
 }

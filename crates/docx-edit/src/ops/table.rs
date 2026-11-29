@@ -15,13 +15,12 @@ use serde_json::Value;
 use yrs::types::Attrs;
 use yrs::types::text::YChange;
 use yrs::{
-    Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextPrelim, TextRef, Transact,
-    TransactionMut,
+    Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
-use crate::ops::paragraph_content_before;
+use crate::ops::{paragraph_content_before, utf16_len};
 use crate::seed::border_side_sources;
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
@@ -294,17 +293,16 @@ fn record_row_revision(resolved: &mut Vec<String>, value: Option<&Any>) {
     }
 }
 
-fn shared_any<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> OpResult<Any> {
-    match map.get(txn, key) {
-        Some(Out::Any(value)) => Ok(value),
-        _ => Err(invalid(format!("table is missing {key}"))),
-    }
-}
-
 fn read_table<T: ReadTxn>(map: &MapRef, txn: &T) -> OpResult<TableData> {
-    let tbl_pr = any_map(&shared_any(map, txn, "tblPr")?, "tblPr")?;
-    let grid = any_array(&shared_any(map, txn, "grid")?, "grid")?;
-    let row_values = any_array(&shared_any(map, txn, "rows")?, "rows")?;
+    let payload =
+        crate::unavailable_tables::table_payload(map, txn).ok_or(OpError::TableUnavailable)?;
+    let plain = |value: Out, key: &str| match value {
+        Out::Any(value) => Ok(value),
+        _ => Err(invalid(format!("table is missing {key}"))),
+    };
+    let tbl_pr = any_map(&plain(payload.tbl_pr, "tblPr")?, "tblPr")?;
+    let grid = any_array(&plain(payload.grid, "grid")?, "grid")?;
+    let row_values = any_array(&plain(payload.rows, "rows")?, "rows")?;
     if row_values.is_empty() {
         return Err(invalid("table must contain at least one row"));
     }
@@ -512,6 +510,91 @@ struct FragmentTable {
 struct FragmentBuild {
     created_story_ids: Vec<String>,
     new_para_ids: Vec<String>,
+    revision_ids: HashMap<String, String>,
+}
+
+impl FragmentBuild {
+    fn attrs<T: ReadTxn>(&mut self, doc: &EditingDoc, txn: &T, attrs: &Attrs) -> Attrs {
+        attrs
+            .iter()
+            .map(|(key, value)| (key.clone(), self.value(doc, txn, key, value)))
+            .collect()
+    }
+
+    fn properties<T: ReadTxn>(
+        &mut self,
+        doc: &EditingDoc,
+        txn: &T,
+        properties: &HashMap<String, Any>,
+    ) -> HashMap<String, Any> {
+        properties
+            .iter()
+            .map(|(key, value)| (key.clone(), self.value(doc, txn, key, value)))
+            .collect()
+    }
+
+    fn value<T: ReadTxn>(&mut self, doc: &EditingDoc, txn: &T, key: &str, value: &Any) -> Any {
+        let mut value = value.clone();
+        self.remap_revisions(doc, txn, key, &mut value);
+        value
+    }
+
+    fn remap_revisions<T: ReadTxn>(
+        &mut self,
+        doc: &EditingDoc,
+        txn: &T,
+        key: &str,
+        value: &mut Any,
+    ) {
+        if matches!(
+            key,
+            "ins"
+                | "del"
+                | "rPrChange"
+                | "pPrChange"
+                | "pPrIns"
+                | "pPrDel"
+                | "trIns"
+                | "trDel"
+                | "cellMarker"
+        ) && let Some((id, ..)) = crate::queries::revision_parts(value)
+            && let Any::Map(values) = value
+        {
+            let values = Arc::make_mut(values);
+            let identity = match values.get("info") {
+                Some(Any::Map(info)) => info.as_ref(),
+                _ => values,
+            };
+            let key = if identity.contains_key("id") {
+                "id"
+            } else {
+                "revisionId"
+            };
+            let id = self
+                .revision_ids
+                .entry(id)
+                .or_insert_with(|| doc.next_id(txn));
+            let id = Any::from(id.as_str());
+            if let Some(Any::Map(info)) = values.get_mut("info") {
+                Arc::make_mut(info).insert(key.to_owned(), id);
+            } else {
+                values.insert(key.to_owned(), id);
+            }
+        }
+        match value {
+            Any::Array(values) => {
+                for value in Arc::make_mut(values) {
+                    self.remap_revisions(doc, txn, key, value);
+                }
+            }
+            Any::Map(values) => {
+                for (key, value) in Arc::make_mut(values) {
+                    self.remap_revisions(doc, txn, key, value);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn json_shaped(value: &Value) -> bool {
@@ -607,9 +690,13 @@ fn validate_fragment_table(
         return Err(invalid("table nesting exceeds eight levels"));
     }
     let object = fragment_object(value, "table")?;
+    // A copied table carries the compatibility mode of the document it came
+    // from. Word lays out the pasted table with the destination's mode, which
+    // a table without one takes from the layout environment.
     let tbl_pr = match object.get("tblPr") {
         Some(Value::Object(map)) => map
             .iter()
+            .filter(|(key, _)| key.as_str() != "compatibilityMode")
             .map(|(key, entry)| Ok((key.clone(), fragment_any(entry, "tblPr entry")?)))
             .collect::<OpResult<HashMap<String, Any>>>()?,
         _ => return Err(invalid("table tblPr must be an object")),
@@ -803,9 +890,24 @@ fn validate_fragment_segment(
                     .ok_or_else(|| invalid(format!("{detail} format must be an object")))?;
                 let delta = crate::format::parse_inline_format_delta(map)
                     .map_err(|error| invalid(format!("{detail} format is invalid: {error}")))?;
-                let lowered = delta
+                let mut lowered = delta
                     .to_attrs()
                     .map_err(|error| invalid(format!("{detail} format is invalid: {error}")))?;
+                if matches!(delta.font_family, crate::Patch::Set(_))
+                    && !delta.other.contains_key("fontFamily")
+                    && let Some(fonts) = lowered.get("fontFamily")
+                {
+                    let fonts = crate::format::merge_font_family(
+                        merged.get("fontFamily"),
+                        fonts,
+                        lowered
+                            .get("complexScript")
+                            .or_else(|| merged.get("complexScript")),
+                        text,
+                        (0, utf16_len(text)),
+                    );
+                    lowered.insert(Arc::from("fontFamily"), fonts);
+                }
                 for (key, entry) in lowered {
                     if entry == Any::Null {
                         merged.remove(&key);
@@ -1056,7 +1158,16 @@ fn covering<'a>(anchors: &'a [CellAnchor], row: usize, column: usize) -> Option<
 }
 
 fn table_at<T: ReadTxn>(txn: &T, locator: &TableLocator) -> OpResult<(TextRef, MapRef, u32)> {
-    let story = story_ref(txn, &locator.story).map_err(OpError::from)?;
+    let story = match story_ref(txn, &locator.story) {
+        Ok(story) => story,
+        Err(crate::EditError::CellHasNoStory(_)) => {
+            return Err(OpError::UnknownTable {
+                story: locator.story.clone(),
+                table_index: locator.table_index,
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut offset = 0u32;
     let mut table_index = 0u32;
     for diff in story.diff(txn, YChange::identity) {
@@ -1161,6 +1272,13 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
 /// `w:tr` attributes (`w14:paraId`, `w:rsid*`).
 pub(crate) fn fresh_row_properties(mut tr_pr: HashMap<String, Any>) -> HashMap<String, Any> {
     tr_pr.remove("_extraAttributes");
+    if let Some(Any::Map(original)) = tr_pr.get("_originalFormatting")
+        && original.contains_key("hiddenContentOnly")
+    {
+        let mut original = original.as_ref().clone();
+        original.remove("hiddenContentOnly");
+        tr_pr.insert("_originalFormatting".to_owned(), Any::Map(original.into()));
+    }
     tr_pr
 }
 
@@ -1192,15 +1310,32 @@ fn table_base(locator: &TableLocator) -> String {
 }
 
 /// Story ids without the `~{client}` suffix of an edit-born cell, so a slot is fresh only when
-/// no replica's cell holds it.
+/// no replica's cell holds it, live or removed: a removed id keeps its tombstone, and a cell
+/// minted under it again would be born removed. Ids a live table names count too, present or not,
+/// so a new cell never takes the id of a cell that lost its story.
 fn story_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
-    let Some(stories) = txn.get_map(STORIES) else {
-        return HashSet::new();
-    };
-    stories
-        .iter(txn)
-        .map(|(id, _)| bare_story_id(id).to_owned())
-        .collect()
+    let mut ids: HashSet<String> = txn
+        .get_map(STORIES)
+        .map(|stories| {
+            stories
+                .iter(txn)
+                .map(|(id, _)| bare_story_id(id).to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(removed) = txn.get_map(crate::REMOVED_STORIES) {
+        ids.extend(
+            removed
+                .iter(txn)
+                .map(|(id, _)| bare_story_id(id).to_owned()),
+        );
+    }
+    ids.extend(
+        crate::empty_cells::named_cell_ids(txn)
+            .iter()
+            .map(|id| bare_story_id(id).to_owned()),
+    );
+    ids
 }
 
 fn bare_story_id(id: &str) -> &str {
@@ -1262,8 +1397,8 @@ fn create_cell_story(
     if stories.contains_key(txn, story_id) {
         return Err(OpError::StoryExists(story_id.to_owned()));
     }
-    let para_id = ids.session_key(doc);
-    let story = stories.insert(txn, story_id, TextPrelim::new(""));
+    let para_id = ids.session_key(doc, txn);
+    let story = crate::insert_story(txn, &stories, story_id);
     let pilcrow = story.insert_embed_with_attributes(
         txn,
         0,
@@ -1671,7 +1806,10 @@ pub(crate) fn resolve_table_row_revisions(
 
     let mut removed_tables = 0;
     for (table_offset, table_index, table) in tables.into_iter().rev() {
-        let mut data = read_table(&table, txn)?;
+        let mut data = match read_table(&table, txn) {
+            Err(OpError::TableUnavailable) => continue,
+            read => read?,
+        };
         let mut remove = Vec::new();
         let mut changed = false;
         for (row_index, row) in data.rows.iter_mut().enumerate() {
@@ -1856,8 +1994,9 @@ impl EditingDoc {
         if rows == 0 || columns == 0 {
             return Err(invalid("table dimensions must be positive"));
         }
-        let revision_id = ctx.is_suggesting().then(|| self.next_id());
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
+        let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
         let story = story_ref(&txn, &at.story)?;
         check_position(&story, &txn, at.index)?;
         at.index = crate::ops::code_point_range(&story, &txn, at.index, at.index).0;
@@ -1967,8 +2106,9 @@ impl EditingDoc {
     ) -> OpResult<TableFragmentReceipt> {
         let mut remaining = MAX_FRAGMENT_CELLS;
         let (valid, columns) = validate_fragment_table(fragment, 1, &mut remaining)?;
-        let revision_id = ctx.is_suggesting().then(|| self.next_id());
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
+        let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
         let story = story_ref(&txn, &at.story)?;
         check_position(&story, &txn, at.index)?;
         at.index = crate::ops::code_point_range(&story, &txn, at.index, at.index).0;
@@ -2067,7 +2207,7 @@ impl EditingDoc {
                 if stories.contains_key(txn, &story_id) {
                     return Err(OpError::StoryExists(story_id));
                 }
-                let cell_story = stories.insert(txn, story_id.as_str(), TextPrelim::new(""));
+                let cell_story = crate::insert_story(txn, &stories, story_id.as_str());
                 build.created_story_ids.push(story_id.clone());
                 self.write_fragment_content(
                     txn,
@@ -2082,7 +2222,7 @@ impl EditingDoc {
                 let rowspan = any_usize(cell.tc_pr.get("rowspan"), 1, "rowspan")?;
                 let colspan = any_usize(cell.tc_pr.get("colspan"), 1, "colspan")?;
                 let mut data = CellData {
-                    tc_pr: cell.tc_pr.clone(),
+                    tc_pr: build.properties(self, txn, &cell.tc_pr),
                     story: story_id,
                 };
                 set_spans(&mut data, rowspan, colspan);
@@ -2097,12 +2237,13 @@ impl EditingDoc {
             let mut tr_pr = fresh_row_properties(row.tr_pr.clone());
             tr_pr.remove(TR_INS);
             tr_pr.remove(TR_DEL);
+            let mut tr_pr = build.properties(self, txn, &tr_pr);
             if let Some(stamp) = revision {
                 tr_pr.insert(TR_INS.to_owned(), stamp.clone());
             }
             table_rows.push(RowData { tr_pr, cells });
         }
-        let mut tbl_pr = valid.tbl_pr.clone();
+        let mut tbl_pr = build.properties(self, txn, &valid.tbl_pr);
         if tbl_pr.is_empty() {
             tbl_pr.insert("width".to_owned(), Any::Number(9360.0));
             tbl_pr.insert("widthType".to_owned(), Any::from("dxa"));
@@ -2138,36 +2279,37 @@ impl EditingDoc {
         let mut at = 0u32;
         let mut nested = 0usize;
         for segment in content {
+            let attrs = match segment {
+                FragmentSegment::Text(part) => &part.attrs,
+                FragmentSegment::TabBreak(part) => &part.attrs,
+                FragmentSegment::Pilcrow(part) => &part.attrs,
+                FragmentSegment::Table(part) => &part.attrs,
+            };
+            let attrs = build.attrs(self, txn, attrs);
             match segment {
                 FragmentSegment::Text(part) => {
-                    story.insert_with_attributes(txn, at, part.text.as_str(), part.attrs.clone());
+                    story.insert_with_attributes(txn, at, part.text.as_str(), attrs);
                     at += part.text.encode_utf16().count() as u32;
                 }
                 FragmentSegment::TabBreak(part) => {
-                    let map = story.insert_embed_with_attributes(
-                        txn,
-                        at,
-                        MapPrelim::default(),
-                        part.attrs.clone(),
-                    );
+                    let map =
+                        story.insert_embed_with_attributes(txn, at, MapPrelim::default(), attrs);
                     map.insert(txn, KIND_KEY, part.kind);
                     for (key, value) in &part.payload {
-                        map.insert(txn, key.clone(), value.clone());
+                        let value = build.value(self, txn, key, value);
+                        map.insert(txn, key.clone(), value);
                     }
                     at += 1;
                 }
                 FragmentSegment::Pilcrow(part) => {
-                    let key = ids.session_key(self);
-                    let map = story.insert_embed_with_attributes(
-                        txn,
-                        at,
-                        MapPrelim::default(),
-                        part.attrs.clone(),
-                    );
+                    let key = ids.session_key(self, txn);
+                    let map =
+                        story.insert_embed_with_attributes(txn, at, MapPrelim::default(), attrs);
                     map.insert(txn, KIND_KEY, PILCROW_KIND);
                     map.insert(txn, PARA_ID, key.as_str());
                     for (prop_key, prop_value) in &part.props {
-                        map.insert(txn, prop_key.clone(), prop_value.clone());
+                        let value = build.value(self, txn, prop_key, prop_value);
+                        map.insert(txn, prop_key.clone(), value);
                     }
                     ids.bind(txn, &map, &key, ParagraphIdOrigin::Authored);
                     build.new_para_ids.push(key);
@@ -2176,10 +2318,8 @@ impl EditingDoc {
                 FragmentSegment::Table(part) => {
                     let slot = fresh_table_slot(used, story_id, nested);
                     nested += 1;
-                    let mut attrs = insertion_attrs(None, None);
-                    for (key, value) in part.attrs.iter() {
-                        attrs.insert(key.clone(), value.clone());
-                    }
+                    let mut embed_attrs = insertion_attrs(None, None);
+                    embed_attrs.extend(attrs);
                     self.insert_fragment_table_data(
                         txn,
                         ids,
@@ -2190,7 +2330,7 @@ impl EditingDoc {
                         slot,
                         &part.table,
                         revision,
-                        attrs,
+                        embed_attrs,
                         build,
                     )?;
                     at += 1;
@@ -2204,8 +2344,9 @@ impl EditingDoc {
     /// cell's covering row. Spans crossing the insertion boundary grow by one.
     pub fn insert_row(&self, ctx: &EditCtx, at: &CellLoc, after: bool) -> OpResult<TableReceipt> {
         let locator = at.table();
-        let revision_id = ctx.is_suggesting().then(|| self.next_id());
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
+        let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let (mut cell_anchors, columns) = anchors(&data)?;
@@ -2261,7 +2402,6 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row_slot, column, self.client_id());
-            let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
             let mut cell = reset_cell_spans(template);
             cell.story = story_id.clone();
             inserted_anchors.push(CellAnchor {
@@ -2273,7 +2413,6 @@ impl EditingDoc {
                 cell,
             });
             created.push(story_id);
-            new_para_ids.push(para_id);
         }
 
         data.rows.insert(
@@ -2286,6 +2425,10 @@ impl EditingDoc {
         cell_anchors.extend(inserted_anchors);
         data.rows = reconstruct_rows(data.rows, cell_anchors)?;
         ensure_grid(&mut data, columns);
+        anchors(&data)?;
+        for story_id in &created {
+            new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
+        }
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(locator, Some(&data), created, Vec::new(), new_para_ids)?;
         receipt.revision_ids = revision_id.into_iter().collect();
@@ -2301,6 +2444,7 @@ impl EditingDoc {
         after: bool,
     ) -> OpResult<TableReceipt> {
         let locator = at.table();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
@@ -2352,7 +2496,6 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row, column_slot, self.client_id());
-            let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
             let mut cell = reset_cell_spans(template);
             cell.story = story_id.clone();
             inserted.push(CellAnchor {
@@ -2364,7 +2507,6 @@ impl EditingDoc {
                 cell,
             });
             created.push(story_id);
-            new_para_ids.push(para_id);
         }
         cell_anchors.extend(inserted);
         data.rows = reconstruct_rows(data.rows, cell_anchors)?;
@@ -2375,6 +2517,10 @@ impl EditingDoc {
             data.grid[0].clone()
         };
         data.grid.insert(boundary, inserted_width);
+        anchors(&data)?;
+        for story_id in &created {
+            new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
+        }
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
@@ -2384,12 +2530,13 @@ impl EditingDoc {
     /// the first surviving row. Deleting every row removes the whole table.
     pub fn delete_row(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (parent_story, table, table_story_index) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         if ctx.is_suggesting() {
-            let revision_id = self.next_id();
+            let revision_id = self.next_id(&txn);
             let revision = revision_value(&revision_id, &ctx.revision_author());
             for row in &mut data.rows[rect.top..rect.bottom] {
                 row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
@@ -2441,6 +2588,7 @@ impl EditingDoc {
     /// deletion band shrink. Deleting all columns removes the whole table.
     pub fn delete_column(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (parent_story, table, table_story_index) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
@@ -2487,9 +2635,16 @@ impl EditingDoc {
 
     /// Removes the structural embed and every cell story reachable beneath it.
     pub fn delete_table(&self, ctx: &EditCtx, locator: &TableLocator) -> OpResult<TableReceipt> {
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (parent_story, table, table_story_index) = table_at(&txn, locator)?;
-        let data = read_table(&table, &txn)?;
+        let data = match read_table(&table, &txn) {
+            Err(OpError::TableUnavailable) => {
+                parent_story.remove_range(&mut txn, table_story_index, 1);
+                return receipt(locator.clone(), None, Vec::new(), Vec::new(), Vec::new());
+            }
+            read => read?,
+        };
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
     }
 
@@ -2498,6 +2653,7 @@ impl EditingDoc {
     /// the survivor before being marked removed.
     pub fn merge_cells(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
@@ -2593,6 +2749,7 @@ impl EditingDoc {
         columns: Option<u32>,
     ) -> OpResult<TableReceipt> {
         let locator = at.table();
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
@@ -2607,6 +2764,7 @@ impl EditingDoc {
             })
             .ok_or_else(|| invalid("split target is outside the table"))?;
         let target = cell_anchors[target_index].clone();
+        story_ref(&txn, &target.cell.story).map_err(OpError::from)?;
         let requested_rows = rows.map(|value| value as usize).unwrap_or(target.rowspan);
         let requested_columns = columns
             .map(|value| value as usize)
@@ -2670,7 +2828,6 @@ impl EditingDoc {
                     continue;
                 }
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
                 let mut cell = reset_cell_spans(target.cell.clone());
                 cell.story = story_id.clone();
                 next_anchors.push(CellAnchor {
@@ -2682,7 +2839,6 @@ impl EditingDoc {
                     cell,
                 });
                 created.push(story_id);
-                new_para_ids.push(para_id);
             }
         }
 
@@ -2718,6 +2874,10 @@ impl EditingDoc {
         data.grid
             .splice(target.column..target_column_end, replacement);
         data.rows = reconstruct_rows(data.rows, next_anchors)?;
+        anchors(&data)?;
+        for story_id in &created {
+            new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
+        }
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
@@ -2914,6 +3074,39 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
+    /// Sets one row's height in twips and its `w:hRule`, `atLeast` or `exact`.
+    pub fn set_row_height(
+        &self,
+        ctx: &EditCtx,
+        at: &CellLoc,
+        height_twips: f64,
+        rule: &str,
+    ) -> OpResult<TableReceipt> {
+        if !height_twips.is_finite() || height_twips <= 0.0 {
+            return Err(OpError::InvalidFormatValue(
+                "row height must be a positive finite twip value".to_owned(),
+            ));
+        }
+        if !["atLeast", "exact"].contains(&rule) {
+            return Err(OpError::InvalidFormatValue(format!(
+                "invalid row height rule {rule}"
+            )));
+        }
+        let locator = at.table();
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, &locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let row = data
+            .rows
+            .get_mut(at.row as usize)
+            .ok_or_else(|| invalid(format!("row {} is outside the table", at.row)))?;
+        row.tr_pr
+            .insert("height".to_owned(), Any::Number(height_twips));
+        row.tr_pr.insert("heightRule".to_owned(), Any::from(rule));
+        write_table(&mut txn, &table, &data);
+        receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
     pub fn set_table_width(
         &self,
@@ -2962,6 +3155,10 @@ impl EditingDoc {
                 "justification" => {
                     matches!(value, Any::Null | Any::Undefined)
                         || matches!(value, Any::String(kind) if ["left", "center", "right"].contains(&&**kind))
+                }
+                "tableLayout" => {
+                    matches!(value, Any::Null | Any::Undefined)
+                        || matches!(value, Any::String(kind) if ["fixed", "autofit"].contains(&&**kind))
                 }
                 _ => false,
             };
@@ -3727,10 +3924,61 @@ mod tests {
             doc.set_table_properties(
                 &direct(),
                 &at,
-                &HashMap::from([("tableLayout".to_owned(), Any::from("fixed")),])
+                &HashMap::from([("tableLayout".to_owned(), Any::from("wide")),])
             )
             .is_err()
         );
+        assert!(
+            doc.set_table_properties(
+                &direct(),
+                &at,
+                &HashMap::from([("bidi".to_owned(), Any::from(true)),])
+            )
+            .is_err()
+        );
+        doc.set_table_properties(
+            &direct(),
+            &at,
+            &HashMap::from([("tableLayout".to_owned(), Any::from("fixed"))]),
+        )
+        .unwrap();
+        let (tbl_pr, _, _) = table_value(&doc);
+        assert_eq!(tbl_pr["tableLayout"], "fixed");
+    }
+
+    #[test]
+    fn set_row_height_sets_one_row_and_refuses_bad_input() {
+        let doc = seed_table();
+        doc.set_row_height(&direct(), &cell(0, 0), 720.0, "atLeast")
+            .unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(720.0));
+        assert_eq!(rows[0]["trPr"]["heightRule"], "atLeast");
+        assert_eq!(rows[1]["trPr"]["height"].as_f64(), Some(360.0));
+        assert!(rows[1]["trPr"].get("heightRule").is_none());
+        doc.set_row_height(&direct(), &cell(0, 1), 400.0, "exact")
+            .unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(400.0));
+        assert_eq!(rows[0]["trPr"]["heightRule"], "exact");
+        for (height, rule) in [
+            (0.0, "atLeast"),
+            (-1.0, "atLeast"),
+            (f64::NAN, "atLeast"),
+            (f64::INFINITY, "atLeast"),
+            (720.0, "auto"),
+        ] {
+            assert!(
+                doc.set_row_height(&direct(), &cell(0, 0), height, rule)
+                    .is_err()
+            );
+        }
+        assert!(
+            doc.set_row_height(&direct(), &cell(99, 0), 720.0, "atLeast")
+                .is_err()
+        );
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(400.0));
     }
 
     #[test]
@@ -4278,6 +4526,213 @@ mod tests {
     }
 
     #[test]
+    fn fragment_font_pick_uses_run_font_slot_flags() {
+        for (text, complex_script, east_asia) in [
+            ("abc", false, "SimSun"),
+            ("中文", false, "Georgia"),
+            ("é", false, "Georgia"),
+            ("中文", true, "SimSun"),
+        ] {
+            let doc = fragment_doc();
+            let fragment = fragment_table(vec![serde_json::json!({
+                "tcPr": {},
+                "content": [
+                    {
+                        "kind": "text",
+                        "text": text,
+                        "attributes": {
+                            "complexScript": complex_script,
+                            "fontFamily": {
+                                "ascii": "Calibri", "hAnsi": "Calibri",
+                                "eastAsia": "SimSun", "hint": "eastAsia"
+                            }
+                        },
+                        "format": {"fontFamily": {"ascii": "Georgia"}}
+                    },
+                    {"kind": "pilcrow", "properties": {}, "attributes": {}}
+                ]
+            })]);
+            let receipt = doc
+                .insert_table_fragment(&direct(), Position::new("body", 0), &fragment)
+                .unwrap();
+            let segments = doc.story_segments(&receipt.created_story_ids[0]).unwrap();
+            assert_eq!(segments.len(), 2);
+            let Some(Any::Map(fonts)) = segments[0].attributes.get("fontFamily") else {
+                panic!("fontFamily");
+            };
+            assert_eq!(fonts["ascii"], Any::from("Georgia"));
+            assert_eq!(fonts["hAnsi"], Any::from("Georgia"));
+            assert_eq!(fonts["eastAsia"], Any::from(east_asia), "{text}");
+        }
+    }
+
+    #[test]
+    fn fragment_copy_remaps_run_property_changes_independently() {
+        let doc = fragment_doc();
+        let original = doc
+            .insert_table_fragment(
+                &direct(),
+                Position::new("body", 0),
+                &fragment_table(vec![fragment_cell("Hello")]),
+            )
+            .unwrap();
+        let original_story = &original.created_story_ids[0];
+        doc.toggle_format(
+            &suggesting(),
+            crate::StoryRange::new(original_story, 0, 5),
+            crate::SimpleFormat::Bold,
+        )
+        .unwrap();
+        let original_revision = doc
+            .list_revisions()
+            .unwrap()
+            .into_iter()
+            .find(|revision| {
+                revision.story == *original_story
+                    && revision.change.kind == crate::ChangeKind::RunPropertiesChanged
+            })
+            .unwrap();
+        let segments = doc.story_segments(original_story).unwrap();
+        assert_eq!(segments[0].attributes.get("bold"), Some(&Any::Bool(true)));
+        assert!(segments[0].attributes.contains_key("rPrChange"));
+        let mut copied_cell = fragment_cell("Hello");
+        copied_cell["content"][0]["attributes"] =
+            serde_json::to_value(&segments[0].attributes).unwrap();
+        let pasted = doc
+            .insert_table_fragment(
+                &direct(),
+                Position::new("body", 1),
+                &fragment_table(vec![copied_cell]),
+            )
+            .unwrap();
+        let pasted_story = &pasted.created_story_ids[0];
+        assert_ne!(pasted_story, original_story);
+        let pasted_revision = doc
+            .list_revisions()
+            .unwrap()
+            .into_iter()
+            .find(|revision| {
+                revision.story == *pasted_story
+                    && revision.change.kind == crate::ChangeKind::RunPropertiesChanged
+            })
+            .unwrap();
+
+        assert_ne!(
+            pasted_revision.change.revision_id,
+            original_revision.change.revision_id
+        );
+        doc.reject_change(
+            &direct(),
+            &crate::ChangeTarget::Revision(pasted_revision.change.revision_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.selection_context(&crate::StoryRange::new(original_story, 0, 5))
+                .unwrap()
+                .bold,
+            crate::TriState::On
+        );
+        assert_eq!(
+            doc.selection_context(&crate::StoryRange::new(pasted_story, 0, 5))
+                .unwrap()
+                .bold,
+            crate::TriState::Off
+        );
+        let revisions = doc.list_revisions().unwrap();
+        assert!(revisions.contains(&original_revision));
+        assert!(
+            revisions
+                .iter()
+                .all(|revision| revision.change.revision_id != pasted_revision.change.revision_id)
+        );
+    }
+
+    #[test]
+    fn fragment_copy_remaps_paragraph_property_changes_independently() {
+        let doc = fragment_doc();
+        let original = doc
+            .insert_table_fragment(
+                &direct(),
+                Position::new("body", 0),
+                &fragment_table(vec![fragment_cell("Hello")]),
+            )
+            .unwrap();
+        let original_story = &original.created_story_ids[0];
+        doc.set_paragraph_attrs(
+            &suggesting(),
+            &crate::ParaSelector::One(original.new_para_ids[0].clone()),
+            &crate::ParaAttrDelta {
+                alignment: crate::Patch::Set("center".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let original_revision = doc
+            .list_revisions()
+            .unwrap()
+            .into_iter()
+            .find(|revision| {
+                revision.story == *original_story
+                    && revision.change.kind == crate::ChangeKind::ParagraphPropertiesChanged
+            })
+            .unwrap();
+        let properties = |story: &str| {
+            doc.story_segments(story)
+                .unwrap()
+                .into_iter()
+                .find_map(|segment| match segment.content {
+                    crate::SegmentContent::Pilcrow(properties) => Some(properties.values),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let original_properties = properties(original_story);
+        let mut copied_cell = fragment_cell("Hello");
+        copied_cell["content"][1]["properties"] =
+            serde_json::to_value(&original_properties).unwrap();
+        let pasted = doc
+            .insert_table_fragment(
+                &direct(),
+                Position::new("body", 1),
+                &fragment_table(vec![copied_cell]),
+            )
+            .unwrap();
+        let pasted_story = &pasted.created_story_ids[0];
+        let pasted_revision = doc
+            .list_revisions()
+            .unwrap()
+            .into_iter()
+            .find(|revision| {
+                revision.story == *pasted_story
+                    && revision.change.kind == crate::ChangeKind::ParagraphPropertiesChanged
+            })
+            .unwrap();
+        assert_ne!(
+            pasted_revision.change.revision_id,
+            original_revision.change.revision_id
+        );
+        assert_eq!(properties(pasted_story)["alignment"], Any::from("center"));
+        doc.reject_change(
+            &direct(),
+            &crate::ChangeTarget::Revision(pasted_revision.change.revision_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(properties(original_story), original_properties);
+        assert_ne!(
+            properties(pasted_story).get("alignment"),
+            Some(&Any::from("center"))
+        );
+        assert!(!properties(pasted_story).contains_key(crate::PPR_CHANGE));
+        let revisions = doc.list_revisions().unwrap();
+        assert!(revisions.contains(&original_revision));
+        assert!(
+            revisions
+                .iter()
+                .all(|revision| revision.change.revision_id != pasted_revision.change.revision_id)
+        );
+    }
+
+    #[test]
     fn fragment_insertion_mid_paragraph_splits() {
         let doc = EditingDoc::new(77);
         doc.create_story("body", "Seed", "Normal", "left").unwrap();
@@ -4727,6 +5182,149 @@ mod tests {
                 .collect();
             ids.sort();
             ids
+        }
+    }
+
+    fn named_cell_story(doc: &EditingDoc, column: usize) -> String {
+        let payload = doc.table_payload(&TableLocator::new("body", 0)).unwrap();
+        let Some(Any::Array(rows)) = payload.get("rows") else {
+            panic!("table rows");
+        };
+        let Any::Map(row) = &rows[0] else {
+            panic!("table row");
+        };
+        let Some(Any::Array(cells)) = row.get("cells") else {
+            panic!("row cells");
+        };
+        let Any::Map(cell) = &cells[column] else {
+            panic!("row cell");
+        };
+        let Some(Any::String(story)) = cell.get("story") else {
+            panic!("cell story");
+        };
+        story.to_string()
+    }
+
+    fn drop_cell_story(doc: &EditingDoc, story: &str, removed: bool) {
+        let mut txn = doc.yrs_doc().transact_mut();
+        if removed {
+            crate::mark_story_removed(&mut txn, story);
+        } else {
+            txn.get_map(STORIES).unwrap().remove(&mut txn, story);
+        }
+    }
+
+    fn state(doc: &EditingDoc) -> (Vec<u8>, Vec<u8>) {
+        (
+            doc.encode_state_vector_v1(),
+            doc.encode_state_as_update_v1(),
+        )
+    }
+
+    fn refused<T: std::fmt::Debug>(result: OpResult<T>, story: &str) {
+        match result {
+            Err(OpError::CellHasNoStory(id)) => assert_eq!(id, story),
+            other => panic!("expected a refusal for {story}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_named_cell_without_its_story_reads_as_one_empty_paragraph_and_refuses_writes() {
+        for removed in [false, true] {
+            let doc = inserted(&direct(), 1, 3);
+            let first = named_cell_story(&doc, 0);
+            let story = named_cell_story(&doc, 1);
+            let last = named_cell_story(&doc, 2);
+            doc.insert_text(
+                &direct(),
+                Position::new(story.as_str(), 0),
+                "old",
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+            drop_cell_story(&doc, &story, removed);
+            let key = crate::empty_cells::empty_cell_para_key(&story);
+            let before = state(&doc);
+            let paragraphs = doc.paragraphs(&story).unwrap();
+            assert_eq!(paragraphs.len(), 1, "removed={removed}");
+            assert_eq!(
+                (paragraphs[0].para_id.as_str(), paragraphs[0].text.as_str()),
+                (key.as_str(), "")
+            );
+            assert_eq!(doc.story_len(&story).unwrap(), 1);
+            assert_eq!(
+                doc.paragraph_index(&story).unwrap().para_span(&key),
+                Some((0, 0))
+            );
+            let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+            assert_eq!(serde_json::to_value(&blocks).unwrap()[0]["kind"], "table");
+            assert!(!serde_json::to_string(&blocks).unwrap().contains("old"));
+            assert_eq!(state(&doc), before, "reads never write");
+
+            refused(
+                doc.insert_text(
+                    &direct(),
+                    Position::new(story.as_str(), 0),
+                    "x",
+                    crate::FormatPolicy::Inherit,
+                ),
+                &story,
+            );
+            refused(
+                doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(0, 1))),
+                &story,
+            );
+            refused(
+                doc.merge_cells(&direct(), &TableRange::new(cell(0, 1), cell(0, 2))),
+                &story,
+            );
+            refused(
+                doc.split_cell_grid(&direct(), &cell(0, 1), Some(2), Some(1)),
+                &story,
+            );
+            assert_eq!(state(&doc), before, "refused writes change nothing");
+
+            doc.insert_text(
+                &direct(),
+                Position::new(last.as_str(), 0),
+                "kept",
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+            assert_eq!(doc.paragraphs(&last).unwrap()[0].text, "kept");
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 1)))
+                .unwrap();
+            assert!(matches!(
+                doc.story_len(&story),
+                Err(crate::EditError::StoryNotFound(_))
+            ));
+            assert_eq!(doc.paragraphs(&first).unwrap().len(), 1);
+            yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_story_no_live_table_names_stays_unknown() {
+        let doc = inserted(&direct(), 1, 2);
+        for story in [
+            "body:t0:r5c5",
+            "body:t3:r0c0",
+            "nobody:t0:r0c0",
+            "body:sdt0",
+        ] {
+            assert!(matches!(
+                doc.paragraphs(story),
+                Err(crate::EditError::StoryNotFound(_))
+            ));
+            assert!(matches!(
+                doc.insert_text(
+                    &direct(),
+                    Position::new(story, 0),
+                    "x",
+                    crate::FormatPolicy::Inherit,
+                ),
+                Err(OpError::UnknownStory(_))
+            ));
         }
     }
 }

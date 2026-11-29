@@ -1,4 +1,4 @@
-use super::{PatchContext, patch_paragraph_v1};
+use super::{NamespaceScopes, ParagraphPatchSource, PatchContext, patch_paragraph_v1};
 use crate::paragraph_patch::{
     AttrDeltaV1, Attrs, DonorV1, InheritanceV1, InsertedTextV1, ParagraphPatchV1, PatchErrorCode,
     RunEditV1, SeedV1, SlotV1, TextEditV1, UnitV1, result_sha256, unit_sha256,
@@ -32,6 +32,7 @@ fn patch(seed: Vec<UnitV1>, result: Vec<UnitV1>) -> ParagraphPatchV1 {
         para_inherit: Attrs::new(),
         mark_inherit: Attrs::new(),
         result_sha256: result_sha256(&result, &Attrs::new()),
+        inheritance: Default::default(),
     }
 }
 
@@ -65,6 +66,84 @@ fn write(
     plan: &ParagraphPatchV1,
 ) -> Result<String, crate::paragraph_patch::ParagraphPatchError> {
     patch_paragraph_v1(source, plan, &PatchContext::word_document())
+}
+
+fn word_replacement_plans() -> (ParagraphPatchV1, ParagraphPatchV1) {
+    let mut base = patch(
+        vec![text("aKEEPz", json!({}))],
+        vec![text("bKEEPy", json!({}))],
+    );
+    let mut recorded = base.clone();
+    replace(&mut base, 0, 1, "b", json!({}));
+    replace(&mut base, 5, 6, "y", json!({}));
+    replace(&mut recorded, 0, 6, "bKEEPy", json!({}));
+    (base, recorded)
+}
+
+#[test]
+fn base_preserving_more_runs_refuses_different_smart_tag_ancestry() {
+    let source = concat!(
+        r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        r#"<w:smartTag w:uri="urn:test" w:element="name"><w:r><w:t>a</w:t></w:r></w:smartTag>"#,
+        "<w:r><w:t>KEEP</w:t></w:r><w:r><w:t>z</w:t></w:r></w:p>"
+    );
+    let (base, recorded) = word_replacement_plans();
+    let base_xml = write(source, &base).unwrap();
+    let recorded_xml = write(source, &recorded).unwrap();
+    assert!(base_xml.contains("<w:t>b</w:t></w:r></w:smartTag>"));
+    assert!(recorded_xml.contains("<w:t>bKEEPy</w:t></w:r></w:smartTag>"));
+    let source = ParagraphPatchSource::new(source.to_owned());
+    assert!(
+        source
+            .base_preserving_more_runs(0, &base, &recorded, 0)
+            .is_none()
+    );
+}
+
+fn assert_word_replacement_keeps_recorded(body: &str) {
+    let (base, recorded) = word_replacement_plans();
+    let word = super::lower::WORD;
+    let source = ParagraphPatchSource::new(format!(
+        r#"<w:p xmlns:w="{word}" xmlns:x="urn:test">{body}</w:p>"#
+    ));
+    let base_xml = write(source.as_str(), &base).unwrap();
+    let recorded_xml = write(source.as_str(), &recorded).unwrap();
+    assert!(base_xml.contains("<w:t>KEEP</w:t>"));
+    assert!(!recorded_xml.contains("<w:t>KEEP</w:t>"));
+    assert!(
+        source
+            .base_preserving_more_runs(0, &base, &recorded, 0)
+            .is_none()
+    );
+}
+
+#[test]
+fn base_preserving_more_runs_refuses_proof_errors() {
+    assert_word_replacement_keeps_recorded(concat!(
+        "<w:r><w:t>a</w:t></w:r>",
+        r#"<w:proofErr w:type="spellStart"/><w:r><w:t>KEEP</w:t></w:r>"#,
+        r#"<w:proofErr w:type="spellEnd"/><w:r><w:t>z</w:t></w:r>"#
+    ));
+}
+
+#[test]
+fn base_preserving_more_runs_refuses_extension_run_attributes() {
+    assert_word_replacement_keeps_recorded(concat!(
+        "<w:r><w:t>a</w:t></w:r><w:r><w:t>KEEP</w:t></w:r>",
+        r#"<w:r x:rsidR="second"><w:t>z</w:t></w:r>"#
+    ));
+}
+
+#[test]
+fn base_preserving_more_runs_refuses_adjacent_smart_tags_with_properties() {
+    assert_word_replacement_keeps_recorded(concat!(
+        r#"<w:smartTag w:uri="urn:test" w:element="name">"#,
+        r#"<w:smartTagPr><w:attr w:name="k" w:val="first"/></w:smartTagPr>"#,
+        "<w:r><w:t>a</w:t></w:r><w:r><w:t>KEEP</w:t></w:r><w:r><w:t>z</w:t></w:r></w:smartTag>",
+        r#"<w:smartTag w:uri="urn:test" w:element="name">"#,
+        r#"<w:smartTagPr><w:attr w:name="k" w:val="second"/></w:smartTagPr>"#,
+        "<w:r><w:t/></w:r></w:smartTag>"
+    ));
 }
 
 fn marker_properties(start: u32, end: u32) -> Attrs {
@@ -213,7 +292,7 @@ fn paragraph_patch_empty_donor_clears_shading_highlight() {
     plan.text_edits[0].donor = DonorV1::Pilcrow;
     assert_eq!(
         write(source, &plan).unwrap(),
-        r#"<w:p><w:r><w:rPr><w:highlight w:val="none"/><w:shd w:val="clear" x:keep="yes"/></w:rPr><w:t>x</w:t></w:r></w:p>"#
+        r#"<w:p><w:r><w:rPr><w:shd w:val="clear" x:keep="yes"/></w:rPr><w:t>x</w:t></w:r></w:p>"#
     );
 }
 
@@ -865,7 +944,7 @@ fn paragraph_patch_color_removal_keeps_required_attributes_valid() {
     });
     assert_eq!(
         write(source, &plan).unwrap(),
-        source.replace("<w:color w:val='FF0000'/>", "")
+        source.replace("<w:rPr><w:color w:val='FF0000'/></w:rPr>", "")
     );
     let opaque = source.replace("w:val='FF0000'", "w:val='FF0000' x:keep='yes'");
     assert_eq!(
@@ -1070,7 +1149,8 @@ fn paragraph_patch_keeps_complex_fields_beside_a_hyperlink_label_in_an_sdt() {
         "<w:document xmlns:w='{}'><w:body><w:sdt><w:sdtContent>{source}</w:sdtContent></w:sdt></w:body></w:document>",
         super::lower::WORD
     );
-    let context = PatchContext::at("word/document.xml", &story, story.find("<w:p>").unwrap());
+    let context =
+        NamespaceScopes::new(&story).context("word/document.xml", story.find("<w:p>").unwrap());
     let marks = json!({"hyperlink": {"href": "#_Toc1", "history": true}});
     let mut plan = patch(
         vec![text("Background\t2", marks.clone())],
@@ -1529,7 +1609,7 @@ fn paragraph_patch_restyle_normalizes_inherited_run_fields() {
         write(&source, &plan).unwrap(),
         source
             .replace("w:val='Body24'", "w:val='Heading1'")
-            .replace("w:val='yellow'", "w:val='green'")
+            .replace("<w:highlight w:val='yellow'/>", "")
     );
 }
 
@@ -1662,7 +1742,9 @@ fn paragraph_patch_restyle_keeps_inherited_run_properties_out_of_xml() {
             after.insert("pStyle".to_owned(), json!("Heading1"));
             plan.result_sha256 = result_sha256(&[text("x", new)], &after);
             let expected = source.replace("w:val='Body24'", "w:val='Heading1'");
-            let expected = if direct_size == "sz" {
+            let expected = if direct_size == "sz" && target_size == 32 {
+                expected.replace("<w:sz w:val='24'/>", "")
+            } else if direct_size == "sz" {
                 expected.replace("w:val='24'", &format!("w:val='{target_size}'"))
             } else if target_size == 40 {
                 let next = if direct_size == "szCs" {
@@ -1881,6 +1963,7 @@ fn model_run(text: &str) -> String {
         formatting: None,
         property_changes: None,
         content,
+        direction_scopes: Vec::new(),
     };
     let mut context =
         crate::serializer::SerializerContext::new(&crate::serializer::s10::SerializerDeterminism {
@@ -2077,4 +2160,70 @@ fn smart_art_many_drawings_patch_with_linear_work() {
         linear_work_growth(small, large),
         "8x the drawings exceeded 10x the work: {small} -> {large}"
     );
+}
+
+fn rescanned_namespaces(source: &str, offset: usize) -> std::collections::BTreeMap<String, String> {
+    let mut scopes = vec![std::collections::BTreeMap::new()];
+    for tag in crate::paragraph_identity::tags(source).unwrap_or_default() {
+        if tag.range.start >= offset {
+            break;
+        }
+        if tag.end {
+            scopes.pop();
+        } else {
+            let mut scope: std::collections::BTreeMap<String, String> =
+                scopes.last().cloned().unwrap_or_default();
+            for (name, range) in tag.attributes {
+                if let Some(prefix) = name
+                    .strip_prefix("xmlns:")
+                    .or_else(|| (name == "xmlns").then_some(""))
+                    && let Ok(value) = super::lower::decode(&source[range])
+                {
+                    scope.insert(prefix.to_owned(), value);
+                }
+            }
+            if !tag.empty {
+                scopes.push(scope);
+            }
+        }
+    }
+    scopes.pop().unwrap_or_default()
+}
+
+#[test]
+fn namespace_scopes_match_a_rescan_at_every_offset() {
+    let sources = [
+        "<w:document xmlns:w='urn:w' xmlns:a='urn:a'><w:body><w:p><w:r><w:t>One</w:t></w:r></w:p>\
+         <mc:AlternateContent xmlns:mc='urn:mc'><mc:Choice xmlns:a='urn:a2' xmlns:wps='urn:wps'>\
+         <w:p xmlns:w='urn:w2'><w:r/></w:p><a:empty xmlns:x='urn:x'/></mc:Choice>\
+         <mc:Fallback xmlns=\"urn:default\"><v:shape/></mc:Fallback></mc:AlternateContent>\
+         <!-- <w:p xmlns:c='urn:c'> --><w:p><w:r><w:t>Two &amp; three</w:t></w:r></w:p></w:body></w:document>",
+        "</w:extra><w:p xmlns:w='urn:w'></w:p></w:p></w:p><w:p xmlns:z='urn:z'><w:r/>",
+        "",
+    ];
+    for source in sources {
+        let scopes = NamespaceScopes::new(source);
+        for offset in 0..=source.len() + 1 {
+            assert_eq!(
+                scopes.context("word/document.xml", offset).namespaces,
+                rescanned_namespaces(source, offset),
+                "offset {offset} of {source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn namespace_scopes_hold_each_declaration_once() {
+    let uri = "u".repeat(1 << 20);
+    let paragraphs = "<w:p xmlns:w='urn:w'><w:r/></w:p>".repeat(5_000);
+    let source = format!(
+        "<w:document xmlns:w='urn:w' xmlns:big='{uri}'><w:body>{paragraphs}</w:body></w:document>"
+    );
+    let scopes = NamespaceScopes::new(&source);
+    assert!(scopes.declared_bytes() <= source.len());
+    let at = source.rfind("<w:r/>").unwrap();
+    let namespaces = scopes.context("word/document.xml", at).namespaces;
+    assert_eq!(namespaces.get("big").map(String::len), Some(uri.len()));
+    assert_eq!(namespaces.get("w").map(String::as_str), Some("urn:w"));
 }

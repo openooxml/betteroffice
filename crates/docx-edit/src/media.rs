@@ -101,7 +101,7 @@ impl MediaSources {
             .map(|index| media_token(*index as usize))
     }
 
-    pub(crate) fn tokenized_json(&self, source: &Arc<str>) -> Arc<str> {
+    pub(crate) fn tokenized_json(&self, source: &Arc<str>, depth: usize) -> Arc<str> {
         if self.is_empty() {
             return Arc::clone(source);
         }
@@ -110,7 +110,7 @@ impl MediaSources {
         if let Some((_, json)) = seen.sources.get(&address) {
             return Arc::clone(json);
         }
-        let Ok(mut value) = serde_json::from_str::<Value>(source) else {
+        let Ok(mut value) = docx_parse::json::reparse_scanned_model::<Value>(source, depth) else {
             return Arc::clone(source);
         };
         self.tokenize_json(&mut value);
@@ -225,7 +225,8 @@ pub(crate) fn write_data_urls<'a>(
             RawOp::Insert { .. }
             | RawOp::Delete { .. }
             | RawOp::Format { .. }
-            | RawOp::RemoveComment { .. } => {}
+            | RawOp::RemoveComment { .. }
+            | RawOp::SetRawMark { .. } => {}
         }
     }
     if let Some(error) = writer.error {
@@ -256,6 +257,66 @@ pub(crate) fn write_data_urls<'a>(
     })))
 }
 
+/// `base` extended with the `data:` URL of every part of `table` it lacks,
+/// under `base`'s key (a fresh one when it is empty), so a replica that holds
+/// the package resolves the URLs seeding wrote whether or not it was seeded
+/// itself. What `base` maps stays; a URL two parts share and `base` does not
+/// map is left unresolved unless both draw the same bytes.
+pub(crate) fn sources_from_table(base: &MediaSources, table: &MediaTable) -> MediaSources {
+    let key = if base.is_empty() {
+        let [k0, k1] = crate::identity::entropy();
+        (k0, k1)
+    } else {
+        base.0.key
+    };
+    let mut added: HashMap<u64, u32> = HashMap::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    for index in 0..table.len() {
+        let Ok(url) = table.data_url(index) else {
+            continue;
+        };
+        let digest = digest(key, &url);
+        if base.0.parts.contains_key(&digest) || ambiguous.contains(&digest) {
+            continue;
+        }
+        match added.get(&digest) {
+            None => {
+                added.insert(digest, index as u32);
+            }
+            Some(&kept) if !draws_same(table, kept as usize, index) => {
+                added.remove(&digest);
+                ambiguous.insert(digest);
+            }
+            Some(_) => {}
+        }
+    }
+    if added.is_empty() {
+        return base.clone();
+    }
+    let mut parts = base.0.parts.clone();
+    parts.extend(added);
+    MediaSources(Arc::new(Sources {
+        key,
+        parts,
+        seen: Mutex::new(Seen::new(HashMap::new())),
+        json: Mutex::new(Seen::new(HashMap::new())),
+    }))
+}
+
+/// Whether a raster backend draws parts `a` and `b` from the same bytes; on
+/// wasm a part is drawn from its display copy, which a shared URL already
+/// makes equal.
+#[cfg(not(target_arch = "wasm32"))]
+fn draws_same(table: &MediaTable, a: usize, b: usize) -> bool {
+    matches!((table.raster_bytes(a), table.raster_bytes(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn draws_same(_table: &MediaTable, _a: usize, _b: usize) -> bool {
+    true
+}
+
+#[cfg(test)]
 pub(crate) fn write_segment_data_urls(
     segments: &mut [StorySegment],
     table: &MediaTable,
@@ -268,22 +329,50 @@ pub(crate) fn write_segment_data_urls(
     }
 }
 
-/// [`write_segment_data_urls`] writing at most `budget` bytes of URLs, each
-/// counted at every value it is written into, and of rewritten payloads,
-/// taking them off `budget`; false once it runs out, leaving `segments`
-/// partly written.
-pub(crate) fn write_segment_data_urls_within(
-    segments: &mut [StorySegment],
-    table: &MediaTable,
-    budget: &mut usize,
-) -> Result<bool, String> {
-    let mut writer = DataUrls::new(table);
-    writer.budget = Some(*budget);
-    writer.segments(segments);
-    *budget = writer.budget.unwrap_or(0);
-    match writer.error {
-        Some(error) => Err(error),
-        None => Ok(!writer.spent),
+/// Writes the `data:` URLs of a story's segments a chunk at a time.
+pub(crate) struct SegmentDataUrls {
+    urls: HashMap<usize, Option<Arc<str>>>,
+    budget: Option<usize>,
+    spent: bool,
+    error: Option<String>,
+}
+
+impl SegmentDataUrls {
+    pub(crate) fn new(budget: Option<usize>) -> Self {
+        Self {
+            urls: HashMap::new(),
+            budget,
+            spent: false,
+            error: None,
+        }
+    }
+
+    pub(crate) fn write(&mut self, segments: &mut [StorySegment], table: &MediaTable) {
+        let mut writer = DataUrls::new(table);
+        writer.urls = std::mem::take(&mut self.urls);
+        writer.budget = self.budget;
+        writer.spent = self.spent;
+        writer.error = self.error.take();
+        writer.segments(segments);
+        self.urls = writer.urls;
+        self.budget = writer.budget;
+        self.spent = writer.spent;
+        self.error = writer.error;
+    }
+
+    /// What is left of the budget.
+    pub(crate) fn budget(&self) -> Option<usize> {
+        self.budget
+    }
+
+    /// Whether the budget ran out.
+    pub(crate) fn spent(&self) -> bool {
+        self.spent
+    }
+
+    /// Whether a part's URL could not be read.
+    pub(crate) fn failed(&self) -> bool {
+        self.error.is_some()
     }
 }
 
@@ -571,7 +660,7 @@ mod tests {
         };
         let source = Arc::clone(source);
         assert!(source.contains("data:image/png;base64,"));
-        assert!(Arc::ptr_eq(&sources.tokenized_json(&source), &shape));
+        assert!(Arc::ptr_eq(&sources.tokenized_json(&source, 0), &shape));
 
         let doc = EditingDoc::new(7);
         doc.create_story("body", "", "Normal", "left").unwrap();
@@ -614,7 +703,7 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(body_picture.src, image.src);
-            assert!(Arc::ptr_eq(&sources.tokenized_json(&source), &shape));
+            assert!(Arc::ptr_eq(&sources.tokenized_json(&source, 0), &shape));
             assert_eq!(sources.0.seen.lock().unwrap().sources.len(), 1);
             assert_eq!(sources.0.json.lock().unwrap().sources.len(), 1);
         }
@@ -626,16 +715,16 @@ mod tests {
         let source: Arc<str> =
             Arc::from(r#"{"nested":[{"src":"data:image/png;base64,AQID"},{"src":"https://x"}]}"#);
         let replica = MediaSources::from_json(&sources.to_json()).unwrap();
-        let projected = replica.tokenized_json(&source);
+        let projected = replica.tokenized_json(&source, 0);
         assert_eq!(
             projected.as_ref(),
             r#"{"nested":[{"src":"media:2"},{"src":"https://x"}]}"#
         );
-        assert!(Arc::ptr_eq(&replica.tokenized_json(&source), &projected));
+        assert!(Arc::ptr_eq(&replica.tokenized_json(&source, 0), &projected));
         let edited: Arc<str> = Arc::from(r#"{"src":"data:image/png;base64,BAUG"}"#);
-        assert_eq!(replica.tokenized_json(&edited).as_ref(), edited.as_ref());
+        assert_eq!(replica.tokenized_json(&edited, 0).as_ref(), edited.as_ref());
         assert!(Arc::ptr_eq(
-            &MediaSources::default().tokenized_json(&source),
+            &MediaSources::default().tokenized_json(&source, 0),
             &source
         ));
     }
@@ -683,6 +772,86 @@ mod tests {
                 .collect();
             assert_eq!(indices, expected);
         }
+    }
+
+    #[test]
+    fn sources_rebuilt_from_the_table_resolve_only_what_seeding_wrote() {
+        let bytes = ooxml_opc::rezip_parts(&[
+            ("word/media/a.png".to_owned(), vec![1, 2, 3, 4]),
+            ("word/media/b.png".to_owned(), vec![5]),
+        ])
+        .unwrap();
+        let table =
+            MediaTable::new(ooxml_opc::RetainedPackage::new(Arc::from(bytes)).unwrap()).unwrap();
+        let a = (0..table.len())
+            .find(|&i| table.path(i) == Some("word/media/a.png"))
+            .unwrap();
+        let mut ops = vec![RawOp::InsertEmbed {
+            index: 0,
+            kind: "image".to_owned(),
+            payload: vec![("src".to_owned(), Any::from(format!("media:{a}")))],
+            attrs: crate::Attrs::new(),
+        }];
+        let seeded = write_data_urls(&mut ops, &table, true).unwrap();
+        let RawOp::InsertEmbed { payload, .. } = &ops[0] else {
+            unreachable!()
+        };
+        let Any::String(url) = &payload[0].1 else {
+            unreachable!()
+        };
+        let rebuilt = sources_from_table(&MediaSources::default(), &table);
+        assert_eq!(rebuilt.token_of(url), Some(media_token(a)));
+        assert_eq!(rebuilt.token_of(url), seeded.token_of(url));
+        assert_eq!(rebuilt.token_of("data:image/png;base64,AQIDBQ=="), None);
+    }
+
+    #[cfg(feature = "metafile")]
+    #[test]
+    fn rebuilt_sources_leave_a_url_two_differently_drawn_parts_share_unresolved() {
+        let emf = include_bytes!("../../ooxml-metafile/tests/fixtures/clip-bitmap.emf").to_vec();
+        let table = |parts: &[(&str, Vec<u8>)]| {
+            let parts: Vec<(String, Vec<u8>)> = parts
+                .iter()
+                .map(|(path, bytes)| ((*path).to_owned(), bytes.clone()))
+                .collect();
+            MediaTable::new(
+                ooxml_opc::RetainedPackage::new(Arc::from(ooxml_opc::rezip_parts(&parts).unwrap()))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let alone = table(&[("word/media/a.emf", emf.clone())]);
+        let display = alone.bytes(0).unwrap().into_owned();
+        assert!(display.starts_with(b"<svg"));
+        let both = table(&[("word/media/a.emf", emf), ("word/media/b.svg", display)]);
+        let url = both.data_url(1).unwrap();
+        assert_eq!(both.data_url(0).unwrap(), url);
+        assert_eq!(
+            sources_from_table(&MediaSources::default(), &both).token_of(&url),
+            None
+        );
+        let mut ops = vec![RawOp::InsertEmbed {
+            index: 0,
+            kind: "image".to_owned(),
+            payload: vec![("src".to_owned(), Any::from("media:0"))],
+            attrs: crate::Attrs::new(),
+        }];
+        let seeded = write_data_urls(&mut ops, &both, true).unwrap();
+        assert_eq!(seeded.token_of(&url), Some(media_token(0)));
+        assert_eq!(
+            sources_from_table(&seeded, &both).token_of(&url),
+            Some(media_token(0))
+        );
+        let twins = table(&[
+            ("word/media/a.png", vec![1, 2, 3, 4]),
+            ("word/media/b.png", vec![1, 2, 3, 4]),
+        ]);
+        let url = twins.data_url(0).unwrap();
+        assert!(
+            sources_from_table(&MediaSources::default(), &twins)
+                .token_of(&url)
+                .is_some()
+        );
     }
 
     #[test]

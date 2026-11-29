@@ -1,9 +1,11 @@
 //! Aggregated read-state queries for host UI surfaces.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use yrs::{Any, Map, Out, ReadTxn, TextRef, Transact};
 
+use crate::format::run_font_slot_flags;
 use crate::op::{OpError, OpResult};
 use crate::ops::{ChunkKind, capture_pilcrow};
 use crate::queries::TextView;
@@ -35,32 +37,135 @@ impl TriState {
 }
 
 /// Uniform-or-mixed aggregation of one attribute value across text units.
-enum ValueAgg {
+enum ValueAgg<'a> {
     /// No text unit seen yet.
     Empty,
     /// Every text unit so far agrees on this value (`None` = attribute absent).
-    Uniform(Option<Any>),
+    Uniform(Option<&'a Any>),
     Mixed,
 }
 
-impl ValueAgg {
-    fn fold(&mut self, value: Option<&Any>) {
+impl<'a> ValueAgg<'a> {
+    fn fold(&mut self, value: Option<&'a Any>) {
         // Explicit `Any::Null` is the schema's "attribute removed" marker —
         // normalize it to absent so `bold:null` text and untouched text agree.
         let value = value.filter(|value| **value != Any::Null);
         match self {
-            Self::Empty => *self = Self::Uniform(value.cloned()),
-            Self::Uniform(current) if current.as_ref() == value => {}
+            Self::Empty => *self = Self::Uniform(value),
+            Self::Uniform(current) if *current == value => {}
             Self::Uniform(_) => *self = Self::Mixed,
             Self::Mixed => {}
         }
     }
 
-    fn uniform(&self) -> Option<&Any> {
+    fn uniform(&self) -> Option<&'a Any> {
         match self {
-            Self::Uniform(value) => value.as_ref(),
+            Self::Uniform(value) => *value,
             _ => None,
         }
+    }
+}
+
+fn inherits_font_slot(character: char) -> bool {
+    // Matches the combining ranges in ooxml_text's font-slot classifier.
+    matches!(character as u32,
+        0x0300..=0x036f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe20..=0xfe2f
+    )
+}
+
+fn fold_selection_font<'a>(
+    family: &mut ValueAgg<'a>,
+    chunk: &'a crate::ops::Chunk,
+    from: u32,
+    to: u32,
+) {
+    if matches!(family, ValueAgg::Mixed) {
+        return;
+    }
+    let ChunkKind::Text(text) = &chunk.kind else {
+        return;
+    };
+    let fonts = match chunk.attrs.get("fontFamily") {
+        Some(Any::Map(fonts)) => Some(fonts),
+        _ => None,
+    };
+    let slot = |key: &str| {
+        fonts
+            .and_then(|fonts| fonts.get(key))
+            .filter(|value| matches!(value, Any::String(_)))
+    };
+    let latin = slot("ascii").or_else(|| slot("hAnsi"));
+    // A theme reference wins over the literal; this read has no resolved layout theme.
+    let east_asia = if slot("eastAsiaTheme").is_some() {
+        None
+    } else {
+        slot("eastAsia").or(latin)
+    };
+    if latin == east_asia {
+        family.fold(latin);
+        return;
+    }
+    let (complex_script, hint) = run_font_slot_flags(
+        chunk.attrs.get("complexScript"),
+        chunk.attrs.get("fontFamily"),
+    );
+    if complex_script || (!hint && text.is_ascii()) {
+        family.fold(latin);
+        return;
+    }
+
+    let mut offset = chunk.start;
+    let Some((mut start, first)) = text.char_indices().find(|&(_, character)| {
+        let end = offset + character.len_utf16() as u32;
+        if end > from {
+            return true;
+        }
+        offset = end;
+        false
+    }) else {
+        return;
+    };
+    let mut used = [false; 2];
+    if offset < to && inherits_font_slot(first) {
+        let base = text[..start]
+            .char_indices()
+            .rev()
+            .find(|&(_, character)| !inherits_font_slot(character))
+            .map_or("", |(byte, character)| {
+                &text[byte..byte + character.len_utf8()]
+            });
+        let east_asian_base = ooxml_text::font_slot_characters(base, false, hint)
+            .next()
+            .is_some_and(|(_, slot)| slot == 2);
+        used[usize::from(east_asian_base)] = true;
+
+        let mut characters = text[start..].chars();
+        while offset < to {
+            let Some(character) = characters.next().filter(|&ch| inherits_font_slot(ch)) else {
+                break;
+            };
+            start += character.len_utf8();
+            offset += character.len_utf16() as u32;
+        }
+    }
+
+    let mut slots = ooxml_text::font_slot_characters(&text[start..], false, hint);
+    while offset < to {
+        let Some((character, slot)) = slots.next() else {
+            break;
+        };
+        offset += character.len_utf16() as u32;
+        used[usize::from(slot == 2)] = true;
+        if used[0] && used[1] {
+            *family = ValueAgg::Mixed;
+            return;
+        }
+    }
+    if used[0] {
+        family.fold(latin);
+    }
+    if used[1] {
+        family.fold(east_asia);
     }
 }
 
@@ -75,7 +180,7 @@ pub struct SelectionContextInfo {
     pub superscript: TriState,
     pub subscript: TriState,
     // -- uniform-or-null value marks --
-    /// The uniform `fontFamily.ascii`, or `None` when mixed/absent.
+    /// The uniform effective Latin/East Asian family, or `None` when mixed/absent.
     pub font_family: Option<String>,
     /// Uniform font size in half-points, or `None` when mixed or absent.
     pub font_size: Option<f64>,
@@ -108,6 +213,30 @@ pub struct SelectionContextInfo {
     pub in_insertion: bool,
     /// Every aggregated text unit carries a pending `del` revision.
     pub in_deletion: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Stories [`EditingDoc::list_revisions`] read rather than reused.
+    static REVISION_LISTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The revisions [`EditingDoc::list_revisions`] last listed, which later calls
+/// keep for every story not stamped since.
+#[derive(Default)]
+pub(crate) struct RevisionLists {
+    /// The story revision of the last listing; `None` until a listing completes.
+    read_at: Option<u64>,
+    /// Each live story's revisions as of `read_at`, for the stories that list any.
+    listed: BTreeMap<String, Arc<[RevisionInfo]>>,
+}
+
+impl RevisionLists {
+    /// Drops every listing, so the next call reads every story.
+    pub(crate) fn forget(&mut self) {
+        self.read_at = None;
+        self.listed.clear();
+    }
 }
 
 /// One tracked-change revision entry from [`EditingDoc::list_revisions`].
@@ -208,7 +337,16 @@ impl EditingDoc {
             });
         }
         let txn = self.yrs_doc().transact();
-        let story = story_ref(&txn, &range.story)?;
+        let story = match story_ref(&txn, &range.story) {
+            Ok(story) => story,
+            Err(crate::EditError::CellHasNoStory(_)) => {
+                let cell = crate::empty_cells::EmptyCell::new(&range.story);
+                let mut info = cell.doc().selection_context(range)?;
+                info.in_table = true;
+                return Ok(info);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let story_len = yrs::Text::len(&story, &txn);
         if range.end > story_len {
             return Err(OpError::OutOfBounds {
@@ -309,7 +447,7 @@ impl EditingDoc {
             subscript = TriState::fold(subscript, chunk.attr_active("subscript"));
             ins = TriState::fold(ins, chunk.attr_active(crate::INS));
             del = TriState::fold(del, chunk.attr_active(crate::DEL));
-            font_family.fold(chunk.attrs.get("fontFamily"));
+            fold_selection_font(&mut font_family, chunk, mark_from, mark_to);
             font_size.fold(chunk.attrs.get("fontSize"));
             color.fold(chunk.attrs.get("textColor"));
             highlight.fold(chunk.attrs.get("highlight"));
@@ -319,12 +457,8 @@ impl EditingDoc {
             Some(Any::Map(map)) => map.get(key).cloned(),
             _ => None,
         };
-        let font_family = match (
-            map_field(font_family.uniform(), "ascii"),
-            map_field(font_family.uniform(), "hAnsi"),
-        ) {
-            (Some(Any::String(ascii)), _) => Some(ascii.to_string()),
-            (_, Some(Any::String(h_ansi))) => Some(h_ansi.to_string()),
+        let font_family = match font_family.uniform() {
+            Some(Any::String(family)) => Some(family.to_string()),
             _ => None,
         };
         let font_size = match (
@@ -391,27 +525,81 @@ impl EditingDoc {
     /// Enumerates every tracked-change revision in the document, across all
     /// stories in sorted story-id order (see [`RevisionInfo`]).
     pub fn list_revisions(&self) -> OpResult<Vec<RevisionInfo>> {
-        let story_ids: Vec<String> = {
+        let mut lists = self.revision_lists.lock().unwrap();
+        // The stories to read, named under one transaction: a story stamped after
+        // it is read again by the next call.
+        let (revision, stale) = {
             let txn = self.yrs_doc().transact();
             let Some(stories) = txn.get_map(crate::STORIES) else {
+                lists.forget();
                 return Ok(Vec::new());
             };
-            let mut ids: Vec<String> = crate::live_stories(&stories, &txn)
-                .map(|(id, _)| id.to_owned())
-                .collect();
-            ids.sort();
-            ids
+            match lists.read_at {
+                Some(read_at) => {
+                    let (revision, changed) = self.stories_changed_since(read_at);
+                    // Plain text typed into a story that lists nothing adds nothing.
+                    let marked = self.stories_marked_since(read_at);
+                    let changed: Vec<String> = changed
+                        .into_iter()
+                        .filter(|id| lists.listed.contains_key(id) || marked.contains(id))
+                        .collect();
+                    let removed = txn.get_map(crate::REMOVED_STORIES);
+                    let live = |id: &str| {
+                        stories.contains_key(&txn, id)
+                            && !removed
+                                .as_ref()
+                                .is_some_and(|removed| removed.contains_key(&txn, id))
+                    };
+                    for id in &changed {
+                        lists.listed.remove(id);
+                    }
+                    let stale: Vec<String> = changed.into_iter().filter(|id| live(id)).collect();
+                    (revision, stale)
+                }
+                None => {
+                    lists.listed.clear();
+                    let revision = self.story_revisions.lock().unwrap().current;
+                    let stale = crate::live_stories(&stories, &txn)
+                        .map(|(id, _)| id.to_owned())
+                        .collect();
+                    (revision, stale)
+                }
+            }
         };
+        for story_id in stale {
+            let listed = match self.story_revision_list(&story_id) {
+                Ok(listed) => listed,
+                Err(error) => {
+                    lists.forget();
+                    return Err(error);
+                }
+            };
+            if !listed.is_empty() {
+                lists.listed.insert(story_id, Arc::from(listed));
+            }
+        }
+        lists.read_at = Some(revision);
+        Ok(lists
+            .listed
+            .values()
+            .flat_map(|listed| listed.iter().cloned())
+            .collect())
+    }
+
+    /// [`Self::list_revisions`]' entries for one story.
+    fn story_revision_list(&self, story_id: &str) -> OpResult<Vec<RevisionInfo>> {
+        #[cfg(test)]
+        REVISION_LISTS_READ.with(|read| read.set(read.get() + 1));
         let mut result = Vec::new();
-        for story_id in story_ids {
-            let changes = self.story_changes(&story_id)?;
+        {
+            let changes = self.story_changes(story_id)?;
             if changes.is_empty() {
-                continue;
+                return Ok(result);
             }
             let txn = self.yrs_doc().transact();
-            let story = crate::story_ref(&txn, &story_id)?;
+            let story = crate::story_ref(&txn, story_id)?;
             let bounds = crate::op::para_bounds(&story, &txn);
-            let chunks = self.chunk_snapshot(&story_id, &story, &txn);
+            let chunks = self.chunk_snapshot(story_id, &story, &txn);
             let views = crate::queries::para_views(&txn, TextView::Raw, &chunks);
             let controls: Vec<_> = chunks
                 .iter()
@@ -488,7 +676,7 @@ impl EditingDoc {
                     full.chars().take(PREVIEW_MAX_CHARS).collect()
                 };
                 result.push(RevisionInfo {
-                    story: story_id.clone(),
+                    story: story_id.to_owned(),
                     change,
                     preview,
                 });
@@ -506,8 +694,8 @@ mod tests {
     use super::*;
     use crate::op::para_bounds;
     use crate::{
-        ChangeKind, ColorPatch, EditCtx, FontFamilyPatch, FormatPolicy, InlineFormatDelta, Patch,
-        Position, RawOp, SimpleFormat,
+        ChangeKind, ChangeTarget, ColorPatch, EditCtx, FontFamilyPatch, FormatPolicy,
+        InlineFormatDelta, Patch, Position, RawOp, SimpleFormat,
     };
 
     const DATE: &str = "2026-07-14T12:00:00Z";
@@ -529,6 +717,26 @@ mod tests {
     fn context(doc: &EditingDoc, start: u32, end: u32) -> SelectionContextInfo {
         doc.selection_context(&StoryRange::new("body", start, end))
             .unwrap()
+    }
+
+    fn seed_font_run(text: &str, extra_fonts: &[(&str, &str)]) -> EditingDoc {
+        let doc = seed(text);
+        let fonts = [("ascii", "Calibri"), ("eastAsia", "SimSun")]
+            .into_iter()
+            .chain(extra_fonts.iter().copied())
+            .map(|(slot, value)| (slot.to_owned(), Any::from(value)))
+            .collect();
+        let delta = InlineFormatDelta {
+            other: BTreeMap::from([("fontFamily".into(), Some(Any::Map(Arc::new(fonts))))]),
+            ..Default::default()
+        };
+        doc.format_range(
+            &local(),
+            StoryRange::new("body", 0, text.encode_utf16().count() as u32),
+            &delta,
+        )
+        .unwrap();
+        doc
     }
 
     #[test]
@@ -586,6 +794,66 @@ mod tests {
         let plain = context(&doc, 6, 11);
         assert_eq!(plain.font_family, None);
         assert_eq!(plain.font_size, None);
+    }
+
+    #[test]
+    fn selection_font_family_uses_selected_text_and_caret() {
+        let doc = seed_font_run("abc中文", &[]);
+        for (from, to, expected) in [
+            (0, 3, Some("Calibri")),
+            (3, 5, Some("SimSun")),
+            (0, 5, None),
+            (1, 1, Some("Calibri")),
+            (4, 4, Some("SimSun")),
+        ] {
+            assert_eq!(context(&doc, from, to).font_family.as_deref(), expected);
+        }
+
+        let ascii = seed_font_run("abc", &[]);
+        assert_eq!(
+            context(&ascii, 1, 2).font_family.as_deref(),
+            Some("Calibri")
+        );
+    }
+
+    #[test]
+    fn selection_font_family_respects_east_asian_theme() {
+        let doc = seed_font_run("abc中文", &[("eastAsiaTheme", "minorEastAsia")]);
+
+        assert_eq!(context(&doc, 0, 3).font_family.as_deref(), Some("Calibri"));
+        assert_eq!(context(&doc, 3, 5).font_family, None);
+    }
+
+    #[test]
+    fn selection_font_family_uses_live_east_asian_hint() {
+        let plain = seed_font_run("é", &[]);
+        let hinted = seed_font_run("é", &[("hint", "eastAsia")]);
+
+        assert_eq!(
+            context(&plain, 0, 1).font_family.as_deref(),
+            Some("Calibri")
+        );
+        assert_eq!(
+            context(&hinted, 0, 1).font_family.as_deref(),
+            Some("SimSun")
+        );
+    }
+
+    #[test]
+    fn selection_font_family_keeps_combining_context_at_utf16_boundaries() {
+        let hint = [("hint", "eastAsia")];
+        let doc = seed_font_run("A𠮷x中\u{301}\u{1ab0}B", &hint);
+
+        assert_eq!(context(&doc, 3, 3).font_family.as_deref(), Some("SimSun"));
+        assert_eq!(context(&doc, 6, 7).font_family.as_deref(), Some("SimSun"));
+        assert_eq!(context(&doc, 6, 8).font_family, None);
+        assert_eq!(context(&doc, 7, 8).font_family.as_deref(), Some("Calibri"));
+
+        let no_base = seed_font_run("\u{301}\u{1ab0}中", &hint);
+        assert_eq!(
+            context(&no_base, 1, 2).font_family.as_deref(),
+            Some("Calibri")
+        );
     }
 
     #[test]
@@ -819,6 +1087,108 @@ mod tests {
             .insert_text(&local(), Position::new("body", 5), "!", FormatPolicy::Plain)
             .unwrap();
         assert!(plain.list_revisions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_revisions_rereads_only_changed_stories_and_lists_what_a_fresh_read_does() {
+        let doc = seed("alpha beta");
+        for story in ["body:t0:r0c0", "body:t0:r1c0", "notes"] {
+            doc.create_story(story, "cell text", "Normal", "left")
+                .unwrap();
+        }
+        let cell = |story: &str| {
+            Any::Map(Arc::new(HashMap::from([(
+                "story".into(),
+                Any::from(story),
+            )])))
+        };
+        let row = |story: &str| {
+            Any::Map(Arc::new(HashMap::from([(
+                "cells".into(),
+                Any::Array(Arc::from(vec![cell(story)])),
+            )])))
+        };
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::InsertEmbed {
+                index: 0,
+                kind: "table".into(),
+                payload: vec![(
+                    "rows".into(),
+                    Any::Array(Arc::from(vec![row("body:t0:r0c0"), row("body:t0:r1c0")])),
+                )],
+                attrs: yrs::types::Attrs::new(),
+            }],
+            &local(),
+        )
+        .unwrap();
+        let fresh = |doc: &EditingDoc| {
+            let mut cached = std::mem::take(&mut *doc.revision_lists.lock().unwrap());
+            let listed = doc.list_revisions().unwrap();
+            std::mem::swap(&mut cached, &mut *doc.revision_lists.lock().unwrap());
+            listed
+        };
+        let listed = |doc: &EditingDoc| {
+            REVISION_LISTS_READ.with(|read| read.set(0));
+            let listed = doc.list_revisions().unwrap();
+            let read = REVISION_LISTS_READ.with(|read| read.get());
+            assert_eq!(listed, fresh(doc));
+            doc.list_revisions().unwrap();
+            (listed, read)
+        };
+        let insert = |story: &str, at: u32, text: &str, ctx: &EditCtx| {
+            doc.insert_text(ctx, Position::new(story, at), text, FormatPolicy::Plain)
+                .unwrap()
+        };
+        let suggested = insert("body:t0:r0c0", 4, "INS", &suggesting("Alice"));
+        doc.delete_range(&suggesting("Bob"), StoryRange::new("body:t0:r1c0", 0, 4))
+            .unwrap();
+        assert_eq!(listed(&doc).0.len(), 2);
+
+        let (_, read) = listed(&doc);
+        assert_eq!(read, 0, "nothing changed, so every story is reused");
+
+        insert("body", 8, "x", &local());
+        let (revisions, read) = listed(&doc);
+        assert_eq!(
+            (revisions.len(), read),
+            (2, 0),
+            "plain text typed into the body, which lists nothing, adds nothing"
+        );
+        doc.delete_range(&local(), StoryRange::new("body", 8, 9))
+            .unwrap();
+        let (revisions, read) = listed(&doc);
+        assert_eq!(
+            (revisions.len(), read),
+            (2, 1),
+            "only the body is read again"
+        );
+        insert("body:t0:r1c0", 0, "y", &local());
+        let (_, read) = listed(&doc);
+        assert_eq!(read, 1, "a story that lists revisions is read again");
+
+        insert("body:t0:r0c0", 0, "more ", &suggesting("Alice"));
+        let (revisions, read) = listed(&doc);
+        assert_eq!(read, 1);
+        assert_eq!(revisions.len(), 3);
+        insert("body", 0, "Suggested ", &suggesting("Dan"));
+        let (revisions, read) = listed(&doc);
+        assert_eq!(read, 1, "a suggested insertion marks the body");
+        assert_eq!(revisions.len(), 4);
+
+        doc.accept_change(
+            &local(),
+            &ChangeTarget::Revision(suggested.revision_ids[0].clone()),
+        )
+        .unwrap();
+        assert_eq!(listed(&doc).0.len(), 3);
+
+        doc.delete_story("notes").unwrap();
+        doc.create_story("notes", "again", "Normal", "left")
+            .unwrap();
+        insert("notes", 0, "N", &suggesting("Carol"));
+        let (revisions, _) = listed(&doc);
+        assert!(revisions.iter().any(|revision| revision.story == "notes"));
     }
 
     #[test]

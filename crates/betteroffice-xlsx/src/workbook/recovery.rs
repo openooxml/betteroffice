@@ -57,6 +57,63 @@ struct RecoveryHistory {
     preserved_redo: Vec<RecoveryPreservedHistory>,
 }
 
+fn capture_history_stack(model: &WorkbookModel, stack: &[Vec<Op>]) -> Result<Vec<Vec<Op>>> {
+    let Some(first_rename) = stack.iter().position(|step| {
+        step.iter()
+            .any(|op| matches!(op, Op::RestoreTableColumn { .. }))
+    }) else {
+        return Ok(stack.to_vec());
+    };
+    let mut preview = model.clone();
+    let mut batch =
+        xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
+    let mut captured = Vec::with_capacity(stack.len());
+    for step in stack[first_rename..].iter().rev() {
+        let mut ops = Vec::with_capacity(step.len());
+        for op in step {
+            if let Op::RestoreTableColumn { sheet, at, .. } = op {
+                let mut cells = vec![(*sheet, *at)];
+                let mut names_changed = false;
+                batch.apply_with_inverse(op, |inverse| {
+                    if let [
+                        Op::RestoreTableColumn {
+                            formulas,
+                            defined_names,
+                            ..
+                        },
+                    ] = inverse
+                    {
+                        cells.extend(formulas.iter().map(|(sheet, at, _)| (*sheet, *at)));
+                        names_changed = !defined_names.is_empty();
+                    }
+                })?;
+                let model = batch.workbook();
+                ops.push(Op::SetTables {
+                    tables: model.tables.clone(),
+                });
+                ops.extend(cells.into_iter().map(|(sheet, at)| Op::SetCell {
+                    sheet,
+                    at,
+                    cell: current_cell_state(model, sheet, at),
+                }));
+                if names_changed {
+                    ops.push(Op::SetDefinedNames {
+                        defined_names: model.defined_names.clone(),
+                    });
+                }
+            } else {
+                batch.apply(op)?;
+                ops.push(op.clone());
+            }
+        }
+        captured.push(ops);
+        pulse();
+    }
+    captured.extend(stack[..first_rename].iter().rev().cloned());
+    captured.reverse();
+    Ok(captured)
+}
+
 struct RecoveryPreservedHistory {
     before: RecoveryPreserved,
     after: RecoveryPreserved,
@@ -372,7 +429,11 @@ struct RecoveryHiddenSizes {
 }
 
 impl RecoveryCalculation {
-    fn capture(model: &WorkbookModel, projection: WorkbookModel) -> Result<Self> {
+    fn capture(
+        model: &WorkbookModel,
+        projection: WorkbookModel,
+        collaborative: bool,
+    ) -> Result<Self> {
         if model.sheets.len() != projection.sheets.len() {
             return Err(invalid("Recovery authority sheet count mismatch"));
         }
@@ -395,8 +456,8 @@ impl RecoveryCalculation {
             );
             arrays.push(sheet.array_formulas().collect());
         }
-        let hidden_differs =
-            model
+        let hidden_differs = !collaborative
+            && model
                 .sheets
                 .iter()
                 .zip(&projection.sheets)
@@ -422,11 +483,21 @@ impl RecoveryCalculation {
                 Vec::new()
             },
         };
-        let applied = state.apply(projection)?;
+        let mut applied = state.apply(projection)?;
+        if collaborative {
+            for (sheet, applied) in model.sheets.iter().zip(&mut applied.sheets) {
+                applied
+                    .hidden_row_heights
+                    .clone_from(&sheet.hidden_row_heights);
+                applied
+                    .hidden_col_widths
+                    .clone_from(&sheet.hidden_col_widths);
+            }
+        }
         if applied != *model {
             return Err(invalid(format!(
                 "Recovery projection cannot be reconstructed: {}",
-                first_difference(model, &applied)
+                first_difference(model, &applied, collaborative)
             )));
         }
         Ok(state)
@@ -474,12 +545,12 @@ impl RecoveryCalculation {
                 sheet.set_array_formula(*at, *range);
             }
         }
-        validate_model(&model)?;
+        validate_model_sheets(&model)?;
         Ok(model)
     }
 }
 
-fn first_difference(left: &WorkbookModel, right: &WorkbookModel) -> String {
+fn first_difference(left: &WorkbookModel, right: &WorkbookModel, collaborative: bool) -> String {
     let workbook = [
         ("sheet count", left.sheets.len() != right.sheets.len()),
         ("date system", left.date_system != right.date_system),
@@ -487,6 +558,7 @@ fn first_difference(left: &WorkbookModel, right: &WorkbookModel) -> String {
             "calculation precision",
             left.full_precision != right.full_precision,
         ),
+        ("iterative calculation", left.iterate != right.iterate),
         ("defined names", left.defined_names != right.defined_names),
         (
             "shared strings",
@@ -512,16 +584,17 @@ fn first_difference(left: &WorkbookModel, right: &WorkbookModel) -> String {
                 "conditional formats",
                 left.conditional_formats != right.conditional_formats,
             ),
+            ("auto filter", left.auto_filter != right.auto_filter),
             ("merges", left.merges != right.merges),
             ("column widths", left.col_widths != right.col_widths),
             ("row heights", left.row_heights != right.row_heights),
             (
                 "hidden column widths",
-                left.hidden_col_widths != right.hidden_col_widths,
+                !collaborative && left.hidden_col_widths != right.hidden_col_widths,
             ),
             (
                 "hidden row heights",
-                left.hidden_row_heights != right.hidden_row_heights,
+                !collaborative && left.hidden_row_heights != right.hidden_row_heights,
             ),
             ("sheet format", left.format != right.format),
             ("column styles", left.col_styles != right.col_styles),
@@ -661,7 +734,8 @@ impl Workbook {
                 ),
         )?;
         limit.check(states.estimated_bytes())?;
-        let (client_id, _, next_sheet_id) = self.authority.snapshot_identity();
+        let built = self.authority()?;
+        let (client_id, _, next_sheet_id) = built.snapshot_identity();
         let header = RecoveryHeader {
             edited_since_open: self.edited_since_open,
             recalculated_since_open: self.recalculated_since_open,
@@ -679,10 +753,25 @@ impl Workbook {
             client_id,
             next_sheet_id,
         };
-        let projection = self.authority.materialize().map_err(authority_error)?;
+        let projection = built.materialize().map_err(authority_error)?;
         pulse();
-        let calculation = RecoveryCalculation::capture(&self.model, projection)?;
+        let calculation =
+            RecoveryCalculation::capture(&self.model, projection, self.is_collaborative())?;
         pulse();
+        let history = if let Some((preserved_undo, preserved_redo)) = history {
+            let (undo, redo) = self.undo.recovery_stacks();
+            Some(RecoveryHistory {
+                undo: UndoStack::from_recovery_stacks(
+                    capture_history_stack(&self.model, undo)?,
+                    capture_history_stack(&self.model, redo)?,
+                ),
+                sheet_order: built.recovery_sheet_order_history(),
+                preserved_undo,
+                preserved_redo,
+            })
+        } else {
+            None
+        };
         let checkpoint = RecoveryCheckpoint {
             engine: env!("CARGO_PKG_VERSION").into(),
             through_seq,
@@ -692,12 +781,7 @@ impl Workbook {
             proposals: self.proposals.list().to_vec(),
             proposal_id_counter: self.proposals.id_counter(),
             axes: capture_axes(&self.preserved.axes)?,
-            history: history.map(|(preserved_undo, preserved_redo)| RecoveryHistory {
-                undo: self.undo.clone(),
-                sheet_order: self.authority.recovery_sheet_order_history(),
-                preserved_undo,
-                preserved_redo,
-            }),
+            history,
         };
         let mut metadata = Writer::bounded(limit.max - limit.used);
         checkpoint.write(&mut metadata);
@@ -705,7 +789,7 @@ impl Workbook {
         let metadata = metadata.into_bytes();
         drop(checkpoint);
         pulse();
-        let authority = self.authority.recovery_state_parts().map_err(invalid)?;
+        let authority = built.recovery_state_parts().map_err(invalid)?;
         pulse();
         let authority_len = authority.iter().map(Vec::len).sum();
         limit.take(authority_len)?;
@@ -772,24 +856,41 @@ impl Workbook {
             header.client_id,
             header.next_sheet_id,
             true,
+            checkpoint.collaborative,
         )
         .map_err(invalid)?;
         if let Some(styles) = &source_markers {
             authority.inherit_xf_xml_markers(styles);
         }
         pulse();
-        if authority.full_precision_setting().is_none() {
-            let source = source.map(|bytes| ooxml_opc::SourceContainer::new(bytes.to_vec()));
-            let precision =
-                crate::snapshot::source_full_precision(source.as_ref()).map_err(invalid)?;
-            authority.restore_full_precision(precision);
-        }
+        let source_workbook = source
+            .map(|source| Self::open_source(source, false, None, AuthorityBuild::RecoverySource))
+            .transpose()?;
+        let source_model = source_workbook.as_ref().map(Self::model);
+        let full_precision = authority
+            .full_precision_setting()
+            .unwrap_or_else(|| source_model.is_none_or(|model| model.full_precision));
+        let iterate = authority
+            .iterate_setting()
+            .unwrap_or_else(|| source_model.is_some_and(|model| model.iterate));
+        authority.restore_full_precision(full_precision);
+        authority.restore_iterate(iterate);
         let projection = authority.materialize().map_err(authority_error)?;
         pulse();
         let mut model = checkpoint.calculation.apply(projection)?;
+        if authority.reads_builtin_number_formats() {
+            model.styles.read_builtin_number_formats();
+        }
         if let Some(styles) = &source_markers {
             model.styles.inherit_xf_xml_markers(styles);
         }
+        let structure = if checkpoint.collaborative {
+            let structure = authority.structure().map_err(authority_error)?;
+            derive_source_hidden_sizes(&mut model, &structure.sheet_keys, source_model);
+            Some(structure)
+        } else {
+            None
+        };
         pulse();
         authority.set_snapshot_projection_valid(true);
         let states = preserved_states
@@ -823,18 +924,18 @@ impl Workbook {
         {
             return Err(invalid("Recovery preservation sheet count mismatch"));
         }
-        let mut workbook = match source {
-            Some(source) => Self::open_internal(source, false, None)?,
+        let mut workbook = match source_workbook {
+            Some(workbook) => workbook,
             None => Self::from_parts(model.clone(), None, SheetId(0), false, None)?,
         };
         pulse();
         validate_chart_source(&model, workbook.source_package.is_some())?;
         workbook.graph = Some(DepGraph::build(&model));
         workbook.model = model;
-        workbook.authority = authority;
-        if checkpoint.collaborative {
+        workbook.authority = AuthoritySlot::built(authority);
+        if let Some(structure) = structure {
             workbook.mode = WorkbookMode::Collaborative {
-                structure: Box::new(workbook.authority.structure().map_err(authority_error)?),
+                structure: Box::new(structure),
             };
         } else if !pending_remote_updates.is_empty() {
             return Err(invalid("Standalone recovery has remote updates"));
@@ -844,6 +945,7 @@ impl Workbook {
             workbook.validate_pending_remote_update(update)?;
             workbook
                 .authority
+                .get()?
                 .stage_updates_v1(&[update], None)
                 .map_err(authority_error)?;
             workbook.pending_remote_updates.push(update.to_vec());
@@ -879,6 +981,7 @@ impl Workbook {
             }
             workbook
                 .authority
+                .get_mut()?
                 .restore_recovery_sheet_order_history(
                     history.sheet_order,
                     history.undo.undo_depth(),
@@ -1239,8 +1342,12 @@ mod tests {
             assert_eq!(restored.model, live.model);
             assert_eq!(restored.sheet_info().unwrap(), live.sheet_info().unwrap());
             assert_eq!(
-                restored.authority.structure().unwrap().sheet_keys,
-                live.authority.structure().unwrap().sheet_keys
+                restored
+                    .authority_for_test()
+                    .structure()
+                    .unwrap()
+                    .sheet_keys,
+                live.authority_for_test().structure().unwrap().sheet_keys
             );
             assert_eq!(restored.history_state(), live.history_state());
             assert_eq!(encoded(&restored.undo), encoded(&live.undo));
@@ -1377,16 +1484,24 @@ mod tests {
             })
         );
         assert_eq!(restored.proposals(), workbook.proposals());
-        let original_identity = workbook.authority.snapshot_identity();
+        let original_identity = workbook.authority_for_test().snapshot_identity();
         let captured_ids = workbook.sheet_info().unwrap().sheet_ids;
-        let captured_keys = workbook.authority.structure().unwrap().sheet_keys;
+        let captured_keys = workbook
+            .authority_for_test()
+            .structure()
+            .unwrap()
+            .sheet_keys;
         assert_eq!(captured_ids, vec!["sheet:0", "sheet:1"]);
         assert_eq!(restored.sheet_info().unwrap().sheet_ids, captured_ids);
         assert_eq!(
-            restored.authority.structure().unwrap().sheet_keys,
+            restored
+                .authority_for_test()
+                .structure()
+                .unwrap()
+                .sheet_keys,
             captured_keys
         );
-        let restored_identity = restored.authority.snapshot_identity();
+        let restored_identity = restored.authority_for_test().snapshot_identity();
         assert_ne!(restored_identity.0, original_identity.0);
         assert_ne!(restored_identity.1, original_identity.1);
         assert_eq!(restored_identity.2, original_identity.2);
@@ -1413,11 +1528,15 @@ mod tests {
         assert_eq!(restored.sheet_info().unwrap().sheet_ids, expected_ids);
         assert!(!captured_ids.contains(&expected_ids[2]));
         assert_eq!(&expected_ids[..2], captured_ids.as_slice());
-        let restored_keys = restored.authority.structure().unwrap().sheet_keys;
-        assert_eq!(
-            restored_keys[2],
-            format!("replica:{}:{}", restored_identity.0, restored_identity.2)
-        );
+        let restored_keys = restored
+            .authority_for_test()
+            .structure()
+            .unwrap()
+            .sheet_keys;
+        let minted = restored_keys[2]
+            .strip_prefix(&format!("replica:{}:", restored_identity.0))
+            .unwrap();
+        assert_eq!(minted.split(':').count(), 2);
         assert!(!captured_keys.contains(&restored_keys[2]));
         assert_eq!(&restored_keys[..2], captured_keys.as_slice());
         assert_eq!(restored.save().unwrap(), workbook.save().unwrap());
@@ -1454,8 +1573,8 @@ mod tests {
             Workbook::restore_recovery_checkpoint(&bytes).unwrap();
         assert!(restored.is_collaborative());
         assert_ne!(restored.client_id(), 71);
-        let original_identity = workbook.authority.snapshot_identity();
-        let restored_identity = restored.authority.snapshot_identity();
+        let original_identity = workbook.authority_for_test().snapshot_identity();
+        let restored_identity = restored.authority_for_test().snapshot_identity();
         assert_ne!(restored_identity.0, original_identity.0);
         assert_ne!(restored_identity.1, original_identity.1);
         assert_eq!(restored_identity.2, original_identity.2);
@@ -1735,7 +1854,7 @@ mod tests {
                     .unwrap()
                     .facts()
                     .unpatchable_reference_part(),
-                Some("xl/workbook.xml")
+                Some("xl/charts/chart1.xml")
             );
             let failure = book
                 .apply_ops(
@@ -1749,7 +1868,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 failure.to_string(),
-                "xl/workbook.xml references cells this edit would move, and it cannot be rewritten"
+                "xl/charts/chart1.xml references cells this edit would move, and it cannot be rewritten"
             );
             assert_eq!(book.save().unwrap(), saved);
         }
@@ -1773,7 +1892,10 @@ mod tests {
         assert!(!metadata.collaborative);
         assert_eq!(
             reader.bytes().unwrap(),
-            workbook.authority.encode_recovery_state().unwrap()
+            workbook
+                .authority_for_test()
+                .encode_recovery_state()
+                .unwrap()
         );
         assert_eq!(read_state_table(&mut reader).unwrap().len(), 1);
         assert_eq!(
@@ -2019,9 +2141,14 @@ mod tests {
             let mut payload = Writer::new();
             payload.bytes(&serde_json::to_vec(&metadata).unwrap());
             let authority = if codec < 6 {
-                workbook.authority.encode_released_recovery_state()
+                workbook
+                    .authority_for_test()
+                    .encode_released_recovery_state()
             } else {
-                workbook.authority.encode_recovery_state().unwrap()
+                workbook
+                    .authority_for_test()
+                    .encode_recovery_state()
+                    .unwrap()
             };
             payload.bytes(&authority);
             if codec == 7 {

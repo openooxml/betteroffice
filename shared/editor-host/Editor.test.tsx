@@ -219,7 +219,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(format: "docx" | "xlsx" | "pptx" = "docx", collaborative = false, onChange = () => {}, readOnly = false, onLocalUpdate = () => {}, onSaveRequest?: () => Promise<boolean>) {
+async function mount(format: "docx" | "xlsx" | "pptx" = "docx", collaborative = false, onChange = () => {}, readOnly = false, onLocalUpdate = () => {}, onSaveRequest?: () => Promise<boolean>, remoteFonts?: "off") {
   const ready: { api?: EditorApi } = {};
   const errors: string[] = [];
   const saved: Uint8Array[] = [];
@@ -236,6 +236,7 @@ async function mount(format: "docx" | "xlsx" | "pptx" = "docx", collaborative = 
         onChange={onChange}
         onLocalUpdate={onLocalUpdate}
         onSaveRequest={onSaveRequest}
+        {...(remoteFonts ? { remoteFonts } : {})}
         onError={(error) => errors.push(error.message)}
         onReady={(api) => {
           if (api) ready.api = api;
@@ -403,6 +404,14 @@ test("xlsx state vector uses the asynchronous collaboration API", async () => {
   expect(await api.encodeStateVector()).toEqual(Uint8Array.of(8));
 });
 
+test("the remote font source a host turns off reaches the spreadsheet editor, and is left to its default otherwise", async () => {
+  await mount("xlsx");
+  expect(workbookProps.remoteFonts).toBeUndefined();
+  cleanup();
+  await mount("xlsx", false, () => {}, false, () => {}, undefined, "off");
+  expect(workbookProps.remoteFonts).toBe("off");
+});
+
 test("pptx state vector comes from the live replica", async () => {
   const { api } = await mount("pptx", true);
   expect(await api.encodeStateVector()).toEqual(Uint8Array.of(1));
@@ -496,6 +505,19 @@ test.each(["", "&peerless=1", "&peerless=0"])("docx %s prepares bytes for its se
   } finally {
     browser.happyDOM.setURL(previousUrl);
   }
+});
+
+test("docx serialize reports flushed after pending input lands and before the save", async () => {
+  const { api } = await mount();
+  const order: string[] = [];
+  flushDocxInput.mockImplementationOnce(async () => { order.push("input"); });
+  save = async ({ onSave }) => {
+    order.push("save");
+    onSave(Uint8Array.of(4).buffer);
+    return Uint8Array.of(4).buffer;
+  };
+  expect(await api.serialize(() => order.push("flushed"))).toEqual(Uint8Array.of(4));
+  expect(order).toEqual(["input", "flushed", "save"]);
 });
 
 test("recoverable DOCX errors preserve serialization and the mounted editor", async () => {

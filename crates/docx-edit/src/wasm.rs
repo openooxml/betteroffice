@@ -51,6 +51,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+mod section_plan;
+
 #[wasm_bindgen(typescript_custom_section)]
 const DECODED_FONT_FACE: &str =
     r#"export interface DecodedFontFace { font: Uint8Array; payload?: Uint8Array; }"#;
@@ -87,6 +89,14 @@ pub fn decode_font_face(
     Ok(object.into())
 }
 
+/// Every kind of effect a PNG export can report as skipped, in reporting order.
+#[wasm_bindgen(js_name = skippedEffectKinds)]
+pub fn skipped_effect_kinds() -> Vec<String> {
+    docx_layout::skipped_effects::SkippedEffect::ALL
+        .map(|effect| effect.name().to_owned())
+        .to_vec()
+}
+
 fn js_err(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
@@ -94,6 +104,13 @@ fn js_err(error: impl std::fmt::Display) -> JsValue {
 impl From<EngineError> for JsValue {
     fn from(error: EngineError) -> Self {
         match error.kind {
+            EngineErrorKind::Message
+                if docx_parse::nesting::nesting_depth_part(&error.message).is_some() =>
+            {
+                let value = js_sys::Error::new(&error.message);
+                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
+                value.into()
+            }
             EngineErrorKind::PeerMetadata { code } => {
                 let value = js_sys::Error::new(&error.message);
                 value.set_name("PeerMetadataError");
@@ -112,6 +129,26 @@ impl From<EngineError> for JsValue {
                     &value,
                     &JsValue::from_str("code"),
                     &JsValue::from_str("suggested-formatting-over-container"),
+                );
+                value.into()
+            }
+            EngineErrorKind::TableUnavailable => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("TableUnavailableError");
+                let _ = js_sys::Reflect::set(
+                    &value,
+                    &JsValue::from_str("code"),
+                    &JsValue::from_str("table-unavailable"),
+                );
+                value.into()
+            }
+            EngineErrorKind::CellHasNoStory => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("CellHasNoStoryError");
+                let _ = js_sys::Reflect::set(
+                    &value,
+                    &JsValue::from_str("code"),
+                    &JsValue::from_str("cell-has-no-story"),
                 );
                 value.into()
             }
@@ -137,8 +174,8 @@ fn wasm_host() -> Host {
 fn js_entropy() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
-        ((js_sys::Math::random() * 9_007_199_254_740_992.0) as u64)
-            ^ (js_sys::Date::now() as u64).rotate_left(21)
+        crate::identity::platform_random()
+            .map_or_else(crate::identity::fallback_draw, |[word]| word)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -267,7 +304,8 @@ impl EditSession {
     /// Registers raw sfnt bytes in this session's resident measurement store
     /// and returns the font id that measurement and display inputs reference.
     /// Errors on bytes the font parser rejects.
-    pub fn register_measure_font(&self, bytes: &[u8]) -> Result<u32, JsValue> {
+    #[wasm_bindgen(js_name = register_measure_font)]
+    pub fn register_owned_measure_font(&self, bytes: Vec<u8>) -> Result<u32, JsValue> {
         self.core
             .register_measure_font(bytes)
             .map_err(JsValue::from)
@@ -275,6 +313,15 @@ impl EditSession {
 
     pub fn decode_font(&self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
         self.core.decode_font(bytes).map_err(JsValue::from)
+    }
+
+    /// Replaces the outlines of measurement font `font_id` with `bytes`, a face
+    /// whose every table but `CFF ` is unchanged. Errors, leaving the font as
+    /// it was, for other bytes.
+    pub fn update_measure_font_outlines(&self, font_id: u32, bytes: &[u8]) -> Result<(), JsValue> {
+        self.core
+            .update_measure_font_outlines(font_id, bytes)
+            .map_err(JsValue::from)
     }
 
     pub fn take_base_latin_miss(&self) -> bool {
@@ -511,6 +558,15 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The text each of `pages` shows in the retained layout, built or not, as
+    /// `[{"pageIndex","paragraphs":[{"text","level"?,"inTable"?}]}]`: body
+    /// paragraphs cut where the page cuts them, headings with their zero-based
+    /// outline level, and the rows of tables the page places, cell by cell.
+    /// Header rows a table repeats on later pages read only once.
+    pub fn page_texts_json(&self, pages: Vec<u32>) -> Result<String, JsValue> {
+        self.core.page_texts_json(pages).map_err(JsValue::from)
+    }
+
     /// Release display pages; an empty result means the request was superseded.
     pub fn release_display_pages_frame(
         &self,
@@ -661,6 +717,22 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The kinds of effect the web canvas backend leaves off resident display
+    /// page `page_index`, as bits in `skippedEffectKinds()` order, the first
+    /// kind the lowest bit. `unavailable` holds `(region, area, index)` triples
+    /// for the pictures it could not draw: region 0 body, 1 header, 2 footer,
+    /// 3 note separator, 4 note, with `area` the note area's index.
+    #[wasm_bindgen(js_name = canvasSkippedEffects)]
+    pub fn canvas_skipped_effects(
+        &self,
+        page_index: u32,
+        unavailable: &[u32],
+    ) -> Result<u32, JsValue> {
+        self.core
+            .display_canvas_skipped_effects(page_index, unavailable)
+            .map_err(JsValue::from)
+    }
+
     /// @internal
     pub fn display_range_rects_on_pages_json(
         &self,
@@ -753,6 +825,19 @@ impl EditSession {
     ) -> Result<(), JsValue> {
         self.core
             .bootstrap_peer(state, metadata, source)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn bootstrap_peer_with_provenance(
+        &self,
+        state: &[u8],
+        metadata: &[u8],
+        source: Option<Vec<u8>>,
+        sidecar: &[u8],
+    ) -> Result<(), JsValue> {
+        self.core
+            .bootstrap_peer_with_provenance(state, metadata, source, sidecar)
             .map_err(JsValue::from)
     }
 
@@ -866,6 +951,13 @@ impl EditSession {
         self.core.media_sources_json()
     }
 
+    /// Adds to this replica's media sources every part of its own media table
+    /// they lack, so it resolves the `data:` URLs seeding wrote whether or not
+    /// it was seeded itself; `false` when nothing was added or it has no table.
+    pub fn rebuild_media_sources(&self) -> bool {
+        self.core.rebuild_media_sources()
+    }
+
     /// Lays this replica's `data:` image sources out as the `media:{n}` tokens
     /// another replica seeded them from.
     pub fn load_media_sources(&self, json: &str) -> Result<(), JsValue> {
@@ -894,6 +986,24 @@ impl EditSession {
     /// keeps every part; it reflects the source file, not later edits.
     pub fn materialize_docx(&self) -> Result<Option<String>, JsValue> {
         self.core.materialize_docx().map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_document_json(input_json)
+            .map_err(js_err)
+    }
+
+    /// @internal
+    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_story_json(story_id, input_json)
+            .map_err(js_err)
     }
 
     /// The bytes a `media:{n}` image source displays, as the part's
@@ -930,6 +1040,17 @@ impl EditSession {
     /// [`EditSession::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
         self.core.encode_state()
+    }
+
+    /// @internal
+    pub fn encode_edit_provenance_for_transfer(
+        &self,
+        bytes: &[u8],
+        base: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, JsValue> {
+        Ok(self
+            .core
+            .encode_edit_provenance_for_transfer(bytes, base.as_deref()))
     }
 
     /// This replica's yrs v1 state vector — what a peer sends so
@@ -1015,6 +1136,17 @@ impl EditSession {
     /// the edit; remote/collaboration updates must use `apply_update` instead.
     pub fn apply_local_update(&self, update: &[u8]) -> Result<(), JsValue> {
         self.core.apply_local_update(update).map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn apply_local_update_with_provenance(
+        &self,
+        update: &[u8],
+        sidecar: &[u8],
+    ) -> Result<(), JsValue> {
+        self.core
+            .apply_local_update_with_provenance(update, sidecar)
+            .map_err(JsValue::from)
     }
 
     /// Applies an update another replica of this document committed for a host batch.
@@ -1257,8 +1389,91 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Current style and document-default language overrides as JSON.
+    pub fn style_languages_json(&self) -> String {
+        self.core.style_languages_json()
+    }
+
+    /// Sets language slots; no style ID selects document defaults. Null clears a slot.
+    pub fn set_style_language(
+        &self,
+        style_id: Option<String>,
+        slots_json: &str,
+    ) -> Result<bool, JsValue> {
+        self.core
+            .set_style_language(style_id.as_deref(), slots_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Patches styles XML with the session's language overrides.
+    pub fn patch_style_languages_xml(&self, source: &str) -> Result<String, JsValue> {
+        self.core
+            .patch_style_languages_xml(source)
+            .map_err(JsValue::from)
+    }
+
+    /// The paragraph attributes, as JSON, that put a paragraph on a list of `kind`, `bullet` or
+    /// `numbered`: its own list when that is of that kind, else the list of the paragraph directly
+    /// above, else below, else a created list of that kind no paragraph names, else one this call
+    /// creates; a paragraph already on a list keeps its own level.
+    pub fn ensure_list_definition(
+        &self,
+        story: &str,
+        para_id: &str,
+        kind: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .ensure_list_definition(story, para_id, kind)
+            .map_err(JsValue::from)
+    }
+
+    /// As `ensure_list_definition` for a paragraph of a selection whose first paragraph is `lead`:
+    /// it goes on the list `lead` is on when that is of `kind`.
+    pub fn ensure_list_definition_after(
+        &self,
+        story: &str,
+        para_id: &str,
+        kind: &str,
+        lead: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .ensure_list_definition_after(story, para_id, kind, lead.as_deref())
+            .map_err(JsValue::from)
+    }
+
+    /// Whether the style the paragraph has now, or the default paragraph style when it names none,
+    /// numbers it: its `numPr`, through `basedOn`, names a list other than 0. Undefined for a
+    /// session without a source package.
+    pub fn paragraph_style_numbers(
+        &self,
+        story: &str,
+        para_id: &str,
+    ) -> Result<Option<bool>, JsValue> {
+        self.core
+            .paragraph_style_numbers(story, para_id)
+            .map_err(JsValue::from)
+    }
+
+    /// The list definitions the editor created, by key, as JSON.
+    pub fn created_list_definitions_json(&self) -> String {
+        self.core.created_list_definitions_json()
+    }
+
+    /// The keys of the created list definitions some paragraph is on, as JSON.
+    pub fn list_definition_keys_in_use_json(&self) -> String {
+        self.core.list_definition_keys_in_use_json()
+    }
+
     pub fn list_sections_json(&self) -> Result<String, JsValue> {
         self.core.list_sections_json().map_err(JsValue::from)
+    }
+
+    #[doc(hidden)]
+    #[wasm_bindgen(skip_typescript)]
+    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
+        section_plan::plan_json(input_json)
+            .map_err(EngineError::message)
+            .map_err(JsValue::from)
     }
 
     pub fn section_margins_json(&self) -> String {
@@ -1491,6 +1706,20 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the height, in twips, and the `w:hRule` of the row holding the cell
+    /// `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
+    /// `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.
+    pub fn set_row_height(
+        &self,
+        at_json: &str,
+        height_twips: f64,
+        rule: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_row_height(at_json, height_twips, rule)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.
@@ -1668,7 +1897,8 @@ impl EditSession {
     /// {"type":"fontSize","value":number}`. The six boolean types TOGGLE —
     /// they turn on unless the whole range already carries the mark — while
     /// font family, size and color SET. Errors on an
-    /// unknown `"type"` or a missing/mistyped `"value"`.
+    /// unknown `"type"` or a missing/mistyped `"value"`. Returns
+    /// `{"keptUnchanged": {reason: count}}`, as `format_range` does.
     #[allow(clippy::too_many_arguments)]
     pub fn toggle_mark(
         &self,
@@ -1680,7 +1910,7 @@ impl EditSession {
         mark_json: &str,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<(), JsValue> {
+    ) -> Result<String, JsValue> {
         self.core
             .toggle_mark(
                 story,
@@ -1715,6 +1945,9 @@ impl EditSession {
     /// `false` clears `bold`, `italic`, `underline` and `strike`. `color`
     /// takes exactly one of `rgb` or `themeColor`. `other` writes arbitrary
     /// run attributes, with `null` removing one. Errors on invalid types.
+    /// Returns `{"keptUnchanged": {reason: count}}`, the table-cell and
+    /// content-control paragraphs left unchanged because saving them
+    /// rewritten would lose content of their source.
     #[allow(clippy::too_many_arguments)]
     pub fn format_range(
         &self,
@@ -1726,7 +1959,7 @@ impl EditSession {
         delta_json: &str,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<(), JsValue> {
+    ) -> Result<String, JsValue> {
         self.core
             .format_range(
                 story,
@@ -1774,7 +2007,8 @@ impl EditSession {
 
     /// Clears every direct run-formatting attribute over `[start, end)`.
     /// Protected attributes — hyperlinks and tracked-change stamps — survive,
-    /// as do paragraph properties.
+    /// as do paragraph properties. Returns `{"keptUnchanged": {reason: count}}`
+    /// as [`Self::format_range`] does.
     #[allow(clippy::too_many_arguments)]
     pub fn clear_formatting(
         &self,
@@ -1785,7 +2019,7 @@ impl EditSession {
         end_offset: u32,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<(), JsValue> {
+    ) -> Result<String, JsValue> {
         self.core
             .clear_formatting(
                 story,
@@ -2543,6 +2777,15 @@ impl EditSession {
         self.core.story_ids()
     }
 
+    /// `[{"story","tableIndex"}]` from a full walk of the roots in `roots_json`, or `null` when
+    /// a walk cannot finish.
+    /// @internal
+    pub fn unavailable_tables_from(&self, roots_json: &str) -> Result<String, JsValue> {
+        self.core
+            .unavailable_tables_from(roots_json)
+            .map_err(JsValue::from)
+    }
+
     /// Story length in UTF-16 units, every embed (pilcrows included) counting
     /// as one. Errors on an unknown story.
     pub fn story_len(&self, story: &str) -> Result<u32, JsValue> {
@@ -2586,9 +2829,13 @@ impl EditSession {
 
     /// Compact paragraph-position projection built in one story traversal:
     /// `[{"paraId","length"}, …]` in document order, where `length` counts the
-    /// UTF-16 text and inline embed units before that paragraph's pilcrow —
-    /// exactly the `offset` domain of a Loc in it. One call replaces crossing
-    /// the boundary once per paragraph. Errors on an unknown story.
+    /// UTF-16 text, inline embed units and one unit per block embed (table,
+    /// block content control) that leads the paragraph, before its pilcrow —
+    /// exactly the `offset` domain of a Loc in it. In a paragraph that follows
+    /// one table, offset 0 is before the table and the text starts at offset 1;
+    /// each further leading table or block content control adds one.
+    /// One call replaces crossing the boundary once per paragraph. Errors on an
+    /// unknown story.
     pub fn paragraph_spans(&self, story: &str) -> Result<String, JsValue> {
         self.core.paragraph_spans(story).map_err(JsValue::from)
     }
@@ -2606,6 +2853,18 @@ impl EditSession {
     /// tracked-change stamps. Errors on an unknown story.
     pub fn story_segments(&self, story: &str) -> Result<String, JsValue> {
         self.core.story_segments(story).map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
+        self.core
+            .paragraph_segments(story, para_id)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn work_counts(&self) -> String {
+        self.core.work_counts()
     }
 
     /// `story_segments` split after each pilcrow into units, as one hex digest
@@ -2690,6 +2949,13 @@ impl EditSession {
     pub fn resolve_comment(&self, comment_id: &str) -> Result<String, JsValue> {
         self.core.resolve_comment(comment_id).map_err(JsValue::from)
     }
+
+    /// Where the kept empty inline elements of the source sit now:
+    /// `[{"story","offset","ordinal","xml"}, …]` in story-global UTF-16
+    /// units, by story, offset and source order.
+    pub fn resolve_raw_marks(&self) -> Result<String, JsValue> {
+        self.core.resolve_raw_marks().map_err(JsValue::from)
+    }
 }
 
 #[wasm_bindgen]
@@ -2750,6 +3016,11 @@ impl EditSession {
             .prime_save_seed_states_slice(paragraphs, inflated, max_bytes)
     }
 
+    /// What the last [`Self::prime_save_seed_states_slice`] call charged against its `max_bytes`.
+    pub fn prime_last_slice_cost(&self) -> f64 {
+        self.core.prime_last_slice_cost() as f64
+    }
+
     /// The paragraph IDs a save applies, as the package writer's
     /// `paragraphIds` request field: `{"assignments":[{"part","ordinal",
     /// "paraId"}],"patchedParts":[{"part","paraIds":[[ordinal,"ID"]]}]}`,
@@ -2758,7 +3029,16 @@ impl EditSession {
     /// whose session keys the caller resolves to the model paragraphs it marks
     /// with their ordinals.
     pub fn paragraph_save_plan(&self) -> Result<String, JsValue> {
-        self.core.paragraph_save_plan().map_err(JsValue::from)
+        self.core
+            .paragraph_save_plan_with_local_provenance(false)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn paragraph_save_plan_with_local_provenance(&self) -> Result<String, JsValue> {
+        self.core
+            .paragraph_save_plan_with_local_provenance(true)
+            .map_err(JsValue::from)
     }
 
     /// Reconciles and publishes the `[owner, paraId]` pairs a save captured,
@@ -2792,20 +3072,20 @@ impl EditSession {
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_structured_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
 /// [`export_docx_structured_json`] rendered as Markdown.
 #[wasm_bindgen]
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::list_content_controls_json`]. No session is created.
 #[wasm_bindgen]
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(js_err)
+    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes that match `query` exactly.
@@ -2815,14 +3095,15 @@ pub fn find_docx_content_controls_json(
     query: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::find_docx_content_controls_json(bytes, query, options).map_err(js_err)
+    crate::session::free::find_docx_content_controls_json(bytes, query, options)
+        .map_err(JsValue::from)
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
 /// `options` is `{"maxBytes"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
@@ -2832,7 +3113,24 @@ pub fn render_docx_markdown_with_pages_json(
     content: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_with_pages_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_with_pages_json(content, options)
+        .map_err(JsValue::from)
+}
+
+/// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when
+/// `field_json` is not a complex field.
+#[wasm_bindgen]
+pub fn field_run_digest(field_json: &str) -> Option<String> {
+    crate::field_run_digest(field_json)
+}
+
+#[cfg(test)]
+impl EditSession {
+    fn register_measure_font(&self, bytes: &[u8]) -> Result<u32, JsValue> {
+        self.core
+            .register_measure_font(bytes)
+            .map_err(JsValue::from)
+    }
 }
 
 #[cfg(test)]

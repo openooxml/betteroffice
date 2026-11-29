@@ -488,7 +488,9 @@
         "pageUp": "Page Up",
         "pageDown": "Page Down",
         "ctrl": "Ctrl",
-        "del": "Del"
+        "del": "Del",
+        "shift": "Shift",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "已插入表格",
     "tableDeleted": "已删除表格"
   },
+  "pasteOptions": {
+    "button": "粘贴选项 (Ctrl)",
+    "keepSource": "保留源格式",
+    "merge": "合并格式",
+    "textOnly": "仅保留文本"
+  },
   "contextMenu": {
     "ariaLabel": "AI 操作菜单",
     "textMenuAriaLabel": "文本编辑菜单",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "未加载文档",
     "failedToLoad": "文档加载失败",
     "failedToLoadDescription": "文件可能已损坏，或使用了此编辑器尚无法读取的内容。",
+    "recoveryFailedDescription": "编辑器已停止运行，未能恢复您最近的更改。文件本身没有损坏。",
+    "failedToLoadDamaged": "文件已损坏,或不是完整的 Word 文档。",
+    "failedToLoadUnsupported": "此文档使用了此编辑器尚无法读取的内容。",
     "editorUnavailable": "编辑器无法加载",
     "editorUnavailableDescription": "请检查网络连接，然后重新加载页面。",
     "reloadPage": "重新加载页面",
@@ -725,6 +736,8 @@
     "failedToParse": "解析文档失败",
     "linkRemoved": "链接已删除",
     "linkCopied": "链接已复制到剪贴板",
+    "pasteFailed": "无法完成粘贴。未做任何更改。",
+    "cutRefused": "所选内容包含无法剪切的对象。未做任何更改。",
     "failedToSave": "保存文档失败",
     "documentInput": "文档输入",
     "documentPreview": "文档预览",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "第 {number} 页",
+    "unbuiltPagesNotMirrored": "第 {from} 页至第 {to} 页尚未包含在阅读视图中。",
+    "goToPage": "转到第 {number} 页",
     "headerLabel": "页眉",
     "footerLabel": "页脚",
+    "chartNoData": "无数据",
+    "pictureName": "图片",
+    "bulletMarker": "项目符号",
     "selected": "已选",
     "selectionCleared": "已清除选择",
     "commentedText": "带批注的文本",
@@ -854,7 +872,7 @@
       "targetChanged": "此操作针对的内容在应用前已更改。",
       "commandFailed": "命令无法完成。",
       "permissionDenied": "宿主应用未允许此插件使用此命令。",
-      "unsupportedPolicy": "插件尚不能运行此命令，请改用编辑批处理。",
+      "unsupportedPolicy": "此命令需要用户在该插件自己的界面中进行操作。",
       "pluginUnavailable": "插件已不再处于活动状态。",
       "aborted": "插件操作在命令运行前已取消。"
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "插件",
     "panelTabs": "插件面板",
     "collapsePanel": "折叠{title}",
-    "expandPanel": "展开{title}"
+    "expandPanel": "展开{title}",
+    "miniToolbar": "所选内容格式"
   }
 }

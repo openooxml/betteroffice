@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::{Deserialize, Serialize};
@@ -30,9 +30,14 @@ const DEFAULT_CELL_PADDING_Y: f64 = 0.0;
 /// Zones one anchor frame may accumulate, matching the measurement layer's cap.
 const MAX_ACTIVE_ZONES: usize = 200;
 
-/// A shape the lowering placed by anchor rather than in the flow.
+/// A shape the lowering placed by anchor rather than in the flow; an `inline`
+/// wrap keeps it in the flow, as the bridge's `anchored_shape` decides.
 fn anchored_shape(shape: &ShapeBlock) -> bool {
-    shape.position.is_some() || shape.wrap_type.is_some()
+    shape.position.is_some()
+        || shape
+            .wrap_type
+            .as_deref()
+            .is_some_and(|wrap_type| wrap_type != "inline")
 }
 
 #[derive(Default)]
@@ -301,10 +306,41 @@ pub fn collect_font_requirements<'a>(
     collector.finish().into_values().collect()
 }
 
+/// The fonts the text of `blocks` is measured with: [`collect_font_requirements`]
+/// without the fonts only charts paint with, which no measurement depends on.
+pub fn collect_measured_font_requirements<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    default_family: &str,
+) -> Vec<FontRequirement> {
+    let mut collector = FontRequirementCollector::default();
+    collector.collect_measured(blocks, default_family);
+    collector.finish_measured().into_values().collect()
+}
+
+/// The first family of a CSS family list, unquoted: the family a painter keys
+/// a font shorthand by.
+pub fn css_primary_family(families: &str) -> &str {
+    let mut quote = None;
+    let mut first = families;
+    for (index, character) in families.char_indices() {
+        match character {
+            '\'' | '"' if quote == Some(character) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(character),
+            ',' if quote.is_none() => {
+                first = &families[..index];
+                break;
+            }
+            _ => {}
+        }
+    }
+    first.trim().trim_matches(['\'', '"']).trim()
+}
+
 /// [`collect_font_requirements`] into `requirements`, keyed as it keys them,
 /// for callers gathering several block runs without copying them. It keeps
-/// every family the blocks name and only those, since a later call may reach
-/// one; gather with a [`FontRequirementCollector`] to drop the unused ones.
+/// every family the blocks name and the families those paint under, since a
+/// later call may reach one; gather with a [`FontRequirementCollector`] to drop
+/// the unused ones.
 pub fn collect_font_requirements_into<'a>(
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
     default_family: &str,
@@ -340,11 +376,45 @@ pub struct FontRequirementCollector {
     named: BTreeMap<String, FontRequirement>,
     implicit: BTreeMap<String, FontRequirement>,
     used: HashSet<String>,
+    preferred_cjk: Option<&'static str>,
+    chart_families: HashSet<String>,
 }
 
+/// Distinct families charts may add to a document's requirements. Past it a page
+/// painting another chart font fails alone when rasterized, where resolving
+/// every font a hostile chart names could fail the whole document's layout.
+const MAX_CHART_FONT_FAMILIES: usize = 64;
+
 impl FontRequirementCollector {
+    /// Puts the CJK script of the document's default East Asian language
+    /// (`w:docDefaults` `w:lang/@w:eastAsia`) first among the CJK scripts a
+    /// family gathers across paragraphs, so a stray paragraph of another CJK
+    /// script does not give the document's own Han text its glyph forms. A
+    /// document that names no CJK language prefers Simplified, the bucket Han
+    /// without a language falls to.
+    pub fn prefer_east_asian_language(&mut self, language: Option<&str>) {
+        self.preferred_cjk = Some(
+            language
+                .and_then(ooxml_text::han_script_for_language)
+                .unwrap_or("cjk-sc"),
+        );
+    }
+
     /// Adds the fonts `blocks` need, as [`collect_font_requirements`] does.
     pub fn collect<'a>(
+        &mut self,
+        blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+        default_family: &str,
+    ) {
+        for block in blocks {
+            self.collect_measured([block], default_family);
+            self.collect_charts(block);
+        }
+    }
+
+    /// Adds the fonts `blocks` measure text with, as
+    /// [`collect_measured_font_requirements`] does.
+    pub fn collect_measured<'a>(
         &mut self,
         blocks: impl IntoIterator<Item = &'a LayoutBlock>,
         default_family: &str,
@@ -355,6 +425,68 @@ impl FontRequirementCollector {
                 collect_paragraph_font_requirements(paragraph, &scripts, default_family, self);
             });
         }
+    }
+
+    fn collect_charts(&mut self, block: &LayoutBlock) {
+        walk_charts(std::slice::from_ref(block), &mut |chart| {
+            self.collect_chart(chart);
+        });
+    }
+
+    /// Every style chart text can resolve to: a chart's own and inherited
+    /// `c:txPr` combine per field, and its default title is bold.
+    fn collect_chart(&mut self, chart: &Value) {
+        let mut text = ChartFontText::default();
+        text.gather(chart, true);
+        let scripts = ooxml_text::paragraph_scripts_with_languages(
+            text.strings.iter().map(|string| (*string, None)),
+            false,
+        );
+        let mut characters = FontCharacters::default();
+        for ch in text.strings.iter().flat_map(|string| string.chars()) {
+            characters.insert(ch);
+        }
+        let default = css_primary_family(ooxml_drawingml::chart::CHART_FONT_FAMILY);
+        let italics: &[bool] = if text.italic {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for family in std::iter::once(default).chain(text.fonts) {
+            if !self.chart_families.contains(family) {
+                if self.chart_families.len() >= MAX_CHART_FONT_FAMILIES {
+                    continue;
+                }
+                self.chart_families.insert(family.to_owned());
+            }
+            for bold in [false, true] {
+                for &italic in italics {
+                    self.name(family, bold, italic, &scripts, true);
+                    self.characters(family, bold, italic, characters.clone());
+                }
+            }
+        }
+    }
+
+    /// Adds the face a text watermark stretched to its shape box paints with.
+    pub fn collect_watermark(&mut self, watermark: &Value) {
+        if watermark["kind"] != "text" || watermark["box"].is_null() {
+            return;
+        }
+        let Some(text) = watermark["text"].as_str().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        let family = watermark["font"]
+            .as_str()
+            .unwrap_or(crate::display_list::DEFAULT_FONT_FAMILY);
+        let scripts =
+            ooxml_text::paragraph_scripts_with_languages(std::iter::once((text, None)), false);
+        let mut characters = FontCharacters::default();
+        for ch in text.chars() {
+            characters.insert(ch);
+        }
+        self.name(family, false, false, &scripts, true);
+        self.characters(family, false, false, characters);
     }
 
     /// Adds preview fonts and returns whether marker characters stay valid.
@@ -382,6 +514,7 @@ impl FontRequirementCollector {
             });
         }
         for block in blocks {
+            self.collect_charts(block);
             walk_paragraphs(std::slice::from_ref(block), &mut |paragraph| {
                 let scripts = match &paragraph.id {
                     BlockId::Str(id) if !id.is_empty() => segment_scripts[id].clone(),
@@ -449,22 +582,36 @@ impl FontRequirementCollector {
     }
 
     /// The requirements measurement can reach, keyed as
-    /// [`collect_font_requirements`] keys them.
+    /// [`collect_font_requirements`] keys them, and the family a compound or
+    /// quoted name paints under, which only the rasterizer looks up.
     pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+        let preferred = self.preferred_cjk;
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
+        add_painted_aliases(&mut requirements);
+        prefer_cjk_script(&mut requirements, preferred);
         requirements
     }
 
-    /// Merges every named requirement and nothing else, as main collects them:
-    /// an implicit entry kept here would lead the scripts a later call names.
+    fn finish_measured(self) -> BTreeMap<String, FontRequirement> {
+        let preferred = self.preferred_cjk;
+        let mut requirements = BTreeMap::new();
+        self.merge_into(&mut requirements);
+        prefer_cjk_script(&mut requirements, preferred);
+        requirements
+    }
+
+    /// Merges every named requirement, with the families those paint under, and
+    /// nothing else, as main collects them: an implicit entry kept here would
+    /// lead the scripts a later call names.
     fn merge_named_into(mut self, requirements: &mut BTreeMap<String, FontRequirement>) {
-        self.used.extend(self.named.keys().cloned());
         for (key, requirement) in &self.implicit {
             if let Some(named) = self.named.get_mut(key) {
                 named.characters.extend(&requirement.characters);
             }
         }
+        add_painted_aliases(&mut self.named);
+        self.used.extend(self.named.keys().cloned());
         self.implicit.clear();
         self.merge_into(requirements);
     }
@@ -474,6 +621,8 @@ impl FontRequirementCollector {
             mut named,
             implicit,
             used,
+            preferred_cjk: _,
+            chart_families: _,
         } = self;
         for (key, requirement) in implicit {
             if let Some(named) = named.get_mut(&key) {
@@ -560,6 +709,71 @@ pub fn measured_synthetically<'a>(extents: impl IntoIterator<Item = &'a BlockExt
         }
     }
     extents.into_iter().any(block)
+}
+
+/// What chart text paints with, read off a chart's JSON whatever part of the
+/// chart carries it.
+#[derive(Default)]
+struct ChartFontText<'a> {
+    fonts: BTreeSet<&'a str>,
+    italic: bool,
+    strings: Vec<&'a str>,
+}
+
+impl<'a> ChartFontText<'a> {
+    /// Styles under `points` are kept in the part but never painted: labels
+    /// style per series, so they add text and no fonts.
+    fn gather(&mut self, value: &'a Value, painted: bool) {
+        match value {
+            Value::String(string) => self.strings.push(string),
+            Value::Array(items) => items.iter().for_each(|item| self.gather(item, painted)),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    match (key.as_str(), field) {
+                        ("font", Value::String(font)) if painted => {
+                            let font = css_primary_family(font);
+                            if !font.is_empty() {
+                                self.fonts.insert(font);
+                            }
+                        }
+                        ("italic", Value::Bool(true)) if painted => self.italic = true,
+                        ("points", _) => self.gather(field, false),
+                        _ => self.gather(field, painted),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The charts of `blocks`, whether blocks of their own or inline in a paragraph.
+fn walk_charts(blocks: &[LayoutBlock], visit: &mut impl FnMut(&Value)) {
+    fn chart_blocks(blocks: &[LayoutBlock], visit: &mut impl FnMut(&Value)) {
+        for block in blocks {
+            match block {
+                LayoutBlock::Chart(chart) => visit(&chart.chart),
+                LayoutBlock::Table(table) => {
+                    for row in &table.rows {
+                        for cell in &row.cells {
+                            chart_blocks(&cell.blocks, visit);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    chart_blocks(blocks, visit);
+    walk_paragraphs(blocks, &mut |paragraph| {
+        for run in &paragraph.runs {
+            if let Run::Image(image) = run
+                && let Some(chart) = &image.inline_chart
+            {
+                visit(&chart.chart);
+            }
+        }
+    });
 }
 
 fn walk_paragraphs(blocks: &[LayoutBlock], visit: &mut impl FnMut(&ParagraphBlock)) {
@@ -838,12 +1052,70 @@ fn collect_paragraph_font_requirements(
         for ch in attrs.list_marker.as_deref().unwrap_or("").chars() {
             characters.insert(ch);
         }
-        collector.characters(
-            family,
-            attrs.list_marker_bold.unwrap_or(false),
-            attrs.list_marker_italic.unwrap_or(false),
-            characters,
+        let bold = attrs.list_marker_bold.unwrap_or(false);
+        let italic = attrs.list_marker_italic.unwrap_or(false);
+        if attrs.list_marker_font_family.is_none()
+            && let Some(painted) = attrs.default_font_family.as_deref()
+            && painted != family
+        {
+            collector.name(painted, bold, italic, scripts, false);
+            collector.reach(painted, bold, italic, scripts);
+            collector.characters(painted, bold, italic, characters.clone());
+        }
+        collector.characters(family, bold, italic, characters);
+    }
+}
+
+/// Adds the family each compound or quoted name paints under, which only the
+/// rasterizer looks up.
+fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
+    let painted: Vec<FontRequirement> = requirements
+        .values()
+        .filter(|requirement| {
+            let family = css_primary_family(&requirement.family);
+            family != requirement.family && !family.is_empty()
+        })
+        .cloned()
+        .collect();
+    for requirement in painted {
+        let key = add_font_requirement(
+            css_primary_family(&requirement.family),
+            requirement.bold,
+            requirement.italic,
+            &requirement.scripts,
+            requirements,
         );
+        requirements
+            .get_mut(&key)
+            .unwrap()
+            .characters
+            .extend(&requirement.characters);
+    }
+}
+
+fn prefer_cjk_script(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    preferred: Option<&str>,
+) {
+    if let Some(preferred) = preferred {
+        for requirement in requirements.values_mut() {
+            prefer_script(&mut requirement.scripts, preferred);
+        }
+    }
+}
+
+/// Moves `preferred` ahead of the other CJK scripts in `scripts`, keeping every
+/// other script where it was.
+fn prefer_script(scripts: &mut Vec<String>, preferred: &str) {
+    let Some(at) = scripts.iter().position(|script| script == preferred) else {
+        return;
+    };
+    let Some(first_cjk) = scripts.iter().position(|script| script.starts_with("cjk-")) else {
+        return;
+    };
+    if first_cjk < at {
+        let script = scripts.remove(at);
+        scripts.insert(first_cjk, script);
     }
 }
 
@@ -1457,7 +1729,7 @@ fn measure_float_flow_recorded(
 }
 
 /// Where the float flow stands between two blocks.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct FlowState {
     cumulative_y: f64,
     active_zones: Vec<FloatingZone>,
@@ -1477,15 +1749,35 @@ impl FlowState {
         section_break_marks: &[bool],
         column_bands: Option<&[ColumnWidthBand]>,
     ) -> Result<BlockExtent, String> {
+        self.enter(
+            resets_float_flow(block),
+            paragraph_zones.get(&index).map(Vec::as_slice),
+            zones_by_anchor.get(&index).map(Vec::as_slice),
+        );
+        self.measure_entered(
+            block,
+            widths.get(index).copied().unwrap_or(default_width),
+            config,
+            section_break_marks.get(index).copied().unwrap_or(false),
+            column_bands,
+        )
+    }
+
+    fn enter(
+        &mut self,
+        resets: bool,
+        paragraph_zones: Option<&[FloatingZone]>,
+        margin_zones: Option<&[FloatingZone]>,
+    ) {
         let Self {
             cumulative_y,
             active_zones,
         } = self;
-        if resets_float_flow(block) {
+        if resets {
             active_zones.clear();
             *cumulative_y = 0.0;
         }
-        if let Some(zones) = paragraph_zones.get(&index) {
+        if let Some(zones) = paragraph_zones {
             // A paragraph-anchored band hangs off its own anchor, which sits at
             // `cumulative_y` in the frame the earlier bands were measured in.
             if active_zones.len() + zones.len() <= MAX_ACTIVE_ZONES {
@@ -1496,19 +1788,35 @@ impl FlowState {
                 }));
             } else {
                 *cumulative_y = 0.0;
-                active_zones.clone_from(zones);
+                active_zones.clear();
+                active_zones.extend_from_slice(zones);
             }
         }
-        if let Some(zones) = zones_by_anchor.get(&index) {
+        if let Some(zones) = margin_zones {
             // Anchors the flow has not advanced past share one origin.
             if *cumulative_y == 0.0 && active_zones.len() + zones.len() <= MAX_ACTIVE_ZONES {
                 active_zones.extend(zones.iter().cloned());
             } else {
                 *cumulative_y = 0.0;
-                active_zones.clone_from(zones);
+                active_zones.clear();
+                active_zones.extend_from_slice(zones);
             }
         }
-        let mut width = widths.get(index).copied().unwrap_or(default_width);
+    }
+
+    fn measure_entered(
+        &mut self,
+        block: &mut LayoutBlock,
+        width: f64,
+        config: &MeasurementConfig,
+        section_break_mark: bool,
+        column_bands: Option<&[ColumnWidthBand]>,
+    ) -> Result<BlockExtent, String> {
+        let Self {
+            cumulative_y,
+            active_zones,
+        } = self;
+        let mut width = width;
         let column_bands = match column_bands {
             Some(bands)
                 if active_zones.len() + bands.iter().filter(|band| band.width < width).count()
@@ -1539,7 +1847,7 @@ impl FlowState {
         } else {
             active_zones.as_slice()
         };
-        let mut extent = if section_break_marks.get(index).copied().unwrap_or(false) {
+        let mut extent = if section_break_mark {
             BlockExtent::Paragraph(ParagraphExtent {
                 lines: Vec::new(),
                 total_height: 0.0,
@@ -1579,6 +1887,157 @@ impl FlowState {
         }
         Ok(extent)
     }
+
+    fn same_as(&self, other: &Self) -> bool {
+        self.cumulative_y.to_bits() == other.cumulative_y.to_bits()
+            && self.active_zones.len() == other.active_zones.len()
+            && self
+                .active_zones
+                .iter()
+                .zip(&other.active_zones)
+                .all(|(left, right)| left.same_as(right))
+    }
+}
+
+impl FloatingZone {
+    fn same_as(&self, other: &Self) -> bool {
+        self.left_margin.to_bits() == other.left_margin.to_bits()
+            && self.right_margin.to_bits() == other.right_margin.to_bits()
+            && self.top_y.to_bits() == other.top_y.to_bits()
+            && self.bottom_y.to_bits() == other.bottom_y.to_bits()
+            && self.full_width_block == other.full_width_block
+            && self.segments.len() == other.segments.len()
+            && self
+                .segments
+                .iter()
+                .zip(&other.segments)
+                .all(|(left, right)| {
+                    left.left_offset.to_bits() == right.left_offset.to_bits()
+                        && left.available_width.to_bits() == right.available_width.to_bits()
+                })
+    }
+}
+
+/// A block's replay record for [`FloatFlowReplay`].
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct FloatFlowStep {
+    starts: bool,
+    zones: Vec<FloatingZone>,
+    cumulative_y: f64,
+}
+
+impl FloatFlowStep {
+    /// Whether this block starts a float flow segment.
+    pub fn starts(&self) -> bool {
+        self.starts
+    }
+}
+
+/// The state of an earlier float flow, rebuilt one [`FloatFlowStep`] at a time.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct FloatFlowReplay {
+    state: FlowState,
+    started: bool,
+}
+
+impl FloatFlowReplay {
+    /// Moves past the block `step` was taken at.
+    pub fn advance(&mut self, step: &FloatFlowStep) {
+        self.state.enter(
+            step.starts,
+            (!step.zones.is_empty()).then_some(step.zones.as_slice()),
+            None,
+        );
+        self.state.cumulative_y = step.cumulative_y;
+        self.started = true;
+    }
+}
+
+/// Incremental measurement of a float flow segment.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct FloatSegmentFlow {
+    state: FlowState,
+    started: bool,
+}
+
+impl FloatSegmentFlow {
+    /// A flow at the segment's first block.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resumes measurement from the replayed float state.
+    pub fn resume(replay: &FloatFlowReplay) -> Self {
+        Self {
+            state: replay.state.clone(),
+            started: replay.started,
+        }
+    }
+
+    /// Measures the next block, returning `Ok(None)` for margin-relative zones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure(
+        &mut self,
+        block: &mut LayoutBlock,
+        width: f64,
+        default_width: f64,
+        width_policy: FloatWidthPolicy,
+        table_frame: impl Copy + Into<TableMeasurementFrame>,
+        config: &MeasurementConfig,
+        page_geometry: Option<&FloatPageGeometry>,
+        section_break_mark: bool,
+    ) -> Result<Option<(BlockExtent, FontChainDependencies, FloatFlowStep)>, String> {
+        let (extracted, zone_dependencies) = extract_floating_zones_recorded(
+            std::slice::from_ref(block),
+            default_width,
+            &[width],
+            width_policy,
+            &[table_frame],
+            config,
+            page_geometry,
+            &BTreeMap::new(),
+            true,
+        )?;
+        if extracted.iter().any(|zone| zone.margin_relative) {
+            return Ok(None);
+        }
+        let zones = extracted
+            .into_iter()
+            .map(|anchored| anchored.zone)
+            .collect::<Vec<_>>();
+        let resets = resets_float_flow(block);
+        let starts = resets || !self.started;
+        self.started = true;
+        let state = &mut self.state;
+        let (extent, mut reads) = FontChainDependencies::capture(|| {
+            state.enter(
+                resets,
+                (!zones.is_empty()).then_some(zones.as_slice()),
+                None,
+            );
+            state.measure_entered(block, width, config, section_break_mark, None)
+        });
+        let zone_reads = zone_dependencies
+            .into_iter()
+            .next()
+            .unwrap_or_else(FontChainDependencies::unknown);
+        reads.extend(&zone_reads);
+        zone_reads.record();
+        let step = FloatFlowStep {
+            starts,
+            zones,
+            cumulative_y: self.state.cumulative_y,
+        };
+        Ok(Some((extent?, reads, step)))
+    }
+
+    /// Whether the current and replayed float states match bit for bit.
+    pub fn matches(&self, replay: &FloatFlowReplay) -> bool {
+        self.state.same_as(&replay.state)
+    }
 }
 
 /// [`measure_blocks_with_floats`] a few blocks at a time. The floating zones
@@ -1593,6 +2052,7 @@ pub struct FloatFlow {
     measured: Vec<BlockExtent>,
     font_dependencies: Vec<FontChainDependencies>,
     zone_dependencies: Vec<FontChainDependencies>,
+    steps: Option<Vec<FloatFlowStep>>,
 }
 
 impl FloatFlow {
@@ -1662,7 +2122,18 @@ impl FloatFlow {
             measured: Vec::with_capacity(blocks.len()),
             font_dependencies: Vec::with_capacity(blocks.len()),
             zone_dependencies,
+            steps: None,
         })
+    }
+
+    /// Enables replay recording before measurement, except for margin-relative zones.
+    #[doc(hidden)]
+    pub fn record_steps(mut self) -> Self {
+        assert!(self.measured.is_empty(), "enable replay before measuring");
+        if self.zones_by_anchor.is_empty() {
+            self.steps = Some(Vec::with_capacity(self.measured.capacity()));
+        }
+        self
     }
 
     /// Blocks measured so far.
@@ -1679,6 +2150,18 @@ impl FloatFlow {
         &self.font_dependencies
     }
 
+    /// Replay records for measured blocks, if recording is enabled.
+    #[doc(hidden)]
+    pub fn steps(&self) -> Option<&[FloatFlowStep]> {
+        self.steps.as_deref()
+    }
+
+    /// Takes the replay records and stops recording.
+    #[doc(hidden)]
+    pub fn take_steps(&mut self) -> Option<Vec<FloatFlowStep>> {
+        self.steps.take()
+    }
+
     /// Measures the next blocks up to `end`, exclusive. `blocks` and `widths`
     /// are the ones the flow was created for.
     pub fn measure_until(
@@ -1689,6 +2172,7 @@ impl FloatFlow {
         end: usize,
     ) -> Result<(), String> {
         for index in self.measured.len()..end.min(blocks.len()) {
+            let starts = self.steps.is_some() && (index == 0 || resets_float_flow(&blocks[index]));
             let (extent, mut dependencies) = FontChainDependencies::capture(|| {
                 self.state.measure(
                     index,
@@ -1706,6 +2190,17 @@ impl FloatFlow {
             dependencies.record();
             self.measured.push(extent?);
             self.font_dependencies.push(dependencies);
+            if let Some(steps) = self.steps.as_mut() {
+                steps.push(FloatFlowStep {
+                    starts,
+                    zones: self
+                        .paragraph_zones
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_default(),
+                    cumulative_y: self.state.cumulative_y,
+                });
+            }
         }
         Ok(())
     }
@@ -1934,6 +2429,26 @@ fn extent_weight(extent: &ParagraphExtent) -> usize {
                         .bidi_slices
                         .as_ref()
                         .map_or(0, |v| v.capacity() * size_of::<TypesetBidiSlice>())
+                    + row.glyph_runs.as_ref().map_or(0, String::capacity)
+                    + row
+                        .inline_list_marker
+                        .as_ref()
+                        .and_then(|marker| marker.shape.as_deref())
+                        .map_or(0, |shape| {
+                            std::mem::size_of_val(shape)
+                                + shape.family.capacity()
+                                + shape.runs.capacity()
+                                    * size_of::<ooxml_text::measure::InlineListMarkerRun>()
+                                + shape
+                                    .runs
+                                    .iter()
+                                    .map(|run| {
+                                        run.text.capacity()
+                                            + run.glyphs.capacity()
+                                                * size_of::<ooxml_text::ShapedGlyph>()
+                                    })
+                                    .sum::<usize>()
+                        })
             })
             .sum::<usize>()
 }
@@ -2300,6 +2815,48 @@ fn synthetic_text_width(
         * horizontal_scale
 }
 
+fn synthetic_inline_marker(
+    paragraph: &ParagraphBlock,
+    default_font_size: f64,
+    content_width: f64,
+) -> Option<ooxml_text::measure::InlineListMarker<f64>> {
+    let attrs = paragraph.attrs.as_ref()?;
+    let marker = attrs
+        .list_marker
+        .as_deref()
+        .filter(|marker| !marker.is_empty())?;
+    let hanging = attrs.indent.as_ref().and_then(|indent| indent.hanging);
+    if attrs.list_marker_hidden == Some(true) || hanging.unwrap_or(0.0) != 0.0 {
+        return None;
+    }
+    let first_text = paragraph.runs.iter().find_map(|run| match run {
+        Run::Text(text) => Some(&text.fmt),
+        _ => None,
+    });
+    let size_pt = valid_font_size(
+        attrs
+            .list_marker_font_size
+            .or_else(|| first_text.and_then(|fmt| fmt.font_size)),
+        default_font_size,
+    );
+    let size_px = (size_pt * 96.0 / 72.0) as f32;
+    let space = size_px * SYNTHETIC_ADVANCE_EM as f32;
+    let attrs = crate::typed_measure::attrs_in(attrs)?;
+    let marker = ooxml_text::measure::inline_list_marker(
+        &attrs,
+        marker.chars().count() as f32 * space,
+        space,
+        size_px,
+        content_width as f32,
+    )
+    .ok()?;
+    Some(ooxml_text::measure::InlineListMarker {
+        width: f64::from(marker.width),
+        advance: f64::from(marker.advance),
+        shape: None,
+    })
+}
+
 pub(crate) fn synthetic_inline_image_width(image: &crate::types::ImageRun) -> f64 {
     let floating = matches!(
         image.wrap_type.as_deref(),
@@ -2516,6 +3073,8 @@ fn synthetic_paragraph_extent(paragraph: &ParagraphBlock, content_width: f64) ->
         font_px,
         rule.as_ref(),
     ));
+    lines[0].inline_list_marker =
+        synthetic_inline_marker(paragraph, default_font_size, content_width);
 
     ParagraphExtent {
         total_height: spacing.and_then(|value| value.before).unwrap_or(0.0)
@@ -2558,14 +3117,20 @@ fn wrapped_synthetic_paragraph_extent(
     let left = indent.and_then(|indent| indent.left).unwrap_or(0.0);
     let hanging = indent.and_then(|indent| indent.hanging).unwrap_or(0.0);
     let first_line = indent.and_then(|indent| indent.first_line).unwrap_or(0.0);
+    let inline_marker = synthetic_inline_marker(paragraph, default_font_size, content_width);
     let marker_inset = |is_first_line| {
+        let (inset_left, inset_first) = if inline_marker.is_some() {
+            (left, first_line)
+        } else {
+            (left.max(0.0), first_line.max(0.0))
+        };
         let (padding, shift) = crate::display_list::line_text_insets(
-            left.max(0.0),
+            inset_left,
             hanging.max(0.0),
-            first_line.max(0.0),
+            inset_first,
             is_first_line,
             true,
-            0.0,
+            inline_marker.as_ref().map_or(0.0, |marker| marker.advance),
         );
         padding + shift - left
     };
@@ -2655,7 +3220,8 @@ fn wrapped_synthetic_paragraph_extent(
         _ => 1,
     });
     rows.finish(tail_run, tail_char);
-    let lines = rows.lines;
+    let mut lines = rows.lines;
+    lines[0].inline_list_marker = inline_marker;
 
     ParagraphExtent {
         total_height: spacing.and_then(|value| value.before).unwrap_or(0.0)
@@ -3443,9 +4009,28 @@ fn paragraph_content_width(
         .attrs
         .as_ref()
         .and_then(|attrs| attrs.indent.as_ref());
+    let extent = measure_paragraph(paragraph, budget, config)?;
+    if let Some(marker) = extent
+        .lines
+        .first()
+        .and_then(|line| line.inline_list_marker.as_ref())
+    {
+        let edge = |value: Option<f64>| value.unwrap_or(0.0);
+        let first_line = indent.map_or(0.0, |indent| edge(indent.first_line));
+        let sides = indent.map_or(0.0, |indent| edge(indent.left) + edge(indent.right));
+        let first_line_advance = first_line + marker.advance;
+        return Ok(extent
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                sides + line.width + if index == 0 { first_line_advance } else { 0.0 }
+            })
+            .fold(0.0_f64, f64::max));
+    }
+
     let edge = |value: Option<f64>| value.unwrap_or(0.0).max(0.0);
     let first_line = indent.map_or(0.0, |indent| edge(indent.first_line));
-    let extent = measure_paragraph(paragraph, budget, config)?;
     let widest = extent
         .lines
         .iter()
@@ -5229,6 +5814,196 @@ mod tests {
             let zone = &flow.paragraph_zones[&0][0];
             assert_eq!((zone.left_margin, zone.right_margin), expected);
         }
+    }
+
+    #[test]
+    fn float_flow_does_not_record_replay_steps_by_default() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+            "kind": "paragraph", "id": "p", "runs": [{"kind": "text", "text": "Plain text"}]
+        }]))
+        .unwrap();
+        let widths = [400.0];
+        let mut flow = FloatFlow::new(&blocks, &widths, &config, None).unwrap();
+        flow.measure_until(&mut blocks, &widths, &config, 1)
+            .unwrap();
+        assert_eq!(flow.measured(), 1);
+        assert!(flow.steps().is_none());
+    }
+
+    #[test]
+    fn float_segment_flow_resumed_from_empty_replay_starts_a_segment() {
+        let mut block = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "mark", "runs": []
+        }))
+        .unwrap();
+        let config = MeasurementConfig::default();
+        let mut measure = |replay: &FloatFlowReplay| {
+            let (_, _, step) = FloatSegmentFlow::resume(replay)
+                .measure(
+                    &mut block,
+                    400.0,
+                    400.0,
+                    FloatWidthPolicy::FirstBlock,
+                    false,
+                    &config,
+                    None,
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+            step
+        };
+        let mut replay = FloatFlowReplay::default();
+        let first = measure(&replay);
+        assert!(first.starts());
+        replay.advance(&first);
+        assert!(!measure(&replay).starts());
+    }
+
+    #[test]
+    fn margin_relative_float_disables_replay_and_leaves_segment_unchanged() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+            "kind": "paragraph", "id": "p",
+            "runs": [{"kind": "image", "src": "image", "width": 120, "height": 60,
+                      "wrapType": "square",
+                      "position": {"horizontal": {"relativeTo": "column", "align": "left"},
+                                   "vertical": {"relativeTo": "margin", "posOffset": 0}}}]
+        }]))
+        .unwrap();
+        let width = 400.0;
+        let mut flow = FloatFlow::new(&blocks, &[width], &config, None)
+            .unwrap()
+            .record_steps();
+        let mut segment = FloatSegmentFlow::new();
+        let original = blocks[0].clone();
+        assert!(
+            segment
+                .measure(
+                    &mut blocks[0],
+                    width,
+                    width,
+                    FloatWidthPolicy::FirstBlock,
+                    false,
+                    &config,
+                    None,
+                    false,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(blocks[0], original);
+        assert!(segment.matches(&FloatFlowReplay::default()));
+        assert!(!segment.started);
+        flow.measure_until(&mut blocks, &[width], &config, 1)
+            .unwrap();
+        assert_eq!(flow.measured(), 1);
+        assert!(flow.steps().is_none());
+    }
+
+    #[test]
+    fn a_float_segment_flow_resumed_from_earlier_steps_measures_as_the_whole_segment() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        // A wrapped image in every paragraph: the 201st zone re-seats the flow.
+        let blocks: Vec<LayoutBlock> = (0..260)
+            .map(|index| {
+                serde_json::from_value(json!({
+                    "kind": "paragraph", "id": format!("p{index}"),
+                    "runs": [
+                        {"kind": "text", "text": format!("Paragraph {index} wraps beside its image.")},
+                        {"kind": "image", "src": "image", "width": 120,
+                         "height": if index % 7 == 0 { 60 } else { 8 },
+                         "wrapType": "square", "distLeft": 12, "distRight": 12,
+                         "position": {"horizontal": {"relativeTo": "column", "align": "left"},
+                                      "vertical": {"relativeTo": "paragraph", "posOffset": 0}}}
+                    ]
+                }))
+                .unwrap()
+            })
+            .collect();
+        let widths = vec![400.0; blocks.len()];
+        let marks = section_break_marks(&blocks);
+        let policy = FloatWidthPolicy::for_document(blocks.iter());
+        let extent_json = |extent: &BlockExtent| serde_json::to_string(extent).unwrap();
+        let mut whole = blocks.clone();
+        let mut flow =
+            FloatFlow::with_width_policy(&whole, &widths, policy, &[] as &[bool], &config, None)
+                .unwrap()
+                .record_steps();
+        flow.measure_until(&mut whole, &widths, &config, blocks.len())
+            .unwrap();
+        let steps = flow.take_steps().unwrap();
+        let extents = flow.into_extents();
+        let (segment, _) = measure_float_segment_with_width_policy(
+            &mut blocks.clone(),
+            &widths,
+            400.0,
+            policy,
+            &[] as &[bool],
+            &config,
+            None,
+            &marks,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            segment.iter().map(extent_json).collect::<Vec<_>>(),
+            extents.iter().map(extent_json).collect::<Vec<_>>()
+        );
+        for start in [0, 1, 150, 199, 200, 201, 259] {
+            let mut replay = FloatFlowReplay::default();
+            for step in &steps[..start] {
+                replay.advance(step);
+            }
+            if start > 200 {
+                assert_eq!(replay.state.active_zones.len(), start - 200);
+            }
+            let mut resumed = FloatSegmentFlow::resume(&replay);
+            for (index, expected) in extents.iter().enumerate().skip(start) {
+                let mut block = blocks[index].clone();
+                let (extent, _, step) = resumed
+                    .measure(
+                        &mut block,
+                        widths[index],
+                        400.0,
+                        policy,
+                        false,
+                        &config,
+                        None,
+                        marks[index],
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    extent_json(&extent),
+                    extent_json(expected),
+                    "{start} {index}"
+                );
+                assert_eq!(step.starts, steps[index].starts);
+                assert_eq!(
+                    step.cumulative_y.to_bits(),
+                    steps[index].cumulative_y.to_bits()
+                );
+                replay.advance(&steps[index]);
+                assert!(resumed.matches(&replay), "{start} {index}");
+            }
+        }
+        // A flow a block taller stands elsewhere.
+        let mut replay = FloatFlowReplay::default();
+        replay.advance(&steps[0]);
+        let mut taller = steps[1].clone();
+        taller.cumulative_y += 1.0;
+        let mut moved = replay.clone();
+        moved.advance(&taller);
+        replay.advance(&steps[1]);
+        assert!(!FloatSegmentFlow::resume(&moved).matches(&replay));
     }
 
     #[test]
@@ -7568,6 +8343,154 @@ mod tests {
         );
     }
 
+    #[test]
+    fn collects_the_styles_chart_text_can_paint_with() {
+        let chart = json!({
+            "chartType": "column",
+            "title": "سلام",
+            "text": {"font": "Georgia"},
+            "legend": {"text": {"font": "\"Segoe UI\", sans-serif", "italic": true}},
+            "series": [{"name": "North"}]
+        });
+        let inline = json!({
+            "kind": "image", "src": "", "width": 100, "height": 40,
+            "inlineChart": {
+                "kind": "chart", "id": "c", "width": 100, "height": 40,
+                "chart": {"text": {"font": "Inline Font"}}
+            }
+        });
+        let blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
+            {"kind": "chart", "id": "b", "width": 100, "height": 40, "chart": chart},
+            {"kind": "paragraph", "id": "p", "runs": [inline]}
+        ]))
+        .unwrap();
+        for preview in [false, true] {
+            let mut collector = FontRequirementCollector::default();
+            if preview {
+                collector.collect_preview(&blocks, "Calibri");
+            } else {
+                collector.collect(&blocks, "Calibri");
+            }
+            let requirements = collector.finish();
+            for key in [
+                "calibri|0|0",
+                "calibri|1|0",
+                "calibri|1|1",
+                "georgia|1|0",
+                "segoe ui|0|1",
+                "inline font|1|0",
+            ] {
+                assert!(requirements.contains_key(key), "{key}");
+            }
+            assert!(
+                requirements["georgia|0|0"]
+                    .scripts
+                    .contains(&"arabic".to_owned())
+            );
+        }
+        let measured = collect_measured_font_requirements(&blocks, "Calibri");
+        assert!(measured.iter().all(|r| r.key.starts_with("calibri|0|0")));
+    }
+
+    #[test]
+    fn collects_the_family_a_compound_name_paints_under() {
+        let keys = font_requirement_keys(
+            json!({"kind": "text", "text": "A", "fontFamily": "Book,Italic", "bold": true}),
+        );
+        assert!(keys.contains(&"book,italic|1|0".to_owned()));
+        assert!(keys.contains(&"book|1|0".to_owned()));
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "p", "runs": [
+                {"kind": "text", "text": "A", "fontFamily": "Book,Italic"}
+            ]
+        }))
+        .unwrap();
+        let measured = collect_measured_font_requirements([&block], "Calibri");
+        assert!(measured.iter().any(|r| r.key == "book,italic|0|0"));
+        assert!(measured.iter().all(|r| r.key != "book|0|0"));
+    }
+
+    #[test]
+    fn chart_fonts_stop_at_the_family_limit_and_skip_unpainted_points() {
+        let fonts: Vec<Value> = (0..1_100)
+            .map(|index| json!({"text": {"font": format!("Font {index}")}}))
+            .collect();
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "chart", "id": "b", "width": 100, "height": 40,
+            "chart": {
+                "axisList": fonts,
+                "series": [{"dataLabels": {"points": [{
+                    "labels": {"text": {"font": "Point Font", "italic": true}}
+                }]}}]
+            }
+        }))
+        .unwrap();
+        let requirements = collect_font_requirements([&block], "Calibri");
+        assert_eq!(requirements.len(), MAX_CHART_FONT_FAMILIES * 2);
+        assert!(requirements.iter().all(|r| !r.italic));
+        assert!(requirements.iter().any(|r| r.key == "calibri|1|0"));
+    }
+
+    #[test]
+    fn gathering_into_a_map_adds_the_family_a_compound_name_paints_under() {
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "p", "runs": [{
+                "kind": "text", "text": "A", "fontFamily": "Book,Italic"
+            }]
+        }))
+        .unwrap();
+        let mut gathered = BTreeMap::new();
+        collect_font_requirements_into([&block], "Calibri", &mut gathered);
+        assert!(gathered.contains_key("book,italic|0|0"));
+        assert!(gathered["book|0|0"].characters.iter().any(|ch| ch == 'A'));
+        let mut preview = BTreeMap::new();
+        collect_preview_font_requirements_into([&block], "Calibri", &mut preview);
+        assert!(preview.contains_key("book|0|0"));
+    }
+
+    #[test]
+    fn repeated_gathering_does_not_alias_a_painted_family_again() {
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "p", "runs": [{
+                "kind": "text", "text": "A", "fontFamily": "\"Last, First\", serif"
+            }]
+        }))
+        .unwrap();
+        let mut gathered = BTreeMap::new();
+        for _ in 0..2 {
+            collect_font_requirements_into([&block], "Calibri", &mut gathered);
+        }
+        assert!(gathered.contains_key("last, first|0|0"));
+        assert!(!gathered.contains_key("last|0|0"));
+    }
+
+    #[test]
+    fn a_compound_name_merged_into_its_painted_family_keeps_the_documents_script_first() {
+        let paragraph = |id: &str, family: &str, text: &str, language: &str| -> LayoutBlock {
+            serde_json::from_value(json!({"kind": "paragraph", "id": id, "runs": [{
+                "kind": "text", "text": text, "fontFamily": family,
+                "language": {"eastAsia": language}
+            }]}))
+            .unwrap()
+        };
+        let japanese = paragraph("jp", "Book", "漢字", "ja-JP");
+        let chinese = paragraph("zh", "Book,Italic", "汉字", "zh-CN");
+        for order in [[&japanese, &chinese], [&chinese, &japanese]] {
+            let mut collector = FontRequirementCollector::default();
+            collector.prefer_east_asian_language(Some("zh-CN"));
+            collector.collect(order, "Calibri");
+            assert_eq!(collector.finish()["book|0|0"].scripts, ["cjk-sc", "cjk-jp"]);
+        }
+    }
+
+    #[test]
+    fn css_primary_family_matches_the_font_shorthand_rules() {
+        assert_eq!(css_primary_family("Calibri, sans-serif"), "Calibri");
+        assert_eq!(css_primary_family("\"Last, First\", serif"), "Last, First");
+        assert_eq!(css_primary_family(" 'Aptos Display' "), "Aptos Display");
+        assert_eq!(css_primary_family("Book,Italic"), "Book");
+    }
+
     fn font_requirement_keys(run: Value) -> Vec<String> {
         let block: LayoutBlock = serde_json::from_value(json!({
             "kind": "paragraph", "id": "p", "runs": [run]
@@ -7628,6 +8551,26 @@ mod tests {
         for key in ["first|1|0", "second|1|0", "default|1|0"] {
             assert_eq!(requirements[key].characters.iter().collect::<String>(), "Ω");
         }
+    }
+
+    #[test]
+    fn a_marker_requires_the_family_it_paints_with() {
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "p", "attrs": {
+                "listMarker": "7", "listMarkerItalic": true, "defaultFontFamily": "Aptos"
+            }, "runs": [{"kind": "text", "text": "Body", "fontFamily": "Segoe UI"}]
+        }))
+        .unwrap();
+        let mut collector = FontRequirementCollector::default();
+        collector.collect([&block], "Default");
+        let requirements = collector.finish();
+        assert_eq!(
+            requirements["aptos|0|1"]
+                .characters
+                .iter()
+                .collect::<String>(),
+            "7"
+        );
     }
 
     #[test]
@@ -7868,6 +8811,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tracked_paragraph_mark_leaves_the_font_requirements_alone() {
+        let paragraphs = [
+            json!({"runs": [{"kind": "text", "text": "Latin"}]}),
+            json!({"runs": [{
+                "kind": "text", "text": "日本語の文章",
+                "fontSlots": {"eastAsia": "MS Mincho", "hint": "eastAsia"}
+            }]}),
+            json!({
+                "attrs": {"defaultFontFamily": "Courier New"},
+                "runs": [{"kind": "text", "text": "Latin"}]
+            }),
+        ];
+        for (case, paragraph) in paragraphs.iter().enumerate() {
+            let requirements = |mark: Option<&str>| {
+                let mut value = paragraph.clone();
+                value["kind"] = json!("paragraph");
+                value["id"] = json!("p");
+                if let Some(mark) = mark {
+                    value["attrs"][mark] = json!({"revisionId": 1, "author": "Ada"});
+                }
+                let block: LayoutBlock = serde_json::from_value(value).unwrap();
+                let all = collect_font_requirements([&block], "Arial");
+                let measured = collect_measured_font_requirements([&block], "Arial");
+                serde_json::to_value((all, measured)).unwrap()
+            };
+            let plain = requirements(None);
+
+            for mark in ["pPrIns", "pPrDel"] {
+                assert_eq!(requirements(Some(mark)), plain, "{case} {mark}");
+            }
+        }
+    }
+
+    #[test]
     fn tab_font_requirements_skip_script_slots() {
         for complex_script in [false, true] {
             let keys = font_requirement_keys(json!({
@@ -7920,6 +8897,52 @@ mod tests {
             .collect();
 
         assert!(keys.contains(&"calibri|1|0".to_owned()), "{keys:?}");
+    }
+
+    #[test]
+    fn a_family_gathering_several_cjk_scripts_puts_the_documents_own_first() {
+        let paragraph = |id: &str, text: &str, language: &str| -> LayoutBlock {
+            serde_json::from_value(json!({"kind": "paragraph", "id": id, "runs": [{
+                "kind": "text", "text": text, "fontFamily": "MS Mincho",
+                "language": {"eastAsia": language}
+            }]}))
+            .unwrap()
+        };
+        let japanese = paragraph("jp", "漢字", "ja-JP");
+        let chinese = paragraph("zh", "汉字", "zh-CN");
+        for (document, expected) in [
+            (Some("ja-JP"), ["cjk-jp", "cjk-sc"]),
+            (Some("zh-CN"), ["cjk-sc", "cjk-jp"]),
+            (Some("zh-Hans"), ["cjk-sc", "cjk-jp"]),
+            (Some("en-US"), ["cjk-sc", "cjk-jp"]),
+            (None, ["cjk-sc", "cjk-jp"]),
+        ] {
+            for order in [[&japanese, &chinese], [&chinese, &japanese]] {
+                let mut collector = FontRequirementCollector::default();
+                collector.prefer_east_asian_language(document);
+                collector.collect(order, "Calibri");
+                assert_eq!(
+                    collector.finish()["ms mincho|0|0"].scripts,
+                    expected,
+                    "{document:?}"
+                );
+            }
+        }
+        let traditional = paragraph("tc", "漢字", "zh-TW");
+        let korean = paragraph("kr", "漢字", "ko-KR");
+        for (document, expected) in [
+            ("zh-HK", ["cjk-tc", "cjk-jp", "cjk-kr"]),
+            ("ko-KR", ["cjk-kr", "cjk-jp", "cjk-tc"]),
+        ] {
+            let mut collector = FontRequirementCollector::default();
+            collector.prefer_east_asian_language(Some(document));
+            collector.collect([&japanese, &korean, &traditional], "Calibri");
+            assert_eq!(
+                collector.finish()["ms mincho|0|0"].scripts,
+                expected,
+                "{document}"
+            );
+        }
     }
 
     #[test]

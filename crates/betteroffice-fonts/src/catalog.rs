@@ -29,6 +29,12 @@ pub struct WidthMatchedSubstitute {
     pub digit_advances: BTreeMap<String, f64>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct WordFamilySubstitute {
+    pub remote: Option<String>,
+    pub generic: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LastResortFamilies {
     pub sans: String,
@@ -41,6 +47,7 @@ pub struct LastResortFamilies {
 pub struct Catalog {
     pub faces: Vec<BundledFontFace>,
     pub word_family_aliases: BTreeMap<String, String>,
+    pub word_family_substitutes: BTreeMap<String, WordFamilySubstitute>,
     pub unvendored_noto_serif: BTreeMap<String, String>,
     pub lighter_than_regular: Vec<String>,
     pub heavier_than_regular: Vec<String>,
@@ -49,7 +56,9 @@ pub struct Catalog {
     pub mono_markers: Vec<String>,
     pub mono_pattern: String,
     pub width_matched_substitutes: BTreeMap<String, WidthMatchedSubstitute>,
+    pub emulated_symbol_families: Vec<String>,
     pub script_fallback_order: BTreeMap<String, Vec<String>>,
+    pub requested_family_script_fallback: BTreeMap<String, BTreeMap<String, String>>,
     pub last_resort_families: BTreeMap<String, LastResortFamilies>,
     pub glyph_fallback_families: Vec<String>,
 }

@@ -1022,6 +1022,24 @@ test('setObjectProperties aligns side presets at the text margins and round-trip
   }
 }, TIMEOUT);
 
+test('a font environment naming sliced faces is admitted, and malformed slices are refused', async () => {
+  const arm = await openCommandEngine();
+  const environment = { supportsFontEnvironment: true } as Parameters<typeof preflightDocxCommand>[4];
+  const source = {
+    ref: { format: 1, index: 'face/slices.json', indexSha256: 'a'.repeat(64) },
+    urls: { 'face/slices.json': 'https://fonts.example/face/slices.json' },
+  };
+  const payload = {
+    faces: [{ family: 'Sliced', data: new Uint8Array(12) }], chains: { 'sliced|0|0': [0] }, families: ['Sliced'],
+    progressive: [{ slot: 0, source }],
+  };
+  const admitted = command(arm, 'setFontEnvironment', payload);
+  expect(preflightDocxCommand(arm.engine, arm.state, admitted, context(arm, admitted), environment).status).toBe('ready');
+  const malformed = command(arm, 'setFontEnvironment', { ...payload, progressive: [{ slot: 9, source }] });
+  expect(preflightDocxCommand(arm.engine, arm.state, malformed, context(arm, malformed), environment))
+    .toMatchObject({ status: 'refused', reason: 'invalid-font-environment' });
+}, TIMEOUT);
+
 const simpleFormatField = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>field</w:t></w:r></w:fldSimple>';
 const inlineFormatControl = '<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent><w:r><w:t>control</w:t></w:r></w:sdtContent></w:sdt>';
 const complexFormatField = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>' +
@@ -1362,6 +1380,47 @@ test('suggested hyperlinks refuse existing revisions before changing links or di
       expect(snapshot(arm)).toEqual(before);
       expect(arm.engine.storySegments('body')).toEqual(segments);
     }
+  }
+}, TIMEOUT);
+
+test('suggested hyperlinks refuse field results in ranges and beside display text carets', async () => {
+  const arm = await openCommandEngine([], { bodyXml:
+    '<w:p w14:paraId="00000001"><w:r><w:t>left</w:t></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+    '<w:r><w:instrText xml:space="preserve"> REF entry \\h </w:instrText></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+    '<w:hyperlink w:anchor="entry"><w:r><w:t>Entry</w:t></w:r></w:hyperlink>' +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>right</w:t></w:r></w:p>',
+  });
+  const id = arm.engine.paragraphs('body')[0]!.paraId;
+  const before = snapshot(arm);
+  const segments = arm.engine.storySegments('body');
+  for (const [start, end] of [[4, 9], [4, 4], [6, 6], [9, 9]] as const) {
+    for (const displayText of start === end ? ['label'] : [undefined, 'label']) {
+      const intent = command(arm, 'setHyperlink', {
+        selection: selection(id, start, end), hyperlink: { href: '#target' }, displayText,
+        expectVersion: arm.engine.proposalEngine.version(), suggesting: { name: 'Ada', date: '2026-10-01T12:00:00Z' },
+      });
+      expect(propertyCommandTarget(arm.engine, intent as DocxCommandIntent)).toBe('unsupported-suggesting');
+      expect(execute(arm, intent)).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+      expect(snapshot(arm)).toEqual(before);
+      expect(arm.engine.storySegments('body')).toEqual(segments);
+    }
+  }
+  const paragraphs = arm.engine.paragraphSegments('body', [0]);
+  const read = spyOn(arm.engine, 'paragraphSegments').mockReturnValue(paragraphs.map(segments =>
+    segments.map(segment => ({ ...segment, attributes: { ...segment.attributes, fieldResult: null } }))
+  ));
+  try {
+    for (const [start, end] of [[4, 9], [4, 4], [6, 6], [9, 9]] as const) {
+      const intent = command(arm, 'setHyperlink', {
+        selection: selection(id, start, end), hyperlink: { href: '#target' }, displayText: 'label',
+        expectVersion: arm.engine.proposalEngine.version(), suggesting: { name: 'Ada', date: '2026-10-01T12:00:00Z' },
+      });
+      expect(propertyCommandTarget(arm.engine, intent as DocxCommandIntent)).toBeNull();
+    }
+  } finally {
+    read.mockRestore();
   }
 }, TIMEOUT);
 

@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::chart::ChartPartsMap;
 use crate::inline::{
-    ComplexField, InlineNode, MathEquation, MathType, RunContent, SdtProperties,
-    StructuredFieldContent, inline_holds_field, parse_sdt_properties,
+    ComplexField, DirectionScope, InlineNode, MathEquation, MathType, Run, RunContent,
+    SdtProperties, StructuredFieldContent, inline_holds_field, parse_sdt_properties,
 };
 use crate::media::MediaMap;
 use crate::numbering::NumberingMap;
 use crate::paragraph::{
-    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, parse_paragraph,
+    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, parse_paragraph_with_story_context,
 };
 use crate::relationships::RelationshipMap;
 use crate::shape::{RelativeRect, Shape, ShapeTextBody, ShapeTextBodyProperties};
@@ -24,8 +24,9 @@ use crate::table::{
     parse_document_table_row_properties, parse_table_cell_property_changes,
     parse_table_cell_structural_change, parse_table_grid, parse_table_property_changes,
     parse_table_row_property_changes, parse_table_row_structural_change,
+    row_is_hidden_content_only,
 };
-use crate::text_box::{get_text_box_content_element, parse_text_box};
+use crate::text_box::get_text_box_content_element;
 use crate::theme::Theme;
 use crate::xml::{ParseBudget, ParseError, XmlElement, XmlNode};
 
@@ -55,15 +56,83 @@ impl<'de> Deserialize<'de> for BlockContent {
         D: serde::Deserializer<'de>,
     {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let decoded = match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("paragraph") => Deserialize::deserialize(&value).map(Self::Paragraph),
-            Some("table") => Deserialize::deserialize(&value).map(Self::Table),
-            Some("blockSdt") => Deserialize::deserialize(&value).map(Self::BlockSdt),
-            Some("rawXml") => Deserialize::deserialize(&value).map(Self::RawXml),
-            _ => return Err(serde::de::Error::custom("invalid block type")),
-        };
-        decoded.map_err(serde::de::Error::custom)
+        decode_block(value).map_err(serde::de::Error::custom)
     }
+}
+
+fn decode_block(value: serde_json::Value) -> serde_json::Result<BlockContent> {
+    use serde_json::Value;
+
+    enum Pending {
+        Block(Value),
+        Control(Arc<BlockSdt>, usize),
+        Table(Arc<Table>, Vec<usize>),
+    }
+
+    let mut pending = vec![Pending::Block(value)];
+    let mut blocks = Vec::new();
+    while let Some(task) = pending.pop() {
+        let block = match task {
+            Pending::Block(mut value) => match value.get("type").and_then(Value::as_str) {
+                Some("paragraph") => BlockContent::Paragraph(serde_json::from_value(value)?),
+                Some("rawXml") => BlockContent::RawXml(serde_json::from_value(value)?),
+                Some("blockSdt") => {
+                    let children = value
+                        .get_mut("content")
+                        .and_then(Value::as_array_mut)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
+                    pending.push(Pending::Control(
+                        serde_json::from_value(value)?,
+                        children.len(),
+                    ));
+                    pending.extend(children.into_iter().rev().map(Pending::Block));
+                    continue;
+                }
+                Some("table") => {
+                    let cells = value
+                        .get_mut("rows")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row.get_mut("cells").and_then(Value::as_array_mut))
+                        .flatten();
+                    let mut lengths = Vec::new();
+                    let mut children = Vec::new();
+                    for cell in cells {
+                        if let Some(content) = cell.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            lengths.push(content.len());
+                            children.append(content);
+                        }
+                    }
+                    pending.push(Pending::Table(serde_json::from_value(value)?, lengths));
+                    pending.extend(children.into_iter().rev().map(Pending::Block));
+                    continue;
+                }
+                _ => return Err(serde::de::Error::custom("invalid block type")),
+            },
+            Pending::Control(mut control, length) => {
+                Arc::make_mut(&mut control).content = blocks.split_off(blocks.len() - length);
+                BlockContent::BlockSdt(control)
+            }
+            Pending::Table(mut table, lengths) => {
+                let start = blocks.len() - lengths.iter().sum::<usize>();
+                let mut children = blocks.drain(start..);
+                for (cell, length) in Arc::make_mut(&mut table)
+                    .rows
+                    .iter_mut()
+                    .flat_map(|row| &mut row.cells)
+                    .zip(lengths)
+                {
+                    cell.content = children.by_ref().take(length).collect();
+                }
+                BlockContent::Table(table)
+            }
+        };
+        blocks.push(block);
+    }
+    Ok(blocks.pop().unwrap())
 }
 
 impl BlockContent {
@@ -94,8 +163,8 @@ struct FieldEvents {
 struct FieldRecord {
     owner_block: usize,
     owner_content: usize,
-    code_blocks: Vec<usize>,
-    result_blocks: Vec<usize>,
+    code_end: Option<usize>,
+    result_end: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +186,12 @@ pub struct StoryParser<'a, 'limits> {
     pub budget: &'a mut ParseBudget<'limits>,
     pub ids: &'a mut HexIdAllocator,
     pub part: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StoryContext {
+    pub in_header_footer: bool,
+    pub watermark_claimed_separately: bool,
 }
 
 pub const PREVIEW_MIN_BLOCKS: usize = 32;
@@ -161,6 +236,31 @@ impl LegacyBodyCut {
 }
 
 impl StoryParser<'_, '_> {
+    pub(crate) fn parse_header_footer_blocks(
+        &mut self,
+        parent: &XmlElement,
+        is_header: bool,
+    ) -> Result<Vec<BlockContent>, ParseError> {
+        self.parse_blocks_with_context(
+            parent,
+            0,
+            StoryContext {
+                in_header_footer: true,
+                watermark_claimed_separately: is_header,
+            },
+        )
+    }
+
+    fn parse_blocks_with_context(
+        &mut self,
+        parent: &XmlElement,
+        depth: usize,
+        context: StoryContext,
+    ) -> Result<Vec<BlockContent>, ParseError> {
+        self.parse_blocks_until_with_context(parent, depth, context, None, None, None, None)
+            .map(|(content, _, _)| content)
+    }
+
     pub fn parse_blocks(
         &mut self,
         parent: &XmlElement,
@@ -199,6 +299,31 @@ impl StoryParser<'_, '_> {
         parent: &XmlElement,
         depth: usize,
         in_header_footer: bool,
+        limit: Option<usize>,
+        read_limit: Option<usize>,
+        paragraph_budget: Option<usize>,
+        legacy_partial: Option<bool>,
+    ) -> Result<(Vec<BlockContent>, usize, bool), ParseError> {
+        self.parse_blocks_until_with_context(
+            parent,
+            depth,
+            StoryContext {
+                in_header_footer,
+                watermark_claimed_separately: in_header_footer,
+            },
+            limit,
+            read_limit,
+            paragraph_budget,
+            legacy_partial,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_blocks_until_with_context(
+        &mut self,
+        parent: &XmlElement,
+        depth: usize,
+        context: StoryContext,
         limit: Option<usize>,
         read_limit: Option<usize>,
         paragraph_budget: Option<usize>,
@@ -267,6 +392,7 @@ impl StoryParser<'_, '_> {
                     crate::inline::raw_foreign_node(child, self.budget)
                 };
                 if let Some(raw) = raw {
+                    extend_open_fields(&mut records, &open_fields, content.len());
                     content.push(BlockContent::RawXml(Arc::new(raw)));
                     weight = weight.saturating_add(
                         self.budget
@@ -288,39 +414,11 @@ impl StoryParser<'_, '_> {
             }
             self.budget.charge_block(self.part)?;
             let mut parsed = match child.local_name() {
-                "p" => {
-                    let mut drawing = DrawingContext {
-                        media: self.media,
-                        charts: self.charts,
-                        smart_art: &mut *self.smart_art,
-                    };
-                    let mut paragraph = parse_paragraph(
-                        child,
-                        self.relationships,
-                        self.theme,
-                        self.styles,
-                        self.doc_defaults,
-                        self.numbering,
-                        self.part,
-                        self.budget,
-                        self.ids,
-                        Some(&mut drawing),
-                        in_header_footer,
-                        depth,
-                    )?;
-                    self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
-                    BlockContent::Paragraph(Arc::new(paragraph))
+                "p" => self.parse_story_paragraph(child, depth, context)?,
+                "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
+                "sdt" => {
+                    BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?))
                 }
-                "tbl" => BlockContent::Table(Arc::new(self.parse_table(
-                    child,
-                    depth,
-                    in_header_footer,
-                )?)),
-                "sdt" => BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(
-                    child,
-                    depth,
-                    in_header_footer,
-                )?)),
                 "oMath" | "oMathPara" => {
                     self.budget.charge_paragraph(self.part)?;
                     BlockContent::Paragraph(Arc::new(math_paragraph(child)))
@@ -330,13 +428,7 @@ impl StoryParser<'_, '_> {
 
             remove_external_field_end_runs(&mut parsed, events.external_ends);
             let parsed_index = content.len();
-            for open in &open_fields {
-                let target = &mut records[open.record];
-                match open.mode {
-                    FieldMode::Code => target.code_blocks.push(parsed_index),
-                    FieldMode::Result => target.result_blocks.push(parsed_index),
-                }
-            }
+            extend_open_fields(&mut records, &open_fields, parsed_index);
             for _ in 0..events.external_ends {
                 if open_fields.pop().is_none() {
                     break;
@@ -364,8 +456,8 @@ impl StoryParser<'_, '_> {
                     records.push(FieldRecord {
                         owner_block: parsed_index,
                         owner_content: content_index,
-                        code_blocks: Vec::new(),
-                        result_blocks: Vec::new(),
+                        code_end: None,
+                        result_end: None,
                     });
                     open_fields.push(OpenField { record, mode });
                 }
@@ -376,16 +468,46 @@ impl StoryParser<'_, '_> {
         Ok((content, read, budget_stopped))
     }
 
+    #[inline(never)]
+    fn parse_story_paragraph(
+        &mut self,
+        child: &XmlElement,
+        depth: usize,
+        context: StoryContext,
+    ) -> Result<BlockContent, ParseError> {
+        let mut drawing = DrawingContext {
+            media: self.media,
+            charts: self.charts,
+            smart_art: &mut *self.smart_art,
+        };
+        let mut paragraph = parse_paragraph_with_story_context(
+            child,
+            self.relationships,
+            self.theme,
+            self.styles,
+            self.doc_defaults,
+            self.numbering,
+            self.part,
+            self.budget,
+            self.ids,
+            Some(&mut drawing),
+            context,
+            depth,
+        )?;
+        self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
+        Ok(BlockContent::Paragraph(Arc::new(paragraph)))
+    }
+
     fn parse_block_sdt(
         &mut self,
         element: &XmlElement,
         depth: usize,
-        in_header_footer: bool,
+        context: StoryContext,
     ) -> Result<BlockSdt, ParseError> {
         let next_depth = depth.saturating_add(1);
         self.budget.check_nesting_depth(next_depth, self.part)?;
         let nested = match element.child("w", "sdtContent") {
-            Some(container) => self.parse_blocks(container, next_depth, in_header_footer)?,
+            Some(container) => self.parse_blocks_with_context(container, next_depth, context)?,
             None => Vec::new(),
         };
         Ok(BlockSdt {
@@ -403,7 +525,7 @@ impl StoryParser<'_, '_> {
         &mut self,
         element: &XmlElement,
         depth: usize,
-        in_header_footer: bool,
+        context: StoryContext,
     ) -> Result<Table, ParseError> {
         self.budget.charge_table(self.part)?;
         let properties = element.child("w", "tblPr");
@@ -422,7 +544,7 @@ impl StoryParser<'_, '_> {
                 pending.push(bookmark_source(child));
             } else if child.matches_name("w", "tr") {
                 self.budget.charge_table_row(self.part)?;
-                let mut row = self.parse_table_row(child, depth, in_header_footer)?;
+                let mut row = self.parse_table_row(child, depth, context)?;
                 row.leading_bookmarks = take_bookmarks(&mut pending);
                 table.rows.push(row);
             }
@@ -436,10 +558,18 @@ impl StoryParser<'_, '_> {
         &mut self,
         element: &XmlElement,
         depth: usize,
-        in_header_footer: bool,
+        context: StoryContext,
     ) -> Result<TableRow, ParseError> {
         let properties = element.child("w", "trPr");
-        let formatting = parse_document_table_row_properties(properties);
+        let mut formatting = parse_document_table_row_properties(properties);
+        let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
+        if let Some(formatting) = formatting
+            .as_mut()
+            .filter(|value| value.hidden == Some(true))
+        {
+            formatting.hidden_content_only =
+                row_is_hidden_content_only(element, self.styles, self.doc_defaults).then_some(true);
+        }
         let mut row = TableRow {
             node_type: "tableRow".to_owned(),
             extra_attributes: (!element.attributes.is_empty()).then(|| {
@@ -452,7 +582,7 @@ impl StoryParser<'_, '_> {
                     })
                     .collect()
             }),
-            property_changes: parse_table_row_property_changes(properties, formatting.as_ref()),
+            property_changes,
             structural_change: parse_table_row_structural_change(properties),
             formatting,
             cells: Vec::new(),
@@ -465,7 +595,7 @@ impl StoryParser<'_, '_> {
                 pending.push(bookmark_source(child));
             } else if child.matches_name("w", "tc") {
                 self.budget.charge_table_cell(self.part)?;
-                let mut cell = self.parse_table_cell(child, depth, in_header_footer)?;
+                let mut cell = self.parse_table_cell(child, depth, context)?;
                 cell.leading_bookmarks = take_bookmarks(&mut pending);
                 row.cells.push(cell);
             }
@@ -478,13 +608,13 @@ impl StoryParser<'_, '_> {
         &mut self,
         element: &XmlElement,
         depth: usize,
-        in_header_footer: bool,
+        context: StoryContext,
     ) -> Result<TableCell, ParseError> {
         let properties = element.child("w", "tcPr");
         let formatting = parse_document_table_cell_properties(properties);
         let cell_depth = depth.saturating_add(1);
         self.budget.check_nesting_depth(cell_depth, self.part)?;
-        let mut content = self.parse_blocks(element, cell_depth, in_header_footer)?;
+        let mut content = self.parse_blocks_with_context(element, cell_depth, context)?;
         if content.iter().all(is_bookmark_block) {
             self.budget.charge_block(self.part)?;
             self.budget.charge_paragraph(self.part)?;
@@ -511,7 +641,7 @@ impl StoryParser<'_, '_> {
             return Ok(());
         }
         let mut run_index = 0usize;
-        for run in transparent_children(source, false)
+        for run in direction_scoped_elements(source)
             .into_iter()
             .filter(|child| child.local_name() == "r")
         {
@@ -572,7 +702,7 @@ impl StoryParser<'_, '_> {
         run_index: usize,
         depth: usize,
     ) -> Result<(), ParseError> {
-        let Some(text_box) = parse_text_box(drawing) else {
+        let Some(mut shape) = crate::text_box::text_box_shape(drawing, Vec::new()) else {
             return Ok(());
         };
         let content = if let Some(shape) = find_descendant_by_name(drawing, "wps:wsp", 0)
@@ -582,37 +712,7 @@ impl StoryParser<'_, '_> {
         } else {
             Vec::new()
         };
-        let mut shape = crate::shape::parse_shape_from_drawing(drawing).unwrap_or_else(|| {
-            let mut shape = Shape::empty("textBox".to_owned(), text_box.size);
-            shape.id = text_box.id;
-            shape.name = text_box.name;
-            shape.position = text_box.position;
-            shape.wrap = text_box.wrap;
-            shape.fill = text_box.fill;
-            shape.outline = text_box.outline;
-            shape
-        });
-        let body: Option<ShapeTextBodyProperties> = text_box.body_properties.map(Into::into);
-        shape.text_body = Some(ShapeTextBody {
-            vertical: body.as_ref().and_then(|body| {
-                body.vertical
-                    .as_deref()
-                    .filter(|value| *value != "horizontal")
-                    .map(|_| true)
-            }),
-            rotation: body.as_ref().and_then(|body| body.rotation),
-            anchor: body.as_ref().and_then(|body| body.anchor.clone()),
-            anchor_center: body.as_ref().and_then(|body| body.anchor_center),
-            auto_fit: body.as_ref().and_then(|body| body.auto_fit.clone()),
-            margins: text_box.margins.map(|margins| RelativeRect {
-                left: margins.left,
-                top: margins.top,
-                right: margins.right,
-                bottom: margins.bottom,
-            }),
-            content,
-        });
-        shape.text_body_properties = shape.text_body_properties.or(body);
+        shape.text_body.as_mut().unwrap().content = content;
         crate::text_box::capture_bookmark_source(&mut shape, source);
         let mut target = run_index;
         if target >= paragraph.content.len() {
@@ -687,6 +787,7 @@ impl StoryParser<'_, '_> {
         // from the document the save writes.
         let ids = self.ids.clone();
         let budget = self.budget.clone();
+        self.budget.connector_story = None;
         let content = self.parse_text_box_content(container, depth);
         *self.ids = ids;
         *self.budget = budget;
@@ -778,6 +879,107 @@ fn visit_transparent_children<'a>(
             visit(path, child);
         }
         path.pop();
+    }
+}
+
+/// `parent`'s inline children in document order, descending through `w:customXml`,
+/// `w:smartTag`, `w:dir` and `w:bdo`, each with the `w:dir`/`w:bdo` scopes around it inside
+/// `parent`, outermost first.
+pub(crate) fn direction_scoped_children<'a>(
+    parent: &'a XmlElement,
+    scope_budget: &mut impl DirectionScopeBudget,
+) -> Result<Vec<(Vec<DirectionScope>, &'a XmlElement)>, ParseError> {
+    let mut children = Vec::new();
+    visit_direction_scoped_children(parent, &mut Vec::new(), scope_budget, &mut children)?;
+    Ok(children)
+}
+
+/// The scope ids of a walk and the budget its copies of scope data are charged to.
+pub(crate) trait DirectionScopeBudget {
+    fn next_id(&mut self) -> u32;
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError>;
+}
+
+/// Ids and charges from the document's parse budget.
+pub(crate) struct BudgetScopes<'b, 'l> {
+    pub(crate) budget: &'b mut ParseBudget<'l>,
+    pub(crate) part: &'b str,
+}
+
+impl DirectionScopeBudget for BudgetScopes<'_, '_> {
+    fn next_id(&mut self) -> u32 {
+        self.budget.next_direction_scope()
+    }
+
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError> {
+        self.budget
+            .charge_direction_scope_bytes(crate::inline::scope_copy_bytes(scopes), self.part)
+    }
+}
+
+/// Ids counted from zero, with copies charged to the document's parse budget.
+pub(crate) struct LocalScopes<'b, 'l> {
+    pub(crate) next: u32,
+    pub(crate) budget: &'b ParseBudget<'l>,
+    pub(crate) part: &'b str,
+}
+
+impl DirectionScopeBudget for LocalScopes<'_, '_> {
+    fn next_id(&mut self) -> u32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn charge_copy(&mut self, scopes: &[DirectionScope]) -> Result<(), ParseError> {
+        self.budget
+            .charge_direction_scope_bytes(crate::inline::scope_copy_bytes(scopes), self.part)
+    }
+}
+
+fn visit_direction_scoped_children<'a>(
+    parent: &'a XmlElement,
+    scopes: &mut Vec<DirectionScope>,
+    scope_budget: &mut impl DirectionScopeBudget,
+    children: &mut Vec<(Vec<DirectionScope>, &'a XmlElement)>,
+) -> Result<(), ParseError> {
+    for child in parent.child_elements() {
+        if child.matches_name("w", "customXml") || child.matches_name("w", "smartTag") {
+            visit_direction_scoped_children(child, scopes, scope_budget, children)?;
+        } else if (child.matches_name("w", "dir") || child.matches_name("w", "bdo"))
+            && let Some(scope) = crate::inline::direction_scope(child, scope_budget.next_id())
+        {
+            scopes.push(scope);
+            visit_direction_scoped_children(child, scopes, scope_budget, children)?;
+            scopes.pop();
+        } else {
+            if !scopes.is_empty() {
+                scope_budget.charge_copy(scopes)?;
+            }
+            children.push((scopes.clone(), child));
+        }
+    }
+    Ok(())
+}
+
+/// `parent`'s inline children in document order, descending as `direction_scoped_children`
+/// does, without their scopes.
+pub(crate) fn direction_scoped_elements(parent: &XmlElement) -> Vec<&XmlElement> {
+    let mut children = Vec::new();
+    visit_direction_scoped_elements(parent, &mut children);
+    children
+}
+
+fn visit_direction_scoped_elements<'a>(parent: &'a XmlElement, children: &mut Vec<&'a XmlElement>) {
+    for child in parent.child_elements() {
+        if child.matches_name("w", "customXml")
+            || child.matches_name("w", "smartTag")
+            || ((child.matches_name("w", "dir") || child.matches_name("w", "bdo"))
+                && crate::inline::direction_scope(child, 0).is_some())
+        {
+            visit_direction_scoped_elements(child, children);
+        } else {
+            children.push(child);
+        }
     }
 }
 
@@ -945,63 +1147,48 @@ fn top_level_complex_field_indices(block: &BlockContent) -> Vec<usize> {
         .collect()
 }
 
+/// Extends every open field's span to the block at `index`, in the phase the field is in.
+fn extend_open_fields(records: &mut [FieldRecord], open_fields: &[OpenField], index: usize) {
+    for open in open_fields {
+        let target = &mut records[open.record];
+        match open.mode {
+            FieldMode::Code => target.code_end = Some(index),
+            FieldMode::Result => target.result_end = Some(index),
+        }
+    }
+}
+
 fn attach_recorded_field_blocks(content: &mut [BlockContent], records: Vec<FieldRecord>) {
     for record in records.into_iter().rev() {
-        let code: Vec<_> = record
-            .code_blocks
-            .iter()
-            .filter_map(|index| content.get(*index).cloned())
-            .collect();
-        let result: Vec<_> = record
-            .result_blocks
-            .iter()
-            .filter_map(|index| content.get(*index).cloned())
-            .collect();
-        let Some(field) = complex_field_mut(content, record.owner_block, record.owner_content)
-        else {
+        let owner = record.owner_block;
+        let Some(end) = record.result_end.or(record.code_end) else {
             continue;
         };
-        if code.is_empty() && result.is_empty() {
+        let (head, later) = content.split_at_mut(owner + 1);
+        let Some(field) = complex_field_mut(head, owner, record.owner_content) else {
             continue;
+        };
+        if let Some(code_end) = record.code_end {
+            let code = structured_or_runs(&mut field.structured_code, &field.field_code);
+            code.block_count = Some(code_end - owner);
         }
-        if !code.is_empty() {
-            let structured = field
-                .structured_code
-                .get_or_insert_with(|| StructuredFieldContent {
-                    inline: Some(
-                        field
-                            .field_code
-                            .iter()
-                            .cloned()
-                            .map(InlineNode::Run)
-                            .collect(),
-                    ),
-                    blocks: None,
-                });
-            structured.blocks.get_or_insert_with(Vec::new).extend(code);
+        if let Some(result_end) = record.result_end {
+            let result = structured_or_runs(&mut field.structured_result, &field.field_result);
+            result.block_count = Some(result_end - record.code_end.unwrap_or(owner));
         }
-        if !result.is_empty() {
-            let structured =
-                field
-                    .structured_result
-                    .get_or_insert_with(|| StructuredFieldContent {
-                        inline: Some(
-                            field
-                                .field_result
-                                .iter()
-                                .cloned()
-                                .map(InlineNode::Run)
-                                .collect(),
-                        ),
-                        blocks: None,
-                    });
-            structured
-                .blocks
-                .get_or_insert_with(Vec::new)
-                .extend(result);
-        }
-        field.project_leaf_tree();
+        field.project_leaf_tree(&later[..end - owner]);
     }
+}
+
+fn structured_or_runs<'a>(
+    content: &'a mut Option<StructuredFieldContent>,
+    runs: &[Run],
+) -> &'a mut StructuredFieldContent {
+    content.get_or_insert_with(|| StructuredFieldContent {
+        inline: Some(runs.iter().cloned().map(InlineNode::Run).collect()),
+        blocks: None,
+        block_count: None,
+    })
 }
 
 pub(crate) fn blocks_hold_field(blocks: &[BlockContent]) -> bool {
@@ -1327,11 +1514,9 @@ mod tests {
             })
             .unwrap();
         let result = field.structured_result.as_ref().unwrap();
-        assert_eq!(result.blocks.as_ref().unwrap().len(), 3);
-        assert!(matches!(
-            result.blocks.as_ref().unwrap()[1],
-            BlockContent::Table(_)
-        ));
+        assert_eq!(result.block_count, Some(3));
+        assert!(result.blocks.is_none());
+        assert!(matches!(blocks[2], BlockContent::Table(_)));
         let BlockContent::Paragraph(closing) = &blocks[3] else {
             panic!("closing")
         };
@@ -1549,10 +1734,8 @@ mod tests {
             field
                 .structured_result
                 .as_ref()
-                .and_then(|result| result.blocks.as_ref())
-                .unwrap()
-                .len(),
-            3
+                .and_then(|result| result.block_count),
+            Some(3)
         );
     }
 

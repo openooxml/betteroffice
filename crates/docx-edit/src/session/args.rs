@@ -109,6 +109,12 @@ pub(crate) fn loc_index(
     Ok(span.start + offset)
 }
 
+/// Refuses a write into a table cell that a live table names while its story is missing or
+/// removed, before the write checks its other arguments.
+pub(crate) fn writable_story(doc: &EditingDoc, story: &str) -> EngineResult<()> {
+    doc.refuse_cell_write(story).map_err(EngineError::from)
+}
+
 pub(crate) fn comment_ranges(doc: &EditingDoc, ranges_json: &str) -> EngineResult<Vec<StoryRange>> {
     let value: Value = serde_json::from_str(ranges_json).map_err(EngineError::message)?;
     let entries = value
@@ -134,6 +140,7 @@ pub(crate) fn comment_ranges(doc: &EditingDoc, ranges_json: &str) -> EngineResul
                 })
         };
         let story = get_str("story")?;
+        writable_story(doc, story)?;
         let start = loc_index(
             doc,
             story,
@@ -236,7 +243,7 @@ pub(crate) fn apply_mark(
     ctx: &EditCtx,
     range: StoryRange,
     mark_json: &str,
-) -> EngineResult<()> {
+) -> EngineResult<crate::KeptUnchanged> {
     let value: Value = serde_json::from_str(mark_json).map_err(EngineError::message)?;
     let kind = value
         .get("type")
@@ -252,9 +259,10 @@ pub(crate) fn apply_mark(
         _ => None,
     };
     if let Some(format) = simple {
-        doc.toggle_format(ctx, range, format)
-            .map_err(EngineError::from)?;
-        return Ok(());
+        return doc
+            .toggle_format_keeping(ctx, range, format)
+            .map(|(_, kept)| kept)
+            .map_err(EngineError::from);
     }
     let delta = match kind {
         "fontFamily" => {
@@ -289,9 +297,9 @@ pub(crate) fn apply_mark(
         }
         other => return Err(EngineError::message(format!("unknown mark type {other:?}"))),
     };
-    doc.format_range(ctx, range, &delta)
-        .map_err(EngineError::from)?;
-    Ok(())
+    doc.format_range_keeping(ctx, range, &delta)
+        .map(|(_, kept)| kept)
+        .map_err(EngineError::from)
 }
 
 /// Decodes a tri-state inline-formatting delta. An omitted key is
@@ -644,6 +652,33 @@ pub(crate) fn parse_raw_op(value: &Value) -> EngineResult<RawOp> {
                 .ok_or_else(|| EngineError::message("removeComment requires a string \"id\""))?
                 .to_owned(),
         }),
+        "setRawMark" => {
+            let text = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        EngineError::message(format!("setRawMark requires a string {key:?}"))
+                    })
+            };
+            let assoc = match text("assoc")?.as_str() {
+                "after" => yrs::Assoc::After,
+                "before" => yrs::Assoc::Before,
+                _ => {
+                    return Err(EngineError::message(
+                        "setRawMark \"assoc\" is \"after\" or \"before\"",
+                    ));
+                }
+            };
+            Ok(RawOp::SetRawMark {
+                id: text("id")?,
+                at: u32_field("at")?,
+                assoc,
+                ordinal: u32_field("ordinal")?,
+                xml: text("xml")?,
+            })
+        }
         other => Err(EngineError::message(format!("unknown raw op {other:?}"))),
     }
 }

@@ -2,6 +2,117 @@ use super::*;
 use crate::{ChangeKind, ChangeTarget, EngineSession, seed_from_docx};
 use serde_json::json;
 
+#[test]
+fn language_delta_parses_and_lowers_keep_set_clear_slots() {
+    let parse = |value: Value| parse_inline_format_delta(value.as_object().unwrap()).unwrap();
+    assert_eq!(parse(json!({})).language, Patch::Keep);
+    let delta = parse(json!({"language": {"lang": "de-DE", "eastAsia": null}}));
+    assert_eq!(
+        delta.language,
+        Patch::Set(LanguagePatch {
+            latin: Patch::Set("de-DE".to_owned()),
+            east_asia: Patch::Clear,
+            bidi: Patch::Keep,
+        })
+    );
+    let attributes = delta.to_attrs().unwrap();
+    assert_eq!(
+        serde_json::to_value(&attributes["language"]).unwrap(),
+        json!({"latin": "de-DE", "eastAsia": null})
+    );
+    assert_eq!(
+        serde_json::to_value(
+            parse(json!({"language": null}))
+                .to_attrs()
+                .unwrap()
+                .get("language")
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"latin": null, "eastAsia": null, "bidi": null})
+    );
+    for value in [
+        json!({"language": "de-DE"}),
+        json!({"language": {"lang": "en_US"}}),
+        json!({"language": {"val": "de-DE"}}),
+    ] {
+        assert!(parse_inline_format_delta(value.as_object().unwrap()).is_err());
+    }
+}
+
+#[test]
+fn language_range_merges_each_runs_live_slots() {
+    let engine = engine();
+    let doc = engine.doc();
+    let ctx = EditCtx::local("", "");
+    let range = StoryRange::new("body", 0, 6);
+    let apply = |range: StoryRange, slots: Value| {
+        let delta =
+            parse_inline_format_delta(json!({"language": slots}).as_object().unwrap()).unwrap();
+        doc.format_range(&ctx, range, &delta).unwrap();
+    };
+    apply(
+        range.clone(),
+        json!({"lang": "en-US", "eastAsia": "ja-JP", "bidi": "ar-SA"}),
+    );
+    apply(
+        StoryRange::new("body", 3, 6),
+        json!({"eastAsia": "zh-Hant"}),
+    );
+    apply(range.clone(), json!({"lang": "de-DE"}));
+    let runs = attrs(&engine);
+    assert_eq!(
+        runs[0].1["language"],
+        json!({"latin": "de-DE", "eastAsia": "ja-JP", "bidi": "ar-SA"})
+    );
+    assert_eq!(
+        runs[1].1["language"],
+        json!({"latin": "de-DE", "eastAsia": "zh-Hant", "bidi": "ar-SA"})
+    );
+    apply(range, json!({"lang": null}));
+    for (_, attributes) in attrs(&engine) {
+        assert!(attributes["language"]["latin"].is_null());
+        assert_eq!(attributes["language"]["bidi"], "ar-SA");
+    }
+}
+
+#[test]
+fn paragraph_language_updates_the_mark_even_without_text() {
+    let engine = EngineSession::new(9306);
+    seed_from_docx(
+        engine.doc(),
+        &document("<w:p><w:pPr><w:rPr><w:lang w:val=\"en-US\"/></w:rPr></w:pPr></w:p>"),
+    )
+    .unwrap();
+    let id = engine.doc().paragraphs("body").unwrap()[0].para_id.clone();
+    let delta = InlineFormatDelta {
+        language: Patch::Set(LanguagePatch {
+            latin: Patch::Set("de-DE".to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    engine
+        .doc()
+        .format_text_target(
+            &crate::TextTarget::Paragraph(crate::ParagraphTarget {
+                story: "body".to_owned(),
+                para_id: id,
+            }),
+            &delta,
+        )
+        .unwrap()
+        .unwrap();
+    let segments = engine.doc().story_segments("body").unwrap();
+    let crate::SegmentContent::Pilcrow(mark) = &segments.last().unwrap().content else {
+        panic!("mark missing")
+    };
+    assert_eq!(
+        serde_json::to_value(&mark.values["language"]).unwrap(),
+        json!({"latin": "de-DE"})
+    );
+}
+
 fn document(body: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&[
         ("[Content_Types].xml".to_owned(), br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec()),
@@ -208,6 +319,86 @@ fn suggested_bold_refuses_projected_field_code_and_result_without_mutation() {
     }
 }
 
+fn ref_field_paragraph(revision: &str) -> String {
+    format!(
+        concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> REF entry \h </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:hyperlink w:anchor="entry"><w:r><w:rPr><w:i/>{}</w:rPr><w:t>Entry</w:t></w:r></w:hyperlink>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        ),
+        revision,
+    )
+}
+
+#[test]
+fn imported_field_result_reject_preserves_projection() {
+    let engine = EngineSession::new(9315);
+    seed_from_docx(
+        engine.doc(),
+        &document(&ref_field_paragraph(
+            r#"<w:rPrChange w:id="41" w:author="Prior" w:date="2026-10-01T12:00:00Z"><w:rPr><w:b/></w:rPr></w:rPrChange>"#,
+        )),
+    )
+    .unwrap();
+    let before = engine.doc().story_segments("body").unwrap();
+    let runs = attrs(&engine);
+    assert_eq!(runs[0].0, "Entry");
+    assert_eq!(runs[0].1["fieldResult"]["index"], 0);
+    let revision = engine.doc().list_revisions().unwrap().remove(0);
+    assert_eq!(revision.change.kind, ChangeKind::RunPropertiesChanged);
+    engine
+        .doc()
+        .reject_change(
+            &suggesting(),
+            &ChangeTarget::Revision(revision.change.revision_id),
+        )
+        .unwrap();
+
+    let after = engine.doc().story_segments("body").unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .map(|segment| &segment.content)
+            .collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|segment| &segment.content)
+            .collect::<Vec<_>>()
+    );
+    let rejected = attrs(&engine);
+    assert_eq!(rejected[0].0, "Entry");
+    assert_eq!(rejected[0].1["fieldResult"], runs[0].1["fieldResult"]);
+    assert_eq!(rejected[0].1["hyperlink"], runs[0].1["hyperlink"]);
+    assert_eq!(rejected[0].1["bold"], true);
+    assert!(rejected[0].1["italic"].is_null());
+    assert!(rejected[0].1["rPrChange"].is_null());
+    assert!(engine.doc().list_revisions().unwrap().is_empty());
+}
+
+#[test]
+fn suggested_hyperlink_refuses_projected_field_result_without_mutation() {
+    let engine = EngineSession::new(9316);
+    seed_from_docx(engine.doc(), &document(&ref_field_paragraph(""))).unwrap();
+    let runs = attrs(&engine);
+    assert_eq!(runs[0].0, "Entry");
+    assert_eq!(runs[0].1["fieldResult"]["index"], 0);
+    let before = engine.doc().encode_state_as_update_v1();
+    let segments = engine.doc().story_segments("body").unwrap();
+    let result = engine.doc().set_hyperlink(
+        &suggesting(),
+        StoryRange::new("body", 0, 5),
+        Some(Any::from_json(r##"{"href":"#new-entry"}"##).unwrap()),
+    );
+
+    assert_eq!(result, Err(OpError::SuggestedFormattingOverContainer));
+    assert_eq!(engine.doc().encode_state_as_update_v1(), before);
+    assert_eq!(engine.doc().story_segments("body").unwrap(), segments);
+    assert_eq!(attrs(&engine), runs);
+    assert!(engine.doc().list_revisions().unwrap().is_empty());
+}
+
 #[test]
 fn plain_text_suggestions_and_plain_container_formatting_remain_supported() {
     let engine = EngineSession::new(9311);
@@ -267,22 +458,28 @@ fn suggested_container_formatting_keeps_its_typed_session_error() {
         let author = Some("Ada".to_owned());
         let date = Some("2026-10-01T12:00:00Z".to_owned());
         let result = match operation {
-            "format" => core.format_range("body", id, 0, id, 5, r#"{"bold":true}"#, author, date),
-            "clear" => core.clear_formatting("body", id, 0, id, 5, author, date),
-            _ => core.toggle_mark(
-                "body",
-                id,
-                0,
-                id,
-                5,
-                if operation == "font" {
-                    r#"{"type":"fontFamily","value":"Arial"}"#
-                } else {
-                    r#"{"type":"bold"}"#
-                },
-                author,
-                date,
-            ),
+            "format" => core
+                .format_range("body", id, 0, id, 5, r#"{"bold":true}"#, author, date)
+                .map(|_| ()),
+            "clear" => core
+                .clear_formatting("body", id, 0, id, 5, author, date)
+                .map(|_| ()),
+            _ => core
+                .toggle_mark(
+                    "body",
+                    id,
+                    0,
+                    id,
+                    5,
+                    if operation == "font" {
+                        r#"{"type":"fontFamily","value":"Arial"}"#
+                    } else {
+                        r#"{"type":"bold"}"#
+                    },
+                    author,
+                    date,
+                )
+                .map(|_| ()),
         };
         assert_eq!(
             result.unwrap_err().kind,

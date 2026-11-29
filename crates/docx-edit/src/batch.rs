@@ -13,7 +13,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
-use yrs::{ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
+use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
     ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
@@ -23,13 +23,13 @@ use crate::ops::content_control::{
     ControlFill, ParagraphFill, TextRefusal, fill_text, formatting, inline_content, property_patch,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
-use crate::ops::text::{RichRun, validate_text};
+use crate::ops::text::{OverlayRun, RichRun, validate_text};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
-use crate::seed::{Restoration, SourceMetadata};
+use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
 use crate::target::{
-    EditTextView, ParagraphTarget, SearchScope, Selection, StoryView, TextRange, TextTarget, Views,
-    comment_spans, field_result_blocks,
+    EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView, TextRange,
+    TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
@@ -167,32 +167,49 @@ pub struct EditSuggestion {
     pub date: String,
 }
 
-/// One new paragraph; without `style_id` it takes the anchor paragraph's style.
+/// One run of inserted text: the formatting plain text gets at the same place, with `marks`
+/// written over it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ParagraphInput {
+pub struct TextRun {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<serde_json::Map<String, Value>>,
+}
+
+/// One new paragraph; without `style_id` it takes the anchor paragraph's style. It carries
+/// exactly one of `text` and `runs`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParagraphInput {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<TextRun>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[non_exhaustive]
 pub enum EditOperation {
+    /// Carries exactly one of `text` and `runs`.
     InsertText {
         target: TextTarget,
         at: TargetEdge,
+        #[serde(default)]
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<Vec<TextRun>>,
     },
+    /// Carries exactly one of `text` and `runs`.
     ReplaceText {
         target: TextTarget,
+        #[serde(default)]
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<Vec<TextRun>>,
     },
     DeleteText {
         target: TextTarget,
@@ -228,6 +245,36 @@ pub enum EditOperation {
         target: ContentControlSelector,
         text: String,
     },
+    /// Returns the `clear` marks to what the styles give, then writes the `set` marks, over a
+    /// non-empty range of one paragraph.
+    FormatText {
+        target: TextTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<serde_json::Map<String, Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<Value>,
+        #[serde(default)]
+        on_unsupported: OnUnsupported,
+    },
+}
+
+/// What a `formatText` step does with a paragraph whose rewrite would lose content.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnUnsupported {
+    /// Refuse the step.
+    #[default]
+    Refuse,
+    /// Leave the paragraph as it is and list it in the receipt.
+    Skip,
+}
+
+/// A paragraph a step left as it is, and why.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedParagraph {
+    pub para_id: String,
+    pub reason: String,
 }
 
 /// One batch step; on the wire the operation's fields sit beside `expect` and `suggest`.
@@ -261,6 +308,131 @@ impl<'de> Deserialize<'de> for EditStep {
             suggest: serde_json::from_value(suggest).map_err(D::Error::custom)?,
             operation: serde_json::from_value(value).map_err(D::Error::custom)?,
         })
+    }
+}
+
+/// Text steps and new paragraphs carry exactly one of `text` and an array of `runs`.
+fn text_xor_runs(object: &serde_json::Map<String, Value>, what: &str) -> Result<(), String> {
+    match (object.get("text"), object.get("runs")) {
+        (Some(_), None) | (None, Some(Value::Array(_))) => Ok(()),
+        _ => Err(format!(
+            "{what} takes exactly one of \"text\" or an array of \"runs\""
+        )),
+    }
+}
+
+impl<'de> Deserialize<'de> for ParagraphInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if let Some(object) = value.as_object() {
+            text_xor_runs(object, "a paragraph").map_err(D::Error::custom)?;
+        }
+        wire::ParagraphInputDef::deserialize(value).map_err(D::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for EditOperation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if let Some(object) = value.as_object()
+            && matches!(
+                object.get("op").and_then(Value::as_str),
+                Some("insertText" | "replaceText")
+            )
+        {
+            text_xor_runs(object, "a text step").map_err(D::Error::custom)?;
+        }
+        wire::EditOperationDef::deserialize(value).map_err(D::Error::custom)
+    }
+}
+
+/// The derived wire formats, private so that only the checked [`Deserialize`] impls reach them.
+mod wire {
+    use serde::Deserialize;
+    use serde_json::Value;
+
+    use super::{
+        ContentControlSelector, EditOperation, OnUnsupported, ParagraphInput, ParagraphTarget,
+        TargetEdge, TextRun, TextTarget,
+    };
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "ParagraphInput",
+        rename_all = "camelCase",
+        deny_unknown_fields
+    )]
+    pub(super) struct ParagraphInputDef {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        runs: Option<Vec<TextRun>>,
+        #[serde(default)]
+        style_id: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "EditOperation",
+        tag = "op",
+        rename_all = "camelCase",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub(super) enum EditOperationDef {
+        InsertText {
+            target: TextTarget,
+            at: TargetEdge,
+            #[serde(default)]
+            text: String,
+            #[serde(default)]
+            runs: Option<Vec<TextRun>>,
+        },
+        ReplaceText {
+            target: TextTarget,
+            #[serde(default)]
+            text: String,
+            #[serde(default)]
+            runs: Option<Vec<TextRun>>,
+        },
+        DeleteText {
+            target: TextTarget,
+        },
+        InsertParagraphs {
+            target: ParagraphTarget,
+            at: TargetEdge,
+            paragraphs: Vec<ParagraphInput>,
+        },
+        DeleteParagraphs {
+            story: String,
+            first_para_id: String,
+            last_para_id: String,
+        },
+        SetParagraphStyle {
+            target: ParagraphTarget,
+            style_id: String,
+        },
+        InsertSectionBreakAfter {
+            target: ParagraphTarget,
+            kind: String,
+        },
+        SetSectionProperties {
+            section: String,
+            properties: Value,
+        },
+        SetContentControlText {
+            target: ContentControlSelector,
+            text: String,
+        },
+        FormatText {
+            target: TextTarget,
+            #[serde(default)]
+            set: Option<serde_json::Map<String, Value>>,
+            #[serde(default)]
+            clear: Option<Value>,
+            #[serde(default)]
+            on_unsupported: OnUnsupported,
+        },
     }
 }
 
@@ -375,6 +547,28 @@ pub(crate) enum BatchStep<'a> {
     Rich(&'a RichReplacement),
 }
 
+impl<'a> BatchStep<'a> {
+    /// The story the step names, when it names one before resolving.
+    fn story(self) -> Option<&'a str> {
+        let step = match self {
+            Self::Edit(step) => step,
+            Self::Rich(rich) => return Some(rich.story.as_str()),
+        };
+        match &step.operation {
+            EditOperation::InsertText { target, .. }
+            | EditOperation::ReplaceText { target, .. }
+            | EditOperation::DeleteText { target }
+            | EditOperation::FormatText { target, .. } => Some(target.story()),
+            EditOperation::InsertParagraphs { target, .. }
+            | EditOperation::SetParagraphStyle { target, .. }
+            | EditOperation::InsertSectionBreakAfter { target, .. } => Some(target.story.as_str()),
+            EditOperation::DeleteParagraphs { story, .. } => Some(story.as_str()),
+            EditOperation::SetSectionProperties { .. }
+            | EditOperation::SetContentControlText { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
@@ -391,7 +585,8 @@ pub enum EditFailureCode {
     LimitExceeded,
 }
 
-/// Why a content-control step was refused, beside its failure code.
+/// Why a step was refused, beside its failure code: content-control reasons, and a target in a
+/// table cell that a live table names while its story is missing or removed.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EditFailureReason {
@@ -412,6 +607,7 @@ pub enum EditFailureReason {
     UnsupportedStory,
     MultilineNotAllowed,
     InvalidText,
+    CellHasNoStory,
 }
 
 /// What a failure or preview refers to: a step's text target or a paragraph span.
@@ -498,6 +694,14 @@ pub(crate) fn failure(
     }
 }
 
+/// The refusal of a step aimed at a table cell that a live table names while its story is missing
+/// or removed.
+pub(crate) fn cell_has_no_story(story: &str, target: Option<EditTarget>) -> EditFailure {
+    let message = EditError::CellHasNoStory(story.to_owned()).to_string();
+    let refused = failure(EditFailureCode::Unsupported, message, target);
+    refused.because(EditFailureReason::CellHasNoStory)
+}
+
 pub(crate) fn refusal(version: DocumentVersion, failure: EditFailure) -> EditRefusal {
     EditRefusal { version, failure }
 }
@@ -531,6 +735,9 @@ pub struct EditReceipt {
     pub revision_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<ResolvedControl>,
+    /// Paragraphs a `formatText` step with `onUnsupported: skip` left as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedParagraph>,
 }
 
 /// What one step would do, resolved against the validated state. It reserves nothing.
@@ -583,13 +790,13 @@ pub(crate) fn outcome_json<T: Serialize, R: Serialize>(
 enum Effect {
     Insert {
         at: u32,
-        text: String,
+        runs: Vec<OverlayRun>,
         ctx: EditCtx,
     },
     Replace {
         start: u32,
         end: u32,
-        text: String,
+        runs: Vec<OverlayRun>,
         ctx: EditCtx,
     },
     Delete {
@@ -614,6 +821,17 @@ enum Effect {
     Style(StylePlan),
     Control(ControlFill),
     Section(crate::sections::SectionPlan),
+    Format {
+        start: u32,
+        end: u32,
+        set: Vec<(String, yrs::Any)>,
+        clear: Option<crate::format::ClearMarks>,
+        paragraph_style: Option<String>,
+        source: Option<std::sync::Arc<SourceMetadata>>,
+        para_id: String,
+        skip: bool,
+        ctx: EditCtx,
+    },
 }
 
 impl Effect {
@@ -625,7 +843,7 @@ impl Effect {
             | Self::Delete { start, .. }
             | Self::Rich { start, .. }
             | Self::RemoveParagraphs { start, .. } => Some(*start),
-            Self::Style(_) | Self::Control(_) | Self::Section(_) => None,
+            Self::Style(_) | Self::Control(_) | Self::Section(_) | Self::Format { .. } => None,
         }
     }
 }
@@ -727,8 +945,12 @@ fn direct_admissible<T: ReadTxn>(doc: &EditingDoc, txn: &T, steps: &[Planned]) -
             crate::STORIES,
             crate::REMOVED_STORIES,
             crate::COMMENTS,
+            crate::RAW_INLINES,
             crate::part_metadata::PART_METADATA,
+            crate::shape_styles::SHAPE_STYLES,
             crate::document_properties::DOCUMENT_PROPERTIES,
+            crate::style_languages::STYLE_LANGUAGES,
+            crate::list_definitions::LIST_DEFINITIONS,
             crate::section_margins::SECTION_MARGINS,
             crate::identity::PARAGRAPH_IDS,
             crate::identity::SOURCE_PARAGRAPH_IDS,
@@ -746,8 +968,8 @@ fn direct_admissible<T: ReadTxn>(doc: &EditingDoc, txn: &T, steps: &[Planned]) -
         let effect = match &planned.effect {
             Some(Effect::Insert { at, .. }) => Some((*at, *at, true)),
             Some(Effect::Replace {
-                start, end, text, ..
-            }) => Some((*start, *end, !text.is_empty())),
+                start, end, runs, ..
+            }) => Some((*start, *end, runs.iter().any(|run| !run.text.is_empty()))),
             Some(Effect::Delete { start, end, .. }) => Some((*start, *end, false)),
             None => None,
             _ => return false,
@@ -819,6 +1041,7 @@ struct Staged {
     executed: Vec<Option<Executed>>,
     changed_stories: Vec<String>,
     update: Vec<u8>,
+    tracks_text_provenance: bool,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -906,14 +1129,18 @@ fn inserted_units(step: &BatchStep<'_>) -> (usize, usize) {
             );
         }
     };
+    let units = |text: &str, runs: &Option<Vec<TextRun>>| match runs {
+        Some(runs) => runs.iter().map(|run| utf16_len(&run.text) as usize).sum(),
+        None => utf16_len(text) as usize,
+    };
     match &step.operation {
-        EditOperation::InsertText { text, .. }
-        | EditOperation::ReplaceText { text, .. }
-        | EditOperation::SetContentControlText { text, .. } => (utf16_len(text) as usize, 0),
+        EditOperation::InsertText { text, runs, .. }
+        | EditOperation::ReplaceText { text, runs, .. } => (units(text, runs), 0),
+        EditOperation::SetContentControlText { text, .. } => (utf16_len(text) as usize, 0),
         EditOperation::InsertParagraphs { paragraphs, .. } => (
             paragraphs
                 .iter()
-                .map(|paragraph| utf16_len(&paragraph.text) as usize)
+                .map(|paragraph| units(&paragraph.text, &paragraph.runs))
                 .sum(),
             paragraphs.len(),
         ),
@@ -945,11 +1172,62 @@ fn check_budget(steps: &[BatchStep<'_>]) -> Result<(), EditFailure> {
     Ok(())
 }
 
+/// What a text step or new paragraph holds.
+#[derive(Clone, Copy)]
+enum Content<'a> {
+    Plain(&'a str),
+    Runs(&'a [TextRun]),
+}
+
+impl<'a> Content<'a> {
+    fn of(
+        text: &'a str,
+        runs: &'a Option<Vec<TextRun>>,
+        target: &EditTarget,
+    ) -> Result<Self, EditFailure> {
+        match runs {
+            Some(_) if !text.is_empty() => Err(invalid(
+                "a step carries exactly one of text and runs",
+                target,
+            )),
+            Some(runs) => Ok(Self::Runs(runs)),
+            None => Ok(Self::Plain(text)),
+        }
+    }
+
+    /// The runs to insert; `runs` must be non-empty and every run's text too.
+    fn runs(self, target: &EditTarget) -> Result<Vec<OverlayRun>, EditFailure> {
+        let runs = match self {
+            Self::Plain(text) => return Ok(vec![OverlayRun::plain(text)]),
+            Self::Runs(runs) => runs,
+        };
+        if runs.is_empty() {
+            return Err(invalid("runs must hold at least one run", target));
+        }
+        runs.iter()
+            .map(|run| {
+                if run.text.is_empty() {
+                    return Err(invalid("a run's text must not be empty", target));
+                }
+                let overlay = match &run.marks {
+                    Some(marks) => crate::format::text_marks_overlay(marks)
+                        .map_err(|message| invalid(message, target))?,
+                    None => Vec::new(),
+                };
+                Ok(OverlayRun {
+                    text: run.text.clone(),
+                    overlay,
+                })
+            })
+            .collect()
+    }
+}
+
 /// What a text step writes over its selection.
 #[derive(Clone, Copy)]
 enum Replacement<'a> {
-    Insert(&'a str, TargetEdge),
-    Text(&'a str),
+    Insert(Content<'a>, TargetEdge),
+    Text(Content<'a>),
     Rich(&'a [RichRun]),
     Delete,
 }
@@ -1061,8 +1339,14 @@ fn plan_selection<T: ReadTxn>(
     }
     let ctx = edit_ctx(suggest, &requested)?;
     let suggesting = suggest.is_some();
+    let content = match replacement {
+        Replacement::Insert(content, _) | Replacement::Text(content) => content.runs(&requested)?,
+        Replacement::Rich(_) | Replacement::Delete => Vec::new(),
+    };
     let inserted: Vec<&str> = match replacement {
-        Replacement::Insert(text, _) | Replacement::Text(text) => vec![text],
+        Replacement::Insert(..) | Replacement::Text(_) => {
+            content.iter().map(|run| run.text.as_str()).collect()
+        }
         Replacement::Rich(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
         Replacement::Delete => Vec::new(),
     };
@@ -1130,7 +1414,9 @@ fn plan_selection<T: ReadTxn>(
                 &requested,
             ));
         }
-        if paragraph.has_stamped_in(start, end) {
+        if paragraph.has_stamped_in(start, end)
+            || (!suggesting && paragraph.has_suggested_formatting_in(start, end))
+        {
             return Err(revision_conflict(
                 "the range overlaps a tracked change",
                 &requested,
@@ -1158,25 +1444,26 @@ fn plan_selection<T: ReadTxn>(
     let selected = selection.text();
     let (start, end) = (selection.start, selection.end);
     let (claims, effect, shape) = match replacement {
-        Replacement::Insert(text, edge) => {
+        Replacement::Insert(_, edge) => {
             let at = point(if edge == TargetEdge::Start {
                 start
             } else {
                 end
             })?;
-            let effect = (!text.is_empty()).then(|| Effect::Insert {
+            let total = content.iter().map(|run| utf16_len(&run.text)).sum::<u32>();
+            let effect = (total > 0).then(|| Effect::Insert {
                 at,
-                text: text.to_owned(),
+                runs: content,
                 ctx,
             });
-            let len = if effect.is_some() { utf16_len(text) } else { 0 };
+            let len = if effect.is_some() { total } else { 0 };
             (
                 vec![Claim::Point(at)],
                 effect,
                 Shape::Raw { start: at, len },
             )
         }
-        Replacement::Text(text) => {
+        Replacement::Text(_) => {
             let (raw_start, raw_end) = if start == end {
                 let at = point(start)?;
                 (at, at)
@@ -1188,18 +1475,20 @@ fn plan_selection<T: ReadTxn>(
             } else {
                 Claim::Span(raw_start, raw_end)
             };
-            let changed = selected != text;
+            let total = content.iter().map(|run| utf16_len(&run.text)).sum::<u32>();
+            let changed = content.iter().any(|run| !run.overlay.is_empty())
+                || content
+                    .iter()
+                    .map(|run| run.text.as_str())
+                    .collect::<String>()
+                    != selected;
             let effect = changed.then(|| Effect::Replace {
                 start: raw_start,
                 end: raw_end,
-                text: text.to_owned(),
+                runs: content,
                 ctx,
             });
-            let len = if changed {
-                utf16_len(text)
-            } else {
-                raw_end - raw_start
-            };
+            let len = if changed { total } else { raw_end - raw_start };
             (
                 vec![claim],
                 effect,
@@ -1323,12 +1612,15 @@ fn plan_insert_paragraphs<T: ReadTxn>(
     let anchor_style = anchor.mark.style_id();
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        validate_text(&paragraph.text).map_err(|_| {
-            invalid(
-                "paragraph text may not contain paragraph or line breaks",
-                &requested,
-            )
-        })?;
+        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
+        for run in &runs {
+            validate_text(&run.text).map_err(|_| {
+                invalid(
+                    "paragraph text may not contain paragraph or line breaks",
+                    &requested,
+                )
+            })?;
+        }
         if let Some(style_id) = &paragraph.style_id
             && !source.has_paragraph_style(style_id)
         {
@@ -1338,10 +1630,10 @@ fn plan_insert_paragraphs<T: ReadTxn>(
             ));
         }
         let style = paragraph.style_id.as_deref().or(anchor_style.as_deref());
-        let styled = source
+        let mut styled = source
             .styled_paragraph(style)
             .map_err(|message| invalid(message, &requested))?;
-        if styled.properties.iter().any(|(key, _)| key == "numPr") {
+        if settle_style_numbering(&mut styled.properties) {
             let named = style.map_or_else(
                 || "the default paragraph style".to_owned(),
                 |id| format!("style {id:?}"),
@@ -1355,6 +1647,11 @@ fn plan_insert_paragraphs<T: ReadTxn>(
         }
         records.push(ParagraphRecord {
             text: paragraph.text.clone(),
+            runs: if paragraph.runs.is_some() {
+                runs
+            } else {
+                Vec::new()
+            },
             properties: styled.properties,
             run: styled.run,
         });
@@ -1481,6 +1778,28 @@ fn bookmarks_balanced<'a>(
     open == closed
 }
 
+fn unlinked_toc_entry_ids<T: ReadTxn>(openers: &[ParagraphView], txn: &T) -> BTreeSet<String> {
+    let mut entries = BTreeSet::new();
+    for (kind, field) in openers.iter().flat_map(|paragraph| &paragraph.embeds) {
+        let Some(field) = field.as_ref().filter(|_| kind == "field") else {
+            continue;
+        };
+        if crate::map_string(field, txn, "spanningFieldProjection").as_deref()
+            != Some("unlinkedToc")
+        {
+            continue;
+        }
+        let Some(Out::Any(Any::Array(blocks))) = field.get(txn, "fieldSpanBlocks") else {
+            continue;
+        };
+        entries.extend(blocks.iter().filter_map(|block| match block {
+            Any::String(id) => Some(id.to_string()),
+            _ => None,
+        }));
+    }
+    entries
+}
+
 fn plan_delete_paragraphs<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1523,7 +1842,9 @@ fn plan_delete_paragraphs<T: ReadTxn>(
     views.check_story_writable(story_id, &requested)?;
     refuse_suggestion(step, &requested)?;
     if let Some(offset) = (first..=last).find(|index| {
-        story.structurally_revised(*index) || story.paragraphs[*index].has_revisions()
+        story.structurally_revised(*index)
+            || story.paragraphs[*index].has_revisions()
+            || story.paragraphs[*index].has_suggested_formatting()
     }) {
         return Err(revision_conflict(
             format!(
@@ -1548,6 +1869,7 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             &requested,
         ));
     }
+    let mut toc_entries = None;
     for (offset, paragraph) in span.iter().enumerate() {
         if offset > 0 && paragraph.node_start > paragraph.start {
             return Err(unsupported(
@@ -1555,11 +1877,25 @@ fn plan_delete_paragraphs<T: ReadTxn>(
                 &requested,
             ));
         }
-        if let Some((kind, _)) = paragraph
-            .embeds
-            .iter()
-            .find(|(kind, _)| !matches!(kind.as_str(), "break" | "image"))
-        {
+        if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
+            if matches!(kind.as_str(), "break" | "image") {
+                return false;
+            }
+            let local_page_reference = kind == "field"
+                && paragraph.embeds.len() == 1
+                && field.as_ref().is_some_and(|field| {
+                    crate::map_string(field, views.txn(), "fieldType").as_deref() == Some("PAGEREF")
+                        && toc_entries
+                            .get_or_insert_with(|| {
+                                unlinked_toc_entry_ids(&story.paragraphs[..first], views.txn())
+                            })
+                            .contains(&paragraph.para_id)
+                        && crate::map_string(field, views.txn(), "fieldData")
+                            .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+                            .is_some_and(|data| is_closed_pageref(&data))
+                });
+            !local_page_reference
+        }) {
             return Err(unsupported(
                 format!("deleting the span would destroy a {kind:?} embed"),
                 &requested,
@@ -1639,6 +1975,23 @@ fn plan_delete_paragraphs<T: ReadTxn>(
     })
 }
 
+fn defines_numbering(properties: &[(String, yrs::Any)]) -> bool {
+    properties.iter().any(|(key, value)| {
+        key == "numPr"
+            && matches!(value, yrs::Any::Map(num_pr)
+                if crate::bridge::map_number(num_pr, "numId").is_some_and(|id| id != 0.0))
+    })
+}
+
+/// Discard style numbering with no nonzero `numId`; retain actual numbered styles.
+fn settle_style_numbering(properties: &mut Vec<(String, yrs::Any)>) -> bool {
+    if defines_numbering(properties) {
+        return true;
+    }
+    properties.retain(|(key, _)| !matches!(key.as_str(), "numPr" | "numPrFromStyle"));
+    false
+}
+
 fn plan_style<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1653,7 +2006,10 @@ fn plan_style<T: ReadTxn>(
     guard(&step.expect, &paragraph.text, &requested)?;
     views.check_story_writable(&target.story, &requested)?;
     refuse_suggestion(step, &requested)?;
-    if story.structurally_revised(paragraph_index) || paragraph.has_revisions() {
+    if story.structurally_revised(paragraph_index)
+        || paragraph.has_revisions()
+        || paragraph.has_suggested_formatting()
+    {
         return Err(revision_conflict(
             "the paragraph carries a tracked change",
             &requested,
@@ -1667,10 +2023,10 @@ fn plan_style<T: ReadTxn>(
             &requested,
         ));
     }
-    let next = source
+    let mut next = source
         .styled_paragraph(Some(style_id))
         .map_err(|message| invalid(message, &requested))?;
-    if next.properties.iter().any(|(key, _)| key == "numPr") {
+    if settle_style_numbering(&mut next.properties) {
         return Err(unsupported(
             format!(
                 "style {style_id:?} defines list numbering; set_paragraph_style cannot apply a numbered style yet"
@@ -2204,7 +2560,10 @@ fn plan_block_fill<T: ReadTxn>(
         return Err(unsupported("the control holds raw XML blocks"));
     }
     for (position, paragraph) in view.paragraphs.iter().enumerate() {
-        if view.structurally_revised(position) || paragraph.has_revisions() {
+        if view.structurally_revised(position)
+            || paragraph.has_revisions()
+            || paragraph.has_suggested_formatting()
+        {
             return Err(revision_conflict(
                 "a paragraph of the control carries a tracked change",
                 &fill.resolved,
@@ -2297,11 +2656,11 @@ fn plan_block_fill<T: ReadTxn>(
                 .collect();
         }
         if lines.len() > view.paragraphs.len() {
-            let styled = fill
+            let mut styled = fill
                 .source
                 .styled_paragraph(first.mark.style_id().as_deref())
                 .map_err(|message| invalid(message, &fill.resolved))?;
-            if styled.properties.iter().any(|(key, _)| key == "numPr") {
+            if settle_style_numbering(&mut styled.properties) {
                 return Err(failure(
                     EditFailureCode::Unsupported,
                     format!(
@@ -2314,6 +2673,7 @@ fn plan_block_fill<T: ReadTxn>(
                 .iter()
                 .map(|line| ParagraphRecord {
                     text: (*line).to_owned(),
+                    runs: Vec::new(),
                     properties: styled.properties.clone(),
                     run: baseline.clone(),
                 })
@@ -2447,17 +2807,30 @@ fn plan_step<T: ReadTxn>(
     step: &EditStep,
 ) -> Result<Vec<Planned>, EditFailure> {
     let planned = match &step.operation {
-        EditOperation::InsertText { target, at, text } => plan_text(
+        EditOperation::InsertText {
+            target,
+            at,
+            text,
+            runs,
+        } => plan_text(
             views,
             source,
             index,
             step,
             target,
-            Replacement::Insert(text, *at),
+            Replacement::Insert(
+                Content::of(text, runs, &EditTarget::from(target.clone()))?,
+                *at,
+            ),
         ),
-        EditOperation::ReplaceText { target, text } => {
-            plan_text(views, source, index, step, target, Replacement::Text(text))
-        }
+        EditOperation::ReplaceText { target, text, runs } => plan_text(
+            views,
+            source,
+            index,
+            step,
+            target,
+            Replacement::Text(Content::of(text, runs, &EditTarget::from(target.clone()))?),
+        ),
         EditOperation::DeleteText { target } => {
             plan_text(views, source, index, step, target, Replacement::Delete)
         }
@@ -2512,8 +2885,126 @@ fn plan_step<T: ReadTxn>(
         EditOperation::SetContentControlText { target, text } => {
             return plan_control(views, source, index, step, target, text);
         }
+        EditOperation::FormatText {
+            target,
+            set,
+            clear,
+            on_unsupported,
+        } => plan_format(
+            views,
+            index,
+            step,
+            target,
+            (set.as_ref(), clear.as_ref()),
+            *on_unsupported,
+        ),
     }?;
     Ok(vec![planned])
+}
+
+/// A `formatText` step: a non-empty range of one paragraph, its marks checked up front.
+fn plan_format<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    index: u32,
+    step: &EditStep,
+    target: &TextTarget,
+    (set, clear): (Option<&serde_json::Map<String, Value>>, Option<&Value>),
+    on_unsupported: OnUnsupported,
+) -> Result<Planned, EditFailure> {
+    let requested = EditTarget::from(target.clone());
+    let invalid_here = |message: String| invalid(message, &requested);
+    let (clear, cleared) = match clear {
+        Some(value) => {
+            let (clear, names) = crate::format::parse_clear_marks(value).map_err(invalid_here)?;
+            (Some(clear), names)
+        }
+        None => (None, Vec::new()),
+    };
+    let set = match set {
+        Some(marks) if marks.is_empty() => {
+            return Err(invalid_here("set must name at least one mark".to_owned()));
+        }
+        Some(marks) => {
+            if let Some(both) = marks.keys().find(|mark| cleared.contains(mark)) {
+                return Err(invalid_here(format!(
+                    "mark {both:?} is both set and cleared"
+                )));
+            }
+            crate::format::text_marks_overlay(marks).map_err(invalid_here)?
+        }
+        None => Vec::new(),
+    };
+    if set.is_empty() && clear.is_none() {
+        return Err(invalid_here("formatText needs set or clear".to_owned()));
+    }
+    let selection = views.text(target)?;
+    guard(&step.expect, &selection.text(), &requested)?;
+    let story = selection.view.story.clone();
+    views.check_story_writable(&story, &requested)?;
+    if selection.view.structurally_revised(selection.paragraph) {
+        return Err(revision_conflict(
+            "the paragraph has a pending paragraph-mark revision",
+            &requested,
+        ));
+    }
+    let paragraph = selection.paragraph();
+    if paragraph.run_revisions {
+        return Err(revision_conflict(
+            "the paragraph's runs carry tracked formatting changes",
+            &requested,
+        ));
+    }
+    let ctx = edit_ctx(&step.suggest, &requested)?;
+    let (start, end) = (selection.start, selection.end);
+    if start == end {
+        return Err(invalid_here(
+            "formatText needs a non-empty range".to_owned(),
+        ));
+    }
+    let (raw_start, raw_end) = (paragraph.raw_at(start), paragraph.raw_after(end));
+    if raw_end - raw_start != end - start {
+        return Err(revision_conflict(
+            "the range bridges hidden tracked content",
+            &requested,
+        ));
+    }
+    if paragraph.has_stamped_in(start, end)
+        || (!ctx.is_suggesting() && paragraph.has_suggested_formatting_in(start, end))
+    {
+        return Err(revision_conflict(
+            "the range overlaps a tracked change",
+            &requested,
+        ));
+    }
+    Ok(Planned {
+        index,
+        story,
+        target: EditTarget::Range(selection.range()),
+        claims: vec![Claim::Span(raw_start, raw_end)],
+        touched: vec![paragraph.para_id.clone()],
+        exclusive: false,
+        effect: Some(Effect::Format {
+            start: raw_start,
+            end: raw_end,
+            set,
+            clear,
+            paragraph_style: paragraph.mark.style_id(),
+            source: views.doc().source_metadata(),
+            para_id: paragraph.para_id.clone(),
+            skip: on_unsupported == OnUnsupported::Skip,
+            ctx,
+        }),
+        shape: Shape::Raw {
+            start: raw_start,
+            len: raw_end - raw_start,
+        },
+        removed: Vec::new(),
+        new_paragraph_count: 0,
+        suggest: step.suggest.is_some(),
+        control: None,
+        also_changes: None,
+        companion: false,
+    })
 }
 
 /// One executed step: the story-length change and what the operation minted.
@@ -2522,6 +3013,9 @@ struct Executed {
     delta: i64,
     new_ids: Vec<String>,
     revision_ids: Vec<String>,
+    skipped: Vec<SkippedParagraph>,
+    /// A policy refusal found while executing; the whole batch refuses with it.
+    refused: Option<EditFailure>,
     /// Units between a replacement's start and the text it inserted.
     inserted_offset: u32,
 }
@@ -2559,6 +3053,72 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                     ..Executed::default()
                 });
             }
+            Some(Effect::Format {
+                start,
+                end,
+                set,
+                clear,
+                paragraph_style,
+                source,
+                para_id,
+                skip,
+                ctx,
+            }) => {
+                let outcome = match stage.format_for_batch(
+                    ctx,
+                    StoryRange::new(planned.story.as_str(), *start, *end),
+                    set,
+                    clear.as_ref(),
+                    paragraph_style.as_deref(),
+                    source.as_deref(),
+                ) {
+                    Ok((revision_ids, kept)) if kept.is_empty() => Executed {
+                        revision_ids,
+                        ..Executed::default()
+                    },
+                    Ok((_, kept)) => {
+                        let reasons: Vec<&str> = kept.keys().map(|reason| reason.as_str()).collect();
+                        if *skip {
+                            Executed {
+                                skipped: reasons
+                                    .iter()
+                                    .map(|reason| SkippedParagraph {
+                                        para_id: para_id.clone(),
+                                        reason: (*reason).to_owned(),
+                                    })
+                                    .collect(),
+                                ..Executed::default()
+                            }
+                        } else {
+                            Executed {
+                                refused: Some(
+                                    unsupported(
+                                        format!(
+                                            "saving paragraph {para_id} rewritten would lose content ({}); pass onUnsupported: \"skip\" to leave it as it is",
+                                            reasons.join(", ")
+                                        ),
+                                        &planned.target,
+                                    )
+                                    .at(planned.index),
+                                ),
+                                ..Executed::default()
+                            }
+                        }
+                    }
+                    Err(crate::OpError::SuggestedFormattingOverContainer) => Executed {
+                        refused: Some(
+                            unsupported(
+                                "suggested formatting cannot cross a field, a content control or a field result",
+                                &planned.target,
+                            )
+                            .at(planned.index),
+                        ),
+                        ..Executed::default()
+                    },
+                    Err(error) => return Err(staging_error(planned.index, error)),
+                };
+                executed[slot] = Some(outcome);
+            }
             _ => {}
         }
     }
@@ -2570,20 +3130,22 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
         let mut outcome = Executed::default();
         let fail = |error: crate::OpError| staging_error(planned.index, error);
         match planned.effect.as_ref() {
-            Some(Effect::Insert { at, text, ctx }) => {
+            Some(Effect::Insert { at, runs, ctx }) => {
+                let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
                 let receipt = stage
-                    .insert_text(ctx, Position::new(story, *at), text, FormatPolicy::Inherit)
+                    .insert_runs(ctx, Position::new(story, *at), &runs, FormatPolicy::Inherit)
                     .map_err(fail)?;
                 outcome.revision_ids = receipt.revision_ids;
             }
             Some(Effect::Replace {
                 start,
                 end,
-                text,
+                runs,
                 ctx,
             }) => {
+                let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
                 let (receipt, at) = stage
-                    .replace_range_placed(ctx, StoryRange::new(story, *start, *end), text)
+                    .replace_runs_placed(ctx, StoryRange::new(story, *start, *end), &runs)
                     .map_err(fail)?;
                 outcome.revision_ids = receipt.revision_ids;
                 outcome.inserted_offset = at - start;
@@ -2616,7 +3178,10 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                     .remove_paragraph_records(story, *start, *end)
                     .map_err(fail)?;
             }
-            Some(Effect::Style(_) | Effect::Control(_) | Effect::Section(_)) | None => continue,
+            Some(
+                Effect::Style(_) | Effect::Control(_) | Effect::Section(_) | Effect::Format { .. },
+            )
+            | None => continue,
         }
         outcome.delta = i64::from(stage.story_len(story)?) - i64::from(before);
         executed[slot] = Some(outcome);
@@ -2648,7 +3213,11 @@ fn changed_stories(steps: &[Planned], executed: &[Option<Executed>]) -> Vec<Stri
     steps
         .iter()
         .zip(executed)
-        .filter(|(_, outcome)| outcome.is_some())
+        .filter(|(_, outcome)| {
+            outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.skipped.is_empty())
+        })
         .flat_map(|(planned, _)| {
             std::iter::once(planned.story.clone()).chain(planned.also_changes.clone())
         })
@@ -2672,13 +3241,14 @@ fn execute_direct(
         let mut outcome = Executed::default();
         let fail = |error: crate::OpError| staging_error(planned.index, error);
         match planned.effect.as_ref() {
-            Some(Effect::Insert { at, text, ctx }) => {
+            Some(Effect::Insert { at, runs, ctx }) => {
+                let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
                 let receipt = doc
-                    .insert_text_observed_in(
+                    .insert_runs_observed_in(
                         txn,
                         ctx,
                         Position::new(story, *at),
-                        text,
+                        &runs,
                         FormatPolicy::Inherit,
                         |_| {},
                     )
@@ -2688,11 +3258,12 @@ fn execute_direct(
             Some(Effect::Replace {
                 start,
                 end,
-                text,
+                runs,
                 ctx,
             }) => {
+                let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
                 let (receipt, at) = doc
-                    .replace_range_placed_in(txn, ctx, StoryRange::new(story, *start, *end), text)
+                    .replace_runs_placed_in(txn, ctx, StoryRange::new(story, *start, *end), &runs)
                     .map_err(fail)?;
                 outcome.revision_ids = receipt.revision_ids;
                 outcome.inserted_offset = at - start;
@@ -2792,7 +3363,10 @@ fn receipts<T: ReadTxn>(
             };
             EditReceipt {
                 step_index: planned.index,
-                changed: outcome.is_some() || companion_changes.contains(&planned.index),
+                changed: outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.skipped.is_empty())
+                    || companion_changes.contains(&planned.index),
                 range,
                 new_paragraphs: outcome
                     .as_ref()
@@ -2806,6 +3380,9 @@ fn receipts<T: ReadTxn>(
                     .as_ref()
                     .map_or_else(Vec::new, |outcome| outcome.revision_ids.clone()),
                 control: planned.control.clone(),
+                skipped: outcome
+                    .as_ref()
+                    .map_or_else(Vec::new, |outcome| outcome.skipped.clone()),
             }
         })
         .collect()
@@ -2877,6 +3454,11 @@ impl EditingDoc {
         let mut planned_steps = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let index = index as u32;
+            if let Some(story) = step.story()
+                && crate::empty_cells::is_empty_cell(&txn, story)
+            {
+                return Err(refusal(version, cell_has_no_story(story, None).at(index)));
+            }
             let planned = match step {
                 BatchStep::Edit(step) => plan_step(&mut views, source.as_deref(), index, step),
                 BatchStep::Rich(rich) => plan_rich(&mut views, source.as_deref(), index, rich)
@@ -3085,6 +3667,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let valued = {
+            let _watch = (!staged.tracks_text_provenance)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = match history_mode {
                 EditHistory::Separate => self.yrs_doc().transact_mut_with(self.client_id),
                 EditHistory::None => self.yrs_doc().transact_mut_with(HOST_ORIGIN),
@@ -3098,14 +3683,14 @@ impl EditingDoc {
             let valued = valued_embeds(&txn, &plan.steps)?;
             txn.apply_update(adoption)
                 .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            if staged.tracks_text_provenance {
+                self.adopt_staged_provenance(&staged.stage);
+            }
             valued
         };
         history.add_undo_barrier();
         self.drop_values(&valued);
-        self.id_counter.store(
-            staged.stage.id_counter.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        self.ids.adopt(&staged.stage.ids);
         Ok(Ok(EditApplication {
             base_version: plan.base_version,
             version: self.version(),
@@ -3126,6 +3711,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let (changed_stories, receipts) = {
+            let _watch = (plan.source != EditSource::Agent)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.epoch.load(Ordering::Relaxed) != plan.epoch
                 || self.version_nonce.load(Ordering::Relaxed) != plan.nonce
@@ -3158,7 +3746,24 @@ impl EditingDoc {
     /// rehearses the resulting update against the base.
     fn stage(&self, plan: &Plan, base: Base) -> EditResult<Result<Staged, EditRefusal>> {
         let stage = self.fork(&base.update)?;
+        let tracks_text_provenance = plan.source == EditSource::Agent
+            && plan.steps.iter().all(|step| {
+                matches!(
+                    step.effect,
+                    None | Some(
+                        Effect::Insert { .. } | Effect::Replace { .. } | Effect::Delete { .. }
+                    )
+                )
+            })
+            && self.stage_text_provenance(&stage);
         let executed = execute(&stage, &plan.steps)?;
+        if let Some(failure) = executed
+            .iter()
+            .flatten()
+            .find_map(|outcome| outcome.refused.clone())
+        {
+            return Ok(Err(refusal(plan.base_version.clone(), failure)));
+        }
         let changed_stories = changed_stories(&plan.steps, &executed);
         if let Err(failure) = validate_stage(&stage, &executed, &changed_stories) {
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
@@ -3176,6 +3781,7 @@ impl EditingDoc {
             executed,
             changed_stories,
             update,
+            tracks_text_provenance,
         }))
     }
 
@@ -3237,6 +3843,7 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         history.add_undo_barrier();
         {
+            let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.version_nonce.load(Ordering::Relaxed) != nonce
                 || self.epoch.load(Ordering::Relaxed) != epoch
@@ -3253,8 +3860,7 @@ impl EditingDoc {
                 .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         }
         history.add_undo_barrier();
-        self.id_counter
-            .store(stage.id_counter.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.ids.adopt(&stage.ids);
         Ok(Ok(resolved))
     }
 
@@ -3387,7 +3993,8 @@ fn rehearse(
         txn.store().pending_update().is_some() || txn.store().pending_ds().is_some()
     };
     let diverged = pending
-        || rehearsal.encode_state_vector_v1() != stage.encode_state_vector_v1()
+        || rehearsal.yrs_doc().transact().state_vector()
+            != stage.yrs_doc().transact().state_vector()
         || changed_stories
             .iter()
             .any(|story| rehearsal.story_segments(story).ok() != stage.story_segments(story).ok());
@@ -3407,6 +4014,31 @@ mod direct_tests {
 
     use super::*;
 
+    fn client_update(client: u64) -> Vec<u8> {
+        let doc = yrs::Doc::with_client_id(client);
+        let map = doc.get_or_insert_map("clients");
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, client.to_string(), client as f64);
+        txn.encode_update_v1()
+    }
+
+    #[test]
+    fn rehearsal_compares_state_vectors_not_their_byte_order() {
+        let base = client_update(1);
+        let update = client_update(5);
+        let rehearsed = EditingDoc::build(9002, false);
+        rehearsed.apply_verbatim_v1(&base).unwrap();
+        rehearsed.apply_verbatim_v1(&update).unwrap();
+        let stage = EditingDoc::build(9003, false);
+        stage.apply_verbatim_v1(&update).unwrap();
+        stage.apply_verbatim_v1(&base).unwrap();
+        assert_ne!(
+            rehearsed.encode_state_vector_v1(),
+            stage.encode_state_vector_v1()
+        );
+        rehearse(9004, &base, &update, &stage, &[]).unwrap();
+    }
+
     const DATE: &str = "2026-09-24T12:00:00Z";
 
     fn document() -> EditingDoc {
@@ -3418,6 +4050,7 @@ mod direct_tests {
 
     fn step() -> EditStep {
         EditStep::new(EditOperation::ReplaceText {
+            runs: None,
             target: TextTarget::Range(text_range("body", "p", 6, "p", 10)),
             text: "BETA".to_owned(),
         })
@@ -3595,6 +4228,7 @@ mod direct_tests {
                     );
                 },
                 EditStep::new(EditOperation::InsertText {
+                    runs: None,
                     target: TextTarget::Range(text_range("body", "p", 6, "p", 6)),
                     at: TargetEdge::Start,
                     text: "next".to_owned(),
@@ -3616,7 +4250,7 @@ mod direct_tests {
                 &doc,
                 Effect::Insert {
                     at: 1,
-                    text: "x".to_owned(),
+                    runs: vec![OverlayRun::plain("x")],
                     ctx: EditCtx::local("", ""),
                 },
                 Shape::Raw { start: 1, len: 1 },
@@ -3704,10 +4338,7 @@ mod direct_tests {
             direct.story_segments("body").unwrap(),
             replica.story_segments("body").unwrap()
         );
-        assert_eq!(
-            direct.id_counter.load(Ordering::Relaxed),
-            replica.id_counter.load(Ordering::Relaxed)
-        );
+        assert_eq!(direct.ids.drawn(), replica.ids.drawn());
         let direct = document();
         let replica = document();
         direct.set_direct_batches(true);
@@ -3794,6 +4425,7 @@ mod direct_tests {
         }
         direct.set_direct_batches(true);
         let step = EditStep::new(EditOperation::InsertText {
+            runs: None,
             target: TextTarget::Range(text_range("body", "p", 0, "p", 0)),
             at: TargetEdge::Start,
             text: "text".to_owned(),
@@ -3866,10 +4498,7 @@ mod direct_tests {
             .apply_update(Update::decode_v1(&staged.update).unwrap())
             .unwrap();
         history.add_undo_barrier();
-        doc.id_counter.store(
-            staged.stage.id_counter.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        doc.ids.adopt(&staged.stage.ids);
         let application = EditApplication {
             base_version: plan.base_version,
             version: doc.version(),
@@ -3927,6 +4556,257 @@ mod direct_tests {
         }))
         .unwrap();
         docx_parse::serializer::write_docx_s13(request, &bytes).unwrap()
+    }
+
+    fn assert_host_edit_refuses_suggested_bold(operation: &str) {
+        for direct in [false, true] {
+            let source = document();
+            source
+                .split_paragraph(
+                    &EditCtx::local("", ""),
+                    source.paragraph_mark_position("p").unwrap(),
+                    None,
+                )
+                .unwrap();
+            let doc = EditingDoc::new(9005);
+            let mut parts = ooxml_opc::unzip_parts(&raw_export(&source)).unwrap();
+            if operation == "style" {
+                parts.push((
+                    "word/styles.xml".to_owned(),
+                    br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#.to_vec(),
+                ));
+                parts.push((
+                    "word/_rels/document.xml.rels".to_owned(),
+                    br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec(),
+                ));
+                let (_, types) = parts
+                    .iter_mut()
+                    .find(|(name, _)| name == "[Content_Types].xml")
+                    .unwrap();
+                *types = String::from_utf8(types.clone())
+                    .unwrap()
+                    .replace(
+                        "</Types>",
+                        r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#,
+                    )
+                    .into_bytes();
+            }
+            if operation == "fill" {
+                let (_, body) = parts
+                    .iter_mut()
+                    .find(|(name, _)| name == "word/document.xml")
+                    .unwrap();
+                *body = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:sdt><w:sdtPr><w:tag w:val="note"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Alpha beta gamma</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p/></w:body></w:document>"#.to_vec();
+            }
+            crate::seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+            doc.set_direct_batches(direct);
+            let story = if operation == "fill" {
+                let txn = doc.yrs_doc().transact();
+                crate::content_controls::Inventory::build(&doc, &txn)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .find_map(|record| match &record.site {
+                        Site::Block { child, .. } => Some(child.clone()),
+                        _ => None,
+                    })
+                    .unwrap()
+            } else {
+                "body".to_owned()
+            };
+            let para_id = doc.paragraphs(&story).unwrap()[0].para_id.clone();
+            doc.toggle_format(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new(&story, 0, 5),
+                crate::SimpleFormat::Bold,
+            )
+            .unwrap();
+            let revisions = doc.list_revisions().unwrap();
+            assert_eq!(revisions.len(), 1);
+            assert_eq!(
+                revisions[0].change.kind,
+                crate::ChangeKind::RunPropertiesChanged
+            );
+            let before = doc.encode_state_as_update_v1();
+            let target = TextTarget::Search {
+                text: "Alpha".to_owned(),
+                within: SearchScope::Story {
+                    story: "body".to_owned(),
+                },
+                view: EditTextView::Accepted,
+            };
+            let step = EditStep::new(match operation {
+                "replace" => EditOperation::ReplaceText {
+                    target,
+                    text: "Hi".to_owned(),
+                    runs: None,
+                },
+                "delete" => EditOperation::DeleteText { target },
+                "paragraphs" => EditOperation::DeleteParagraphs {
+                    story: "body".to_owned(),
+                    first_para_id: para_id.clone(),
+                    last_para_id: para_id,
+                },
+                "format" => EditOperation::FormatText {
+                    target,
+                    set: Some(serde_json::Map::from_iter([(
+                        "italic".to_owned(),
+                        Value::Bool(true),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::default(),
+                },
+                "style" => EditOperation::SetParagraphStyle {
+                    target: ParagraphTarget { story, para_id },
+                    style_id: "Heading1".to_owned(),
+                },
+                "fill" => EditOperation::SetContentControlText {
+                    target: ContentControlSelector::Tag {
+                        tag: "note".to_owned(),
+                    },
+                    text: "Updated".to_owned(),
+                },
+                _ => unreachable!(),
+            });
+            let refusal = apply_text_steps(
+                &doc,
+                &[BatchStep::Edit(&step)],
+                &UndoSession::new(),
+                MAX_STAGING_BYTES,
+            )
+            .unwrap_err();
+
+            assert_eq!(
+                refusal.failure.code,
+                EditFailureCode::TrackedRevisionConflict
+            );
+            assert_eq!(doc.encode_state_as_update_v1(), before);
+            assert_eq!(doc.list_revisions().unwrap(), revisions);
+        }
+    }
+
+    #[test]
+    fn host_replace_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("replace");
+    }
+
+    #[test]
+    fn host_delete_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("delete");
+    }
+
+    #[test]
+    fn host_delete_paragraphs_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("paragraphs");
+    }
+
+    #[test]
+    fn host_format_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("format");
+    }
+
+    #[test]
+    fn host_style_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("style");
+    }
+
+    #[test]
+    fn host_block_fill_refuses_live_run_property_changes() {
+        assert_host_edit_refuses_suggested_bold("fill");
+    }
+
+    fn assert_host_edit_keeps_suggested_bold(operation: &str) {
+        for direct in [false, true] {
+            let doc = EditingDoc::new(9005);
+            crate::seed_from_docx(&doc, &raw_export(&document())).unwrap();
+            doc.set_direct_batches(direct);
+            doc.toggle_format(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new("body", 0, 5),
+                crate::SimpleFormat::Bold,
+            )
+            .unwrap();
+            let revision = doc.list_revisions().unwrap().remove(0);
+            let target = |text: &str| TextTarget::Search {
+                text: text.to_owned(),
+                within: SearchScope::Story {
+                    story: "body".to_owned(),
+                },
+                view: EditTextView::Accepted,
+            };
+            let mut step = EditStep::new(match operation {
+                "insert" => EditOperation::InsertText {
+                    target: target("Alpha"),
+                    at: TargetEdge::End,
+                    text: "!".to_owned(),
+                    runs: None,
+                },
+                "replace" => EditOperation::ReplaceText {
+                    target: target(" beta gamma"),
+                    text: " next".to_owned(),
+                    runs: None,
+                },
+                "section" => EditOperation::SetSectionProperties {
+                    section: "final".to_owned(),
+                    properties: serde_json::json!({"orientation": "landscape"}),
+                },
+                "format" => EditOperation::FormatText {
+                    target: target("Alpha"),
+                    set: Some(serde_json::Map::from_iter([(
+                        "italic".to_owned(),
+                        Value::Bool(true),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::default(),
+                },
+                _ => unreachable!(),
+            });
+            if matches!(operation, "replace" | "format") {
+                step.suggest = Some(EditSuggestion {
+                    author: "Ada".to_owned(),
+                    date: DATE.to_owned(),
+                });
+            }
+            let outcome = apply_text_steps(
+                &doc,
+                &[BatchStep::Edit(&step)],
+                &UndoSession::new(),
+                MAX_STAGING_BYTES,
+            )
+            .unwrap();
+            assert!(outcome.applied);
+            assert!(doc.list_revisions().unwrap().iter().any(|current| {
+                current.change.revision_id == revision.change.revision_id
+                    && current.change.kind == crate::ChangeKind::RunPropertiesChanged
+            }));
+            let context = doc
+                .selection_context(&StoryRange::new("body", 0, 5))
+                .unwrap();
+            assert_eq!(context.bold, crate::TriState::On);
+            if operation == "format" {
+                assert_eq!(context.italic, crate::TriState::On);
+            }
+        }
+    }
+
+    #[test]
+    fn host_insert_at_suggested_formatting_end_succeeds() {
+        assert_host_edit_keeps_suggested_bold("insert");
+    }
+
+    #[test]
+    fn host_suggested_replace_adjacent_to_suggested_formatting_succeeds() {
+        assert_host_edit_keeps_suggested_bold("replace");
+    }
+
+    #[test]
+    fn host_section_properties_over_suggested_formatting_succeed() {
+        assert_host_edit_keeps_suggested_bold("section");
+    }
+
+    #[test]
+    fn host_suggested_format_over_suggested_formatting_succeeds() {
+        assert_host_edit_keeps_suggested_bold("format");
     }
 
     #[test]
@@ -4014,7 +4894,7 @@ mod direct_tests {
                         doc,
                         Effect::Insert {
                             at: 5,
-                            text: "next".to_owned(),
+                            runs: vec![OverlayRun::plain("next")],
                             ctx: ctx.clone(),
                         },
                         Shape::Raw { start: 5, len: 4 },
@@ -4047,10 +4927,7 @@ mod direct_tests {
             } else {
                 assert_eq!(a.receipts[0].revision_ids, previous);
             }
-            assert_eq!(
-                direct.id_counter.load(Ordering::Relaxed),
-                replica.id_counter.load(Ordering::Relaxed)
-            );
+            assert_eq!(direct.ids.drawn(), replica.ids.drawn());
             assert_eq!(
                 direct.story_segments("body").unwrap(),
                 replica.story_segments("body").unwrap()
@@ -4130,7 +5007,7 @@ mod direct_tests {
                 Effect::Replace {
                     start,
                     end,
-                    text: "x".to_owned(),
+                    runs: vec![OverlayRun::plain("x")],
                     ctx: EditCtx::local("", ""),
                 },
                 Shape::Replacement { start, len: 1 },
@@ -4141,7 +5018,7 @@ mod direct_tests {
             &doc,
             Effect::Insert {
                 at: 1,
-                text: "x".to_owned(),
+                runs: vec![OverlayRun::plain("x")],
                 ctx: EditCtx::local("", ""),
             },
             Shape::Raw { start: 1, len: 1 },
@@ -4352,6 +5229,7 @@ mod direct_tests {
                 let text = text.to_owned();
                 let step = EditStep::new(if start == end {
                     EditOperation::InsertText {
+                        runs: None,
                         target,
                         at: TargetEdge::Start,
                         text,
@@ -4359,7 +5237,11 @@ mod direct_tests {
                 } else if text.is_empty() {
                     EditOperation::DeleteText { target }
                 } else {
-                    EditOperation::ReplaceText { target, text }
+                    EditOperation::ReplaceText {
+                        target,
+                        text,
+                        runs: None,
+                    }
                 });
                 direct.set_direct_batches(true);
                 let steps = [BatchStep::Edit(&step)];

@@ -488,7 +488,9 @@
         "pageUp": "Page Up",
         "pageDown": "Page Down",
         "ctrl": "Ctrl",
-        "del": "Del"
+        "del": "Del",
+        "shift": "Shift",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "Wstawiono tabelę",
     "tableDeleted": "Usunięto tabelę"
   },
+  "pasteOptions": {
+    "button": "Opcje wklejania (Ctrl)",
+    "keepSource": "Zachowaj formatowanie źródłowe",
+    "merge": "Scal formatowanie",
+    "textOnly": "Zachowaj tylko tekst"
+  },
   "contextMenu": {
     "ariaLabel": "Menu akcji AI",
     "textMenuAriaLabel": "Menu edycji tekstu",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "Nie załadowano dokumentu",
     "failedToLoad": "Nie udało się załadować dokumentu",
     "failedToLoadDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
+    "recoveryFailedDescription": "Edytor przestał działać i nie udało się przywrócić ostatnich zmian. Sam plik nie jest uszkodzony.",
+    "failedToLoadDamaged": "Plik jest uszkodzony lub nie jest kompletnym dokumentem Word.",
+    "failedToLoadUnsupported": "Ten dokument zawiera element, którego ten edytor nie potrafi jeszcze odczytać.",
     "editorUnavailable": "Nie udało się załadować edytora",
     "editorUnavailableDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
     "reloadPage": "Odśwież stronę",
@@ -725,6 +736,8 @@
     "failedToParse": "Nie udało się przetworzyć dokumentu",
     "linkRemoved": "Usunięto łącze",
     "linkCopied": "Skopiowano łącze do schowka",
+    "pasteFailed": "Nie udało się ukończyć wklejania. Nic nie zostało zmienione.",
+    "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
     "failedToSave": "Nie udało się zapisać dokumentu",
     "documentInput": "Dane wejściowe dokumentu",
     "documentPreview": "Podgląd dokumentu",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "Strona {number}",
+    "unbuiltPagesNotMirrored": "Strony od {from} do {to} nie są jeszcze dostępne w widoku do czytania.",
+    "goToPage": "Przejdź do strony {number}",
     "headerLabel": "Nagłówek strony",
     "footerLabel": "Stopka strony",
+    "chartNoData": "Brak danych",
+    "pictureName": "Obraz",
+    "bulletMarker": "punktor",
     "selected": "Zaznaczono",
     "selectionCleared": "Wyczyszczono zaznaczenie",
     "commentedText": "Tekst z komentarzem",
@@ -854,7 +872,7 @@
       "targetChanged": "Zawartość, dla której otwarto tę czynność, uległa zmianie przed jej zastosowaniem.",
       "commandFailed": "Nie można było wykonać polecenia.",
       "permissionDenied": "Aplikacja hosta nie zezwoliła tej wtyczce na użycie tego polecenia.",
-      "unsupportedPolicy": "Wtyczki nie mogą jeszcze uruchamiać tego polecenia. Użyj zamiast tego pakietu edycji.",
+      "unsupportedPolicy": "To polecenie wymaga działania użytkownika we własnym interfejsie wtyczki.",
       "pluginUnavailable": "Wtyczka nie jest już aktywna.",
       "aborted": "Działanie wtyczki zostało anulowane przed wykonaniem polecenia."
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "Wtyczki",
     "panelTabs": "Panele wtyczek",
     "collapsePanel": "Zwiń {title}",
-    "expandPanel": "Rozwiń {title}"
+    "expandPanel": "Rozwiń {title}",
+    "miniToolbar": "Formatowanie zaznaczenia"
   }
 }

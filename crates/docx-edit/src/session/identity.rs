@@ -147,8 +147,10 @@ impl EditSessionCore {
     /// Caches save seed states without reseeding, within the paragraph and
     /// inflated package budgets.
     pub fn prime_save_seed_states(&self, paragraphs: u32, inflated: u32) -> bool {
-        let doc = self.engine.doc();
-        doc.prime_save_seed_states(paragraphs, inflated)
+        self.on_stack(|| {
+            let doc = self.engine.doc();
+            doc.prime_save_seed_states(paragraphs, inflated)
+        })
     }
 
     /// One slice of [`Self::prime_save_seed_states`], digesting about `max_bytes` bytes of the
@@ -159,15 +161,22 @@ impl EditSessionCore {
         inflated: u32,
         max_bytes: u32,
     ) -> u32 {
-        match self
-            .engine
-            .doc()
-            .prime_save_seed_states_slice(paragraphs, inflated, max_bytes)
-        {
-            crate::identity::PrimeSlice::Known => 0,
-            crate::identity::PrimeSlice::Pending => 1,
-            crate::identity::PrimeSlice::Declined => 2,
-        }
+        self.on_stack(|| {
+            match self
+                .engine
+                .doc()
+                .prime_save_seed_states_slice(paragraphs, inflated, max_bytes)
+            {
+                crate::identity::PrimeSlice::Known => 0,
+                crate::identity::PrimeSlice::Pending => 1,
+                crate::identity::PrimeSlice::Declined => 2,
+            }
+        })
+    }
+
+    /// What the last [`Self::prime_save_seed_states_slice`] call charged against its `max_bytes`.
+    pub fn prime_last_slice_cost(&self) -> u64 {
+        self.engine.doc().prime_last_slice_cost()
     }
 
     /// The paragraph IDs a save applies, as the package writer's
@@ -178,60 +187,89 @@ impl EditSessionCore {
     /// whose session keys the caller resolves to the model paragraphs it marks
     /// with their ordinals.
     pub fn paragraph_save_plan(&self) -> EngineResult<String> {
-        let plan = self.engine.doc().paragraph_save_plan();
-        serde_json::to_string(&json!({
-            "assignments": plan
-                .assignments
-                .iter()
-                .map(|(part, ordinal, para_id)| {
-                    json!({ "part": part, "ordinal": ordinal, "paraId": para_id })
-                })
-                .collect::<Vec<_>>(),
-            "patchedParts": plan
-                .patched_parts
-                .iter()
-                .map(|(part, para_ids)| json!({ "part": part, "paraIds": para_ids }))
-                .collect::<Vec<_>>(),
-            "splicedParts": plan
-                .spliced_parts
-                .iter()
-                .map(|part| {
-                    json!({
-                        "part": part.part,
-                        "sha256": part.sha256,
-                        "paragraphs": part.paragraphs,
-                        "changed": part.changed,
-                        "sectionOnly": part.section_only,
-                        "paragraphPatches": part.paragraph_patches,
-                        "legacyParagraphs": part.legacy_paragraphs,
-                        "tablePatches": part.table_patches,
-                        "inserted": part
-                            .inserted
-                            .iter()
-                            .map(|anchor| match anchor {
-                                SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
-                                SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
-                            })
-                            .collect::<Vec<_>>(),
-                        "removed": part.removed,
+        self.paragraph_save_plan_with_local_provenance(false)
+    }
+
+    #[doc(hidden)]
+    pub fn paragraph_save_plan_with_local_provenance(
+        &self,
+        use_local_provenance: bool,
+    ) -> EngineResult<String> {
+        self.on_stack(|| {
+            let mut provenance_net = 0;
+            let plan = self.engine.doc().paragraph_save_plan_with_local_provenance(
+                use_local_provenance,
+                &mut provenance_net,
+            );
+            let mut wire = json!({
+                "assignments": plan
+                    .assignments
+                    .iter()
+                    .map(|(part, ordinal, para_id)| {
+                        json!({ "part": part, "ordinal": ordinal, "paraId": para_id })
                     })
-                })
-                .collect::<Vec<_>>(),
-            "sectionSplicedParts": plan.section_spliced_parts.iter().map(|part| json!({
-                "part": part.part,
-                "sha256": part.sha256,
-                "paragraphs": part.paragraphs,
-                "changed": part.changed,
-                "sectionOnly": part.section_only,
-                "tablePatches": part.table_patches,
-                "inserted": part.inserted.iter().map(|anchor| match anchor {
-                    SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
-                    SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
-                }).collect::<Vec<_>>(),
-                "removed": part.removed,
-            })).collect::<Vec<_>>(),
-        }))
-        .map_err(EngineError::message)
+                    .collect::<Vec<_>>(),
+                "patchedParts": plan
+                    .patched_parts
+                    .iter()
+                    .map(|(part, para_ids)| json!({ "part": part, "paraIds": para_ids }))
+                    .collect::<Vec<_>>(),
+                "splicedParts": plan
+                    .spliced_parts
+                    .iter()
+                    .map(|part| {
+                        json!({
+                            "part": part.part,
+                            "sha256": part.sha256,
+                            "paragraphs": part.paragraphs,
+                            "changed": part.changed,
+                            "sectionOnly": part.section_only,
+                            "paragraphPatches": part.paragraph_patches,
+                            "legacyParagraphs": part.legacy_paragraphs,
+                            "tablePatches": part.table_patches,
+                            "formatOnly": part.format_only,
+                            "inserted": part
+                                .inserted
+                                .iter()
+                                .map(|anchor| match anchor {
+                                    SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
+                                    SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
+                                })
+                                .collect::<Vec<_>>(),
+                            "removed": part.removed,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| json!({
+                    "part": part,
+                    "touched": touched,
+                })).collect::<Vec<_>>(),
+                "wholeParts": plan.whole_parts.iter().map(|part| json!({
+                    "part": part.part,
+                    "sha256": part.sha256,
+                    "paragraphs": part.paragraphs,
+                    "changed": part.changed,
+                })).collect::<Vec<_>>(),
+                "sectionSplicedParts": plan.section_spliced_parts.iter().map(|part| json!({
+                    "part": part.part,
+                    "sha256": part.sha256,
+                    "paragraphs": part.paragraphs,
+                    "changed": part.changed,
+                    "sectionOnly": part.section_only,
+                    "tablePatches": part.table_patches,
+                    "formatOnly": part.format_only,
+                    "inserted": part.inserted.iter().map(|anchor| match anchor {
+                        SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
+                        SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
+                    }).collect::<Vec<_>>(),
+                    "removed": part.removed,
+                })).collect::<Vec<_>>(),
+            });
+            if provenance_net > 0 {
+                wire["provenanceNet"] = json!(provenance_net);
+            }
+            serde_json::to_string(&wire).map_err(EngineError::message)
+        })
     }
 
     /// Reconciles and publishes the `[owner, paraId]` pairs a save captured,

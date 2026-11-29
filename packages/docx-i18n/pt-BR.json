@@ -488,7 +488,9 @@
         "pageUp": "Page Up",
         "pageDown": "Page Down",
         "ctrl": "Ctrl",
-        "del": "Del"
+        "del": "Del",
+        "shift": "Shift",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "Tabela inserida",
     "tableDeleted": "Tabela excluída"
   },
+  "pasteOptions": {
+    "button": "Opções de Colagem (Ctrl)",
+    "keepSource": "Manter Formatação de Origem",
+    "merge": "Mesclar Formatação",
+    "textOnly": "Manter Somente Texto"
+  },
   "contextMenu": {
     "ariaLabel": "Menu de ações de IA",
     "textMenuAriaLabel": "Menu de edição de texto",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "Nenhum documento carregado",
     "failedToLoad": "Falha ao carregar documento",
     "failedToLoadDescription": "O arquivo pode estar danificado ou usa algo que este editor ainda não consegue ler.",
+    "recoveryFailedDescription": "O editor parou e não conseguiu recuperar suas alterações recentes. O arquivo não está danificado.",
+    "failedToLoadDamaged": "O arquivo está danificado ou não é um documento do Word completo.",
+    "failedToLoadUnsupported": "Este documento usa algo que este editor ainda não consegue ler.",
     "editorUnavailable": "O editor não pôde ser carregado",
     "editorUnavailableDescription": "Verifique sua conexão e recarregue a página.",
     "reloadPage": "Recarregar página",
@@ -725,6 +736,8 @@
     "failedToParse": "Falha ao analisar documento",
     "linkRemoved": "Link removido",
     "linkCopied": "Link copiado para a área de transferência",
+    "pasteFailed": "Não foi possível concluir a colagem. Nada foi alterado.",
+    "cutRefused": "A seleção contém objetos que não podem ser recortados. Nada foi alterado.",
     "failedToSave": "Falha ao salvar documento",
     "documentInput": "Entrada do documento",
     "documentPreview": "Visualização do documento",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "Página {number}",
+    "unbuiltPagesNotMirrored": "As páginas de {from} a {to} ainda não estão na visualização de leitura.",
+    "goToPage": "Ir para a página {number}",
     "headerLabel": "Cabeçalho da página",
     "footerLabel": "Rodapé da página",
+    "chartNoData": "Sem dados",
+    "pictureName": "Imagem",
+    "bulletMarker": "marcador",
     "selected": "Selecionado",
     "selectionCleared": "Seleção limpa",
     "commentedText": "Texto comentado",
@@ -854,7 +872,7 @@
       "targetChanged": "O conteúdo para o qual esta ação foi aberta foi alterado antes que ela pudesse ser aplicada.",
       "commandFailed": "Não foi possível concluir o comando.",
       "permissionDenied": "O aplicativo host não permitiu que este plugin usasse este comando.",
-      "unsupportedPolicy": "Os plugins ainda não podem executar este comando. Use um lote de edições.",
+      "unsupportedPolicy": "Este comando exige uma ação do usuário na interface do próprio plugin.",
       "pluginUnavailable": "O plugin não está mais ativo.",
       "aborted": "A ação do plugin foi cancelada antes de o comando ser executado."
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "Plugins",
     "panelTabs": "Painéis de plugins",
     "collapsePanel": "Recolher {title}",
-    "expandPanel": "Expandir {title}"
+    "expandPanel": "Expandir {title}",
+    "miniToolbar": "Formatação da seleção"
   }
 }

@@ -116,6 +116,10 @@ export declare class PptxRenderer {
   registerFallbackFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number
   saveBytes(document: PptxDocument): Uint8Array
   layoutSlideJson(document: PptxDocument, slideIndex: number): string
+  exportSlideJson(document: PptxDocument, slideIndex: number): string
+  /** Internal: registers the faces one slide needs from the installed font packs. */
+  registerDefaultFonts(document: PptxDocument, slideIndex: number): void
+  renderPngTarget(document: PptxDocument, targetJson: string, optionsJson: string): Uint8Array
   layoutSlideProfiledJson(document: PptxDocument, slideIndex: number): string
   hitTestJson(x: number, y: number): string
   setActiveSlide(document: PptxDocument, id: string, key: string): boolean
@@ -129,9 +133,13 @@ export declare class PptxRenderer {
   layoutProposalSlideJson(document: PptxDocument, id: string, slideIndex: number): string
   layoutProposalDiffSlideByIdJson(document: PptxDocument, id: string, slideId: string): string
   layoutProposalDiffSlideJson(document: PptxDocument, id: string, slideIndex: number): string
+  previewShapeRectJson(document: PptxDocument, request: ShapeRectPreviewRequest): string
 }
 
 export declare function compileSlideJson(slideJson: string): string
+
+/** Internal, called by the package loader. */
+export declare function configureFontPacks(latin?: string | undefined | null, intl?: string | undefined | null, cjk?: string | undefined | null): boolean
 
 export interface DecodedFontFace {
   font: Uint8Array
@@ -149,6 +157,11 @@ export declare function exportPptxMarkdownJson(data: Uint8Array, options: string
 
 export declare function exportPptxStructuredJson(data: Uint8Array, options: string): string
 
+export declare function font_preflight(bytes: Uint8Array, activeSlide: number): string
+
+/** Internal: the installed font packs `configureFontPacks` left out, and why, as JSON. */
+export declare function fontPackDiagnosticsJson(): string
+
 export declare function parsePptxJson(data: Uint8Array): string
 
 export declare function parsePptxJsonWithoutMedia(data: Uint8Array): string
@@ -156,3 +169,12 @@ export declare function parsePptxJsonWithoutMedia(data: Uint8Array): string
 export declare function rendererVersion(): string
 
 export declare function renderPptxMarkdownJson(content: string, options: string): string
+
+export interface ShapeRectPreviewRequest {
+  slideId: string
+  shapeId: string
+  x: number
+  y: number
+  width: number
+  height: number
+}

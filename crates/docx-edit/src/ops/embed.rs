@@ -116,7 +116,14 @@ impl EditingDoc {
     /// hold a map-backed embed.
     pub fn embed_kind(&self, at: &Position) -> OpResult<Option<String>> {
         let txn = self.yrs_doc().transact();
-        let story = story_ref(&txn, &at.story)?;
+        let story = match story_ref(&txn, &at.story) {
+            Ok(story) => story,
+            Err(crate::EditError::CellHasNoStory(_)) => {
+                let cell = crate::empty_cells::EmptyCell::new(&at.story);
+                return cell.doc().embed_kind(at);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let map = embed_map_at(&story, &txn, at.index)?;
         Ok(crate::map_string(&map, &txn, KIND_KEY))
     }
@@ -134,6 +141,7 @@ impl EditingDoc {
         at: Position,
         entries: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         let map = embed_map_at(&story, &txn, at.index)?;
@@ -175,6 +183,7 @@ impl EditingDoc {
                 return Err(OpError::ReservedKey(key.clone()));
             }
         }
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, map) = embed_by_id(&txn, embed_id)?;
         let retyped = guard_embed_write(
@@ -197,6 +206,8 @@ impl EditingDoc {
 
     /// Moves one inline embed, preserving its payload and run attributes.
     pub fn move_embed(&self, ctx: &EditCtx, at: Position, mut to: Position) -> OpResult<Receipt> {
+        self.refuse_cell_write(&at.story)?;
+        self.refuse_cell_write(&to.story)?;
         if ctx.is_suggesting() {
             return Err(OpError::OverlapsTrackedChange);
         }
@@ -210,6 +221,7 @@ impl EditingDoc {
         if root(&at.story) != root(&to.story) {
             return Err(OpError::NotTopLevel);
         }
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let source = story_ref(&txn, &at.story)?;
         let destination = story_ref(&txn, &to.story)?;
@@ -303,6 +315,7 @@ impl EditingDoc {
         kind: &str,
         payload: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
+        self.refuse_cell_write(&at.story)?;
         if kind == PILCROW_KIND {
             return Err(OpError::ReservedKey(kind.to_owned()));
         }
@@ -315,6 +328,7 @@ impl EditingDoc {
             kind,
             payload.iter().map(|(key, value)| (key.as_str(), value)),
         )?;
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         check_position(&story, &txn, at.index)?;
@@ -334,7 +348,7 @@ impl EditingDoc {
                 .or_else(|| {
                     adjacent_paragraph_change_revision_id(&chunks, at.index, &txn, &ctx.author)
                 })
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(&txn))
         });
         let ins = revision_id
             .as_ref()

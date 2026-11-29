@@ -8,6 +8,7 @@ use docx_parse::media::MediaFile;
 use docx_parse::notes::Note;
 use docx_parse::numbering::NumberingDefinitions;
 use docx_parse::relationships::Relationship;
+use docx_parse::serializer::{DroppedStructure, KeptParagraph};
 use docx_parse::settings::DocumentSettings;
 use docx_parse::styles::StyleDefinitions;
 use docx_parse::theme::Theme;
@@ -61,6 +62,27 @@ impl Default for SaveOptions {
             modified_by: None,
         }
     }
+}
+
+/// The bytes a save writes and the structure it kept or dropped.
+#[derive(Clone, Debug)]
+pub struct SaveReport {
+    pub bytes: Vec<u8>,
+    pub kept_unchanged: Option<KeptUnchanged>,
+    /// Structure the save dropped from the body, header, footer and note parts it wrote whole,
+    /// part by part; comment parts are not checked. `None` means none was found only when
+    /// `whole_model_write` is false; when it is true, `None` means this was not computed.
+    pub structure_dropped: Option<Vec<DroppedStructure>>,
+    /// The save had no session plan and wrote the document's stories from the model:
+    /// structure the model does not carry may be gone and is not itemised in `structure_dropped`.
+    pub whole_model_write: bool,
+}
+
+/// Paragraphs a save wrote as their source bytes, counted, with the first ones described.
+#[derive(Clone, Debug)]
+pub struct KeptUnchanged {
+    pub structure: u32,
+    pub paragraphs: Vec<KeptParagraph>,
 }
 
 #[derive(Debug, Clone)]

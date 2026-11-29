@@ -153,6 +153,29 @@ pub fn serialize_text_formatting(formatting: Option<&TextFormatting>) -> String 
         }
     }
 
+    if let Some(value) = formatting
+        .ligatures
+        .as_deref()
+        .and_then(crate::formatting::word_ligatures)
+    {
+        body.start_element("w14:ligatures")
+            .attribute(
+                "xmlns:w14",
+                "http://schemas.microsoft.com/office/word/2010/wordml",
+            )
+            .attribute("w14:val", value)
+            .end_element();
+    }
+    if let Some(value) = formatting.contextual_alternates {
+        body.start_element("w14:cntxtAlts")
+            .attribute(
+                "xmlns:w14",
+                "http://schemas.microsoft.com/office/word/2010/wordml",
+            )
+            .attribute("w14:val", if value { "1" } else { "0" })
+            .end_element();
+    }
+
     let body = body.finish();
     if body.is_empty() {
         String::new()
@@ -359,8 +382,13 @@ fn patch_run_properties(
     let end = source.rfind("</").ok_or_else(|| {
         ParseError::Canonical("drawing run properties have no closing tag".to_owned())
     })?;
-    let rank = |local: &str| {
-        "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange"
+    let rank = |element: &XmlElement| {
+        let local = if element.name == "w14:shadow" {
+            "shadow14"
+        } else {
+            element.local_name()
+        };
+        "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange glow shadow14 reflection textOutline textFill scene3d props3d ligatures numForm numSpacing stylisticSets cntxtAlts"
             .split_whitespace().position(|name| name == local).unwrap_or(usize::MAX)
     };
     let mut edits: Vec<_> = children
@@ -372,7 +400,7 @@ fn patch_run_properties(
     for child in additions {
         let at = children
             .iter()
-            .find(|(source, _)| rank(source.local_name()) > rank(child.local_name()))
+            .find(|(source, _)| rank(source) > rank(child))
             .map_or(end, |(_, span)| span.start);
         insertions
             .entry(at)
@@ -458,9 +486,13 @@ fn serialize_run_properties(
 ) -> String {
     let current = serialize_text_formatting(formatting);
     let mut inner = strip_wrapper(&current, "<w:rPr>", "</w:rPr>").to_owned();
-    for change in changes.unwrap_or_default() {
-        inner.push_str(&serialize_run_property_change(change));
-    }
+    let at = inner.find("<w14:").unwrap_or(inner.len());
+    let changes: String = changes
+        .unwrap_or_default()
+        .iter()
+        .map(serialize_run_property_change)
+        .collect();
+    inner.insert_str(at, &changes);
     if inner.is_empty() {
         String::new()
     } else {
@@ -769,6 +801,17 @@ pub fn serialize_shape_content(
     if let Some(xml) = super::smart_art::replay(shape, context, false)? {
         return Ok(xml);
     }
+    if shape.children.is_some()
+        && (shape.drawing_xml.is_some() || shape.drawing_run_xml.is_some())
+        && shape
+            .drawing_model
+            .as_ref()
+            .is_some_and(|model| model.get("textBoxContentSha256").is_some())
+    {
+        return Err(ParseError::Canonical(
+            "bookmarked group source could not be replayed".to_owned(),
+        ));
+    }
     let is_text_box = shape.text_box.unwrap_or(shape.shape_type == "textBox");
     let floating = shape
         .wrap
@@ -858,9 +901,8 @@ pub fn serialize_shape_content(
                 .start_element("wps:txbx")
                 .start_element("w:txbxContent");
             for value in &text_body.content {
-                let block: BlockContent = serde_json::to_string(&(value.clone()))
-                    .and_then(|s| serde_json::from_str(&s))
-                    .map_err(|error| {
+                let block: BlockContent =
+                    serde::Deserialize::deserialize(value).map_err(|error| {
                         ParseError::Canonical(format!(
                             "shape text body contains an invalid block: {error}"
                         ))
@@ -2051,6 +2093,7 @@ mod tests {
                 text: " <hello> & ".to_owned(),
                 preserve_space: None,
             }],
+            direction_scopes: Vec::new(),
         };
         assert_eq!(
             serialize_run(&run, &mut context()).unwrap(),
@@ -2091,6 +2134,55 @@ mod tests {
     }
 
     #[test]
+    fn discretional_ligatures_round_trip_in_word_spelling() {
+        for (value, saved) in [
+            ("standardDiscretional", "standardDiscretional"),
+            ("standardDiscretionary", "standardDiscretional"),
+        ] {
+            let xml = format!(
+                r#"<w:rPr><w:b/><w14:ligatures xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:val="{value}"/></w:rPr>"#
+            );
+            let limits = ParseLimits::default();
+            let parsed =
+                parse_xml(xml.as_bytes(), "run.xml", &mut ParseBudget::new(&limits)).unwrap();
+            let formatting = parse_run_properties(parsed.root(), None);
+            let written = serialize_text_formatting(formatting.as_ref());
+            assert!(
+                written.contains(&format!(r#"w14:val="{saved}""#)),
+                "{value}: {written}"
+            );
+        }
+        let formatting = TextFormatting {
+            ligatures: Some("historicalDiscretionary".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            serialize_text_formatting(Some(&formatting))
+                .contains(r#"w14:val="historicalDiscretional""#)
+        );
+    }
+
+    #[test]
+    fn optional_typography_serializes_after_word_properties() {
+        let formatting = TextFormatting {
+            bold: Some(true),
+            ligatures: Some("standardContextual".to_owned()),
+            contextual_alternates: Some(false),
+            ..Default::default()
+        };
+        let xml = serialize_text_formatting(Some(&formatting));
+        assert!(xml.contains(r#"<w:b/><w14:ligatures xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:val="standardContextual"/>"#));
+        assert!(xml.find("w14:ligatures").unwrap() < xml.find("w14:cntxtAlts").unwrap());
+        let limits = ParseLimits::default();
+        let parsed = parse_xml(xml.as_bytes(), "run.xml", &mut ParseBudget::new(&limits)).unwrap();
+        assert_eq!(parse_run_properties(parsed.root(), None), Some(formatting));
+        assert_eq!(
+            serialize_text_formatting(Some(&TextFormatting::default())),
+            ""
+        );
+    }
+
+    #[test]
     fn theme_fonts_survive_parse_and_serialize() {
         let xml = r#"<w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:cstheme="minorBidi"/></w:rPr>"#;
         let limits = ParseLimits::default();
@@ -2125,6 +2217,7 @@ mod tests {
                 text_box: None,
                 drawing_properties: None,
             }],
+            direction_scopes: Vec::new(),
         };
         let saved = serialize_deleted_run(&run, &mut context()).unwrap();
         assert!(saved.contains(xml));
@@ -2144,6 +2237,7 @@ mod tests {
                     preserve_space: None,
                 },
             ],
+            direction_scopes: Vec::new(),
         };
         assert_eq!(
             serialize_deleted_run(&run, &mut context()).unwrap(),

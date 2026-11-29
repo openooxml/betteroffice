@@ -25,7 +25,7 @@ use crate::structured::{
     ExportError, ExportFailure, ExportFailureCode, ExportRead, ExportRefusal, StoryKind,
     byte_limit, invalid_options, limit_exceeded,
 };
-use crate::{DEL, EditingDoc, INS, KIND_KEY, PARA_ID, PPR_DEL, PPR_INS, map_string, story_ref};
+use crate::{DEL, EditingDoc, INS, KIND_KEY, PARA_ID, PPR_DEL, PPR_INS, map_string, story_text};
 
 pub use crate::read_types::{Anchor, ControlMetadata, StorySelection};
 pub use crate::structured::{AnchorScope, Diagnostic, DiagnosticCode, Severity};
@@ -37,7 +37,7 @@ pub const DEFAULT_MAX_CONTROLS: u32 = 10_000;
 /// The largest control limit a read accepts.
 pub const MAX_CONTROLS_LIMIT: u32 = 1_000_000;
 /// Nesting levels of tables and controls a read descends.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 /// Stream chunks one read visits.
 const MAX_VISITED: usize = 16_000_000;
 /// Diagnostics of one code a read returns before it summarizes the rest.
@@ -215,6 +215,12 @@ struct Gap {
     diagnostic: Diagnostic,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Calls of [`Inventory::build`].
+    pub(crate) static INVENTORY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every control of a document, listed or not, with its coverage gaps.
 pub(crate) struct Inventory {
     pub records: Vec<ControlRecord>,
@@ -226,6 +232,10 @@ pub(crate) struct Inventory {
     pub companions: HashMap<usize, Vec<usize>>,
     /// Controls whose part another story reads with different controls.
     pub divergent: HashSet<usize>,
+    /// The stories whose content the records read: those holding a control and
+    /// those inside one. Edits elsewhere that keep the story structure leave
+    /// every record as it is.
+    pub reads: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -418,6 +428,8 @@ struct Builder<'a, T: ReadTxn> {
     sources: HashMap<(&'a str, Option<usize>), Vec<usize>>,
     /// The source controls that hold other controls.
     parents: HashSet<usize>,
+    /// The stories walked inside a control.
+    nested: HashSet<String>,
 }
 
 impl<'a, T: ReadTxn> Builder<'a, T> {
@@ -623,7 +635,10 @@ impl<'a, T: ReadTxn> Builder<'a, T> {
         if !self.walked.insert(story.to_owned()) {
             return Ok(summary);
         }
-        let Ok(text) = story_ref(self.txn, story) else {
+        if !ancestors.is_empty() {
+            self.nested.insert(story.to_owned());
+        }
+        let Some(text) = story_text(self.txn, story) else {
             return Ok(summary);
         };
         let chunks = self.doc.chunk_snapshot(story, &text, self.txn);
@@ -1020,6 +1035,8 @@ impl Inventory {
 
     /// Reads every control of `doc`'s committed state.
     pub(crate) fn build<T: ReadTxn>(doc: &EditingDoc, txn: &T) -> Result<Self, ExportFailure> {
+        #[cfg(test)]
+        INVENTORY_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let source = doc.source_metadata();
         let read = source.as_deref().map(crate::seed::SourceMetadata::read);
         let story_ids: Vec<String> = txn
@@ -1052,6 +1069,7 @@ impl Inventory {
             walked: HashSet::new(),
             sources,
             parents,
+            nested: HashSet::new(),
         };
         let mut gaps = Vec::new();
         let mut notes = Vec::new();
@@ -1292,6 +1310,8 @@ impl Inventory {
                 ));
             }
         }
+        let mut reads = builder.nested;
+        reads.extend(builder.records.iter().map(|record| record.story.clone()));
         Ok(Self {
             records: builder.records,
             gaps,
@@ -1299,6 +1319,7 @@ impl Inventory {
             unidentified,
             companions,
             divergent,
+            reads,
         })
     }
 
@@ -1555,9 +1576,9 @@ pub fn list_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts) =
-        crate::seed::parse_docx_with_parts(bytes).map_err(ExportError::Parse)?;
-    snapshot(envelope, &parts, options, None)
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
+    docx_parse::nesting::with_nesting_stack(depth, || snapshot(envelope, &parts, options, None))
 }
 
 /// The controls of DOCX bytes that match `query` exactly.
@@ -1567,9 +1588,11 @@ pub fn find_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts) =
-        crate::seed::parse_docx_with_parts(bytes).map_err(ExportError::Parse)?;
-    snapshot(envelope, &parts, options, Some(query))
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        snapshot(envelope, &parts, options, Some(query))
+    })
 }
 
 /// Lists the content controls of a parsed package, reading its current content. `parts` are the

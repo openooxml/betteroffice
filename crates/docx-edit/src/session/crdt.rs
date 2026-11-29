@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ooxml_opc::PackageBytes;
 use serde_json::{Value, json};
 
+use super::args::writable_story;
 use super::{EditSessionCore, EngineError, EngineResult, UpdateEventObserver};
 use crate::engine::RelayoutTrigger;
 use crate::presence::apply_update_with_typing_inference;
@@ -70,25 +71,57 @@ impl EditSessionCore {
         metadata: &[u8],
         source: Option<Vec<u8>>,
     ) -> EngineResult<()> {
-        let source = source.map(PackageBytes::from);
-        let bootstrap = self
-            .engine
-            .doc()
-            .prepare_peer_bootstrap(state, metadata, source)
-            .map_err(EngineError::from)?;
-        let retained = self
-            .engine
-            .doc()
-            .install_peer_bootstrap(bootstrap, self.host.entropy())
-            .map_err(EngineError::from)?;
-        self.docx_source.replace(Some(retained.source));
-        self.paragraph_styles.replace(None);
-        self.docx_digest.replace(Some(retained.digest));
-        self.awaiting_comment_baseline.set(true);
-        self.engine.set_partial_document(false);
-        self.engine.set_relayout_trigger(RelayoutTrigger::Open);
-        self.engine.doc().rotate_version(self.host.entropy());
-        self.load(state)
+        self.bootstrap_peer_inner(state, metadata, source, None)
+    }
+
+    #[doc(hidden)]
+    pub fn bootstrap_peer_with_provenance(
+        &self,
+        state: &[u8],
+        metadata: &[u8],
+        source: Option<Vec<u8>>,
+        sidecar: &[u8],
+    ) -> EngineResult<()> {
+        self.bootstrap_peer_inner(state, metadata, source, Some(sidecar))
+    }
+
+    fn bootstrap_peer_inner(
+        &self,
+        state: &[u8],
+        metadata: &[u8],
+        source: Option<Vec<u8>>,
+        sidecar: Option<&[u8]>,
+    ) -> EngineResult<()> {
+        self.on_stack(|| {
+            let source = source.map(PackageBytes::from);
+            let bootstrap = self
+                .engine
+                .doc()
+                .prepare_peer_bootstrap(state, metadata, source)
+                .map_err(EngineError::from)?;
+            let retained = self
+                .engine
+                .doc()
+                .install_peer_bootstrap(bootstrap, self.host.entropy())
+                .map_err(EngineError::from)?;
+            self.docx_source.replace(Some(retained.source));
+            self.parse_limits
+                .replace(docx_parse::ParseLimits::default());
+            self.paragraph_styles.replace(None);
+            self.docx_digest.replace(Some(retained.digest));
+            self.awaiting_comment_baseline.set(true);
+            self.engine.set_partial_document(false);
+            self.engine.set_relayout_trigger(RelayoutTrigger::Open);
+            self.engine.doc().rotate_version(self.host.entropy());
+            if let Some(sidecar) = sidecar {
+                let doc = self.engine.doc();
+                doc.with_retained_deleted(|| self.load(state))?;
+                doc.install_bootstrap_provenance(state, sidecar);
+                Ok(())
+            } else {
+                self.load(state)
+            }
+        })
     }
 
     /// Starts a new opening of the document; see [`EditingDoc::begin_opening`].
@@ -119,7 +152,7 @@ impl EditSessionCore {
     /// Unions seeded opaque sequence names into document state.
     pub fn seed_opaque_sequences(&self, names_json: &str) -> EngineResult<()> {
         let names: Vec<String> = serde_json::from_str(names_json).map_err(EngineError::message)?;
-        crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None);
+        self.on_stack(|| crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None));
         Ok(())
     }
 
@@ -140,6 +173,23 @@ impl EditSessionCore {
         } else {
             sources.to_json()
         }
+    }
+
+    /// Adds to this replica's media sources every part of its own media table
+    /// they lack, so it resolves the `data:` URLs seeding wrote whether or not
+    /// it was seeded itself; `false` when nothing was added or it has no table.
+    pub fn rebuild_media_sources(&self) -> bool {
+        let doc = self.engine.doc();
+        let Some(table) = doc.media_table() else {
+            return false;
+        };
+        let current = doc.media_sources();
+        let rebuilt = crate::media::sources_from_table(&current, &table);
+        if rebuilt == current {
+            return false;
+        }
+        doc.set_media_sources(rebuilt);
+        true
     }
 
     /// Lays this replica's `data:` image sources out as the `media:{n}` tokens
@@ -192,19 +242,24 @@ impl EditSessionCore {
     /// JSON, or `None` when no DOCX has been opened. Unlike `open_docx` this
     /// keeps every part; it reflects the source file, not later edits.
     pub fn materialize_docx(&self) -> EngineResult<Option<String>> {
-        let source = self.docx_source.borrow();
-        let Some(source) = source.as_ref() else {
-            return Ok(None);
-        };
-        let digest = self
-            .docx_digest
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| crate::seed::package_digest(source));
-        let (envelope, _) = crate::seed::parse_docx_package_with_digest(source, digest)
-            .map_err(EngineError::message)?;
-        let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
-        Ok(Some(json))
+        self.on_stack(|| {
+            let source = self.docx_source.borrow();
+            let Some(source) = source.as_ref() else {
+                return Ok(None);
+            };
+            let digest = self
+                .docx_digest
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| crate::seed::package_digest(source));
+            let (envelope, _) = crate::seed::parse_docx_package_with_digest_and_limits(
+                source,
+                digest,
+                &self.parse_limits.borrow(),
+            )?;
+            let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
+            Ok(Some(json))
+        })
     }
 
     /// The bytes a `media:{n}` image source displays, as the part's
@@ -214,6 +269,19 @@ impl EditSessionCore {
         let media = self.engine.doc().media_table()?;
         let index = docx_parse::media::media_token_index(token)?;
         media.bytes(index).ok().map(std::borrow::Cow::into_owned)
+    }
+
+    /// The bytes a raster backend draws a `media:{n}` source from: an EMF or
+    /// WMF part itself rather than its SVG display copy.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn media_raster_bytes(&self, token: &str) -> Option<Vec<u8>> {
+        let media = self.engine.doc().media_table()?;
+        let index = docx_parse::media::media_token_index(token)?;
+        media
+            .raster_bytes(index)
+            .ok()
+            .map(std::borrow::Cow::into_owned)
     }
 
     /// The media type of [`EditSessionCore::media_bytes`].
@@ -239,63 +307,82 @@ impl EditSessionCore {
     /// document that has no opening yet starts one; see
     /// [`EditingDoc::begin_opening`].
     pub fn load_json(&self, stories_json: &str) -> EngineResult<String> {
-        let value: Value = serde_json::from_str(stories_json).map_err(EngineError::message)?;
-        let entries = value
-            .as_array()
-            .ok_or_else(|| EngineError::message("load_json expects an array of stories"))?;
-        let mut receipt = serde_json::Map::new();
-        for entry in entries {
-            let story_id = entry
-                .get("storyId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    EngineError::message("a story entry requires a string \"storyId\"")
-                })?;
-            let paragraphs = entry
-                .get("paragraphs")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    EngineError::message("a story entry requires a \"paragraphs\" array")
-                })?;
-            if paragraphs.is_empty() {
-                return Err(EngineError::message(format!(
-                    "story {story_id:?} requires at least one paragraph"
-                )));
-            }
-
-            let seed_paragraphs: Vec<SeedParagraph> = paragraphs
+        self.on_stack(|| {
+            let value: Value = serde_json::from_str(stories_json).map_err(EngineError::message)?;
+            let entries = value
+                .as_array()
+                .ok_or_else(|| EngineError::message("load_json expects an array of stories"))?;
+            for story_id in entries
                 .iter()
-                .map(|paragraph| {
-                    let (text, p_style, alignment) = seed_paragraph(paragraph);
-                    SeedParagraph {
-                        text,
-                        p_style,
-                        alignment,
-                    }
-                })
-                .collect();
-            let para_ids: Vec<Value> = self
-                .engine
-                .doc()
-                .seed_story(story_id, &seed_paragraphs)
-                .map_err(EngineError::message)?
-                .into_iter()
-                .map(Value::String)
-                .collect();
-            receipt.insert(story_id.to_owned(), Value::Array(para_ids));
-            self.awaiting_comment_baseline.set(false);
-        }
-        if !self.engine.doc().has_opening() {
-            self.engine.doc().begin_opening(None);
-        }
-        self.engine.set_relayout_trigger(RelayoutTrigger::Open);
-        serde_json::to_string(&Value::Object(receipt)).map_err(EngineError::message)
+                .filter_map(|entry| entry.get("storyId").and_then(Value::as_str))
+            {
+                writable_story(self.engine.doc(), story_id)?;
+            }
+            let mut receipt = serde_json::Map::new();
+            for entry in entries {
+                let story_id = entry
+                    .get("storyId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        EngineError::message("a story entry requires a string \"storyId\"")
+                    })?;
+                let paragraphs = entry
+                    .get("paragraphs")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        EngineError::message("a story entry requires a \"paragraphs\" array")
+                    })?;
+                if paragraphs.is_empty() {
+                    return Err(EngineError::message(format!(
+                        "story {story_id:?} requires at least one paragraph"
+                    )));
+                }
+
+                let seed_paragraphs: Vec<SeedParagraph> = paragraphs
+                    .iter()
+                    .map(|paragraph| {
+                        let (text, p_style, alignment) = seed_paragraph(paragraph);
+                        SeedParagraph {
+                            text,
+                            p_style,
+                            alignment,
+                        }
+                    })
+                    .collect();
+                let para_ids: Vec<Value> = self
+                    .engine
+                    .doc()
+                    .seed_story(story_id, &seed_paragraphs)
+                    .map_err(EngineError::message)?
+                    .into_iter()
+                    .map(Value::String)
+                    .collect();
+                receipt.insert(story_id.to_owned(), Value::Array(para_ids));
+                self.awaiting_comment_baseline.set(false);
+            }
+            if !self.engine.doc().has_opening() {
+                self.engine.doc().begin_opening(None);
+            }
+            self.engine.set_relayout_trigger(RelayoutTrigger::Open);
+            serde_json::to_string(&Value::Object(receipt)).map_err(EngineError::message)
+        })
     }
 
     /// The full document state as one yrs v1 update. Hand it to
     /// [`EditSessionCore::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
         self.engine.doc().encode_state_as_update_v1()
+    }
+
+    #[doc(hidden)]
+    pub fn encode_edit_provenance_for_transfer(
+        &self,
+        bytes: &[u8],
+        base: Option<&[u8]>,
+    ) -> Vec<u8> {
+        self.engine
+            .doc()
+            .encode_edit_provenance_for_transfer(bytes, base)
     }
 
     /// This replica's yrs v1 state vector — what a peer sends so
@@ -380,6 +467,18 @@ impl EditSessionCore {
         self.engine
             .doc()
             .apply_local_update_v1(update)
+            .map_err(EngineError::message)
+    }
+
+    #[doc(hidden)]
+    pub fn apply_local_update_with_provenance(
+        &self,
+        update: &[u8],
+        sidecar: &[u8],
+    ) -> EngineResult<()> {
+        self.engine
+            .doc()
+            .apply_local_update_with_provenance(update, sidecar)
             .map_err(EngineError::message)
     }
 

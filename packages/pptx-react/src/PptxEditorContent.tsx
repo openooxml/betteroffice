@@ -1,15 +1,17 @@
+import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';
 import {
-  initWasm, metafileImageBytes, openPresentation, paintSlide, presentationImageBlob, PRESENCE_LABEL_DURATION_MS, sizeCanvasForSlide,
-  slideToPng, StaleProposalError, PptxPeerNotReadyError,
+  decodePresentationImage, initWasm, metafileImageBytes, openPresentation, paintSlide, presentationImageBlob, PRESENCE_LABEL_DURATION_MS, sizeCanvasForSlide,
+  StaleProposalError, PptxPeerNotReadyError,
 } from '@betteroffice/pptx';
 import type {
   CanvasImageResolver, DeckSnapshot, HitTestResult, ParagraphAlignment, PptxCaretAnchor,
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import type { PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { useTranslation } from './i18n';
 import { ProposalCanvasOverlay, ProposalCanvasToolbar, ProposalNotesDiff, useProposalCanvas } from './components/ProposalCanvas';
 import {
@@ -47,6 +49,7 @@ import {
 import { PptxCommandContext } from './commands/PptxCommandProvider';
 import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
 import { useCommandShortcuts } from './commands/useCommandShortcuts';
+import { CLIPBOARD_IDS } from './commands/shortcutKeys';
 import {
   usePptxCommandBinding,
   type PptxExportOutcome,
@@ -90,7 +93,7 @@ import {
   limitPresence,
   type BoundedPresence,
 } from './presence-rendering';
-import { effectiveStyleFromSelection } from './textFormatting';
+import { effectiveStyleFromSelection, insertionStyle } from './textFormatting';
 import { useSyncedState } from './useSyncedState';
 import type { EffectiveTextStyle } from './textFormatting';
 import {
@@ -106,9 +109,11 @@ import {
 import type { CaretLine, TextSelectionGranularity } from './textSelection';
 import { createWorkerEditorApi, type PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
 import type { EditablePresentation } from './worker/useEditableSessionPresentation';
+import { pptxCaretColors } from './worker/caretColor';
 import { createWorkerInputCoordinator, type WorkerInputCoordinator } from './commands/workerInputCoordinator';
 import { currentContext, frameImages } from './viewer/sessionPaint';
 import { initialPptxZoom } from './initialPptxZoom';
+import { usePptxPinchZoom } from './usePptxPinchZoom';
 import { PresentationFailure } from './components/PresentationFailure';
 import { notesStyles } from './components/editorChromeStyles';
 import type {
@@ -369,19 +374,21 @@ export function PptxEditorContent({
   readOnly = false,
   toolbar,
   showToolbar = true,
+  shortcuts,
+  onShortcutIssue,
   i18n,
   plugins,
   pluginGrants,
   onPluginError,
   backend,
   onWorkerReady,
-}: Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'> & PptxAsyncPresentationProps & {
+}: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'>> & PptxAsyncPresentationProps & {
   collaboration?: PptxContentCollaborationOptions;
   collaborationIdentity?: object;
   backend?: (changed: () => void) => EditablePresentation;
   onWorkerReady?: (api: PptxWorkerEditorApi) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const decodeImageError = t('errors.decodeSlideImage');
   const collaborationClientId = collaboration?.clientId ?? clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
@@ -471,6 +478,7 @@ export function PptxEditorContent({
   initialZoomRef.current = initialZoom;
   const onErrorRef = useRef(onError);
   const rootRef = useRef<HTMLDivElement>(null);
+  usePluginGestures(rootRef);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -551,6 +559,7 @@ export function PptxEditorContent({
     model?.slideIndex ?? 0
   );
   const [paintedReview, setPaintedReview] = useState<ProposalDiffSlide | null>(null);
+  const loadProposalSlide = useCallback((slideId: string) => handleRef.current!.layoutProposalDiffSlideById(canvasReview.selected!.id, slideId), [canvasReview.selected, model?.snapshot]);
   const resolveSlideImage = useMemo<CanvasImageResolver>(() => {
     if (!backend) return resolveImages(handleRef, imageCacheRef, decodeImageError);
     return Object.assign((assetId: string) => workerRef.current?.resolveImage(assetId) ?? Promise.resolve(null), {
@@ -802,7 +811,7 @@ export function PptxEditorContent({
         !Number.isInteger(target.start) ||
         !Number.isInteger(target.end) ||
         target.start < 0 ||
-        target.end < target.start
+        target.end < 0
       ) {
         return false;
       }
@@ -811,7 +820,7 @@ export function PptxEditorContent({
       if (!shape?.textStories.some((story) => story.id === target.storyId)) return false;
       try {
         const story = handle.story(target.storyId);
-        if (target.end > story.length) return false;
+        if (target.start > story.length || target.end > story.length) return false;
         if (!showSlide(target.slide - 1, false)) return false;
         setSelection({
           shapeId: target.shapeId,
@@ -939,7 +948,7 @@ export function PptxEditorContent({
     }
     return { ...on, target: { kind: 'slide' } };
   }, [model, selection, shapeSelection]);
-  const pluginHost = usePptxPluginHost({
+  const pluginHost = usePptxPluginHost({ locale: lang, focusRoot: stageRef,
     plugins,
     pluginGrants,
     onPluginError,
@@ -949,6 +958,7 @@ export function PptxEditorContent({
     handle: openedHandle,
     reviewing: canvasReview.reviewing,
     selection: pluginSelection,
+    textSelection: selection,
     pointAt: (frame, clientX, clientY) =>
       (backend ? workerRef.current?.frame(workerRef.current.active)?.displayList === frame :
         modelRef.current?.frame === frame) ? hostPointRef.current(clientX, clientY) : null,
@@ -1229,6 +1239,7 @@ export function PptxEditorContent({
     );
   }, [model?.frame, viewport]);
   const scale = zoom === 'fit' ? fitScale : zoom;
+  usePptxPinchZoom(canvasHostRef, canvasRef, scale, setZoom, file);
   const worker = backend ? workerRef.current : null;
   const workerFrame = worker?.frame(worker.active);
   const workerNavigation = worker?.navigation;
@@ -1418,7 +1429,17 @@ export function PptxEditorContent({
     const handle = handleRef.current;
     if (!handle || !selection) return;
     try {
-      const story = handle.story(selection.storyId);
+      const current = modelRef.current;
+      const slide = current?.snapshot.slides[current.slideIndex];
+      let story;
+      try {
+        story = slide ? presentationStoryFormatting(handle, {
+          slideId: slide.id, shapeId: selection.shapeId, storyId: selection.storyId,
+        })
+          : handle.story(selection.storyId);
+      } catch {
+        story = handle.story(selection.storyId);
+      }
       setTextStyle(
         effectiveStyleFromSelection(
           story,
@@ -2235,7 +2256,7 @@ export function PptxEditorContent({
       }
       if (isCharacter(input)) {
         if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, textStyleRef.current);
+        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
         const next = start + input.key.length;
         return edited({ ...selection, anchor: next, focus: next });
       }
@@ -2262,7 +2283,8 @@ export function PptxEditorContent({
     const selection = selectionRef.current;
     const shapeStoryId = selection ? null : (selectedShapeNow()?.textStories[0]?.id ?? null);
     if (!handle || (!selection && !shapeStoryId)) return false;
-    setTextStyle((current) => ({ ...current, ...patch }));
+    setTextStyle((current) => ({ ...current, ...patch,
+      ...(patch.strike === 'noStrike' ? { strike: undefined } : {}) }));
     if (selection) {
       if (selection.anchor === selection.focus) return true;
       handle.formatText(
@@ -2640,30 +2662,20 @@ export function PptxEditorContent({
   // with, so the png matches what is on screen. Only capturing the slide waits
   // for accepted input; painting runs outside the input queue.
   const exportPng = async (): Promise<PptxExportOutcome> => {
-    let captured: { frame: SlideDisplayList; slideIndex: number; handle: PresentationHandle };
+    let captured: { slideIndex: number; handle: PresentationHandle };
     try {
       captured = await coordinator.run(() => {
         const current = modelRef.current;
         const handle = handleRef.current;
         if (!current?.frame || !handle) throw new PptxInputStale();
-        return { frame: current.frame, slideIndex: current.slideIndex, handle };
+        return { slideIndex: current.slideIndex, handle };
       });
     } catch (value) {
       return value instanceof PptxInputFailure ? 'input-failed' : 'replaced';
     }
-    const { frame, slideIndex, handle } = captured;
-    // Painting is async, so the deck can be replaced or disposed mid-export.
-    // Pin the handle the frame came from, behind its own decode cache, rather
-    // than reading whichever deck `handleRef` holds by the time an asset
-    // resolves.
-    const pinned = { current: handle };
-    const cache = { current: frameImages() };
+    const { slideIndex, handle } = captured;
     try {
-      const blob = await slideToPng(frame, {
-        scale: window.devicePixelRatio || 1,
-        resolveImage: resolveImages(pinned, cache, decodeImageError),
-      });
-      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const bytes = await handle.renderPng({ slide: slideIndex }, { scale: window.devicePixelRatio || 1 });
       if (handleRef.current !== handle) return 'replaced';
       downloadBytes(bytes, pngName(fileName, slideIndex), 'image/png');
       return 'exported';
@@ -2671,8 +2683,6 @@ export function PptxEditorContent({
       if (handleRef.current !== handle) return 'replaced';
       reportError(value);
       return 'failed';
-    } finally {
-      cache.current.dispose();
     }
   };
   const shapeDragDelta =
@@ -2784,7 +2794,8 @@ export function PptxEditorContent({
   });
   const presentingRef = useRef(presenting);
   presentingRef.current = presenting;
-  useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current });
+  useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,
+    shortcuts, onShortcutIssue, unsupported: CLIPBOARD_IDS });
 
   const toolbarRegion =
     !showToolbar || toolbar === null ? null : (
@@ -2880,7 +2891,7 @@ export function PptxEditorContent({
           {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
             <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
-              load={(slideId) => handleRef.current!.layoutProposalDiffSlideById(canvasReview.selected!.id, slideId)}
+              load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />
           ) : model?.snapshot.slides.map((slide, index) => {
             const slidePresence = remotePeersBySlide.get(slide.id);
@@ -3084,7 +3095,7 @@ export function PptxEditorContent({
                   {canvasReview.diff && <ProposalCanvasOverlay
                     key={`${canvasReview.diff.proposal.id}:${model.slideIndex}`}
                     diff={canvasReview.diff} current={model.snapshot} frame={model.frame}
-                    slideIndex={model.slideIndex} scale={scale} resolveImage={resolveSlideImage}
+                    slideIndex={model.slideIndex} scale={scale} resolveImage={resolveSlideImage} decodeImage={decodePresentationImage}
                     onPainted={setPaintedReview}
                     onTarget={(slideId, shapeId) => {
                       navigateProposalTarget(slideId, shapeId, canvasReview.selected?.id);
@@ -3094,7 +3105,7 @@ export function PptxEditorContent({
               ) : canvasReview.diff && model ? (
                 <div style={{ ...styles.canvasFrame, width: canvasReview.diff.frame.width * scale, height: canvasReview.diff.frame.height * scale }}>
                   <ProposalCanvasOverlay diff={canvasReview.diff} current={model.snapshot} frame={canvasReview.diff.frame}
-                    slideIndex={0} scale={scale} resolveImage={resolveSlideImage} onPainted={setPaintedReview}
+                    slideIndex={0} scale={scale} resolveImage={resolveSlideImage} decodeImage={decodePresentationImage} onPainted={setPaintedReview}
                     onTarget={(slideId, shapeId) => navigateProposalTarget(slideId, shapeId, canvasReview.selected?.id)} />
                 </div>
               ) : (
@@ -3513,7 +3524,7 @@ export function paintSelection(
     ];
     if (line) {
       const x = caretX(line, start);
-      ctx.fillStyle = '#1d4ed8';
+      ctx.fillStyle = pptxCaretColors(frame, line, start, { x, y: line.y, width: 1.5, height: line.height }).caret;
       ctx.fillRect(x, line.y, 1.5, line.height);
     }
   }
@@ -3630,7 +3641,7 @@ const styles: Record<string, CSSProperties> = {
   textEditOutline: {
     position: 'absolute',
     zIndex: 3,
-    border: '2px dashed #6b7280',
+    border: '1px solid #6b7280',
     boxSizing: 'border-box',
     boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
     pointerEvents: 'none',

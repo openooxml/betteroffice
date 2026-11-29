@@ -53,6 +53,8 @@ export interface CommandArm {
 
 export interface OpenedCommandArm extends CommandArm {
   resident: ResidentEngineSession;
+  /** The host metadata JSON opening the package returned, which a save of it takes. */
+  hostJson?: string;
 }
 
 export async function openCommandEngine(
@@ -132,9 +134,9 @@ export async function openCommandEngine(
     replaceRange: (range, text, author) => JSON.parse(raw.replace_range(...args(range), text, author?.name, author?.date)),
     deleteRange: (range, author) => JSON.parse(raw.delete_range(...args(range), author?.name, author?.date)),
     splitParagraph: (at, author) => JSON.parse(raw.split_paragraph(at.story, at.paraId, at.offset, author?.name, author?.date)),
-    toggleMark: (range, mark, suggesting) => raw.toggle_mark(...args(range), JSON.stringify(mark), suggesting?.name, suggesting?.date),
-    formatRange: (range, delta, suggesting) => raw.format_range(...args(range), JSON.stringify(delta), suggesting?.name, suggesting?.date),
-    clearFormatting: (range, suggesting) => raw.clear_formatting(...args(range), suggesting?.name, suggesting?.date),
+    toggleMark: (range, mark, suggesting) => JSON.parse(raw.toggle_mark(...args(range), JSON.stringify(mark), suggesting?.name, suggesting?.date)),
+    formatRange: (range, delta, suggesting) => JSON.parse(raw.format_range(...args(range), JSON.stringify(delta), suggesting?.name, suggesting?.date)),
+    clearFormatting: (range, suggesting) => JSON.parse(raw.clear_formatting(...args(range), suggesting?.name, suggesting?.date)),
     setParagraphAttrs: (range, attrs, author) => raw.set_paragraph_attrs(...args(range), JSON.stringify(attrs), author?.name, author?.date),
     applyParagraphStyle: (range, styleId, author) => raw.apply_paragraph_style(...args(range), styleId, author?.name, author?.date),
     beginUndoCapture: () => {
@@ -147,13 +149,14 @@ export async function openCommandEngine(
   const engine = Object.assign({}, methods, resident);
   owned.push(engine);
   const bytes = options.bytes ?? new Uint8Array(rezipPartsToArrayBuffer(parts));
+  let hostJson: string | undefined;
   if (options.checkpoint) {
     raw.open_docx(bytes, false, undefined, undefined);
     engine.loadState(options.checkpoint);
   } else if (options.preview !== undefined) {
     if (engine.openDocxPreview(bytes, options.preview) === null) throw new Error('Synthetic preview was refused');
   } else {
-    engine.openDocx(bytes, undefined, 'd1-synthetic');
+    hostJson = engine.openDocx(bytes, undefined, 'd1-synthetic');
   }
   const first = engine.paragraphs('body')[0];
   if (!first) throw new Error('Synthetic document has no body paragraph');
@@ -168,7 +171,7 @@ export async function openCommandEngine(
     measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } },
     renderEnv: {},
   }));
-  return { engine, resident: engine, native: raw, state: stateAt(selected), version: 0, seq: 0 };
+  return { engine, resident: engine, native: raw, hostJson, state: stateAt(selected), version: 0, seq: 0 };
 }
 
 export function command<K extends DocxCommandKind>(

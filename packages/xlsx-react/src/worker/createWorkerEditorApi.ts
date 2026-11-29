@@ -11,6 +11,7 @@ import { commandReason } from '../commands/evaluate';
 import {
   WorkerInputNotReadyError, WorkerInputRefusal, inputRefusal, type WorkerInputCoordinator, type WorkerInputLease,
 } from '../commands/workerInputCoordinator';
+import { previewRefusal } from '../commands/workerInputErrors';
 
 import { XlsxPeerNotReadyError } from './workerEditorErrors';
 export { XlsxPeerNotReadyError, XlsxWorkerEditorCollaborationError } from './workerEditorErrors';
@@ -43,7 +44,7 @@ export interface WorkerEditorApiBridge {
   apply(result: EditResult | XlsxEditResult, op?: WorkbookReplayOp): void;
 }
 
-/** @deprecated Removed in 0.6.0. Use XlsxAsyncEditorApi. */
+/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorApi. */
 export interface XlsxWorkerEditorApi extends Omit<XlsxWorkerViewerApi, 'save' | 'selectCells'> {
   readonly hydrated: boolean;
   readonly failure: Error | null;
@@ -285,7 +286,10 @@ export function createWorkerEditorApi(
         if (result.ok) markApplied();
         if (!session.retiring) bridge().apply(result, op);
         return result;
-      }, true, () => editable ? previewRequest(input, op) : undefined);
+      }, true, () => editable ? previewRequest(input, op).catch((error: unknown) => {
+        if (previewRefusal(error)) return undefined;
+        throw error;
+      }) : undefined);
     },
     cell: (sheet, row, col) => readable() ? session.peer!.cell(sheet, row, col) : null,
     cellAsync: (sheet, row, col) => ordered('cell', () => requirePeer().peer.cell(sheet, row, col)),

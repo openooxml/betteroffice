@@ -3028,8 +3028,13 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
         && source.spacing_pt == target.spacing_pt
         && source.kern_pt == target.kern_pt
         && source.underline == target.underline
+        && source.strike == target.strike
         && source.caps == target.caps
         && source.font_family == target.font_family
+        && target
+            .east_asian_font_family
+            .as_ref()
+            .is_none_or(|ea| source.east_asian_font_family.as_ref() == Some(ea))
         && resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
             == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
 }
@@ -3150,6 +3155,7 @@ fn span_elements(
     }
     let ranges = align_span(segments, source_runs, span);
     let mut output = Vec::new();
+    let mut last_source = None;
     let mut offset = 0;
     let mut range_index = 0;
     let mut range_start = 0;
@@ -3175,6 +3181,7 @@ fn span_elements(
                 output.push(XmlNode::Element(segment_element(
                     segment, template, theme, prefixes,
                 )));
+                last_source = None;
                 offset += 1;
                 break;
             }
@@ -3188,7 +3195,23 @@ fn span_elements(
             } else {
                 segment_element(&piece, source.child("rPr"), theme, prefixes)
             };
-            output.push(XmlNode::Element(element));
+            let previous = output.last_mut().and_then(|node| match node {
+                XmlNode::Element(previous)
+                    if last_source == Some(range.source)
+                        && previous.local_name() == "r"
+                        && element.local_name() == "r"
+                        && previous.child("rPr") == element.child("rPr") =>
+                {
+                    previous.child_mut("t")
+                }
+                _ => None,
+            });
+            if let Some(previous) = previous {
+                previous.children.push(XmlNode::Text(piece.text.to_owned()));
+            } else {
+                output.push(XmlNode::Element(element));
+            }
+            last_source = Some(range.source);
             offset += length;
             remaining = &remaining[length..];
             if remaining.is_empty() {
@@ -3615,6 +3638,12 @@ fn apply_run_properties(
             base.attributes.remove("u");
         }
     }
+    match &properties.strike {
+        Some(strike) => base.set_attribute("strike", strike.clone()),
+        None => {
+            base.attributes.remove("strike");
+        }
+    }
     let authored = parse_run_properties(Some(base)).color;
     let keeps_fill = authored == properties.color
         || is_flattened_colour_snapshot(authored.as_ref(), properties.color.as_ref(), theme);
@@ -3651,22 +3680,35 @@ fn apply_run_properties(
             XmlNode::Element(XmlElement::new(prefixes.drawing("solidFill")).with_child(color)),
         );
     }
-    let Some(family) = &properties.font_family else {
+    if let Some(family) = &properties.font_family {
+        set_typeface_child(base, "latin", family, &POST_LATIN_ELEMENTS, prefixes);
+    } else {
         base.children.retain(|child| {
             !matches!(
                 child,
                 XmlNode::Element(element) if element.local_name() == "latin"
             )
         });
-        return;
-    };
-    if let Some(latin) = base.child_mut("latin") {
-        if latin.attribute("typeface") != Some(family.as_str()) {
+    }
+    if let Some(family) = &properties.east_asian_font_family {
+        set_typeface_child(base, "ea", family, &POST_LATIN_ELEMENTS[1..], prefixes);
+    }
+}
+
+fn set_typeface_child(
+    base: &mut XmlElement,
+    local_name: &str,
+    family: &str,
+    post_elements: &[&str],
+    prefixes: &Prefixes,
+) {
+    if let Some(existing) = base.child_mut(local_name) {
+        if existing.attribute("typeface") != Some(family) {
             // panose, pitchFamily and charset describe the old face.
-            latin
+            existing
                 .attributes
                 .retain(|name, _| name == "xmlns" || name.starts_with("xmlns:"));
-            latin.set_attribute("typeface", family.clone());
+            existing.set_attribute("typeface", family.to_owned());
         }
     } else {
         let position = base
@@ -3675,16 +3717,15 @@ fn apply_run_properties(
             .position(|child| {
                 matches!(
                     child,
-                    XmlNode::Element(element)
-                        if POST_LATIN_ELEMENTS.contains(&element.local_name())
+                    XmlNode::Element(element) if post_elements.contains(&element.local_name())
                 )
             })
             .unwrap_or(base.children.len());
         base.children.insert(
             position,
             XmlNode::Element(
-                XmlElement::new(prefixes.drawing("latin"))
-                    .with_attribute("typeface", family.clone()),
+                XmlElement::new(prefixes.drawing(local_name))
+                    .with_attribute("typeface", family.to_owned()),
             ),
         );
     }
@@ -3796,6 +3837,10 @@ fn run_properties_element(properties: &RunProperties, prefixes: &Prefixes) -> Op
         element.set_attribute("u", underline.clone());
         present = true;
     }
+    if let Some(strike) = &properties.strike {
+        element.set_attribute("strike", strike.clone());
+        present = true;
+    }
     if let Some(caps) = properties.caps {
         element.set_attribute("cap", caps.as_attribute());
         present = true;
@@ -3812,6 +3857,12 @@ fn run_properties_element(properties: &RunProperties, prefixes: &Prefixes) -> Op
     if let Some(family) = &properties.font_family {
         element = element.with_child(
             XmlElement::new(prefixes.drawing("latin")).with_attribute("typeface", family.clone()),
+        );
+        present = true;
+    }
+    if let Some(family) = &properties.east_asian_font_family {
+        element = element.with_child(
+            XmlElement::new(prefixes.drawing("ea")).with_attribute("typeface", family.clone()),
         );
         present = true;
     }
@@ -4797,10 +4848,65 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuilt_run_writes_its_literal_strike() {
+        for authored in [None, Some("noStrike"), Some("sngStrike"), Some("dblStrike")] {
+            for strike in [None, Some("noStrike"), Some("sngStrike"), Some("dblStrike")] {
+                let attribute = authored
+                    .map(|strike| format!(r#" strike="{strike}""#))
+                    .unwrap_or_default();
+                let source = format!(
+                    r#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:rPr lang="en-US"{attribute}><a:ea typeface="Yu Gothic"/></a:rPr><a:t>text</a:t></a:r></a:p>"#
+                );
+                for text in ["text", "edited"] {
+                    let xml = rebuilt_paragraph(
+                        source.as_bytes(),
+                        &[(
+                            text,
+                            RunProperties {
+                                strike: strike.map(str::to_owned),
+                                ..RunProperties::default()
+                            },
+                        )],
+                    );
+                    if let Some(strike) = strike {
+                        assert!(xml.contains(&format!(r#"strike="{strike}""#)), "{xml}");
+                    } else {
+                        assert!(!xml.contains("strike="), "{xml}");
+                    }
+                    assert!(xml.contains(r#"lang="en-US""#), "{xml}");
+                    assert!(xml.contains(r#"<a:ea typeface="Yu Gothic"/>"#), "{xml}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_strike_clear_preserves_a_matched_styled_line_break() {
+        let xml = rebuilt_paragraph(
+            br#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>First</a:t></a:r><a:br><a:rPr lang="en-US" strike="dblStrike"/></a:br><a:r><a:t>Second</a:t></a:r></a:p>"#,
+            &[("First\nSecond", RunProperties::default())],
+        );
+        assert!(
+            xml.contains(r#"<a:br><a:rPr lang="en-US" strike="dblStrike"/></a:br>"#),
+            "{xml}"
+        );
+    }
+
+    #[test]
     fn an_edit_spanning_several_runs_keeps_each_survivor_on_its_source_run() {
         let xml = rebuilt_paragraph(
             LINKED_PARAGRAPH,
-            &[("Seethe doc now", RunProperties::default())],
+            &[
+                ("See", RunProperties::default()),
+                (
+                    "the doc",
+                    RunProperties {
+                        strike: Some("sngStrike".to_owned()),
+                        ..RunProperties::default()
+                    },
+                ),
+                (" now", RunProperties::default()),
+            ],
         );
         assert!(
             xml.contains(r#"<a:r><a:rPr dirty="0" lang="en-US"/><a:t>See</a:t></a:r>"#),
@@ -5049,7 +5155,17 @@ mod tests {
     fn text_typed_at_the_end_of_a_link_stays_inside_it() {
         let xml = rebuilt_paragraph(
             LINKED_PARAGRAPH,
-            &[("See the docsX today", RunProperties::default())],
+            &[
+                ("See ", RunProperties::default()),
+                (
+                    "the docsX",
+                    RunProperties {
+                        strike: Some("sngStrike".to_owned()),
+                        ..RunProperties::default()
+                    },
+                ),
+                (" today", RunProperties::default()),
+            ],
         );
         assert!(
             xml.contains(&format!("<a:r>{LINK_PROPERTIES}<a:t>the docsX</a:t></a:r>")),
@@ -5058,13 +5174,20 @@ mod tests {
 
         let bold = RunProperties {
             bold: Some(true),
+            strike: Some("sngStrike".to_owned()),
             ..RunProperties::default()
         };
         let xml = rebuilt_paragraph(
             LINKED_PARAGRAPH,
             &[
                 ("See ", RunProperties::default()),
-                ("the docs", RunProperties::default()),
+                (
+                    "the docs",
+                    RunProperties {
+                        strike: Some("sngStrike".to_owned()),
+                        ..RunProperties::default()
+                    },
+                ),
                 ("X", bold),
                 (" today", RunProperties::default()),
             ],

@@ -11,9 +11,9 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://betteroffice.dev/api/badge?label=license&amp;message=Apache-2.0&amp;color=4ade80" alt="license"></a>
-  <a href="https://www.npmjs.com/org/betteroffice"><img src="https://betteroffice.dev/api/npm-downloads-badge" alt="npm downloads: 484,591/month (snapshot 2026-10-27)"></a>
-  <a href="https://crates.io/search?q=betteroffice"><img src="https://betteroffice.dev/api/crates-downloads-badge" alt="crates.io downloads: 203,294/month (snapshot 2026-10-27)"></a>
-  <a href="https://pypi.org/project/betteroffice-xlsx/"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 2,063/month (snapshot 2026-10-27)"></a>
+  <a href="https://www.npmjs.com/org/betteroffice"><img src="https://betteroffice.dev/api/npm-downloads-badge" alt="npm downloads: 4,440,154/month (snapshot 2026-11-25)"></a>
+  <a href="https://crates.io/search?q=betteroffice"><img src="https://betteroffice.dev/api/crates-downloads-badge" alt="crates.io downloads: 77,018/month (snapshot 2026-11-25)"></a>
+  <a href="https://pypi.org/project/betteroffice-xlsx/"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 70,844/month (snapshot 2026-11-25)"></a>
   <a href="https://betteroffice.dev"><img src="https://betteroffice.dev/api/badge?label=&amp;message=betteroffice.dev&amp;color=0a0a0a" alt="betteroffice.dev"></a>
   <a href="https://betteroffice.dev/blog"><img src="https://betteroffice.dev/api/badge?label=&amp;message=blog&amp;color=0a0a0a" alt="BetterOffice blog"></a>
 </p>
@@ -58,6 +58,7 @@
 More packages:
 
 - **Agent tools:** [`@betteroffice/agents`](https://www.npmjs.com/package/@betteroffice/agents), the TypeScript SDK and `betteroffice-mcp` server.
+- **WOPI app (alpha):** a self-hosted container that serves the BetterOffice editors to a WOPI host (your file platform), so it can open DOCX, XLSX and PPTX files in them and save them back. See [WOPI app](https://docs.betteroffice.dev/docs/wopi) for running it and for setup notes for OpenCloud, Nextcloud and Seafile.
 - **Fonts:** [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts), [`@betteroffice/fonts-cjk`](https://www.npmjs.com/package/@betteroffice/fonts-cjk), [`@betteroffice/fonts-intl`](https://www.npmjs.com/package/@betteroffice/fonts-intl), [`@betteroffice/fonts-latin`](https://www.npmjs.com/package/@betteroffice/fonts-latin).
 - **i18n:** [`@betteroffice/docx-i18n`](https://www.npmjs.com/package/@betteroffice/docx-i18n), [`@betteroffice/xlsx-i18n`](https://www.npmjs.com/package/@betteroffice/xlsx-i18n), [`@betteroffice/pptx-i18n`](https://www.npmjs.com/package/@betteroffice/pptx-i18n).
 
@@ -70,31 +71,26 @@ Upgrading from 0.4? See [Migrating to 0.5](https://docs.betteroffice.dev/docs/mi
 
 ## Fonts
 
-Layout needs the fonts a document names. BetterOffice ships open substitutes with the same
-advance widths as the Microsoft core fonts (Carlito for Calibri, Caladea for Cambria, Liberation
-Sans, Serif and Mono for Arial, Times New Roman and Courier New) plus script coverage, so line
-breaks and pagination match Office without the original fonts installed. DOCX layout resolves a
-face in this order: fonts embedded in the document, fonts your app configures, the bundled packs,
-then a last resort fallback.
+BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so
+pagination and line breaks match Office. Packs are compressed with zstd, each bold or italic against
+its family's Regular; Latin faces also use a WOFF2-style glyph transform.
 
-| Pack | Covers | Size |
-|---|---|---|
-| [`@betteroffice/fonts-latin`](https://www.npmjs.com/package/@betteroffice/fonts-latin) | Office core families, common presentation families, Hebrew and Arabic | 4.6 MB |
-| [`@betteroffice/fonts-intl`](https://www.npmjs.com/package/@betteroffice/fonts-intl) | 23 more scripts, among them Thai, Devanagari and other Indic scripts, Armenian, Georgian and Ethiopic | 2.2 MB |
-| [`@betteroffice/fonts-cjk`](https://www.npmjs.com/package/@betteroffice/fonts-cjk) | Simplified and Traditional Chinese, Japanese, Korean | 26.7 MB |
+**Browser editors.** While the main engine initializes, a small preflight WebAssembly module scans
+the document in parallel and starts loading only the fonts it needs from jsDelivr, with CJK fonts
+arriving in slices. Open fonts that aren't in BetterOffice's packs come from Bunny Fonts, a
+GDPR-compliant Google Fonts alternative; switch to Google Fonts or your own URL, or turn remote
+fonts off. The spreadsheet editor paints with those fetched faces today; the document and
+presentation editors use a generic fallback for them until they measure with the fetched faces.
+You can also bundle the font packs yourself.
+Browser pages load uninstalled packs from jsDelivr unless you call `configureFontCdn({ baseUrl: false })`;
+with it off, nothing is fetched and fonts from uninstalled packs fall back, exports included.
 
-**Node.js, Bun and Deno.** `@betteroffice/docx` and `@betteroffice/pptx` depend on the font
-manager [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts), which installs
-`fonts-latin`. Add `fonts-intl` or `fonts-cjk` to cover those scripts. DOCX reads each face from the
-installed package files the first time a document needs it; nothing is downloaded. Reading package
-files needs Node.js 20.16 or 22.3 and later, Bun or Deno.
+**Headless engines (`-native`, Python, Rust).** All fonts are included by default, so nothing is
+fetched.
 
-**Native bindings, Rust and Python.** The Rust format crates bundle all three packs by default and
-resolve faces in the same order, with nothing fetched; see the
-[Rust guide](https://docs.betteroffice.dev/docs/rust) to leave packs out or load them from your own
-location. `@betteroffice/pptx-native` and `@betteroffice/xlsx-native` install the npm packs and read
-each face from disk; `@betteroffice/docx-native` uses the same font manager as `@betteroffice/docx`. For Python, register
-the faces a document needs before rendering.
+**Resolution order.** Fonts embedded in the document, fonts supplied by your app, BetterOffice's
+font packs, then a last-resort fallback face. See [Fonts](https://docs.betteroffice.dev/docs/fonts)
+for runtimes and remote font settings.
 
 <!-- BEGIN GENERATED VISUAL FIDELITY -->
 ## Benchmarks

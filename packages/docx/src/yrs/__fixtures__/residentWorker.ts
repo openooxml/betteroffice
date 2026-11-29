@@ -83,13 +83,17 @@ class Canvas {
  */
 export async function residentWorkerFactory(options: { transferBuffers?: boolean; offscreenCanvas?: unknown } = {}): Promise<(clientId?: number) => InProcessResidentWorker> {
   const result = await Bun.build({
-    entrypoints: [resolve(import.meta.dir, '../residentEngineWorker.ts')],
+    entrypoints: [resolve(import.meta.dir, '../docxWorker.browser.ts')],
     target: 'bun',
     format: 'iife',
     plugins: [
       {
         name: 'in-process-resident-worker',
         setup(build) {
+          build.onLoad({ filter: /\/docxWorker\.browser\.ts$/ }, () => ({
+            contents: "import { startWorker } from './residentEngineWorker';\nstartWorker(self);\n",
+            loader: 'ts',
+          }));
           build.onLoad({ filter: /\/rustDisplayList\.ts$/ }, () => ({
             contents: `
               export const encodeDisplayListFrameExtras = (...args) => testHarness.encodeDisplayListFrameExtras(...args);
@@ -135,6 +139,7 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
   return (clientId) => {
     let held: DocxEngineWorkerResponse[] | null = null;
     let terminated = false;
+    let trapped = false;
     const channels: TurnChannel[] = [];
     let turnPosts = 0;
     class TurnChannel {
@@ -177,6 +182,7 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
       }) => void) | null,
       postMessage(reply: DocxEngineWorkerResponse) {
         if (terminated) return;
+        if (!reply.ok && reply.terminal) trapped = true;
         if (held) held.push(reply);
         else deliver(reply);
       },
@@ -230,7 +236,15 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
           channel.port1.close();
           channel.port2.close();
         }
-        for (const session of worker.sessions) session.destroy();
+        // A real worker is stopped without freeing anything; an engine that trapped mid-call can
+        // refuse the free this in-process teardown makes.
+        for (const session of worker.sessions) {
+          try {
+            session.destroy();
+          } catch (error) {
+            if (!trapped) throw error;
+          }
+        }
       },
       hold() {
         held ??= [];

@@ -1,4 +1,6 @@
+import { wasmBytes } from '#agents-engines';
 import { DocumentToolError, type GrepOptions, type RenderedPage } from './types';
+import { editLimit } from './edit-limits';
 
 export interface PrototypeOptions {
   name?: string;
@@ -47,17 +49,13 @@ export function plainText(value: string) {
   }
 }
 
-export async function initialize(format: 'xlsx' | 'pptx', init: (input?: Uint8Array) => Promise<void>, wasm?: Uint8Array) {
-  if (!wasm && typeof process !== 'undefined' && process.versions?.node) {
-    const { readFile } = await import('node:fs/promises');
-    const entry = format === 'xlsx' ? import.meta.resolve('@betteroffice/xlsx') : import.meta.resolve('@betteroffice/pptx');
-    const directory = entry.endsWith('/src/index.ts') ? './wasm/generated' : './generated';
-    wasm = await readFile(new URL(`${directory}/${format}_wasm_bg.wasm`, entry));
-  }
-  await init(wasm);
+export async function initialize(format: 'xlsx' | 'pptx', init: (input?: Uint8Array) => Promise<void>, wasm?: Uint8Array, native = false) {
+  await init(native ? undefined : wasm ?? await wasmBytes(format));
 }
 
 export abstract class PrototypeDocument<Change, Step> {
+  protected readonly maxEdits: number;
+  protected constructor(maxEdits?: number) { this.maxEdits = editLimit(maxEdits); }
   private readonly proposals = new Map<string, { value: AgentProposal<Change>; steps: Step[]; engineId?: string }>();
   private readonly cursors = new Map<string, { signature: string; version: string; offset: number; remaining?: string[] }>();
   private nextId = 1;
@@ -69,7 +67,7 @@ export abstract class PrototypeDocument<Change, Step> {
   protected abstract validate(steps: Step[], version: string): void;
   protected abstract apply(steps: Step[], version: string): unknown;
   protected abstract save(steps?: Step[]): Uint8Array | Promise<Uint8Array>;
-  protected abstract reopen(bytes: Uint8Array): void;
+  protected abstract reopen(bytes: Uint8Array): void | Promise<void>;
   protected abstract dispose(): void;
 
   protected createProposal(_value: AgentProposal<Change>, _steps: Step[]): string | undefined { return undefined; }
@@ -84,10 +82,11 @@ export abstract class PrototypeDocument<Change, Step> {
 
   protected stage(input: { author: string; note?: string }, changes: Change[], steps: Step[], version: string) {
     this.alive();
-    if (!input.author || input.author.length > 200 || (input.note?.length ?? 0) > 2000 || !changes.length || changes.length > 32) {
-      throw new DocumentToolError('INVALID_ARGUMENT', 'Supply an author (1–200 characters), note (up to 2000), and 1–32 edits.');
+    if (!input.author || input.author.length > 200 || (input.note?.length ?? 0) > 2000 || !changes.length || changes.length > this.maxEdits) {
+      throw new DocumentToolError('INVALID_ARGUMENT', `Supply an author (1-200 characters), note (up to 2000), and 1-${this.maxEdits} edits.`);
     }
-    if (JSON.stringify(changes).length > 32000) throw new DocumentToolError('EDIT_LIMIT', 'Combined proposal changes must fit in 32000 UTF-16 units.');
+    const maxChars = Math.max(32000, 1000 * this.maxEdits);
+    if (JSON.stringify(changes).length > maxChars) throw new DocumentToolError('EDIT_LIMIT', `Combined proposal changes must fit in ${maxChars} UTF-16 units.`);
     this.validate(steps, version);
     this.synchronizeProposals();
     if (this.proposals.size >= 64) {
@@ -142,9 +141,9 @@ export abstract class PrototypeDocument<Change, Step> {
     return this.save(id ? this.pending(id).steps : undefined);
   }
 
-  async verify(id?: string) {
+  async verify(id?: string, _options?: { structure?: boolean }) {
     const bytes = await this.export(id);
-    this.reopen(bytes);
+    await this.reopen(bytes);
     return { reopened: true, bytes: bytes.length, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(this.format === 'xlsx' ? ['formula correctness'] : [])] };
   }
 

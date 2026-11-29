@@ -23,7 +23,7 @@ use super::xml_writer::{escape_xml, js_number};
 
 const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 
-const DOCUMENT_NAMESPACES: &str = concat!(
+pub(crate) const DOCUMENT_NAMESPACES: &str = concat!(
     "xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" ",
     "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" ",
     "xmlns:o=\"urn:schemas-microsoft-com:office:office\" ",
@@ -690,6 +690,18 @@ fn comment_bookmarks<'a>(
             }
         })
         .collect();
+    let mut next_anchor = vec![None; anchors.len()];
+    let mut next = None;
+    for (index, anchor) in anchors.iter().enumerate().rev() {
+        next_anchor[index] = next;
+        next = (*anchor).or(next);
+    }
+    let mut previous_anchor = vec![None; anchors.len()];
+    let mut previous = None;
+    for (index, anchor) in anchors.iter().enumerate() {
+        previous_anchor[index] = previous;
+        previous = (*anchor).or(previous);
+    }
     let mut boundaries = Vec::new();
     let mut pairs: HashMap<String, [Option<usize>; 2]> = HashMap::new();
     for (index, block) in comment.block_content.iter().enumerate() {
@@ -710,19 +722,8 @@ fn comment_bookmarks<'a>(
                 "duplicate block bookmark boundary for id {id}"
             )));
         }
-        let mut position = anchors[index + 1..]
-            .iter()
-            .flatten()
-            .next()
-            .copied()
-            .unwrap_or_else(|| {
-                anchors[..index]
-                    .iter()
-                    .rev()
-                    .flatten()
-                    .next()
-                    .map_or(0, |position| position + 1)
-            });
+        let mut position = next_anchor[index]
+            .unwrap_or_else(|| previous_anchor[index].map_or(0, |position| position + 1));
         if let Some(counterpart) = present.get(&(id.clone(), !start)) {
             position = if start {
                 position.min(counterpart / 2)
@@ -957,6 +958,7 @@ mod tests {
                     text: text.to_owned(),
                     preserve_space: None,
                 }],
+                direction_scopes: Vec::new(),
             }))],
             list_rendering: None,
             rendered_page_break_before: None,
@@ -1037,6 +1039,7 @@ mod tests {
                 hdr_ftr_type: "default".to_owned(),
                 content: Vec::new(),
                 watermark: None,
+                watermark_box: None,
                 custom_root_bindings: Vec::new(),
             },
             &mut context(),

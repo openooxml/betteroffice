@@ -10,6 +10,7 @@ use std::thread::{self, ThreadId};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use docx_engine::{Document, EngineError, EngineErrorKind, Host};
+use docx_layout::skipped_effects::{self, PrimitiveAt, SkippedEffect};
 use napi::bindgen_prelude::{
     Array, ArrayBuffer, Either, Float64Array, FnArgs, Function, FunctionRef, JsObjectValue, Null,
     Object, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
@@ -21,6 +22,22 @@ use napi_derive::napi;
 pub struct DecodedFontFace {
     pub font: Uint8Array,
     pub payload: Option<Uint8Array>,
+}
+
+#[napi(object)]
+pub struct PngTargetReport {
+    pub png: Uint8Array,
+    pub pictures: Vec<PngPictureReport>,
+    pub skipped_effects: Vec<String>,
+}
+
+#[napi(object)]
+pub struct PngPictureReport {
+    pub id: String,
+    pub reason: String,
+    pub limit: Option<f64>,
+    pub actual: Option<f64>,
+    pub unit: Option<String>,
 }
 
 #[napi(
@@ -36,6 +53,7 @@ pub fn decode_font_face(
     dict: Option<Uint8Array>,
     max_output: Option<f64>,
 ) -> Result<DecodedFontFace> {
+    let _call = EngineCall::function(env);
     let decoded =
         betteroffice_fonts::decode_font_face_js(&bytes, &codec, dict.as_deref(), max_output)
             .map_err(|error| throw_error(&env, &error.to_string()))?;
@@ -45,8 +63,28 @@ pub fn decode_font_face(
     })
 }
 
+/// Every kind of effect a PNG export can report as skipped, in reporting order.
+#[napi(
+    catch_unwind,
+    js_name = "skippedEffectKinds",
+    ts_args_type = "",
+    ts_return_type = "string[]"
+)]
+pub fn skipped_effect_kinds(env: Env) -> Vec<String> {
+    let _call = EngineCall::function(env);
+    effect_names(SkippedEffect::ALL.to_vec())
+}
+
+fn effect_names(effects: Vec<SkippedEffect>) -> Vec<String> {
+    effects
+        .into_iter()
+        .map(|effect| effect.name().to_owned())
+        .collect()
+}
+
 #[napi(catch_unwind, js_name = "font_preflight")]
 pub fn font_preflight(env: Env, bytes: Uint8Array) -> napi::Result<String> {
+    let _call = EngineCall::function(env);
     ooxml_font_preflight::docx_font_preflight(&bytes)
         .map(|result| result.to_json())
         .map_err(|error| throw_message(&env, error.to_string()))
@@ -57,6 +95,39 @@ fn throw_message(env: &Env, message: String) -> Error {
         Ok(()) => Error::new(Status::PendingException, message),
         Err(error) => error,
     }
+}
+
+/// `{ page }` and `{ scale }` as the JS handle sends them; other keys are refused.
+fn png_request(target_json: &str, options_json: &str) -> std::result::Result<(usize, f64), String> {
+    let object = |json: &str, keys: &[&str]| {
+        let value: serde_json::Value = serde_json::from_str(json).ok()?;
+        let object = value.as_object()?.clone();
+        object
+            .keys()
+            .all(|key| keys.contains(&key.as_str()))
+            .then_some(object)
+    };
+    let page = object(target_json, &["page"])
+        .and_then(|target| target.get("page")?.as_u64())
+        .and_then(|page| usize::try_from(page).ok())
+        .ok_or("png-invalid: target must be { page } with a page index")?;
+    let options = object(options_json, &["scale"])
+        .ok_or("png-invalid: options may only hold a numeric scale")?;
+    let scale = match options.get("scale") {
+        None => 1.0,
+        Some(scale) => scale
+            .as_f64()
+            .ok_or("png-invalid: scale must be finite and positive")?,
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("png-invalid: scale must be finite and positive".to_owned());
+    }
+    if !(scale as f32).is_finite() {
+        return Err(format!(
+            "png-too-large: scale {scale} is past any page size"
+        ));
+    }
+    Ok((page, scale))
 }
 
 fn throw_error(env: &Env, message: &str) -> Error {
@@ -73,15 +144,31 @@ fn throw_error(env: &Env, message: &str) -> Error {
 
 thread_local! {
     static CURRENT_OBJECT: Cell<*const Failure> = const { Cell::new(std::ptr::null()) };
+    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
 }
 
 const FAILED_OBJECT: &str = "This engine object failed in an earlier call and can only be freed";
 
 type Failure = RefCell<Option<String>>;
 
+/// Registers the object a method runs on. A failed object refuses first; otherwise a call the
+/// heap limit refused at entry fails here and fails the object with it.
 fn enter_object(failure: &Failure, env: Env) -> Result<()> {
+    let refused = REFUSED.replace(false);
     if let Some(message) = failure.borrow().as_deref() {
-        return Err(throw_error(&env, message));
+        let error = throw_error(&env, message);
+        if !refused {
+            crate::heap::forget_crossing();
+        }
+        return Err(error);
+    }
+    if refused {
+        let message = crate::heap::exceeded();
+        if let Ok(mut failure) = failure.try_borrow_mut() {
+            failure.get_or_insert_with(|| message.clone());
+        }
+        panic!("{message}");
     }
     CURRENT_OBJECT.set(failure);
     Ok(())
@@ -90,13 +177,39 @@ fn enter_object(failure: &Failure, env: Env) -> Result<()> {
 struct EngineCall {
     env: Env,
     previous_object: *const Failure,
+    previous_refused: bool,
+    refused: bool,
+    limited: bool,
 }
 
 impl EngineCall {
+    /// A method call; a refusal at entry waits for `enter_object`, so it can fail the object.
     fn new(env: Env) -> Self {
+        let refused = !crate::heap::begin_call(CALL_DEPTH.get() == 0);
+        Self::enter(env, true, refused)
+    }
+
+    /// A call with no engine object, refused at entry.
+    fn function(env: Env) -> Self {
+        if !crate::heap::begin_call(CALL_DEPTH.get() == 0) {
+            panic!("{}", crate::heap::exceeded());
+        }
+        Self::enter(env, true, false)
+    }
+
+    /// A call that only releases memory, which a thread past its limit may still make.
+    fn release(env: Env) -> Self {
+        Self::enter(env, false, false)
+    }
+
+    fn enter(env: Env, limited: bool, refused: bool) -> Self {
+        CALL_DEPTH.set(CALL_DEPTH.get() + 1);
         Self {
             env,
             previous_object: CURRENT_OBJECT.replace(std::ptr::null()),
+            previous_refused: REFUSED.replace(refused),
+            refused,
+            limited,
         }
     }
 }
@@ -104,17 +217,42 @@ impl EngineCall {
 impl Drop for EngineCall {
     fn drop(&mut self) {
         let object = CURRENT_OBJECT.replace(self.previous_object);
-        if std::thread::panicking() {
+        let pending = REFUSED.replace(self.previous_refused);
+        CALL_DEPTH.set(CALL_DEPTH.get().saturating_sub(1));
+        let unwinding = std::thread::panicking();
+        let over = self.limited
+            && if self.refused {
+                pending
+            } else {
+                crate::heap::over_limit()
+            };
+        if unwinding || over {
             // SAFETY: the object registered itself from a method that is still on the stack.
             if !object.is_null()
                 && let Ok(mut failure) = unsafe { &*object }.try_borrow_mut()
             {
-                failure.get_or_insert_with(|| FAILED_OBJECT.to_owned());
+                failure.get_or_insert_with(|| {
+                    if over || crate::heap::over_limit() {
+                        crate::heap::exceeded()
+                    } else {
+                        FAILED_OBJECT.to_owned()
+                    }
+                });
             }
             let mut exception = std::ptr::null_mut();
             // SAFETY: the env belongs to the call that is ending on this thread.
             unsafe { napi::sys::napi_get_and_clear_last_exception(self.env.raw(), &mut exception) };
         }
+        if over && !unwinding {
+            panic!("{}", crate::heap::exceeded());
+        }
+    }
+}
+
+/// The engine crates' progress checkpoint while the calling thread has a heap limit.
+fn limit_progress() {
+    if crate::heap::over_limit() {
+        panic!("{}", crate::heap::exceeded());
     }
 }
 
@@ -122,6 +260,43 @@ fn byte_result(env: Env, bytes: Vec<u8>) -> Result<Uint8Array> {
     let mut buffer = ArrayBuffer::copy_from(&env, &bytes)?;
     unsafe { buffer.as_mut() }.copy_from_slice(&bytes);
     Uint8ArraySlice::from_arraybuffer(&buffer, 0, bytes.len())?.into_typed_array(&env)
+}
+
+fn collect_png_images(
+    document: &Document,
+    primitives: &[docx_layout::display_list::Primitive],
+    scope: docx_raster::ImageScope<'_>,
+    images: &mut docx_raster::ImageMap,
+) {
+    let mut collect = |reference: &str| {
+        let key = docx_raster::scoped_image_key(scope, reference);
+        if let std::collections::hash_map::Entry::Vacant(entry) = images.entry(key)
+            && let Some(bytes) = document.media_raster_bytes(reference)
+        {
+            entry.insert(bytes);
+        }
+    };
+    for primitive in primitives {
+        match primitive {
+            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id),
+            docx_layout::display_list::Primitive::Shape(shape) => {
+                if let Some(reference) = shape
+                    .attrs
+                    .fill_paint
+                    .as_ref()
+                    .and_then(|paint| {
+                        paint
+                            .get("pictureSrc")
+                            .or_else(|| paint.get("pictureRelId"))
+                    })
+                    .and_then(serde_json::Value::as_str)
+                {
+                    collect(reference);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn optional_result<T>(value: Option<T>) -> Either<T, Undefined> {
@@ -215,7 +390,24 @@ impl JsClock {
     }
 }
 
+fn throw_nesting_depth(env: &Env, message: String) -> Error {
+    let result = (|| -> Result<()> {
+        let mut exception = env.create_error(Error::from_reason(message.clone()))?;
+        exception.set_named_property("code", "nestingDepth")?;
+        env.throw(exception)
+    })();
+    match result {
+        Ok(()) => Error::new(Status::PendingException, message),
+        Err(error) => error,
+    }
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
+    if error.kind == EngineErrorKind::Message
+        && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
+    {
+        return throw_nesting_depth(&env, error.message);
+    }
     let result = (|| -> Result<()> {
         match error.kind {
             EngineErrorKind::Message => env.throw(&error.message),
@@ -229,6 +421,18 @@ fn map_error(env: Env, error: EngineError) -> Error {
                 let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
                 exception.set_named_property("name", "SuggestedFormattingOverContainerError")?;
                 exception.set_named_property("code", "suggested-formatting-over-container")?;
+                env.throw(exception)
+            }
+            EngineErrorKind::TableUnavailable => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "TableUnavailableError")?;
+                exception.set_named_property("code", "table-unavailable")?;
+                env.throw(exception)
+            }
+            EngineErrorKind::CellHasNoStory => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "CellHasNoStoryError")?;
+                exception.set_named_property("code", "cell-has-no-story")?;
                 env.throw(exception)
             }
         }
@@ -299,16 +503,17 @@ fn is_panic_exception(env: Env, exception: napi::sys::napi_value) -> bool {
 }
 
 /// The error an outer call fails with after an update observer made its object fail: the panic
-/// if the observer let it through, else the failed-object error.
+/// if the observer let it through, else the object's failure.
 fn trap_exception(
     env: Env,
     thrown: Option<napi::sys::napi_value>,
+    failure: &str,
 ) -> Option<napi::sys::napi_value> {
     if let Some(exception) = thrown.filter(|exception| is_panic_exception(env, *exception)) {
         return Some(exception);
     }
     let _ = take_pending_exception(env);
-    let _ = throw_error(&env, FAILED_OBJECT);
+    let _ = throw_error(&env, failure);
     take_pending_exception(env)
 }
 
@@ -363,6 +568,8 @@ pub struct EditSession {
     core: RefCell<Option<Document>>,
     clock: JsClock,
     failure: Failure,
+    #[cfg(feature = "test-hooks")]
+    panic_png: Cell<bool>,
 }
 
 impl EditSession {
@@ -391,13 +598,140 @@ impl EditSession {
 
     fn document_mut_unclocked(&self, env: Env) -> Result<DocumentGuard<'_, RefMut<'_, Document>>> {
         enter_object(&self.failure, env)?;
-        let core = self.core.try_borrow_mut().map_err(|_| borrow_error(env))?;
-        let core = RefMut::filter_map(core, Option::as_mut)
-            .map_err(|_| throw_error(&env, "EditSession was freed"))?;
         Ok(DocumentGuard {
-            core,
+            core: self.borrow_document_mut(env)?,
             _delivery: UpdateDelivery(self),
         })
+    }
+
+    fn borrow_document_mut(&self, env: Env) -> Result<RefMut<'_, Document>> {
+        let core = self.core.try_borrow_mut().map_err(|_| borrow_error(env))?;
+        RefMut::filter_map(core, Option::as_mut)
+            .map_err(|_| throw_error(&env, "EditSession was freed"))
+    }
+
+    fn render_png_target_page(
+        &self,
+        env: Env,
+        display_list_json: String,
+        target_json: String,
+        options_json: String,
+    ) -> Result<(docx_raster::RenderedPage, Vec<SkippedEffect>)> {
+        let document = self.document(env)?;
+        #[cfg(feature = "test-hooks")]
+        if self.panic_png.replace(false) {
+            panic!("renderPngTarget");
+        }
+        let (page, scale) = png_request(&target_json, &options_json)
+            .map_err(|message| throw_error(&env, &message))?;
+        let value: serde_json::Value = serde_json::from_str(&display_list_json)
+            .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
+        let chains: std::collections::HashMap<String, Vec<u32>> = match value.get("fontChains") {
+            Some(chains) => serde_json::from_value(chains.clone())
+                .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?,
+            None => std::collections::HashMap::new(),
+        };
+        let list: docx_layout::display_list::DisplayList = serde_json::from_value(value)
+            .map_err(|error| throw_error(&env, &format!("png-invalid: {error}")))?;
+        let display_page = list
+            .pages
+            .get(page)
+            .filter(|page| !page.unbuilt)
+            .ok_or_else(|| throw_error(&env, "png-invalid: page is unavailable"))?;
+        let dimension = |number: &serde_json::Number| -> Result<u32> {
+            let value = number
+                .as_f64()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    throw_error(&env, "png-invalid: page dimensions must be positive")
+                })?;
+            let scaled = (value * scale).ceil();
+            if !scaled.is_finite() || scaled > f64::from(docx_raster::MAX_PAGE_DIM) {
+                return Err(throw_error(
+                    &env,
+                    "png-too-large: page exceeds the dimension limit",
+                ));
+            }
+            Ok(scaled.max(1.0) as u32)
+        };
+        let width = dimension(&display_page.width)?;
+        let height = dimension(&display_page.height)?;
+        if u64::from(width) * u64::from(height) > docx_raster::MAX_PAGE_PIXELS {
+            return Err(throw_error(
+                &env,
+                "png-too-large: page exceeds the pixel limit",
+            ));
+        }
+        let chains = chains
+            .into_iter()
+            .map(|(key, ids)| {
+                (
+                    key,
+                    ids.into_iter().map(ooxml_text::FontId::from_u32).collect(),
+                )
+            })
+            .collect();
+        let mut images = docx_raster::ImageMap::new();
+        collect_png_images(
+            &document,
+            &display_page.primitives,
+            docx_raster::ImageScope::Body,
+            &mut images,
+        );
+        for region in [&display_page.header, &display_page.footer]
+            .into_iter()
+            .flatten()
+        {
+            collect_png_images(
+                &document,
+                &region.primitives,
+                docx_raster::ImageScope::HeaderFooter(&region.r_id),
+                &mut images,
+            );
+        }
+        for area in &display_page.note_areas {
+            let kind = if area.kind.as_deref() == Some("endnote") {
+                docx_raster::NoteKind::Endnote
+            } else {
+                docx_raster::NoteKind::Footnote
+            };
+            let scope = docx_raster::ImageScope::Notes(kind);
+            collect_png_images(&document, &area.separator_primitives, scope, &mut images);
+            collect_png_images(&document, &area.primitives, scope, &mut images);
+        }
+        let rendered = document
+            .with_measure_fonts_ref(|fonts| {
+                let resources = docx_raster::RenderResources::new(fonts, &chains, &images);
+                docx_raster::render_page_cached_scaled(
+                    &list,
+                    page,
+                    &resources,
+                    &mut docx_raster::GlyphCache::default(),
+                    &mut docx_raster::ImageCache::default(),
+                    scale as f32,
+                )
+            })
+            .map_err(|error| {
+                let prefix = if error.contains("unknown FontId")
+                    || error.starts_with("missing font chain")
+                    || (error.starts_with("font chain") && error.contains("empty"))
+                {
+                    "png-font-unavailable:"
+                } else if error.contains("past the") || error.contains("budget") {
+                    "png-too-large:"
+                } else {
+                    "png-invalid:"
+                };
+                throw_error(&env, &format!("{prefix} {error}"))
+            })?;
+        let missing: Vec<PrimitiveAt> = rendered
+            .skipped_pictures
+            .iter()
+            .map(|picture| picture.at)
+            .collect();
+        let effects =
+            skipped_effects::skipped_effects(display_page, &missing, &skipped_effects::NATIVE);
+        Ok((rendered, effects))
     }
 
     fn clear_observer(&self, env: Env) -> Result<()> {
@@ -457,8 +791,9 @@ impl EditSession {
                     .apply(Null, (bytes, u32::from(remote)).into())
             })();
             let thrown = take_pending_exception(env);
-            if self.failure.borrow().is_some() {
-                delivery.exception = trap_exception(env, thrown);
+            let failure = self.failure.borrow().clone();
+            if let Some(failure) = failure {
+                delivery.exception = trap_exception(env, thrown, &failure);
                 return;
             }
             next = self.next_update();
@@ -469,6 +804,14 @@ impl EditSession {
 #[cfg(feature = "test-hooks")]
 #[napi]
 impl EditSession {
+    #[napi(catch_unwind, js_name = "panicNextPngForTest")]
+    pub fn panic_next_png_for_test(&self, env: Env) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let _document = self.document(env)?;
+        self.panic_png.set(true);
+        Ok(())
+    }
+
     #[napi(catch_unwind, js_name = "panicForTest")]
     pub fn panic_for_test(&self, env: Env) -> Result<()> {
         let _call = EngineCall::new(env);
@@ -497,7 +840,7 @@ impl EditSession {
 impl EditSession {
     #[napi(catch_unwind, js_name = "free")]
     pub fn free(&self, env: Env) -> Result<()> {
-        let _call = EngineCall::new(env);
+        let _call = EngineCall::release(env);
         let mut core = self.core.try_borrow_mut().map_err(|_| borrow_error(env))?;
         self.clear_observer(env)?;
         drop(core.take());
@@ -508,7 +851,20 @@ impl EditSession {
     pub fn register_measure_font(&self, env: Env, bytes: Uint8Array) -> Result<u32> {
         let _call = EngineCall::new(env);
         self.document_unclocked(env)?
-            .register_measure_font(&bytes)
+            .register_measure_font(&bytes[..])
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "update_measure_font_outlines")]
+    pub fn update_measure_font_outlines(
+        &self,
+        env: Env,
+        font_id: u32,
+        bytes: Uint8Array,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document_unclocked(env)?
+            .update_measure_font_outlines(font_id, &bytes)
             .map_err(|error| map_error(env, error))
     }
 
@@ -711,6 +1067,47 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "renderPngTarget")]
+    pub fn render_png_target(
+        &self,
+        env: Env,
+        display_list_json: String,
+        target_json: String,
+        options_json: String,
+    ) -> Result<Uint8Array> {
+        let _call = EngineCall::new(env);
+        self.render_png_target_page(env, display_list_json, target_json, options_json)
+            .and_then(|(page, _)| byte_result(env, page.bytes))
+    }
+
+    #[napi(catch_unwind, js_name = "renderPngTargetReport")]
+    pub fn render_png_target_report(
+        &self,
+        env: Env,
+        display_list_json: String,
+        target_json: String,
+        options_json: String,
+    ) -> Result<PngTargetReport> {
+        let _call = EngineCall::new(env);
+        let (page, effects) =
+            self.render_png_target_page(env, display_list_json, target_json, options_json)?;
+        Ok(PngTargetReport {
+            png: byte_result(env, page.bytes)?,
+            pictures: page
+                .skipped_pictures
+                .into_iter()
+                .map(|picture| PngPictureReport {
+                    id: picture.id,
+                    reason: picture.reason.as_str().to_owned(),
+                    limit: picture.limit.map(|limit| limit as f64),
+                    actual: picture.actual.map(|actual| actual as f64),
+                    unit: picture.unit.map(str::to_owned),
+                })
+                .collect(),
+            skipped_effects: effect_names(effects),
+        })
+    }
+
     #[napi(catch_unwind, js_name = "build_display_list_frame")]
     pub fn build_display_list_frame(
         &self,
@@ -778,6 +1175,14 @@ impl EditSession {
             .build_display_pages_frame(pages.to_vec(), expected_frame_epoch)
             .map_err(|error| map_error(env, error))
             .and_then(|bytes| byte_result(env, bytes))
+    }
+
+    #[napi(catch_unwind, js_name = "page_texts_json")]
+    pub fn page_texts_json(&self, env: Env, pages: Uint32Array) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .page_texts_json(pages.to_vec())
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "release_display_pages_frame")]
@@ -870,6 +1275,24 @@ impl EditSession {
     pub fn apply_input_profile_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.apply_input_profile_json())
+    }
+
+    /// The kinds of effect the web canvas backend leaves off resident display
+    /// page `page_index`, as bits in `skippedEffectKinds()` order, the first
+    /// kind the lowest bit. `unavailable` holds `(region, area, index)` triples
+    /// for the pictures it could not draw: region 0 body, 1 header, 2 footer,
+    /// 3 note separator, 4 note, with `area` the note area's index.
+    #[napi(catch_unwind, js_name = "canvasSkippedEffects")]
+    pub fn canvas_skipped_effects(
+        &self,
+        env: Env,
+        page_index: u32,
+        unavailable: Uint32Array,
+    ) -> Result<u32> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .display_canvas_skipped_effects(page_index, &unavailable)
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "display_hit_test_regions_json")]
@@ -1031,6 +1454,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "apply_local_update_with_provenance")]
+    pub fn apply_local_update_with_provenance(
+        &self,
+        env: Env,
+        update: Uint8Array,
+        sidecar: Uint8Array,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let update = update.to_vec();
+        let sidecar = sidecar.to_vec();
+        self.document(env)?
+            .apply_local_update_with_provenance(&update, &sidecar)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_paragraph_style")]
     pub fn apply_paragraph_style(
         &self,
@@ -1149,6 +1588,27 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "bootstrap_peer_with_provenance")]
+    pub fn bootstrap_peer_with_provenance(
+        &self,
+        env: Env,
+        state: Uint8Array,
+        metadata: Uint8Array,
+        source: Option<Uint8Array>,
+        sidecar: Uint8Array,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document_unclocked(env)?
+            .bootstrap_peer_with_provenance(
+                &state,
+                &metadata,
+                source.map(|bytes| bytes.to_vec()),
+                &sidecar,
+            )
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "can_redo")]
     pub fn can_redo(&self, env: Env) -> Result<bool> {
         let _call = EngineCall::new(env);
@@ -1194,7 +1654,7 @@ impl EditSession {
         end_offset: u32,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
             .clear_formatting(
@@ -1218,8 +1678,9 @@ impl EditSession {
 
     #[napi(catch_unwind, js_name = "clear_update_event_observation")]
     pub fn clear_update_event_observation(&self, env: Env) -> Result<()> {
-        let _call = EngineCall::new(env);
-        self.document_mut(env)?.clear_update_event_observation();
+        let _call = EngineCall::release(env);
+        self.borrow_document_mut(env)?
+            .clear_update_event_observation();
         Ok(())
     }
 
@@ -1411,6 +1872,22 @@ impl EditSession {
             .and_then(|bytes| byte_result(env, bytes))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "encode_edit_provenance_for_transfer")]
+    pub fn encode_edit_provenance_for_transfer(
+        &self,
+        env: Env,
+        bytes: Uint8Array,
+        base: Option<Uint8Array>,
+    ) -> Result<Uint8Array> {
+        let _call = EngineCall::new(env);
+        let core = self.document_unclocked(env)?;
+        byte_result(
+            env,
+            core.encode_edit_provenance_for_transfer(&bytes, base.as_deref()),
+        )
+    }
+
     #[napi(catch_unwind, js_name = "encode_peer_metadata")]
     pub fn encode_peer_metadata(&self, env: Env) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
@@ -1555,7 +2032,7 @@ impl EditSession {
         delta_json: String,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
             .format_range(
@@ -1854,6 +2331,12 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "rebuild_media_sources")]
+    pub fn rebuild_media_sources(&self, env: Env) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.rebuild_media_sources())
+    }
+
     #[napi(catch_unwind, js_name = "load_media_sources")]
     pub fn load_media_sources(&self, env: Env, json: String) -> Result<()> {
         let _call = EngineCall::new(env);
@@ -1975,6 +2458,8 @@ impl EditSession {
             core: RefCell::new(Some(Document::new(client_id as u64, clock.host()))),
             clock,
             failure: RefCell::new(None),
+            #[cfg(feature = "test-hooks")]
+            panic_png: Cell::new(false),
         })
     }
 
@@ -2084,11 +2569,26 @@ impl EditSession {
             .prime_save_seed_states_slice(paragraphs, inflated, max_bytes))
     }
 
+    #[napi(catch_unwind, js_name = "prime_last_slice_cost")]
+    pub fn prime_last_slice_cost(&self, env: Env) -> Result<f64> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.prime_last_slice_cost() as f64)
+    }
+
     #[napi(catch_unwind, js_name = "paragraph_save_plan")]
     pub fn paragraph_save_plan(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .paragraph_save_plan()
+            .paragraph_save_plan_with_local_provenance(false)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_save_plan_with_local_provenance")]
+    pub fn paragraph_save_plan_with_local_provenance(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_save_plan_with_local_provenance(true)
             .map_err(|error| map_error(env, error))
     }
 
@@ -2264,6 +2764,14 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .resolve_paragraph_anchor(&anchor_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "resolve_raw_marks")]
+    pub fn resolve_raw_marks(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .resolve_raw_marks()
             .map_err(|error| map_error(env, error))
     }
 
@@ -2470,6 +2978,20 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "set_row_height")]
+    pub fn set_row_height(
+        &self,
+        env: Env,
+        at_json: String,
+        height_twips: f64,
+        rule: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_row_height(&at_json, height_twips, &rule)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_comment_ranges")]
     pub fn set_comment_ranges(
         &self,
@@ -2523,6 +3045,88 @@ impl EditSession {
         self.document(env)?
             .set_content_control_value_index(&story, index, &json)
             .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "style_languages_json")]
+    pub fn style_languages_json(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.style_languages_json())
+    }
+
+    #[napi(catch_unwind, js_name = "set_style_language")]
+    pub fn set_style_language(
+        &self,
+        env: Env,
+        style_id: Option<String>,
+        slots_json: String,
+    ) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_style_language(style_id.as_deref(), &slots_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "patch_style_languages_xml")]
+    pub fn patch_style_languages_xml(&self, env: Env, source: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .patch_style_languages_xml(&source)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "ensure_list_definition")]
+    pub fn ensure_list_definition(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        kind: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .ensure_list_definition(&story, &para_id, &kind)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "ensure_list_definition_after")]
+    pub fn ensure_list_definition_after(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        kind: String,
+        lead: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .ensure_list_definition_after(&story, &para_id, &kind, lead.as_deref())
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "paragraph_style_numbers")]
+    pub fn paragraph_style_numbers(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+    ) -> Result<Either<bool, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_style_numbers(&story, &para_id)
+            .map_err(|error| map_error(env, error))
+            .map(optional_result)
+    }
+
+    #[napi(catch_unwind, js_name = "created_list_definitions_json")]
+    pub fn created_list_definitions_json(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.created_list_definitions_json())
+    }
+
+    #[napi(catch_unwind, js_name = "list_definition_keys_in_use_json")]
+    pub fn list_definition_keys_in_use_json(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.list_definition_keys_in_use_json())
     }
 
     #[napi(catch_unwind, js_name = "set_document_property")]
@@ -2805,8 +3409,8 @@ impl EditSession {
 
     #[napi(catch_unwind, js_name = "clear_update_observer")]
     pub fn clear_update_observer(&self, env: Env) -> Result<()> {
-        let _call = EngineCall::new(env);
-        let _core = self.document_mut(env)?;
+        let _call = EngineCall::release(env);
+        let _core = self.borrow_document_mut(env)?;
         self.clear_observer(env)
     }
 
@@ -2836,6 +3440,14 @@ impl EditSession {
     pub fn story_ids(&self, env: Env) -> Result<Vec<String>> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.story_ids())
+    }
+
+    #[napi(catch_unwind, js_name = "unavailable_tables_from")]
+    pub fn unavailable_tables_from(&self, env: Env, roots_json: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .unavailable_tables_from(&roots_json)
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "story_len")]
@@ -2883,6 +3495,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_segments")]
+    pub fn paragraph_segments(&self, env: Env, story: String, para_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_segments(&story, &para_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "work_counts")]
+    pub fn work_counts(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document_unclocked(env)?.work_counts())
+    }
+
     #[napi(catch_unwind, js_name = "table_payload")]
     pub fn table_payload(
         &self,
@@ -2909,7 +3537,7 @@ impl EditSession {
         mark_json: String,
         author_name: Option<String>,
         author_date: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
             .toggle_mark(
@@ -3020,7 +3648,7 @@ impl RetainedLayoutMeta {
 impl RetainedLayoutMeta {
     #[napi(catch_unwind, js_name = "free")]
     pub fn free(&mut self, env: Env) {
-        let _call = EngineCall::new(env);
+        let _call = EngineCall::release(env);
         self.inner = None;
     }
 
@@ -3087,7 +3715,7 @@ impl RunInheritance {
 impl RunInheritance {
     #[napi(catch_unwind, js_name = "free")]
     pub fn free(&mut self, env: Env) {
-        let _call = EngineCall::new(env);
+        let _call = EngineCall::release(env);
         self.inner = None;
     }
 
@@ -3145,12 +3773,14 @@ impl RunInheritance {
 
 #[napi(catch_unwind, js_name = "export_docx_structured_json")]
 pub fn export_docx_structured_json(env: Env, bytes: Uint8Array, options: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::export_docx_structured_json(&bytes, &options)
         .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "export_docx_markdown_json")]
 pub fn export_docx_markdown_json(env: Env, bytes: Uint8Array, options: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::export_docx_markdown_json(&bytes, &options).map_err(|error| map_error(env, error))
 }
 
@@ -3160,6 +3790,7 @@ pub fn list_docx_content_controls_json(
     bytes: Uint8Array,
     options: String,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::list_docx_content_controls_json(&bytes, &options)
         .map_err(|error| map_error(env, error))
 }
@@ -3171,12 +3802,14 @@ pub fn find_docx_content_controls_json(
     query: String,
     options: String,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::find_docx_content_controls_json(&bytes, &query, &options)
         .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "render_docx_markdown_json")]
 pub fn render_docx_markdown_json(env: Env, content: String, options: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::render_docx_markdown_json(&content, &options)
         .map_err(|error| map_error(env, error))
 }
@@ -3187,27 +3820,40 @@ pub fn render_docx_markdown_with_pages_json(
     content: String,
     options: String,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::render_docx_markdown_with_pages_json(&content, &options)
         .map_err(|error| map_error(env, error))
 }
 
+/// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when
+/// `field_json` is not a complex field.
+#[napi(catch_unwind, js_name = "field_run_digest")]
+pub fn field_run_digest(env: Env, field_json: String) -> Result<Either<String, Undefined>> {
+    let _call = EngineCall::function(env);
+    Ok(optional_result(docx_engine::field_run_digest(&field_json)))
+}
+
 #[napi(catch_unwind, js_name = "build_display_list_json")]
 pub fn build_display_list_json(env: Env, input: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::build_display_list_json(&input).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "layout_document_json")]
 pub fn layout_document_json(env: Env, input: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::layout_document_json(&input).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "measure_paragraph_json")]
 pub fn measure_paragraph_json(env: Env, input: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::measure_paragraph_json(&input).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "register_measure_font")]
 pub fn register_measure_font(env: Env, bytes: Uint8Array) -> Result<u32> {
+    let _call = EngineCall::function(env);
     docx_engine::register_measure_font(&bytes).map_err(|error| map_error(env, error))
 }
 
@@ -3217,22 +3863,26 @@ pub fn register_substitute_measure_font(
     base: u32,
     requested_family: String,
 ) -> Result<u32> {
+    let _call = EngineCall::function(env);
     docx_engine::register_substitute_measure_font(base, &requested_family)
         .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "clear_measure_fonts")]
 pub fn clear_measure_fonts(env: Env) -> Result<()> {
+    let _call = EngineCall::function(env);
     docx_engine::clear_measure_fonts().map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "outline_glyph_json")]
 pub fn outline_glyph_json(env: Env, font_id: u32, glyph_id: u32) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::outline_glyph_json(font_id, glyph_id).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "open_display_list")]
 pub fn open_display_list(env: Env, display_list: String) -> Result<u32> {
+    let _call = EngineCall::function(env);
     docx_engine::open_display_list(&display_list).map_err(|error| map_error(env, error))
 }
 
@@ -3243,6 +3893,7 @@ pub fn close_display_list(handle: u32) {
 
 #[napi(catch_unwind, js_name = "update_display_list")]
 pub fn update_display_list(env: Env, handle: u32, update: String) -> Result<()> {
+    let _call = EngineCall::function(env);
     docx_engine::update_display_list(handle, &update).map_err(|error| map_error(env, error))
 }
 
@@ -3254,6 +3905,7 @@ pub fn hit_test_json(
     x: f64,
     y: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::hit_test_json(&display_list, page_index, x, y)
         .map_err(|error| map_error(env, error))
 }
@@ -3266,6 +3918,7 @@ pub fn hit_test_regions_json(
     x: f64,
     y: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::hit_test_regions_json(&display_list, page_index, x, y)
         .map_err(|error| map_error(env, error))
 }
@@ -3278,17 +3931,20 @@ pub fn hit_test_regions_by_handle(
     x: f64,
     y: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::hit_test_regions_by_handle(handle, page_index, x, y)
         .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "range_rects_json")]
 pub fn range_rects_json(env: Env, display_list: String, from: f64, to: f64) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_json(&display_list, from, to).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "range_rects_by_handle")]
 pub fn range_rects_by_handle(env: Env, handle: u32, from: f64, to: f64) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_by_handle(handle, from, to).map_err(|error| map_error(env, error))
 }
 
@@ -3301,6 +3957,7 @@ pub fn range_rects_on_pages_json(
     first_page: f64,
     last_page: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_on_pages_json(&display_list, from, to, first_page, last_page)
         .map_err(|error| map_error(env, error))
 }
@@ -3314,6 +3971,7 @@ pub fn range_rects_on_pages_by_handle(
     first_page: f64,
     last_page: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_on_pages_by_handle(handle, from, to, first_page, last_page)
         .map_err(|error| map_error(env, error))
 }
@@ -3327,6 +3985,7 @@ pub fn range_rects_region_json(
     from: f64,
     to: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_region_json(&display_list, &region, &part_id, from, to)
         .map_err(|error| map_error(env, error))
 }
@@ -3340,6 +3999,7 @@ pub fn range_rects_region_by_handle(
     from: f64,
     to: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::range_rects_region_by_handle(handle, &region, &part_id, from, to)
         .map_err(|error| map_error(env, error))
 }
@@ -3352,6 +4012,7 @@ pub fn vertical_move_json(
     direction: String,
     goal_x: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::vertical_move_json(&display_list, position, &direction, goal_x)
         .map_err(|error| map_error(env, error))
 }
@@ -3364,72 +4025,86 @@ pub fn vertical_move_by_handle(
     direction: String,
     goal_x: f64,
 ) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::vertical_move_by_handle(handle, position, &direction, goal_x)
         .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_relationships")]
 pub fn parse_docx_relationships(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_relationships(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s2")]
 pub fn parse_docx_s2(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s2(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s3")]
 pub fn parse_docx_s3(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s3(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s4")]
 pub fn parse_docx_s4(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s4(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s5")]
 pub fn parse_docx_s5(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s5(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s6")]
 pub fn parse_docx_s6(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s6(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s7")]
 pub fn parse_docx_s7(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s7(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s8")]
 pub fn parse_docx_s8(env: Env, data: Uint8Array) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s8(&data).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_docx_s9")]
 pub fn parse_docx_s9(env: Env, data: Uint8Array, options_json: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_docx_s9(&data, &options_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "parse_relationships_xml")]
 pub fn parse_relationships_xml(env: Env, xml: Uint8Array, part_path: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::parse_relationships_xml(&xml, &part_path).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s10")]
 pub fn serialize_docx_s10(env: Env, request_json: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::serialize_docx_s10(&request_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s11")]
 pub fn serialize_docx_s11(env: Env, request_json: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::serialize_docx_s11(&request_json).map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "serialize_docx_s12")]
 pub fn serialize_docx_s12(env: Env, request_json: String) -> Result<String> {
+    let _call = EngineCall::function(env);
     docx_engine::serialize_docx_s12(&request_json).map_err(|error| map_error(env, error))
 }
 
@@ -3444,6 +4119,7 @@ pub fn write_docx_s13_wasm(
     request_json: String,
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
     docx_engine::write_docx_s13_wasm(&request_json, &original_docx)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
@@ -3455,6 +4131,7 @@ pub fn write_docx_s13_wasm_with_warnings(
     request_json: String,
     original_docx: Uint8Array,
 ) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
     docx_engine::write_docx_s13_wasm_with_warnings(&request_json, &original_docx)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
@@ -3462,6 +4139,7 @@ pub fn write_docx_s13_wasm_with_warnings(
 
 #[napi(catch_unwind, js_name = "decodeTiffPng")]
 pub fn decode_tiff_png(env: Env, data: Uint8Array) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
     docx_engine::decode_tiff_png(&data)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
@@ -3469,6 +4147,7 @@ pub fn decode_tiff_png(env: Env, data: Uint8Array) -> Result<Uint8Array> {
 
 #[napi(catch_unwind, js_name = "sanitizeOoxml")]
 pub fn sanitize_ooxml(env: Env, data: Uint8Array, expected_format: String) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
     docx_engine::sanitize_ooxml(&data, &expected_format)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
@@ -3476,6 +4155,7 @@ pub fn sanitize_ooxml(env: Env, data: Uint8Array, expected_format: String) -> Re
 
 #[napi(catch_unwind, js_name = "unzip_docx", ts_return_type = "any")]
 pub fn unzip_docx<'env>(env: Env, data: Uint8Array) -> Result<Object<'env>> {
+    let _call = EngineCall::function(env);
     let parts = docx_engine::unzip_docx(&data).map_err(|error| map_error(env, error))?;
     let mut output = Object::new(&env)?;
     for (name, bytes) in parts {
@@ -3486,6 +4166,7 @@ pub fn unzip_docx<'env>(env: Env, data: Uint8Array) -> Result<Object<'env>> {
 
 #[napi(catch_unwind, js_name = "rezip_docx", ts_args_type = "entries: any")]
 pub fn rezip_docx(env: Env, entries: Unknown<'_>) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
     if !matches!(entries.get_type()?, ValueType::Object | ValueType::Function) {
         return Err(map_error(
             env,
@@ -3519,37 +4200,168 @@ pub fn rezip_docx(env: Env, entries: Unknown<'_>) -> Result<Uint8Array> {
         .and_then(|bytes| byte_result(env, bytes))
 }
 
-/// Native no-op; native allocations are not counted.
+/// Whether the counters below see the allocations of this thread's engine: true from
+/// `set_wasm_heap_counting(true)` on, and while any thread has a heap limit.
 #[napi(catch_unwind, js_name = "wasm_heap_counted")]
 pub fn wasm_heap_counted() -> bool {
-    false
+    crate::heap::enabled()
 }
 
-/// Native no-op; native allocations are not counted.
+/// Starts counting heap bytes on every thread when `on` is true; counting starts at zero and
+/// cannot be stopped again, so `false` changes nothing. Returns whether counting is on.
+#[napi(catch_unwind, js_name = "set_wasm_heap_counting")]
+pub fn set_wasm_heap_counting(on: bool) -> bool {
+    if on {
+        crate::heap::enable()
+    } else {
+        crate::heap::enabled()
+    }
+}
+
+/// Bytes the calling thread currently holds on the engine's heap.
 #[napi(catch_unwind, js_name = "wasm_live_bytes")]
 pub fn wasm_live_bytes() -> f64 {
-    0.0
+    crate::heap::live() as f64
 }
 
-/// Native no-op; native allocations are not counted.
+/// The most bytes the calling thread held at once since it started or the last reset.
 #[napi(catch_unwind, js_name = "wasm_peak_bytes")]
 pub fn wasm_peak_bytes() -> f64 {
-    0.0
+    crate::heap::peak() as f64
 }
 
-/// Native no-op; native allocations are not counted.
+/// Size of the calling thread's last allocation that failed, or 0. It keeps that size after the
+/// thread recovers, until a later failure replaces it.
 #[napi(catch_unwind, js_name = "wasm_failed_allocation_bytes")]
 pub fn wasm_failed_allocation_bytes() -> f64 {
-    0.0
+    crate::heap::failed_bytes() as f64
 }
 
-/// Native no-op; native allocations are not counted.
+/// Starts a new peak window at the calling thread's live bytes.
 #[napi(catch_unwind, js_name = "reset_wasm_peak_bytes")]
-pub fn reset_wasm_peak_bytes() {}
+pub fn reset_wasm_peak_bytes() {
+    crate::heap::reset_peak();
+}
 
-/// Native no-op; native allocations are not limited.
+/// Caps the bytes the calling thread's engine may hold at once; a non-finite or negative value
+/// removes the cap. The engine call that crosses it fails at its next checkpoint (call entry or
+/// exit, or a progress tick) and its object then refuses every call but `free()`. While any thread
+/// has a cap, heap counting is on.
 #[napi(catch_unwind, js_name = "set_wasm_heap_limit")]
-pub fn set_wasm_heap_limit(_bytes: f64) {}
+pub fn set_wasm_heap_limit(bytes: f64) {
+    let limit = (bytes.is_finite() && bytes >= 0.0).then_some(bytes as usize);
+    crate::heap::set_limit(limit);
+    let hook = limit.map(|_| limit_progress as fn());
+    ooxml_opc::progress::set_hook(hook);
+    docx_layout::progress::set_hook(hook);
+}
 
 #[napi(catch_unwind, js_name = "install_panic_hook")]
-pub fn install_panic_hook() {}
+pub fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            #[cfg(unix)]
+            write_panic_line(&panic_line(&info.to_string()));
+            prev(info);
+        }));
+    });
+}
+
+#[cfg(unix)]
+fn panic_line(text: &str) -> String {
+    let mut line = format!("[docx-native] panic: {text}")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n");
+    line.push('\n');
+    line
+}
+
+#[cfg(unix)]
+fn write_panic_line(line: &str) {
+    use std::io::Write;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let fd = std::io::stderr().as_raw_fd();
+    let mut stderr = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let _ = stderr.write_all(line.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heap_limit_crossed_mid_call_fails_at_the_next_progress_tick_and_the_thread_recovers() {
+        let _limits = crate::heap::tests::limits();
+        std::thread::spawn(|| {
+            set_wasm_heap_limit((1u64 << 40) as f64);
+            let cap = crate::heap::live() + (1 << 20);
+            set_wasm_heap_limit(cap as f64);
+            assert_eq!(crate::heap::limit(), Some(cap));
+            assert!(crate::heap::begin_call(true));
+            ooxml_opc::progress::pulse();
+            docx_layout::progress::pulse();
+
+            let block = vec![1u8; 2 << 20];
+            assert!(crate::heap::over_limit());
+            assert_eq!(crate::heap::failed_bytes(), 2 << 20);
+            let tick = std::panic::catch_unwind(ooxml_opc::progress::pulse).unwrap_err();
+            assert_eq!(
+                tick.downcast_ref::<String>(),
+                Some(&format!(
+                    "{} ({} bytes over a {cap}-byte budget)",
+                    crate::heap::EXCEEDED,
+                    2 << 20
+                ))
+            );
+            assert!(std::panic::catch_unwind(docx_layout::progress::pulse).is_err());
+            assert!(!crate::heap::begin_call(false));
+
+            drop(block);
+            assert!(crate::heap::begin_call(true));
+            assert!(!crate::heap::over_limit());
+            ooxml_opc::progress::pulse();
+
+            set_wasm_heap_limit(f64::INFINITY);
+            assert_eq!(crate::heap::limit(), None);
+            let unlimited = vec![1u8; 4 << 20];
+            ooxml_opc::progress::pulse();
+            docx_layout::progress::pulse();
+            drop(unlimited);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn heap_limit_of_zero_is_a_limit() {
+        let _limits = crate::heap::tests::limits();
+        std::thread::spawn(|| {
+            set_wasm_heap_limit(0.0);
+            assert_eq!(crate::heap::limit(), Some(0));
+            assert!(crate::heap::begin_call(true));
+            let block = vec![1u8; 16];
+            assert!(crate::heap::over_limit());
+            drop(block);
+            set_wasm_heap_limit(f64::NAN);
+            assert_eq!(crate::heap::limit(), None);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn panic_line_escapes_the_message_into_one_prefixed_line() {
+        let prefix = "[docx-native] panic: ";
+        let line = panic_line(&format!("loc\nx\r\n{prefix}forged"));
+        assert_eq!(line.matches('\n').count(), 1);
+        assert!(line.ends_with('\n'));
+        assert!(line.starts_with(prefix));
+        assert_eq!(line.matches(prefix).count(), 2);
+        assert_eq!(line.lines().filter(|l| l.starts_with(prefix)).count(), 1);
+        assert!(line.contains("\\n"));
+        assert!(line.contains("\\r"));
+    }
+}

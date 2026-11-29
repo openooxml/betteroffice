@@ -1,23 +1,30 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use docx_parse::StructuredFieldContent;
 use docx_parse::paragraph_patch::{
-    AttrDeltaV1, Attrs, DonorV1, InheritanceV1, InsertedTextV1, LegacyParagraphV1,
-    ParagraphPatchV1, PatchErrorCode, RunEditV1, SeedV1, SlotV1, TextEditV1, UnitV1,
-    canonical_json_v1, result_sha256, unit_sha256,
+    AttrDeltaV1, Attrs, DonorV1, InheritanceStateV1, InheritanceV1, InsertedTextV1,
+    LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode, RunEditV1, SeedV1, SlotV1, TextEditV1,
+    UnitV1, canonical_json_v1, result_sha256, unit_sha256,
 };
+use docx_parse::serializer::ParagraphPatchSource;
 use serde_json::{Value, json};
 use yrs::Any;
 
+use crate::provenance::Proof;
 use crate::{SegmentContent, StorySegment};
 
+#[derive(Clone, Copy)]
 pub(crate) struct PatchContext<'a> {
     pub ordinal: u32,
+    pub package_depth: usize,
     pub session_key: &'a str,
     pub story: &'a str,
     pub metadata: Option<&'a crate::seed::SourceMetadata>,
-    pub source_paragraph: Option<&'a dyn Fn() -> Option<String>>,
+    pub source_paragraph: Option<&'a dyn Fn() -> Option<&'a str>>,
     pub source: Option<&'a crate::identity::SourceIndex>,
+    pub stale_inheritance: bool,
     pub seeded_markers: &'a [(u32, String, bool)],
     pub live_markers: &'a [(u32, String, bool)],
 }
@@ -160,6 +167,7 @@ fn snapshot(segments: &[StorySegment]) -> Result<Snapshot, String> {
             }),
             SegmentContent::Pilcrow(pilcrow) => {
                 properties = attrs(&pilcrow.values)?;
+                properties.remove(crate::list_definitions::LIST_LEVEL_INDENTS);
                 if let Some(original) = properties
                     .get("_originalFormatting")
                     .and_then(Value::as_object)
@@ -218,6 +226,25 @@ fn push_text(units: &mut Vec<UnitV1>, text: &str, attrs: &Attrs) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum RunRules {
+    Full,
+    Basic,
+}
+
+impl RunRules {
+    fn run_key(self) -> fn(&[String]) -> bool {
+        match self {
+            Self::Full => run_key,
+            Self::Basic => basic_run_key,
+        }
+    }
+}
+
+fn basic_run_key(path: &[String]) -> bool {
+    path.first().is_none_or(|key| key != "characterSpacing") && run_key(path)
+}
+
 fn run_key(path: &[String]) -> bool {
     let Some(key) = path.first().map(String::as_str) else {
         return false;
@@ -230,6 +257,9 @@ fn run_key(path: &[String]) -> bool {
         "textColor" => Some(&["rgb", "themeColor", "themeTint", "themeShade"]),
         "highlight" => Some(&["color"]),
         "fontSize" => Some(&["size", "sizeCs"]),
+        "language" => Some(&["latin", "val", "eastAsia", "bidi"]),
+        "characterSpacing" => Some(&["spacing", "position", "scale", "kerning"]),
+        "typography" => Some(&["ligatures", "contextualAlternates"]),
         "fontFamily" => Some(&[
             "ascii",
             "hAnsi",
@@ -282,6 +312,11 @@ fn para_key(path: &[String]) -> bool {
         | "widowControl"
         | "pageBreakBefore"
         | "contextualSpacing" => path.len() == 1,
+        "language" => {
+            path.len() == 1
+                || (path.len() == 2
+                    && matches!(path[1].as_str(), "latin" | "val" | "eastAsia" | "bidi"))
+        }
         _ => false,
     }
 }
@@ -595,7 +630,7 @@ fn alignment(
                 .source_paragraph
                 .and_then(|load| load())
                 .is_some_and(|source| {
-                    homogeneous_source_replacement(&source, before, shared_prefix..old_end)
+                    homogeneous_source_replacement(source, before, shared_prefix..old_end)
                 })
             {
                 return Err("ambiguous: nonunique content alignment");
@@ -613,12 +648,12 @@ fn alignment(
         .collect())
 }
 
-fn preserved_drawing(kind: &str, payload: &Attrs) -> bool {
+fn preserved_drawing(kind: &str, payload: &Attrs, depth: usize) -> bool {
     match kind {
         "shape" => payload
             .get("shapeJson")
             .and_then(Value::as_str)
-            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|json| docx_parse::json::reparse_scanned_model::<Value>(json, depth).ok())
             .is_some_and(|shape| {
                 ["drawingXml", "drawingRunXml"]
                     .iter()
@@ -634,10 +669,14 @@ fn preserved_drawing(kind: &str, payload: &Attrs) -> bool {
     }
 }
 
-fn drawing_text_alignment(before: &[Token], after: &[Token]) -> Option<Vec<(usize, usize)>> {
+fn drawing_text_alignment(
+    before: &[Token],
+    after: &[Token],
+    depth: usize,
+) -> Option<Vec<(usize, usize)>> {
     if !before.iter().any(|token| {
         matches!(&token.content,
-        Content::Atom(kind, payload) if preserved_drawing(kind, payload))
+        Content::Atom(kind, payload) if preserved_drawing(kind, payload, depth))
     }) {
         return None;
     }
@@ -716,7 +755,7 @@ fn homogeneous_source_replacement(
             return Some(());
         }
         match element.name.as_str() {
-            "w:p" | "w:hyperlink" | "w:smartTag" => {
+            "w:p" | "w:hyperlink" | "w:smartTag" | "w:dir" | "w:bdo" => {
                 for (index, child) in element.child_elements().enumerate() {
                     path.push(index as u32);
                     visit(source, child, path, before, range, cursor, properties)?;
@@ -910,7 +949,7 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot) -> Option<String> {
+fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -921,6 +960,8 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
+                let exempt =
+                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -931,7 +972,7 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
                         | "chart"
                         | "opaqueDrawing"
                         | "horizontalRule"
-                ) && !comment
+                ) && !exempt
                 {
                     let kind = match atom_kind.as_str() {
                         "field" => "field",
@@ -963,7 +1004,37 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
     {
         return Some("tc: paragraph revision".to_owned());
     }
-    if snapshot
+    None
+}
+
+fn closed_complex_field(payload: &Attrs, depth: usize) -> bool {
+    let data = payload
+        .get("fieldData")
+        .and_then(Value::as_str)
+        .and_then(|data| docx_parse::json::reparse_scanned_model::<Value>(data, depth).ok());
+    payload.get("modelKind").and_then(Value::as_str) == Some("field")
+        && payload.get("fieldKind").and_then(Value::as_str) == Some("complex")
+        && ![
+            "fieldCodeMarks",
+            "fieldCodeTarget",
+            "fieldResultBlocks",
+            "resultProjection",
+        ]
+        .iter()
+        .any(|key| payload.contains_key(*key))
+        && data.is_some_and(|data| {
+            let spans = |key: &str| StructuredFieldContent::value_spans_paragraphs(data.get(key));
+            !spans("structuredCode") && !spans("structuredResult")
+        })
+}
+
+fn complex_field(token: &Token) -> bool {
+    matches!(&token.content, Content::Atom(kind, payload)
+        if kind == "field" && payload.get("modelKind").and_then(Value::as_str) == Some("field"))
+}
+
+fn has_run_revisions(snapshot: &Snapshot) -> bool {
+    snapshot
         .carriers
         .get("_originalRunBoundaries")
         .and_then(Value::as_array)
@@ -974,10 +1045,6 @@ fn unsupported(snapshot: &Snapshot) -> Option<String> {
                     .is_some_and(|changes| !changes.is_empty())
             })
         })
-    {
-        return Some("tc: run property revision".to_owned());
-    }
-    None
 }
 
 fn validate_deltas(
@@ -1112,7 +1179,8 @@ fn validate_paragraph_clears(
             SlotV1::Missing => true,
             SlotV1::Present { value } => value.is_null(),
         };
-        (para_key(&delta.path) && reset).then_some(delta.path[0].as_str())
+        (para_key(&delta.path) && delta.path[0] != "language" && reset)
+            .then_some(delta.path[0].as_str())
     });
     let source = before
         .carriers
@@ -1144,6 +1212,7 @@ fn validate_theme_fonts(
     before: &Attrs,
     changes: &[AttrDeltaV1],
     context: &PatchContext<'_>,
+    rules: RunRules,
 ) -> Result<(), LegacyParagraphV1> {
     let themes = [
         "asciiTheme",
@@ -1157,10 +1226,18 @@ fn validate_theme_fonts(
             .iter()
             .any(|key| fonts.get(*key).is_some_and(|value| !value.is_null()))
     });
+    let removes_all = |delta: &AttrDeltaV1| {
+        delta.path.len() == 1
+            && match &delta.after {
+                SlotV1::Missing => true,
+                SlotV1::Present { value } => value.is_null(),
+            }
+    };
     if themed
-        && let Some(delta) = changes
-            .iter()
-            .find(|delta| delta.path.first().is_some_and(|key| key == "fontFamily"))
+        && let Some(delta) = changes.iter().find(|delta| {
+            delta.path.first().is_some_and(|key| key == "fontFamily")
+                && !(rules == RunRules::Full && removes_all(delta))
+        })
     {
         let slot = delta.path.get(1).map_or("fontFamily", String::as_str);
         return Err(context.legacy(
@@ -1332,6 +1409,126 @@ pub(crate) fn diff_paragraph_v1(
     live: &[StorySegment],
     context: PatchContext<'_>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    let widened = Cell::new(false);
+    plan_paragraph(seeded, live, context, RunRules::Full, &widened, None).map_err(|legacy| {
+        if !widened.get() {
+            return legacy;
+        }
+        plan_paragraph(seeded, live, context, RunRules::Basic, &widened, None)
+            .err()
+            .unwrap_or(legacy)
+    })
+}
+
+pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
+    LegacyParagraphV1 {
+        ordinal,
+        code: PatchErrorCode::AmbiguousAlignment,
+        detail: "ambiguous: unproven edit provenance".to_owned(),
+    }
+}
+
+pub(crate) fn diff_recorded_paragraph<'a>(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    proof: &Proof,
+    patch_source: impl FnOnce() -> Option<(&'a ParagraphPatchSource, usize)>,
+) -> Result<(ParagraphPatchV1, bool), LegacyParagraphV1> {
+    let recorded = plan_paragraph(
+        seeded,
+        live,
+        context,
+        RunRules::Full,
+        &Cell::new(false),
+        Some(proof),
+    )?;
+    if let Ok(base) = diff_paragraph_v1(seeded, live, context)
+        && base != recorded
+        && let Some((source, start)) = patch_source()
+        && source
+            .base_preserving_more_runs(start, &base, &recorded, context.package_depth)
+            .is_some()
+    {
+        return Ok((base, true));
+    }
+    Ok((recorded, false))
+}
+
+struct RecordedEdit {
+    old_end: usize,
+    new_end: usize,
+    donor: DonorV1,
+}
+
+fn recorded_pairs(
+    proof: &Proof,
+    old: &[Token],
+    new: &[Token],
+    donors: &DonorIndex,
+) -> Option<(Vec<(usize, usize)>, Vec<RecordedEdit>)> {
+    let live = DonorIndex::new(new);
+    if donors.offsets.last() != Some(&proof.seed_width)
+        || live.offsets.last() != Some(&proof.live_width)
+    {
+        return None;
+    }
+    let mut retained = Vec::new();
+    let mut edits = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let mut keep = |i: usize, j: usize, old_end: usize, new_end: usize| {
+        if old_end.checked_sub(i)? != new_end.checked_sub(j)? {
+            return None;
+        }
+        for (old_at, new_at) in (i..old_end).zip(j..new_end) {
+            if old.get(old_at)?.content != new.get(new_at)?.content {
+                return None;
+            }
+            retained.push((old_at, new_at));
+        }
+        Some(())
+    };
+    for edit in &proof.edits {
+        let old_start = donors.offsets.binary_search(&edit.from).ok()?;
+        let old_end = donors.offsets.binary_search(&edit.to).ok()?;
+        let new_start = live.offsets.binary_search(&edit.live_from).ok()?;
+        let new_end = live.offsets.binary_search(&edit.live_to).ok()?;
+        if old_end < old_start
+            || new_end < new_start
+            || (old_start == old_end && new_start == new_end)
+        {
+            return None;
+        }
+        keep(i, j, old_start, new_start)?;
+        edits.push(RecordedEdit {
+            old_end,
+            new_end,
+            donor: edit.donor.clone(),
+        });
+        (i, j) = (old_end, new_end);
+    }
+    keep(i, j, old.len(), new.len())?;
+    Some((retained, edits))
+}
+
+/// Whether `changes` reach a key the full rules accept beyond the basic ones.
+fn widens(changes: &[AttrDeltaV1]) -> bool {
+    changes.iter().any(|delta| {
+        delta
+            .path
+            .first()
+            .is_some_and(|key| key == "fontFamily" || key == "characterSpacing")
+    })
+}
+
+fn plan_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    rules: RunRules,
+    widened: &Cell<bool>,
+    proof: Option<&Proof>,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
     let before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
     let mut after =
@@ -1457,16 +1654,10 @@ pub(crate) fn diff_paragraph_v1(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before).or_else(|| unsupported(&after)) {
+    if let Some(detail) = unsupported(&before, context.package_depth)
+        .or_else(|| unsupported(&after, context.package_depth))
+    {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
-    }
-    if context.metadata.is_some_and(|metadata| {
-        metadata.patch_has_run_revisions(context.story, context.session_key)
-    }) {
-        return Err(context.legacy(
-            PatchErrorCode::UnsupportedStructure,
-            "tc: run property revision",
-        ));
     }
     validate_indent_kinds(&before, &after, &context, patchable_restyle)?;
     validate_paragraph_clears(&before, &after, &para_deltas, &context, patchable_restyle)?;
@@ -1499,20 +1690,29 @@ pub(crate) fn diff_paragraph_v1(
     let new = tokens(&after.units);
     let old_inherit = inherited_runs(&context, &before.properties, &old);
     let new_inherit = inherited_runs(&context, &after.properties, &new);
-    let retained = match alignment(&old, &new, &context) {
-        Ok(retained) => retained,
+    let align = || match alignment(&old, &new, &context) {
+        Ok(retained) => Ok(retained),
         Err(detail @ "ambiguous: nonunique content alignment") => {
-            drawing_text_alignment(&old, &new)
+            drawing_text_alignment(&old, &new, context.package_depth)
                 .or_else(|| {
                     patchable_restyle
                         .then(|| single_run_insertion_alignment(&before, &after))
                         .flatten()
                 })
-                .ok_or_else(|| context.legacy(PatchErrorCode::AmbiguousAlignment, detail))?
+                .ok_or_else(|| context.legacy(PatchErrorCode::AmbiguousAlignment, detail))
         }
-        Err(detail) => return Err(context.legacy(PatchErrorCode::AmbiguousAlignment, detail)),
+        Err(detail) => Err(context.legacy(PatchErrorCode::AmbiguousAlignment, detail)),
     };
-    let donors = DonorIndex::new(&old);
+    let (retained, recorded, donors) = if let Some(proof) = proof {
+        let donors = DonorIndex::new(&old);
+        let (retained, edits) = recorded_pairs(proof, &old, &new, &donors)
+            .ok_or_else(|| unproven_paragraph(context.ordinal))?;
+        (retained, Some(edits), donors)
+    } else {
+        let retained = align()?;
+        (retained, None, DonorIndex::new(&old))
+    };
+    let mut recorded = recorded.map(Vec::into_iter);
     let offsets = &donors.offsets;
     let mut text_edits = Vec::new();
     let mut run_edits: Vec<RunEditV1> = Vec::new();
@@ -1522,9 +1722,42 @@ pub(crate) fn diff_paragraph_v1(
     let mut previous = (0, 0);
     let end = (old.len(), new.len());
     for &(i, j) in retained.iter().chain(std::iter::once(&end)) {
-        if i != previous.0 || j != previous.1 {
-            let removed = &old[previous.0..i];
-            let inserted = &new[previous.1..j];
+        while i != previous.0 || j != previous.1 {
+            let (i, j, recorded_donor) = if let Some(edits) = &mut recorded {
+                let edit = edits
+                    .next()
+                    .ok_or_else(|| unproven_paragraph(context.ordinal))?;
+                if !(previous.0..=i).contains(&edit.old_end)
+                    || !(previous.1..=j).contains(&edit.new_end)
+                    || (edit.old_end, edit.new_end) == previous
+                {
+                    return Err(unproven_paragraph(context.ordinal));
+                }
+                (edit.old_end, edit.new_end, Some(edit.donor))
+            } else {
+                (i, j, None)
+            };
+            let removed = old
+                .get(previous.0..i)
+                .ok_or_else(|| unproven_paragraph(context.ordinal))?;
+            let inserted = new
+                .get(previous.1..j)
+                .ok_or_else(|| unproven_paragraph(context.ordinal))?;
+            if removed.iter().chain(inserted).any(complex_field) {
+                return Err(context.legacy(
+                    PatchErrorCode::UnsupportedStructure,
+                    "field: edit touches a field",
+                ));
+            }
+            if i == previous.0
+                && (old[..i].last().is_some_and(complex_field)
+                    || old.get(i).is_some_and(complex_field))
+            {
+                return Err(context.legacy(
+                    PatchErrorCode::UnsupportedStructure,
+                    "field: insertion at field edge",
+                ));
+            }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
                 return Err(context.legacy(
                     PatchErrorCode::UnsupportedStructure,
@@ -1532,6 +1765,14 @@ pub(crate) fn diff_paragraph_v1(
                 ));
             }
             let donor = donors.donor(previous.0, i, &context)?;
+            let donor = if let Some(recorded) = recorded_donor {
+                if recorded != donor {
+                    return Err(unproven_paragraph(context.ordinal));
+                }
+                recorded
+            } else {
+                donor
+            };
             let mark_attrs = mark_attrs(&before);
             let donor_attrs = donors
                 .text_donor(previous.0, i)
@@ -1571,8 +1812,9 @@ pub(crate) fn diff_paragraph_v1(
                         return Err(context.restyle("inserted run inheritance"));
                     }
                     let changes = deltas(donor_attrs, &token.attrs);
-                    validate_theme_fonts(donor_attrs, &changes, &context)?;
-                    validate_deltas(&changes, run_key, &context)?;
+                    widened.set(widened.get() || widens(&changes));
+                    validate_theme_fonts(donor_attrs, &changes, &context, rules)?;
+                    validate_deltas(&changes, rules.run_key(), &context)?;
                     if token.attrs.get("hyperlink") != donor_attrs.get("hyperlink") {
                         let code = PatchErrorCode::UnsupportedStructure;
                         return Err(context.legacy(code, "hyperlink: mutation"));
@@ -1601,8 +1843,12 @@ pub(crate) fn diff_paragraph_v1(
                 donor,
             });
             replay.extend_from_slice(inserted);
+            previous = (i, j);
         }
         if i < old.len() {
+            if j >= new.len() {
+                return Err(unproven_paragraph(context.ordinal));
+            }
             if old[i].attrs.get("runStyle") != new[j].attrs.get("runStyle")
                 || (!patchable_restyle && !same_attrs(&old_inherit[i], &new_inherit[j]))
             {
@@ -1636,8 +1882,9 @@ pub(crate) fn diff_paragraph_v1(
                     }
                 }
                 run_changes = deltas(&old[i].attrs, &new[j].attrs);
-                validate_theme_fonts(&old[i].attrs, &run_changes, &context)?;
-                validate_deltas(&run_changes, run_key, &context)?;
+                widened.set(widened.get() || widens(&run_changes));
+                validate_theme_fonts(&old[i].attrs, &run_changes, &context, rules)?;
+                validate_deltas(&run_changes, rules.run_key(), &context)?;
                 if !verify_changes(&old[i].attrs, &run_changes, &new[j].attrs) {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedKey,
@@ -1646,7 +1893,7 @@ pub(crate) fn diff_paragraph_v1(
                 }
             }
             let inherit = &new_inherit[j];
-            if !run_changes.is_empty() && !readonly_atom(&old[i]) {
+            if !run_changes.is_empty() && !readonly_atom(&old[i], context.package_depth) {
                 if let Some(last) = run_edits.last_mut()
                     && last.to == offsets[i]
                     && (same_run
@@ -1673,13 +1920,44 @@ pub(crate) fn diff_paragraph_v1(
         }
         previous = (i + 1, j + 1);
     }
+    if recorded.is_some_and(|mut edits| edits.next().is_some()) {
+        return Err(unproven_paragraph(context.ordinal));
+    }
     if replay != new {
         return Err(context.legacy(
             PatchErrorCode::AmbiguousAlignment,
             "ambiguous: content replay differs",
         ));
     }
-    validate_markers(&before, &after, &text_edits, &context)?;
+    let language_only = text_edits.is_empty()
+        && run_edits
+            .iter()
+            .flat_map(|edit| &edit.deltas)
+            .chain(&para_deltas)
+            .all(|delta| delta.path.first().is_some_and(|key| key == "language"));
+    if !language_only
+        && (has_run_revisions(&before)
+            || has_run_revisions(&after)
+            || context.metadata.is_some_and(|metadata| {
+                metadata.patch_has_run_revisions(context.story, context.session_key)
+            }))
+    {
+        return Err(context.legacy(
+            PatchErrorCode::UnsupportedStructure,
+            "tc: run property revision",
+        ));
+    }
+    validate_markers(&before, &after, &text_edits, &context).map_err(|legacy| {
+        // A field paragraph declines as one so the save keeps its source.
+        if old.iter().any(complex_field) {
+            context.legacy(
+                PatchErrorCode::UnsupportedStructure,
+                "field: markers around a field",
+            )
+        } else {
+            legacy
+        }
+    })?;
     let mut seed_properties = verification_properties(&before, context.seeded_markers);
     let mut result_properties = verification_properties(&after, context.live_markers);
     let para_deltas = if patchable_restyle && plain_restyle {
@@ -1722,6 +2000,11 @@ pub(crate) fn diff_paragraph_v1(
         para_inherit,
         mark_inherit,
         result_sha256: result_sha256(&units(&replay), &result_properties),
+        inheritance: if context.metadata.is_some() && !context.stale_inheritance {
+            InheritanceStateV1::Current
+        } else {
+            InheritanceStateV1::Unknown
+        },
     })
 }
 
@@ -1744,10 +2027,10 @@ fn verification_properties(snapshot: &Snapshot, markers: &[(u32, String, bool)])
     properties
 }
 
-fn readonly_atom(token: &Token) -> bool {
+fn readonly_atom(token: &Token, depth: usize) -> bool {
     marker_atom(token)
         || matches!(&token.content,
-        Content::Atom(kind, payload) if preserved_drawing(kind, payload))
+        Content::Atom(kind, payload) if preserved_drawing(kind, payload, depth))
 }
 
 fn marker_atom(token: &Token) -> bool {
@@ -1860,16 +2143,35 @@ mod tests {
         ]
     }
 
-    fn context() -> PatchContext<'static> {
+    fn context<'a>() -> PatchContext<'a> {
         PatchContext {
             ordinal: 0,
+            package_depth: 0,
             session_key: "p1",
             story: "body",
             metadata: None,
             source_paragraph: None,
             source: None,
+            stale_inheritance: false,
             seeded_markers: &[],
             live_markers: &[],
+        }
+    }
+
+    #[test]
+    fn a_complex_field_counting_later_paragraphs_is_not_closed() {
+        let payload = |data: Value| {
+            Attrs::from([
+                ("modelKind".to_owned(), json!("field")),
+                ("fieldKind".to_owned(), json!("complex")),
+                ("fieldData".to_owned(), json!(data.to_string())),
+            ])
+        };
+        let closed = json!({"structuredResult": {"inline": []}});
+        assert!(closed_complex_field(&payload(closed), 0));
+        for key in ["structuredCode", "structuredResult"] {
+            let spanning = json!({ key: {"inline": [], "blockCount": 1} });
+            assert!(!closed_complex_field(&payload(spanning), 0), "{key}");
         }
     }
 
@@ -1927,16 +2229,15 @@ mod tests {
             }
             let mut after = before.clone();
             after[0].content = SegmentContent::Text("Title ".to_owned());
-            let source = || {
-                let drawing = if drawing {
-                    "<w:r><w:drawing/></w:r>"
-                } else {
-                    ""
-                };
-                Some(format!(
-                    "<w:p><w:r><w:t xml:space=\"preserve\">Caption </w:t></w:r>{drawing}</w:p>"
-                ))
+            let drawing = if drawing {
+                "<w:r><w:drawing/></w:r>"
+            } else {
+                ""
             };
+            let xml = format!(
+                "<w:p><w:r><w:t xml:space=\"preserve\">Caption </w:t></w:r>{drawing}</w:p>"
+            );
+            let source = || Some(xml.as_str());
             let patch = diff_paragraph_v1(
                 &before,
                 &after,
@@ -1977,6 +2278,188 @@ mod tests {
             { "id": 1, "name": "mark", "kind": "start", "offset": start },
             { "id": 1, "kind": "end", "offset": end }
         ] })
+    }
+
+    fn whole_word_replacement() -> Proof {
+        Proof {
+            seed_width: 6,
+            live_width: 6,
+            edits: vec![crate::provenance::ProvenEdit {
+                from: 0,
+                to: 6,
+                live_from: 0,
+                live_to: 6,
+                donor: DonorV1::At { at: 0 },
+            }],
+        }
+    }
+
+    #[test]
+    fn base_replaces_a_recorded_whole_word_only_if_raw_run_properties_match() {
+        let seeded = paragraph("aKEEPz", json!({}));
+        let live = paragraph("bKEEPy", json!({}));
+        let proof = whole_word_replacement();
+        let base = diff_paragraph_v1(&seeded, &live, context()).unwrap();
+        let (recorded, _) =
+            diff_recorded_paragraph(&seeded, &live, context(), &proof, || None).unwrap();
+        assert_eq!(recorded.text_edits.len(), 1);
+        assert_eq!(base.text_edits.len(), 2);
+
+        for (kept_property, last_property, uses_base) in [
+            ("", "", true),
+            ("<w:noProof/>", "", false),
+            ("<w:rtl/>", "", false),
+            ("<w:noProof/>", "<w:rPr><w:noProof/></w:rPr>", false),
+        ] {
+            let keep = if kept_property.is_empty() {
+                "<w:r><w:t>KEEP</w:t></w:r>".to_owned()
+            } else {
+                format!("<w:r><w:rPr>{kept_property}</w:rPr><w:t>KEEP</w:t></w:r>")
+            };
+            let source = ParagraphPatchSource::new(format!(
+                "<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:r><w:t>a</w:t></w:r>{keep}<w:r>{last_property}<w:t>z</w:t></w:r></w:p>"
+            ));
+            let (patch, used_base) =
+                diff_recorded_paragraph(&seeded, &live, context(), &proof, || Some((&source, 0)))
+                    .unwrap();
+            assert_eq!(used_base, uses_base, "{kept_property} {last_property}");
+            if uses_base {
+                assert_eq!(patch, base);
+                let xml = source
+                    .base_preserving_more_runs(0, &patch, &recorded, 0)
+                    .unwrap();
+                assert!(xml.contains(&keep));
+            } else {
+                assert_eq!(patch, recorded);
+            }
+        }
+    }
+
+    #[test]
+    fn base_replaces_a_recorded_edit_that_crosses_a_permission_range() {
+        use docx_parse::serializer::{S13SaveRequest, write_docx_s13_parts_with_report};
+        use sha2::{Digest, Sha256};
+
+        let seeded = paragraph("aKEEPz", json!({}));
+        let live = paragraph("bKEEPy", json!({}));
+        let proof = whole_word_replacement();
+        let range = concat!(
+            r#"<w:permStart w:edGrp="everyone" w:id="7"/>"#,
+            "<w:r><w:rPr><w:noProof/></w:rPr><w:t>EE</w:t></w:r>",
+            r#"<w:permEnd w:id="7"/>"#,
+        );
+        let source = ParagraphPatchSource::new(format!(
+            r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:r><w:t>aK</w:t></w:r>{range}<w:r><w:t>Pz</w:t></w:r></w:p>"#
+        ));
+        let (recorded, _) =
+            diff_recorded_paragraph(&seeded, &live, context(), &proof, || None).unwrap();
+        let (patch, used_base) =
+            diff_recorded_paragraph(&seeded, &live, context(), &proof, || Some((&source, 0)))
+                .unwrap();
+        assert!(used_base);
+        assert_eq!(patch, diff_paragraph_v1(&seeded, &live, context()).unwrap());
+        let xml = source
+            .base_preserving_more_runs(0, &patch, &recorded, 0)
+            .unwrap();
+        assert!(xml.contains(range));
+
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{}</w:body></w:document>"#,
+            source.as_str()
+        );
+        let part = "word/document.xml";
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
+            "document": {"content": [{"type": "paragraph", "sourceOrdinal": 0, "content": [{
+                "type": "run", "content": [{"type": "text", "text": "bKEEPy"}]
+            }]}]},
+            "options": {"updateModifiedDate": false},
+            "paragraphIds": {"splicedParts": [{
+                "part": part, "sha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                "paragraphs": [0], "changed": [0], "paragraphPatches": [recorded]
+            }]}
+        }))
+        .unwrap();
+        let (_, report) =
+            write_docx_s13_parts_with_report(request, &[(part.to_owned(), xml.into_bytes())], None)
+                .unwrap();
+        assert_eq!(
+            report.warnings,
+            ["DOCX_MINIMAL_PATCH replace counts {\"marker\":1}"]
+        );
+    }
+
+    #[test]
+    fn reversed_recorded_ranges_do_not_produce_a_patch() {
+        let seeded = paragraph("abc", json!({}));
+        let live = paragraph("aXc", json!({}));
+        let proof = Proof {
+            seed_width: 3,
+            live_width: 3,
+            edits: vec![crate::provenance::ProvenEdit {
+                from: 1,
+                to: 0,
+                live_from: 1,
+                live_to: 0,
+                donor: DonorV1::At { at: 0 },
+            }],
+        };
+        let error =
+            diff_recorded_paragraph(&seeded, &live, context(), &proof, || None).unwrap_err();
+        assert_eq!(error, unproven_paragraph(0));
+    }
+
+    #[test]
+    fn unproven_donor_after_a_widened_run_edit_does_not_produce_a_patch() {
+        let seeded = paragraph("abc", json!({}));
+        let mut live = paragraph("a", json!({}));
+        live[0].attributes.insert(
+            "characterSpacing".to_owned(),
+            crate::seed::any_from_value(json!({ "spacing": 20 })).unwrap(),
+        );
+        live.insert(1, paragraph("Xc", json!({})).remove(0));
+        let proof = Proof {
+            seed_width: 3,
+            live_width: 3,
+            edits: vec![crate::provenance::ProvenEdit {
+                from: 1,
+                to: 2,
+                live_from: 1,
+                live_to: 2,
+                donor: DonorV1::At { at: 0 },
+            }],
+        };
+        let base = diff_paragraph_v1(&seeded, &live, context()).unwrap();
+        assert_eq!(base.run_edits.len(), 1);
+        assert_eq!(base.text_edits.len(), 1);
+        let error =
+            diff_recorded_paragraph(&seeded, &live, context(), &proof, || None).unwrap_err();
+        assert_eq!(error, unproven_paragraph(0));
+    }
+
+    #[test]
+    fn a_run_clear_beside_a_marker_change_keeps_the_reason_of_the_run_clear() {
+        let fonts = json!({ "ascii": "Calibri", "asciiTheme": "minorHAnsi" });
+        let spacing = json!({ "spacing": 20 });
+        let markers = [(1, "1".to_owned(), false)];
+        for (key, value, detail) in [
+            ("fontFamily", fonts, "ambiguous: theme font"),
+            ("characterSpacing", spacing, "key:characterSpacing"),
+        ] {
+            let mut before = paragraph("abc", json!({}));
+            before[0]
+                .attributes
+                .insert(key.to_owned(), crate::seed::any_from_value(value).unwrap());
+            let after = paragraph("abc", json!({}));
+            let patch = diff_paragraph_v1(&before, &after, context()).unwrap();
+            assert_eq!(patch.run_edits.len(), 1);
+            let marked = PatchContext {
+                seeded_markers: &markers,
+                ..context()
+            };
+            let legacy = diff_paragraph_v1(&before, &after, marked).unwrap_err();
+            assert!(legacy.detail.starts_with(detail), "{}", legacy.detail);
+        }
     }
 
     #[test]

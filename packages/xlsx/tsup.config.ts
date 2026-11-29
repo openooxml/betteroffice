@@ -1,23 +1,24 @@
 import { defineConfig } from 'tsup';
 import { copyFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
+import { buildWorkerStubs } from '../../scripts/worker-stub';
 
 export default defineConfig((options) => ({
   entry: {
     index: 'src/index.ts',
+    'wasm-preflight': 'src/wasm/preflight.ts',
     headless: 'src/headless.ts',
     worker: 'src/worker.ts',
     collaboration: 'src/collaboration/index.ts',
-    xlsxSessionWorker: 'src/session/worker.ts',
-    'sessionWorker.browser': 'src/session/sessionWorker.browser.ts',
-    'sessionScope.browser': 'src/session/sessionScope.browser.ts',
+    xlsxWorkerStart: 'src/session/workerStart.ts',
+    'xlsxSessionWorker.node': 'src/session/worker.node.ts',
     'sessionWorker.node': 'src/session/sessionWorker.node.ts',
-    'sessionScope.node': 'src/session/sessionScope.node.ts',
+    'sessionWorker.missing': 'src/session/sessionWorker.missing.ts',
   },
   format: ['esm'],
   dts: true,
   splitting: true,
-  external: ['#session-worker', '#session-scope'],
+  external: ['#session-worker'],
   sourcemap: false,
   clean: true,
   treeshake: true,
@@ -27,8 +28,11 @@ export default defineConfig((options) => ({
   },
   onSuccess: async () => {
     const out = options.outDir ?? 'dist';
-    await rename(join(out, 'xlsxSessionWorker.js'), join(out, 'xlsxSessionWorker.mjs'));
-    await mkdir(join(out, 'generated/raster'), { recursive: true });
+    await buildWorkerStubs('xlsx', out, { browserFonts: true });
+    await rename(join(out, 'xlsxSessionWorker.node.js'), join(out, 'xlsxSessionWorker.node.mjs'));
+    await mkdir(join(out, 'generated'), { recursive: true });
+    await mkdir(join(out, 'generated/preflight'), { recursive: true });
+    await copyFile('src/wasm/generated/preflight/xlsx_preflight_bg.wasm', join(out, 'generated/preflight/xlsx_preflight_bg.wasm'));
     await copyFile(
       'src/wasm/generated/xlsx_wasm_bg.wasm',
       join(out, 'generated/xlsx_wasm_bg.wasm')
@@ -36,14 +40,6 @@ export default defineConfig((options) => ({
     await copyFile(
       'src/wasm/generated/xlsx_wasm_lean_bg.wasm',
       join(out, 'generated/xlsx_wasm_lean_bg.wasm')
-    );
-    await copyFile(
-      'src/wasm/generated/raster/xlsx_raster_bg.wasm',
-      join(out, 'generated/raster/xlsx_raster_bg.wasm')
-    );
-    await copyFile(
-      'src/wasm/generated/xlsx_wasm_lean_bg.wasm',
-      'dist/generated/xlsx_wasm_lean_bg.wasm'
     );
   },
 }));

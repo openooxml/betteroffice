@@ -41,6 +41,7 @@ docx-layout.workspace = true
 docx-parse.workspace = true
 foldhash = { version = "0.2", default-features = false }
 libm.workspace = true
+memchr = "2"
 ooxml-diff.workspace = true
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
@@ -58,5 +59,6 @@ wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 
 [dev-dependencies]
+docx-parse = { workspace = true, features = ["test-support"] }
 ooxml-font-preflight = { package = "betteroffice-ooxml-font-preflight", path = "../ooxml-font-preflight" }
 docx-layout = { workspace = true, features = ["test-support"] }

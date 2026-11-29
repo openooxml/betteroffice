@@ -1,6 +1,6 @@
 {
   "name": "@betteroffice/xlsx-react",
-  "version": "0.5.1",
+  "version": "0.6.1",
   "description": "Excel-faithful React XLSX spreadsheet editor and viewer: full OOXML fidelity, real-time human + AI agent collaboration.",
   "keywords": [
     "xlsx",
@@ -29,14 +29,20 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./shortcuts": {
+      "types": "./dist/shortcuts.d.ts",
+      "import": "./dist/shortcuts.js",
+      "default": "./dist/shortcuts.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && tsup --config tsup.shortcuts.config.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {

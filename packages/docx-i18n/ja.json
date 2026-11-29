@@ -488,7 +488,9 @@
         "pageUp": "Page Up",
         "pageDown": "Page Down",
         "ctrl": "Ctrl",
-        "del": "Del"
+        "del": "Del",
+        "shift": "Shift",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "表が挿入されました",
     "tableDeleted": "表が削除されました"
   },
+  "pasteOptions": {
+    "button": "貼り付けオプション (Ctrl)",
+    "keepSource": "元の書式を保持",
+    "merge": "書式を結合",
+    "textOnly": "テキストのみ保持"
+  },
   "contextMenu": {
     "ariaLabel": "AI 操作メニュー",
     "textMenuAriaLabel": "テキスト編集メニュー",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "ドキュメントが読み込まれていません",
     "failedToLoad": "このドキュメントを開けませんでした",
     "failedToLoadDescription": "ファイルが破損しているか、このエディターでまだ読み取れないものが使われている可能性があります。",
+    "recoveryFailedDescription": "エディターが停止し、直前の変更を復元できませんでした。ファイル自体は破損していません。",
+    "failedToLoadDamaged": "ファイルが破損しているか、完全な Word 文書ではありません。",
+    "failedToLoadUnsupported": "この文書には、このエディターでまだ読み取れない内容が含まれています。",
     "editorUnavailable": "エディターを読み込めませんでした",
     "editorUnavailableDescription": "接続を確認してから、ページを再読み込みしてください。",
     "reloadPage": "ページの再読み込み",
@@ -725,6 +736,8 @@
     "failedToParse": "ドキュメントを解析できませんでした",
     "linkRemoved": "リンクが削除されました",
     "linkCopied": "リンクがクリップボードにコピーされました",
+    "pasteFailed": "貼り付けを完了できませんでした。何も変更されていません。",
+    "cutRefused": "選択範囲に切り取りできないオブジェクトが含まれています。何も変更されていません。",
     "failedToSave": "ドキュメントを保存できませんでした",
     "documentInput": "ドキュメント入力",
     "documentPreview": "ドキュメントのプレビュー",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "{number} ページ",
+    "unbuiltPagesNotMirrored": "{from} ページから {to} ページはまだ閲覧ビューに含まれていません。",
+    "goToPage": "{number} ページに移動",
     "headerLabel": "ページ ヘッダー",
     "footerLabel": "ページ フッター",
+    "chartNoData": "データなし",
+    "pictureName": "図",
+    "bulletMarker": "行頭文字",
     "selected": "選択中",
     "selectionCleared": "選択が解除されました",
     "commentedText": "コメント付きテキスト",
@@ -854,7 +872,7 @@
       "targetChanged": "この操作の対象コンテンツが適用される前に変更されました。",
       "commandFailed": "コマンドを完了できませんでした。",
       "permissionDenied": "ホスト アプリケーションがこのプラグインによるこのコマンドの使用を許可していません。",
-      "unsupportedPolicy": "プラグインはまだこのコマンドを実行できません。代わりに編集バッチを使用してください。",
+      "unsupportedPolicy": "このコマンドには、プラグイン自体の UI 内でのユーザー操作が必要です。",
       "pluginUnavailable": "プラグインは現在アクティブではありません。",
       "aborted": "コマンドが実行される前にプラグインの操作がキャンセルされました。"
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "プラグイン",
     "panelTabs": "プラグイン パネル",
     "collapsePanel": "{title} を折りたたむ",
-    "expandPanel": "{title} を展開する"
+    "expandPanel": "{title} を展開する",
+    "miniToolbar": "選択範囲の書式"
   }
 }

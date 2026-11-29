@@ -15,19 +15,24 @@ use super::source::{
     story_root,
 };
 use super::*;
+use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
 use crate::ops::{Chunk, ChunkKind};
 use crate::queries::revision_parts;
-use crate::read_types::{block_control_id, control_metadata, inline_control_id, nested_control_id};
+use crate::read_types::{
+    block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
+    payload_str as any_str,
+};
 use crate::seed::{SourceMetadata, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
 use crate::{
     COMMENTS, DEL, EditingDoc, INS, KIND_KEY, TextRange, decode_anchor, map_string, story_ref,
+    story_text,
 };
 
 /// Nesting levels of tables, block controls and field results the walk descends.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 /// Stream units one export visits before it stops.
 const MAX_VISITED: usize = 4_000_000;
 /// Diagnostics one export returns.
@@ -77,13 +82,6 @@ fn any_text(value: Option<&Any>) -> Option<String> {
         }
         Any::Number(value) => Some(value.to_string()),
         Any::BigInt(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn any_str(value: Option<&Any>) -> Option<&str> {
-    match present(value)? {
-        Any::String(value) => Some(value),
         _ => None,
     }
 }
@@ -581,6 +579,7 @@ struct Budget {
 struct Exporter<'a> {
     options: &'a Resolved,
     source: Option<&'a SourceMetadata>,
+    package_depth: usize,
     content: DocxStructuredContent,
     budget: Budget,
     /// The root subtree under construction: its blocks and a lower bound of its size.
@@ -642,7 +641,13 @@ fn walk(
     let source = doc.source_metadata();
     walk_with(
         doc,
-        Exporter::new(options, source.as_deref(), scope, reserve),
+        Exporter::new(
+            options,
+            source.as_deref(),
+            doc.package_depth.get(),
+            scope,
+            reserve,
+        ),
     )
 }
 
@@ -669,6 +674,7 @@ impl<'a> Exporter<'a> {
     fn new(
         options: &'a Resolved,
         source: Option<&'a SourceMetadata>,
+        package_depth: usize,
         scope: AnchorScope,
         reserve: bool,
     ) -> Self {
@@ -695,6 +701,7 @@ impl<'a> Exporter<'a> {
         Self {
             options,
             source,
+            package_depth,
             budget: Budget {
                 max_bytes: options.max_bytes,
                 max_blocks: options.max_blocks,
@@ -729,10 +736,6 @@ impl<'a> Exporter<'a> {
 
     fn read(&self) -> Option<&'a ReadSource> {
         self.source.map(SourceMetadata::read)
-    }
-
-    fn numbering(&self) -> Option<Arc<docx_parse::NumberingMap>> {
-        self.source.map(SourceMetadata::numbering)
     }
 
     /// The move revisions of a story's provenance.
@@ -936,7 +939,7 @@ impl<'a> Exporter<'a> {
 
     fn story_units<T: ReadTxn>(views: &Views<'_, T>, story: &str) -> usize {
         let txn = views.txn();
-        story_ref(txn, story).map_or(0, |text| yrs::Text::len(&text, txn) as usize)
+        story_text(txn, story).map_or(0, |text| yrs::Text::len(&text, txn) as usize)
     }
 
     /// Stops the export before a story whose projection would outgrow the remaining budget.
@@ -959,6 +962,7 @@ impl<'a> Exporter<'a> {
                 .push(Rc::new(EditingDoc::new(SCRATCH_CLIENT_ID)));
         }
         let doc = Rc::clone(&self.scratch[self.reading]);
+        doc.package_depth.set(self.package_depth);
         let provenance =
             crate::seed::seed_blocks(&doc, self.source, &[(story.to_owned(), blocks)])?;
         Ok((doc, provenance))
@@ -1326,7 +1330,7 @@ impl<'a> Exporter<'a> {
                         .iter()
                         .filter_map(|anchor| decode_anchor(anchor).ok())
                         .filter_map(|anchor| {
-                            crate::story_ref(txn, &anchor.story).ok()?;
+                            story_text(txn, &anchor.story)?;
                             let start = sticky_offset(&anchor.start, txn)?.index;
                             let end = sticky_offset(&anchor.end, txn)?.index;
                             Some((anchor.story, start, end))
@@ -1473,7 +1477,7 @@ impl<'a> Exporter<'a> {
         owner: Option<Anchor>,
         part: Option<String>,
     ) {
-        let mut list = ListState::new(self.numbering());
+        let mut list = effective_list_state(self.source, views.txn());
         self.story_blocks(views, story, prov, owner, part, 0, &mut list, true);
         if !self.pending.is_empty() && !self.stopped {
             self.commit_notes();
@@ -1499,7 +1503,7 @@ impl<'a> Exporter<'a> {
             }
         };
         let txn = views.txn();
-        let text = story_ref(txn, story).ok()?;
+        let text = story_text(txn, story)?;
         let chunks = views.doc().chunk_snapshot(story, &text, txn);
         let (cut, beyond) = if complete {
             (u32::MAX, None)
@@ -2203,6 +2207,21 @@ impl<'a> Exporter<'a> {
                     story: ctx.story.clone(),
                     table_index: index,
                 });
+                if crate::unavailable_tables::lacks_payload(|key| payload.contains_key(key)) {
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Error,
+                        Some(anchor.clone()),
+                        crate::unavailable_tables::TABLE_UNAVAILABLE,
+                    );
+                    return Some(Block {
+                        id: String::new(),
+                        anchor,
+                        content: BlockKind::Unsupported {
+                            element: "w:tbl".to_owned(),
+                        },
+                    });
+                }
                 if ins || del {
                     return Some(self.unreconstructed(
                         anchor,
@@ -3253,6 +3272,22 @@ impl<'a> Exporter<'a> {
             }
             "field" => self.field(ctx, payload, &base, depth),
             "image" => self.image(ctx, payload, &anchor, drawing_from_payload(payload, true)),
+            crate::seed::RAW_INLINE_KIND => {
+                let element =
+                    super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
+                let message = format!("An inline {element} is not represented in the export.");
+                self.note(
+                    DiagnosticCode::UnsupportedContent,
+                    Severity::Warning,
+                    Some(anchor.clone()),
+                    message,
+                );
+                InlineKind::Unsupported {
+                    element,
+                    alt_text: None,
+                    drawing: None,
+                }
+            }
             "opaqueDrawing" => {
                 let element =
                     super::source::element_name(any_str(payload.get("xml")).unwrap_or_default());
@@ -3292,7 +3327,7 @@ impl<'a> Exporter<'a> {
                     "shape" => {
                         let shape = any_str(payload.get("shapeJson"))
                             .filter(|json| self.fits(json.len()))
-                            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+                            .and_then(|json| payload_json(json, self.package_depth));
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3418,7 +3453,7 @@ impl<'a> Exporter<'a> {
                 locked: false,
             };
         }
-        let data = data.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        let data = data.and_then(|json| payload_json(json, self.package_depth));
         let has_nodes = |key: &str| {
             data.as_ref()
                 .and_then(|data| data.get(key))
@@ -3450,8 +3485,23 @@ impl<'a> Exporter<'a> {
         } else if !has_result {
             CachedResult::Missing
         } else if let Some(projected) = projected {
+            let entry_runs =
+                if any_str(payload.get("spanningFieldProjection")) == Some("unlinkedToc") {
+                    data.as_ref()
+                        .and_then(crate::seed::unlinked_toc_entry_runs)
+                        .map_or(0, |runs| runs.len())
+                } else {
+                    0
+                };
             CachedResult::Inline {
-                inlines: self.projected_result_inlines(ctx, &nodes, projected, &base.anchor, depth),
+                inlines: self.projected_result_inlines(
+                    ctx,
+                    &nodes,
+                    entry_runs,
+                    projected,
+                    &base.anchor,
+                    depth,
+                ),
             }
         } else if simple_result(&nodes) {
             CachedResult::Inline {
@@ -3503,13 +3553,12 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    /// The inlines of a field result whose hyperlinks and nested fields the stream holds before
-    /// the field: those come from the stream as they are now, the other result nodes from the
-    /// field's parsed content, in result order and anchored to the field.
+    /// A field's cached result with its live projected children in source order.
     fn projected_result_inlines(
         &mut self,
         ctx: &StoryCtx,
         nodes: &[Value],
+        entry_runs: usize,
         projected: Vec<(i64, Vec<Inline>)>,
         owner: &Anchor,
         depth: usize,
@@ -3522,7 +3571,7 @@ impl<'a> Exporter<'a> {
         let mut pending: Vec<Value> = Vec::new();
         for (index, node) in nodes.iter().enumerate() {
             let kind = node.get("type").and_then(Value::as_str);
-            if !matches!(kind, Some("hyperlink" | "simpleField")) {
+            if index >= entry_runs && !matches!(kind, Some("hyperlink" | "simpleField")) {
                 pending.push(node.clone());
                 continue;
             }
@@ -3600,7 +3649,6 @@ impl<'a> Exporter<'a> {
                 return None;
             }
         };
-        let mut list = ListState::new(self.numbering());
         let prov = Prov::Scratch(Rc::new(ScratchProv {
             provenance,
             raw_anchors: HashMap::new(),
@@ -3610,6 +3658,7 @@ impl<'a> Exporter<'a> {
         self.reading += 1;
         let built = {
             let txn = doc.yrs_doc().transact();
+            let mut list = effective_list_state(self.source, &txn);
             let mut views = Views::new(&doc, &txn);
             self.story_blocks(
                 &mut views,
@@ -4211,7 +4260,7 @@ fn content_fingerprint<T: ReadTxn>(
         .collect();
     let mut units = 0usize;
     for id in &ids {
-        let text = story_ref(txn, id).ok()?;
+        let text = story_text(txn, id)?;
         units = units.saturating_add(yrs::Text::len(&text, txn) as usize);
     }
     if units > capacity {
@@ -4219,7 +4268,7 @@ fn content_fingerprint<T: ReadTxn>(
     }
     let mut stories = Vec::new();
     for id in ids {
-        let text = story_ref(txn, id).ok()?;
+        let text = story_text(txn, id)?;
         let chunks = views.doc().chunk_snapshot(id, &text, txn);
         let units: Vec<Value> = chunks
             .iter()
@@ -4251,7 +4300,7 @@ fn set_identities_aside(value: &mut Value, prefix: &str) {
     match value {
         Value::Object(object) => {
             object.remove(crate::PARA_ID);
-            for key in ["fieldResultBlocks", "fieldCodeMarks"] {
+            for key in ["fieldResultBlocks", "fieldCodeMarks", "fieldSpanBlocks"] {
                 if let Some(Value::Array(ids)) = object.get_mut(key) {
                     ids.iter_mut().for_each(|id| *id = Value::Null);
                 }
@@ -4476,7 +4525,7 @@ mod tests {
         for limit in 1..40 {
             let source = doc.source_metadata();
             let mut exporter =
-                Exporter::new(&options, source.as_deref(), AnchorScope::Session, false);
+                Exporter::new(&options, source.as_deref(), 0, AnchorScope::Session, false);
             exporter.budget.max_visited = limit;
             let content = walk_with(&doc, exporter);
             let blocks = &content.stories[0].blocks;
@@ -4521,7 +4570,7 @@ mod tests {
             })
             .unwrap();
             let txn = doc.yrs_doc().transact();
-            let mut exporter = Exporter::new(&options, None, AnchorScope::Session, false);
+            let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
             exporter.story_ids = txn
                 .get_map(crate::STORIES)
                 .map(|stories| stories.keys(&txn).map(str::to_owned).collect())
@@ -4575,7 +4624,7 @@ mod tests {
         doc.seed_story("body", &["One", "Two", "Three", "Four"].map(paragraph))
             .unwrap();
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
-        let mut exporter = Exporter::new(&options, None, AnchorScope::Session, false);
+        let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
         exporter.budget.max_visited = 5;
         let content = walk_with(&doc, exporter);
         assert!(content.truncated);

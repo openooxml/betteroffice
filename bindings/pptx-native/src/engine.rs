@@ -1,8 +1,11 @@
 use std::cell::{Cell, RefCell};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use betteroffice_fonts::{
+    BundledFonts, FontLoading, FontManager, FontPack, FontSource, set_default_font_source,
+};
 use napi::bindgen_prelude::{
     ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Undefined,
 };
@@ -10,10 +13,94 @@ use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
 use pptx_engine::{Document, EngineError, ErrorKind, Host, Renderer};
 
+#[napi(catch_unwind, js_name = "font_preflight")]
+pub fn font_preflight(env: Env, bytes: Uint8Array, active_slide: u32) -> Result<String> {
+    ooxml_font_preflight::pptx_font_preflight(&bytes, active_slide as usize)
+        .map(|result| result.to_json())
+        .map_err(|error| {
+            let message = error.to_string();
+            match env.throw(&message) {
+                Ok(()) => Error::new(Status::PendingException, message),
+                Err(error) => error,
+            }
+        })
+}
+
+/// Internal, called by the package loader.
+#[napi(catch_unwind, js_name = "configureFontPacks")]
+pub fn configure_font_packs(
+    env: Env,
+    latin: Option<String>,
+    intl: Option<String>,
+    cjk: Option<String>,
+) -> Result<bool> {
+    static CONFIGURED: Mutex<bool> = Mutex::new(false);
+    let mut configured = CONFIGURED.lock().unwrap_or_else(|error| error.into_inner());
+    if *configured {
+        return Ok(false);
+    }
+    let directories = [
+        (FontPack::Latin, latin),
+        (FontPack::Intl, intl),
+        (FontPack::Cjk, cjk),
+    ]
+    .into_iter()
+    .filter_map(|(pack, directory)| directory.map(|directory| (pack, directory.into())))
+    .collect();
+    let fonts = BundledFonts::from_pack_directories(directories)
+        .map_err(|error| throw_error(&env, &error.to_string()))?;
+    let diagnostics = fonts
+        .pack_diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            serde_json::json!({
+                "pack": diagnostic.pack.as_str(),
+                "reason": diagnostic.reason(),
+                "detail": diagnostic.to_string(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let _ = PACK_DIAGNOSTICS.set(serde_json::Value::Array(diagnostics).to_string());
+    let installed = set_default_font_source(FontSource::Provider(Arc::new(fonts))).is_ok();
+    *configured = true;
+    Ok(installed)
+}
+
+static PACK_DIAGNOSTICS: OnceLock<String> = OnceLock::new();
+
+/// Internal: the installed font packs `configureFontPacks` left out, and why, as JSON.
+#[napi(catch_unwind, js_name = "fontPackDiagnosticsJson")]
+pub fn font_pack_diagnostics_json() -> String {
+    PACK_DIAGNOSTICS
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "[]".into())
+}
+
+fn font_manager(env: &Env) -> Result<&'static FontManager> {
+    static MANAGER: OnceLock<FontManager> = OnceLock::new();
+    if let Some(manager) = MANAGER.get() {
+        return Ok(manager);
+    }
+    let manager = FontManager::new(&FontSource::default(), FontLoading::OnDemand)
+        .map_err(|error| throw_error(env, &error.to_string()))?;
+    Ok(MANAGER.get_or_init(|| manager))
+}
+
 #[napi(object)]
 pub struct DecodedFontFace {
     pub font: Uint8Array,
     pub payload: Option<Uint8Array>,
+}
+
+#[napi(object)]
+pub struct ShapeRectPreviewRequest {
+    pub slide_id: String,
+    pub shape_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// Decodes one font pack face using this engine's linked decoder.
@@ -62,6 +149,14 @@ struct EngineCall {
 
 impl EngineCall {
     fn new(env: Env) -> Self {
+        Self::enter(env)
+    }
+
+    fn release(env: Env) -> Self {
+        Self::enter(env)
+    }
+
+    fn enter(env: Env) -> Self {
         Self {
             env,
             previous_object: CURRENT_OBJECT.replace(std::ptr::null()),
@@ -135,6 +230,69 @@ fn throw_error(env: &Env, message: &str) -> Error {
     }
 }
 
+/// `{ slide }` and `{ scale, background, maxShadowPixels }` as the JS handle sends them.
+fn png_request(
+    target_json: &str,
+    options_json: &str,
+) -> std::result::Result<(u32, pptx_engine::PngOptions), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Target {
+        slide: u32,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Options {
+        scale: Option<f64>,
+        background: Option<String>,
+        max_shadow_pixels: Option<u64>,
+    }
+    let target: Target = serde_json::from_str(target_json)
+        .map_err(|_| "png-invalid: target must be { slide } with a slide index".to_owned())?;
+    let options: Options = serde_json::from_str(options_json)
+        .map_err(|error| format!("png-invalid: bad options: {error}"))?;
+    let mut png = pptx_engine::PngOptions::default();
+    if let Some(scale) = options.scale {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("png-invalid: scale must be finite and positive".to_owned());
+        }
+        png.scale = scale as f32;
+        if !png.scale.is_finite() {
+            return Err(format!(
+                "png-too-large: scale {scale} is past any slide size"
+            ));
+        }
+    }
+    if let Some(budget) = options.max_shadow_pixels {
+        png.max_shadow_pixels = budget;
+    }
+    png.background = match options.background.as_deref() {
+        None | Some("slide") => pptx_engine::PngBackground::Slide,
+        Some("transparent") => pptx_engine::PngBackground::Transparent,
+        Some(color) if color.starts_with('#') => {
+            pptx_engine::PngBackground::Color(color.to_owned())
+        }
+        Some(other) => {
+            return Err(format!(
+                "png-invalid: background must be \"slide\", \"transparent\", or a #rrggbb color, not {other:?}"
+            ));
+        }
+    };
+    Ok((target.slide, png))
+}
+
+/// Prefixes a render failure with what kind it is, as the other native PNG methods do.
+fn png_error(message: &str) -> String {
+    let kind = if message.contains("no font has been registered") {
+        "png-font-unavailable"
+    } else if message.contains("px limit") {
+        "png-too-large"
+    } else {
+        "png-invalid"
+    };
+    format!("{kind}: {message}")
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
     let result = (|| -> Result<()> {
         let (name, code) = match error.kind {
@@ -168,6 +326,8 @@ pub struct PptxDocument {
 pub struct PptxRenderer {
     inner: Option<Renderer>,
     failure: Failure,
+    #[cfg(feature = "test-hooks")]
+    panic_next_png: Cell<bool>,
 }
 
 impl PptxDocument {
@@ -180,6 +340,10 @@ impl PptxDocument {
 
     fn document_mut(&mut self, env: Env) -> Result<&mut Document> {
         enter_object(&self.failure, env)?;
+        self.inner_mut(env)
+    }
+
+    fn inner_mut(&mut self, env: Env) -> Result<&mut Document> {
         self.inner
             .as_mut()
             .ok_or_else(|| throw_error(&env, "PptxDocument was freed"))
@@ -207,7 +371,18 @@ impl Default for PptxRenderer {
         Self {
             inner: Some(Renderer::new()),
             failure: RefCell::new(None),
+            #[cfg(feature = "test-hooks")]
+            panic_next_png: Cell::new(false),
         }
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[napi]
+impl PptxRenderer {
+    #[napi(catch_unwind, js_name = "panicNextPngForTest")]
+    pub fn panic_next_png_for_test(&self) {
+        self.panic_next_png.set(true);
     }
 }
 
@@ -226,7 +401,7 @@ impl PptxDocument {
 impl PptxDocument {
     #[napi(catch_unwind)]
     pub fn free(&mut self, env: Env) {
-        let _call = EngineCall::new(env);
+        let _call = EngineCall::release(env);
         self.inner = None;
     }
 
@@ -588,8 +763,8 @@ impl PptxDocument {
 
     #[napi(catch_unwind)]
     pub fn clear_update_observation(&mut self, env: Env) -> Result<()> {
-        let _call = EngineCall::new(env);
-        self.document_mut(env)?.clear_update_observation();
+        let _call = EngineCall::release(env);
+        self.inner_mut(env)?.clear_update_observation();
         Ok(())
     }
 
@@ -1033,7 +1208,7 @@ impl PptxRenderer {
 
     #[napi(catch_unwind)]
     pub fn free(&mut self, env: Env) {
-        let _call = EngineCall::new(env);
+        let _call = EngineCall::release(env);
         self.inner = None;
     }
 
@@ -1050,7 +1225,7 @@ impl PptxRenderer {
         let renderer = self.renderer_mut(env)?;
         let bytes = bytes.to_vec();
         renderer
-            .register_font(&family, bold, italic, &bytes)
+            .register_font(&family, bold, italic, bytes)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1067,7 +1242,7 @@ impl PptxRenderer {
         let renderer = self.renderer_mut(env)?;
         let bytes = bytes.to_vec();
         renderer
-            .register_fallback_font(&family, bold, italic, &bytes)
+            .register_fallback_font(&family, bold, italic, bytes)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1097,6 +1272,80 @@ impl PptxRenderer {
         renderer
             .layout_slide_json(document.session(), slide_index)
             .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn export_slide_json(
+        &mut self,
+        env: Env,
+        document: &PptxDocument,
+        slide_index: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        let renderer = self.renderer_mut(env)?;
+        let _document_call = EngineCall::new(env);
+        let document = document.document(env)?;
+        renderer
+            .export_slide_json(document.session(), slide_index)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// Internal: registers the faces one slide needs from the installed font packs.
+    #[napi(catch_unwind, js_name = "registerDefaultFonts")]
+    pub fn register_default_fonts(
+        &mut self,
+        env: Env,
+        document: &PptxDocument,
+        slide_index: u32,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let manager = font_manager(&env)?;
+        let renderer = self.renderer_mut(env)?;
+        let _document_call = EngineCall::new(env);
+        let document = document.document(env)?;
+        renderer
+            .register_default_fonts(document.session(), slide_index, manager)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn render_png_target(
+        &mut self,
+        env: Env,
+        document: &PptxDocument,
+        target_json: String,
+        options_json: String,
+    ) -> Result<Uint8Array> {
+        let _call = EngineCall::new(env);
+        let (slide, options) = png_request(&target_json, &options_json)
+            .map_err(|message| throw_error(&env, &message))?;
+        #[cfg(feature = "test-hooks")]
+        let panic_next = self.panic_next_png.replace(false);
+        let renderer = self.renderer_mut(env)?;
+        let _document_call = EngineCall::new(env);
+        let document = document.document(env)?;
+        #[cfg(feature = "test-hooks")]
+        if panic_next {
+            panic!("panicNextPngForTest");
+        }
+        renderer
+            .render_png(document.session(), slide, &options)
+            .map_err(|error| match error.kind {
+                ErrorKind::Message => throw_error(&env, &png_error(&error.message)),
+                _ => map_error(env, error),
+            })
+            .and_then(|rendered| {
+                if rendered.unavailable_images > 0 {
+                    return Err(throw_error(
+                        &env,
+                        &format!(
+                            "png-picture-unavailable: {} picture(s) on this slide could not be drawn",
+                            rendered.unavailable_images
+                        ),
+                    ));
+                }
+                byte_result(env, rendered.bytes)
+            })
     }
 
     #[napi(catch_unwind)]
@@ -1261,6 +1510,47 @@ impl PptxRenderer {
         let document = document.document(env)?;
         renderer
             .layout_proposal_diff_slide_json(document.session(), &id, slide_index)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "previewShapeRectJson")]
+    pub fn preview_shape_rect_json(
+        &self,
+        env: Env,
+        document: &PptxDocument,
+        request: ShapeRectPreviewRequest,
+    ) -> Result<String> {
+        let coordinate = |value: f64| {
+            if value.is_finite()
+                && value.fract() == 0.0
+                && value >= i64::MIN as f64
+                && value <= i64::MAX as f64
+            {
+                Ok(value as i64)
+            } else {
+                Err(throw_error(
+                    &env,
+                    "shape rectangle coordinates must be integers",
+                ))
+            }
+        };
+        let rect = pptx_edit::ShapeRect {
+            x: coordinate(request.x)?,
+            y: coordinate(request.y)?,
+            width: coordinate(request.width)?,
+            height: coordinate(request.height)?,
+        };
+        let _call = EngineCall::new(env);
+        let renderer = self.renderer(env)?;
+        let _document_call = EngineCall::new(env);
+        let document = document.document(env)?;
+        renderer
+            .preview_shape_rect_json(
+                document.session(),
+                &request.slide_id,
+                &request.shape_id,
+                rect,
+            )
             .map_err(|error| map_error(env, error))
     }
 }

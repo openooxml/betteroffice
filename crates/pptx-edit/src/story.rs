@@ -4,7 +4,7 @@ use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 use yrs::branch::{Branch, BranchPtr};
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
+use yrs::types::text::{Diff, YChange};
 use yrs::updates::{decoder::Decode, encoder::Encode};
 use yrs::{
     Any, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
@@ -43,9 +43,11 @@ const ALIGNMENTS: [&str; 7] = ["l", "ctr", "r", "just", "justLow", "dist", "thai
 
 /// The values land in schema-typed attributes, so junk must fail the edit
 /// rather than the file.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_style_values(
     font_family: Option<&str>,
     underline: Option<&str>,
+    strike: Option<&str>,
     color: Option<&str>,
     font_size_pt: Option<f64>,
     spacing_pt: Option<f64>,
@@ -60,6 +62,13 @@ pub(crate) fn validate_style_values(
     {
         return Err(EditError::InvalidText(format!(
             "unrecognized underline type {underline:?}"
+        )));
+    }
+    if let Some(strike) = strike
+        && !["noStrike", "sngStrike", "dblStrike"].contains(&strike)
+    {
+        return Err(EditError::InvalidText(format!(
+            "unrecognized strike type {strike:?}"
         )));
     }
     if let Some(color) = color {
@@ -130,7 +139,7 @@ pub(crate) fn seed_story(
             if !run.text.is_empty() {
                 let style = style_from_run_properties(&run.properties, theme);
                 let index = story.len(txn);
-                insert_styled_text(&story, txn, index, &run.text, &style);
+                insert_styled_text(&story, txn, index, &run.text, &style, false, None);
             }
         }
         let bullet_json = paragraph
@@ -162,7 +171,7 @@ pub(crate) fn seed_plain_story(
 ) -> TextRef {
     let story = stories.insert(txn, story_id, TextPrelim::new(""));
     if !text.is_empty() {
-        insert_styled_text(&story, txn, 0, text, style);
+        insert_styled_text(&story, txn, 0, text, style, false, None);
     }
     append_pilcrow(&story, txn, paragraph_id, None, 0, None);
     story
@@ -273,6 +282,14 @@ fn styled_characters<'a>(
         .collect()
 }
 
+enum TextInsertion<'a> {
+    Typing,
+    WithEastAsian {
+        family: Option<&'a str>,
+        inherit_strike: bool,
+    },
+}
+
 fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
     story
         .paragraphs
@@ -320,6 +337,7 @@ impl DeckSession {
     pub fn resolve_caret_anchor(&self, anchor: &CaretAnchor) -> Option<u32> {
         let txn = self.doc.transact();
         let story = story_ref(&txn, &anchor.story_id).ok()?;
+        self.story_owners.owner(&txn, &anchor.story_id).ok()??;
         let offset = anchor.position.get_offset(&txn)?;
         let expected = BranchPtr::from(<TextRef as AsRef<Branch>>::as_ref(&story));
         if offset.branch != expected {
@@ -365,6 +383,7 @@ impl DeckSession {
                 validate_style_values(
                     style.font_family.as_deref(),
                     style.underline.as_deref(),
+                    style.strike.as_deref(),
                     style.color.as_deref(),
                     style.font_size_pt,
                     style.spacing_pt,
@@ -512,63 +531,19 @@ impl DeckSession {
                     self.remove_replacement_paragraph(context, story_id, marker, suffix == 0)?;
                 }
             }
-            let current = self.story(story_id)?;
+            let (current, east_asian_fonts) = {
+                let txn = self.doc.transact();
+                let story = story_ref(&txn, story_id)?;
+                (
+                    snapshot_story(&story, &txn, story_id)?,
+                    story_east_asian_fonts(&story, &txn),
+                )
+            };
             if current.paragraphs.len() != new_count {
                 return Err(EditError::InvalidState(
                     "story replacement produced an unexpected paragraph count".into(),
                 ));
             }
-            let starts = paragraph_offsets(&current);
-            for (index, (paragraph, draft)) in
-                current.paragraphs.iter().zip(&draft_text).enumerate().rev()
-            {
-                let old = styled_characters(
-                    paragraph
-                        .runs
-                        .iter()
-                        .map(|run| (run.text.as_str(), &run.style)),
-                );
-                if old == *draft {
-                    continue;
-                }
-                let text_prefix = old.iter().zip(draft).take_while(|(a, b)| a == b).count();
-                let text_suffix = old
-                    .iter()
-                    .rev()
-                    .zip(draft.iter().rev())
-                    .take(old.len().min(draft.len()) - text_prefix)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let mut offset = starts[index]
-                    + old[..text_prefix]
-                        .iter()
-                        .map(|(character, _)| character.len_utf16() as u32)
-                        .sum::<u32>();
-                let removed = old[text_prefix..old.len() - text_suffix]
-                    .iter()
-                    .map(|(character, _)| character.len_utf16() as u32)
-                    .sum::<u32>();
-                if removed > 0 {
-                    self.delete_text(context, story_id, offset, offset + removed)?;
-                }
-                let middle = &draft[text_prefix..draft.len() - text_suffix];
-                let mut cursor = 0;
-                while cursor < middle.len() {
-                    let style = middle[cursor].1;
-                    let count = middle[cursor..]
-                        .iter()
-                        .take_while(|(_, candidate)| *candidate == style)
-                        .count();
-                    let text: String = middle[cursor..cursor + count]
-                        .iter()
-                        .map(|(character, _)| *character)
-                        .collect();
-                    self.insert_text(context, story_id, offset, &text, style)?;
-                    offset += text.encode_utf16().count() as u32;
-                    cursor += count;
-                }
-            }
-            let current = self.story(story_id)?;
             let starts = paragraph_offsets(&current);
             for (index, template) in templates.iter().enumerate() {
                 let Some(template) = template else { continue };
@@ -583,7 +558,100 @@ impl DeckSession {
                     )?;
                 }
             }
+            for (index, (paragraph, draft)) in
+                current.paragraphs.iter().zip(&draft_text).enumerate().rev()
+            {
+                let old = styled_characters(
+                    paragraph
+                        .runs
+                        .iter()
+                        .map(|run| (run.text.as_str(), &run.style)),
+                );
+                if old == *draft {
+                    continue;
+                }
+                let text_prefix = old
+                    .iter()
+                    .zip(draft)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                let text_suffix = old[text_prefix..]
+                    .iter()
+                    .rev()
+                    .zip(draft[text_prefix..].iter().rev())
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                let styled_prefix = old[..text_prefix]
+                    .iter()
+                    .zip(draft)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let styled_suffix = old[old.len() - text_suffix..]
+                    .iter()
+                    .rev()
+                    .zip(draft.iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let mut offset = starts[index]
+                    + old[..styled_prefix]
+                        .iter()
+                        .map(|(character, _)| character.len_utf16() as u32)
+                        .sum::<u32>();
+                let old_middle = &old[styled_prefix..old.len() - styled_suffix];
+                let middle = &draft[styled_prefix..draft.len() - styled_suffix];
+                let removed = old_middle
+                    .iter()
+                    .map(|(character, _)| character.len_utf16() as u32)
+                    .sum::<u32>();
+                let old_fonts: Vec<_> = paragraph
+                    .runs
+                    .iter()
+                    .zip(&east_asian_fonts[index])
+                    .flat_map(|(run, family)| {
+                        std::iter::repeat_n(family.as_deref(), run.text.chars().count())
+                    })
+                    .collect();
+                if removed > 0 {
+                    self.delete_text(context, story_id, offset, offset + removed)?;
+                }
+                let replacement_font = |position: usize| {
+                    let target = styled_prefix + position;
+                    let source = if target < text_prefix {
+                        target
+                    } else if target >= draft.len() - text_suffix {
+                        old.len() - (draft.len() - target)
+                    } else {
+                        return None;
+                    };
+                    old_fonts[source]
+                        .filter(|_| old[source].1.font_family == draft[target].1.font_family)
+                };
+                let mut cursor = 0;
+                while cursor < middle.len() {
+                    let style = middle[cursor].1;
+                    let font = replacement_font(cursor);
+                    let count = middle[cursor..]
+                        .iter()
+                        .enumerate()
+                        .take_while(|(index, (_, candidate))| {
+                            *candidate == style && replacement_font(cursor + *index) == font
+                        })
+                        .count();
+                    let text: String = middle[cursor..cursor + count]
+                        .iter()
+                        .map(|(character, _)| *character)
+                        .collect();
+                    let mode = TextInsertion::WithEastAsian {
+                        family: font,
+                        inherit_strike: false,
+                    };
+                    self.insert_text_with_style(context, story_id, offset, &text, (style, mode))?;
+                    offset += text.encode_utf16().count() as u32;
+                    cursor += count;
+                }
+            }
             let current = self.story(story_id)?;
+            let starts = paragraph_offsets(&current);
             for (index, paragraph) in paragraphs.iter().enumerate() {
                 if let Some(alignment) = paragraph.alignment.as_deref()
                     && current.paragraphs[index].alignment.as_deref() != Some(alignment)
@@ -616,7 +684,7 @@ impl DeckSession {
         properties: &ParagraphSnapshot,
     ) -> EditResult<()> {
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         let marker = selected_pilcrows(&story, &txn, story_id, paragraph_start, paragraph_start)
             .pop()
             .ok_or_else(|| EditError::InvalidState("missing replacement paragraph".into()))?;
@@ -688,18 +756,72 @@ impl DeckSession {
         text: &str,
         style: &TextStyle,
     ) -> EditResult<TextReceipt> {
+        self.insert_text_with_style(
+            context,
+            story_id,
+            index,
+            text,
+            (style, TextInsertion::Typing),
+        )
+    }
+
+    pub(crate) fn replace_text(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        style: &TextStyle,
+    ) -> EditResult<()> {
+        let family = if start < end && !text.is_empty() {
+            let txn = self.doc.transact();
+            let diffs = story_ref(&txn, story_id)?.diff(&txn, YChange::identity);
+            font_at(&diffs, start)
+                .filter(|(latin, _)| *latin == style.font_family.as_deref())
+                .and_then(|(_, east_asian)| east_asian)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        self.delete_text(context, story_id, start, end)?;
+        if !text.is_empty() {
+            let mode = TextInsertion::WithEastAsian {
+                family: family.as_deref(),
+                inherit_strike: true,
+            };
+            self.insert_text_with_style(context, story_id, start, text, (style, mode))?;
+        }
+        Ok(())
+    }
+
+    fn insert_text_with_style(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        index: u32,
+        text: &str,
+        insertion: (&TextStyle, TextInsertion<'_>),
+    ) -> EditResult<TextReceipt> {
+        let (style, mode) = insertion;
         validate_xml_text(text)?;
         validate_style_values(
             style.font_family.as_deref(),
             style.underline.as_deref(),
+            style.strike.as_deref(),
             style.color.as_deref(),
             style.font_size_pt,
             style.spacing_pt,
             style.baseline_pct,
             style.kern_pt,
         )?;
+        let inherited_strikes = if style.strike.as_deref() == Some("noStrike") {
+            self.inherited_story_strikes(story_id)?
+        } else {
+            Vec::new()
+        };
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         let final_pilcrow = final_pilcrow_index(&story, &txn)?;
         if index > final_pilcrow {
             return Err(EditError::OutOfBounds {
@@ -708,7 +830,42 @@ impl DeckSession {
             });
         }
         if !text.is_empty() {
-            insert_styled_text(&story, &mut txn, index, text, style);
+            let mut style = style.clone();
+            let diffs = story.diff(&txn, YChange::identity);
+            let clear_strike = style.strike.as_deref() == Some("noStrike") && {
+                let paragraph = markers_in(&diffs)
+                    .iter()
+                    .position(|(offset, _)| *offset >= index)
+                    .unwrap();
+                !inherited_strikes[paragraph]
+                    && strike_beside(&diffs, index).as_deref() != Some("noStrike")
+            };
+            if clear_strike {
+                style.strike = None;
+            }
+            let (east_asian, inherit_strike) = match mode {
+                TextInsertion::Typing => (
+                    inserted_east_asian_font(
+                        font_at(&diffs, index.saturating_sub(1)),
+                        style.font_family.as_deref(),
+                        || uses_east_asian_slot(text),
+                    ),
+                    true,
+                ),
+                TextInsertion::WithEastAsian {
+                    family,
+                    inherit_strike,
+                } => (family, inherit_strike),
+            };
+            insert_styled_text(
+                &story,
+                &mut txn,
+                index,
+                text,
+                &style,
+                inherit_strike && !clear_strike,
+                east_asian,
+            );
         }
         let length = text.encode_utf16().count() as u32;
         Ok(TextReceipt {
@@ -727,7 +884,7 @@ impl DeckSession {
         end: u32,
     ) -> EditResult<TextReceipt> {
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         check_text_range(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
         if end > start {
@@ -754,7 +911,7 @@ impl DeckSession {
         let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
         let source_xml = self.source_paragraph_xml(story_id)?;
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
         let final_index = final_pilcrow_index(&story, &txn)?;
         if start <= final_index && final_index < end {
@@ -857,25 +1014,45 @@ impl DeckSession {
         validate_style_values(
             patch.font_family.as_deref(),
             patch.underline.as_deref(),
+            patch.strike.as_deref(),
             patch.color.as_deref(),
             patch.font_size_pt,
             patch.spacing_pt,
             patch.baseline_pct,
             None,
         )?;
+        let inherited_strikes = if patch.strike.as_deref() == Some("noStrike") {
+            self.inherited_story_strikes(story_id)?
+        } else {
+            Vec::new()
+        };
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
-        for (segment_start, segment_end) in paragraph_text_segments(&story, &txn, start, end) {
+        for (paragraph_index, segment_start, segment_end) in
+            paragraph_text_segments(&story, &txn, start, end)
+        {
             for (key, value) in patch_values(patch) {
                 if let Some(value) = value {
-                    story.format(
-                        &mut txn,
-                        segment_start,
-                        segment_end - segment_start,
-                        Attrs::from([(Arc::from(key), value)]),
-                    );
+                    let value = if key == "strike"
+                        && patch.strike.as_deref() == Some("noStrike")
+                        && !inherited_strikes[paragraph_index]
+                    {
+                        Any::Null
+                    } else {
+                        value
+                    };
+                    let attrs = Attrs::from([(Arc::from(key), value)]);
+                    story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
+                }
+            }
+            if let Some(family) = patch.font_family.as_deref() {
+                let segment_text = text_in_range(&story, &txn, segment_start, segment_end);
+                if uses_east_asian_slot(&segment_text) {
+                    let attrs =
+                        Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), Any::from(family))]);
+                    story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
                 }
             }
         }
@@ -899,7 +1076,7 @@ impl DeckSession {
     ) -> EditResult<TextReceipt> {
         validate_alignment(alignment)?;
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
         let pilcrows = selected_pilcrows(&story, &txn, story_id, start, end);
@@ -930,7 +1107,7 @@ impl DeckSession {
         let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
         let (story, has_fields, inherited) = {
             let txn = self.doc.transact();
-            let story = story_ref(&txn, story_id)?;
+            let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
             if index > final_pilcrow {
                 return Err(EditError::OutOfBounds {
@@ -1006,7 +1183,7 @@ impl DeckSession {
         index: u32,
     ) -> EditResult<TextReceipt> {
         let txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         let final_pilcrow = final_pilcrow_index(&story, &txn)?;
         if index >= final_pilcrow {
             return Err(EditError::OutOfBounds {
@@ -1045,7 +1222,7 @@ impl DeckSession {
     ) -> EditResult<()> {
         let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
         let mut txn = self.transact_for(context);
-        let story = story_ref(&txn, story_id)?;
+        let story = self.story_mut(&txn, story_id)?;
         let markers = paragraph_markers(&story, &txn);
         let selected = markers
             .iter()
@@ -1092,12 +1269,17 @@ pub(crate) fn validate_story<T: ReadTxn>(
     let mut offset = 0;
     let mut pilcrows = Vec::new();
     for diff in story.diff(txn, YChange::identity) {
-        if let Some(kern) = diff.attributes.as_ref().and_then(|attrs| attrs.get("kern"))
-            && !valid_kern(kern)
-        {
-            return Err(EditError::InvalidState(format!(
-                "story {story_id} has a kern threshold outside 0-4000pt"
-            )));
+        if let Some(attrs) = diff.attributes.as_deref() {
+            if let Some(kern) = attrs.get("kern")
+                && !valid_kern(kern)
+            {
+                return Err(EditError::InvalidState(format!(
+                    "story {story_id} has a kern threshold outside 0-4000pt"
+                )));
+            }
+            if let Some(Any::String(family)) = attrs.get(EAST_ASIAN_FONT_FAMILY) {
+                validate_xml_text(family)?;
+            }
         }
         let length = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert {
@@ -1283,6 +1465,16 @@ pub(crate) fn story_ref<T: ReadTxn>(txn: &T, story_id: &str) -> EditResult<TextR
         .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))
 }
 
+impl DeckSession {
+    fn story_mut<T: ReadTxn>(&self, txn: &T, story_id: &str) -> EditResult<TextRef> {
+        let story = story_ref(txn, story_id)?;
+        self.story_owners
+            .owner(txn, story_id)?
+            .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))?;
+        Ok(story)
+    }
+}
+
 fn final_pilcrow_index<T: ReadTxn>(story: &TextRef, txn: &T) -> EditResult<u32> {
     validate_story(story, txn, "requested")?;
     Ok(story.len(txn) - 1)
@@ -1337,16 +1529,41 @@ fn selected_pilcrows<T: ReadTxn>(
 }
 
 fn paragraph_markers<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<(u32, MapRef)> {
+    markers_in(&story.diff(txn, YChange::identity))
+}
+
+fn markers_in(diffs: &[Diff<YChange>]) -> Vec<(u32, MapRef)> {
     let mut markers = Vec::new();
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in diffs {
+        if let Out::YMap(map) = &diff.insert {
+            markers.push((offset, map.clone()));
+        }
+        offset += out_len(&diff.insert);
+    }
+    markers
+}
+
+/// The literal strike of the run text typed at `index` joins: the text before the
+/// caret in its paragraph, else the text after it.
+fn strike_beside(diffs: &[Diff<YChange>], index: u32) -> Option<String> {
+    let mut offset = 0;
+    for diff in diffs {
         let length = out_len(&diff.insert);
-        if let Out::YMap(map) = diff.insert {
-            markers.push((offset, map));
+        if index <= offset + length {
+            if matches!(diff.insert, Out::Any(Any::String(_))) {
+                return diff
+                    .attributes
+                    .as_deref()
+                    .and_then(|attrs| any_string(attrs.get("strike")));
+            }
+            if index == offset {
+                return None;
+            }
         }
         offset += length;
     }
-    markers
+    None
 }
 
 fn source_paragraphs<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<ParagraphSource> {
@@ -1489,8 +1706,9 @@ fn paragraph_text_segments<T: ReadTxn>(
     txn: &T,
     start: u32,
     end: u32,
-) -> Vec<(u32, u32)> {
+) -> Vec<(usize, u32, u32)> {
     let mut segments = Vec::new();
+    let mut paragraph_index = 0;
     let mut paragraph_start = 0;
     let mut offset = 0;
     for diff in story.diff(txn, YChange::identity) {
@@ -1499,9 +1717,10 @@ fn paragraph_text_segments<T: ReadTxn>(
             let segment_start = start.max(paragraph_start);
             let segment_end = end.min(offset);
             if segment_start < segment_end {
-                segments.push((segment_start, segment_end));
+                segments.push((paragraph_index, segment_start, segment_end));
             }
             paragraph_start = offset + item_length;
+            paragraph_index += 1;
         }
         offset += item_length;
     }
@@ -1537,21 +1756,107 @@ fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> 
     output
 }
 
+const EAST_ASIAN_FONT_FAMILY: &str = "eastAsianFontFamily";
+
+pub(crate) fn uses_east_asian_slot(text: &str) -> bool {
+    !text.is_ascii()
+        && ooxml_text::font_slot_characters(text, false, false).any(|(_, slot)| slot == 2)
+}
+
+pub(crate) fn story_east_asian_fonts_by_id<T: ReadTxn>(
+    txn: &T,
+    story_id: &str,
+) -> EditResult<Vec<Vec<Option<String>>>> {
+    let story = story_ref(txn, story_id)?;
+    Ok(story_east_asian_fonts(&story, txn))
+}
+
+pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+) -> Vec<Vec<Option<String>>> {
+    let mut paragraphs = Vec::new();
+    let mut runs = Vec::new();
+    for diff in story.diff(txn, YChange::identity) {
+        match diff.insert {
+            Out::Any(Any::String(_)) => runs.push(
+                diff.attributes
+                    .as_deref()
+                    .and_then(|attrs| any_string(attrs.get(EAST_ASIAN_FONT_FAMILY))),
+            ),
+            Out::YMap(map) => {
+                if runs.is_empty() && map_string(&map, txn, "emptyStyleJson").is_some() {
+                    runs.push(None);
+                }
+                paragraphs.push(std::mem::take(&mut runs));
+            }
+            _ => {}
+        }
+    }
+    paragraphs
+}
+
+fn font_at(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<&str>)> {
+    let mut offset = 0;
+    for diff in diffs {
+        let length = out_len(&diff.insert);
+        if index < offset + length {
+            if matches!(diff.insert, Out::Any(Any::String(_))) {
+                let attrs = diff.attributes.as_deref();
+                let font = |key| match attrs.and_then(|attrs| attrs.get(key)) {
+                    Some(Any::String(value)) => Some(value.as_ref()),
+                    _ => None,
+                };
+                return Some((font("fontFamily"), font(EAST_ASIAN_FONT_FAMILY)));
+            }
+            return None;
+        }
+        offset += length;
+    }
+    None
+}
+
+fn inserted_east_asian_font<'a>(
+    anchor: Option<(Option<&str>, Option<&'a str>)>,
+    family: Option<&'a str>,
+    uses_east_asian: impl FnOnce() -> bool,
+) -> Option<&'a str> {
+    let family = family?;
+    let (anchor_latin, anchor_east_asian) = anchor?;
+    if anchor_latin == Some(family) {
+        anchor_east_asian
+    } else {
+        uses_east_asian().then_some(family)
+    }
+}
+
 pub(crate) fn insert_styled_text(
     story: &TextRef,
     txn: &mut TransactionMut<'_>,
     index: u32,
     text: &str,
     style: &TextStyle,
+    inherit_strike: bool,
+    east_asian_font_family: Option<&str>,
 ) {
     story.insert(txn, index, text);
     let length = text.encode_utf16().count() as u32;
     for (key, value) in style_values(style) {
+        if key == "strike" && inherit_strike && style.strike.is_none() {
+            continue;
+        }
         story.format(txn, index, length, Attrs::from([(Arc::from(key), value)]));
     }
+    let east_asian = east_asian_font_family.map(Any::from).unwrap_or(Any::Null);
+    story.format(
+        txn,
+        index,
+        length,
+        Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), east_asian)]),
+    );
 }
 
-fn style_values(style: &TextStyle) -> [(&'static str, Any); 10] {
+fn style_values(style: &TextStyle) -> [(&'static str, Any); 11] {
     [
         ("bold", style.bold.map(Any::Bool).unwrap_or(Any::Null)),
         ("italic", style.italic.map(Any::Bool).unwrap_or(Any::Null)),
@@ -1580,6 +1885,10 @@ fn style_values(style: &TextStyle) -> [(&'static str, Any); 10] {
                 .unwrap_or(Any::Null),
         ),
         (
+            "strike",
+            style.strike.as_deref().map(Any::from).unwrap_or(Any::Null),
+        ),
+        (
             "spacing",
             style.spacing_pt.map(Any::Number).unwrap_or(Any::Null),
         ),
@@ -1598,7 +1907,7 @@ fn style_values(style: &TextStyle) -> [(&'static str, Any); 10] {
     ]
 }
 
-fn patch_values(patch: &TextStylePatch) -> [(&'static str, Option<Any>); 8] {
+fn patch_values(patch: &TextStylePatch) -> [(&'static str, Option<Any>); 9] {
     [
         ("bold", patch.bold.map(Any::Bool)),
         ("italic", patch.italic.map(Any::Bool)),
@@ -1606,6 +1915,7 @@ fn patch_values(patch: &TextStylePatch) -> [(&'static str, Option<Any>); 8] {
         ("color", patch.color.as_deref().map(Any::from)),
         ("fontFamily", patch.font_family.as_deref().map(Any::from)),
         ("underline", patch.underline.as_deref().map(Any::from)),
+        ("strike", patch.strike.as_deref().map(Any::from)),
         ("spacing", patch.spacing_pt.map(Any::Number)),
         ("baseline", patch.baseline_pct.map(Any::Number)),
     ]
@@ -1619,6 +1929,7 @@ pub fn style_from_run_properties(properties: &RunProperties, theme: Option<&Them
         color: resolve_color_value_to_hex_with_theme(properties.color.as_ref(), theme),
         font_family: properties.font_family.clone(),
         underline: properties.underline.clone(),
+        strike: properties.strike.clone(),
         spacing_pt: properties.spacing_pt,
         baseline_pct: properties.baseline_pct,
         kern_pt: properties.kern_pt,
@@ -1634,6 +1945,7 @@ pub(crate) fn style_from_attrs(attrs: Option<&Attrs>) -> TextStyle {
         color: attrs.and_then(|attrs| any_string(attrs.get("color"))),
         font_family: attrs.and_then(|attrs| any_string(attrs.get("fontFamily"))),
         underline: attrs.and_then(|attrs| any_string(attrs.get("underline"))),
+        strike: attrs.and_then(|attrs| any_string(attrs.get("strike"))),
         spacing_pt: attrs.and_then(|attrs| any_number(attrs.get("spacing"))),
         baseline_pct: attrs.and_then(|attrs| any_number(attrs.get("baseline"))),
         kern_pt: attrs.and_then(|attrs| any_number(attrs.get("kern"))),

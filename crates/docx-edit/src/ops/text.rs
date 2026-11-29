@@ -16,12 +16,82 @@ use crate::ops::{
     position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
     snapshot_range, utf16_len,
 };
+use crate::provenance::PendingSplice;
+use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
 use crate::{
-    BREAK_KIND, DEL, EditCtx, EditingDoc, INS, KIND_KEY, Position, StoryRange, check_position,
-    check_range, revision_value, story_ref,
+    BREAK_KIND, DEL, EditCtx, EditingDoc, INS, KIND_KEY, Position, StoryRange, StoryTextChange,
+    check_position, check_range, revision_value, story_ref,
 };
 
 const FORBIDDEN_TEXT_CHARS: [char; 5] = ['\n', '\r', '\u{000B}', '\u{2028}', '\u{2029}'];
+
+pub(crate) struct IndexedReplacement {
+    start: u32,
+    removed: u32,
+    inserted: u32,
+    splices: Vec<IndexedSplice>,
+}
+
+struct IndexedSplice {
+    start: u32,
+    end: u32,
+    text: String,
+    attrs: Attrs,
+}
+
+impl IndexedReplacement {
+    pub(crate) fn advance(
+        self,
+        paragraphs: &mut ParagraphIndex,
+        segments: &mut SegmentIndex,
+    ) -> bool {
+        let (slot, paragraph_start) = paragraphs.unit_at(self.start);
+        if !paragraphs.shift_for_text_replace(self.start, self.start + self.removed, self.inserted)
+        {
+            return false;
+        }
+        segments.geometry_stale = true;
+        self.splices.into_iter().all(|splice| {
+            segments.splice_indexed_unit(
+                slot,
+                paragraph_start,
+                splice.start,
+                splice.end,
+                &splice.text,
+                Some(&splice.attrs),
+            )
+        })
+    }
+
+    fn delete(&mut self, start: u32, end: u32) {
+        self.splices.push(IndexedSplice {
+            start,
+            end,
+            text: String::new(),
+            attrs: Attrs::new(),
+        });
+    }
+
+    fn mark_deleted(&mut self, chunk: &Chunk, start: u32, end: u32, stamp: &Any) {
+        let ChunkKind::Text(text) = &chunk.kind else {
+            return;
+        };
+        let from = utf16_byte_offset(text, start - chunk.start).expect("text boundary");
+        let to = utf16_byte_offset(text, end - chunk.start).expect("text boundary");
+        let mut attrs: Attrs = chunk
+            .attrs
+            .iter()
+            .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
+            .collect();
+        attrs.insert(Arc::from(DEL), stamp.clone());
+        self.splices.push(IndexedSplice {
+            start,
+            end,
+            text: text[from..to].to_owned(),
+            attrs,
+        });
+    }
+}
 
 pub(crate) fn validate_text(text: &str) -> OpResult<()> {
     if text.contains(FORBIDDEN_TEXT_CHARS) {
@@ -55,6 +125,70 @@ pub struct RichRun {
     /// Formatting attributes in the story vocabulary (`bold`, `textColor`, ...). Tracked-change
     /// keys are ignored — the op stamps its own.
     pub attrs: BTreeMap<String, Any>,
+}
+
+/// One run of inserted text and the formatting written over the insertion point's;
+/// `Any::Null` removes a key.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunSlice<'a> {
+    pub text: &'a str,
+    pub overlay: &'a [(String, Any)],
+}
+
+impl<'a> RunSlice<'a> {
+    pub(crate) fn plain(text: &'a str) -> Self {
+        Self { text, overlay: &[] }
+    }
+}
+
+/// An owned [`RunSlice`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OverlayRun {
+    pub text: String,
+    pub overlay: Vec<(String, Any)>,
+}
+
+impl OverlayRun {
+    pub(crate) fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            overlay: Vec::new(),
+        }
+    }
+
+    pub(crate) fn slice(&self) -> RunSlice<'_> {
+        RunSlice {
+            text: &self.text,
+            overlay: &self.overlay,
+        }
+    }
+}
+
+pub(crate) fn overlaid(base: &[(String, Any)], run: RunSlice<'_>) -> Vec<(String, Any)> {
+    let mut attrs: Vec<_> = base
+        .iter()
+        .filter(|(key, _)| !run.overlay.iter().any(|(other, _)| other == key))
+        .cloned()
+        .collect();
+    for (key, value) in run.overlay {
+        let value = if key == "fontFamily" {
+            let previous = |name: &str| {
+                base.iter()
+                    .find_map(|(key, value)| (key == name).then_some(value))
+            };
+            crate::format::merge_font_family(
+                previous("fontFamily"),
+                value,
+                previous("complexScript"),
+                run.text,
+                (0, utf16_len(run.text)),
+            )
+        } else {
+            value.clone()
+        };
+        attrs.push((key.clone(), value));
+    }
+    attrs
 }
 
 /// Resolves inherited, explicit, or plain insertion attributes.
@@ -185,15 +319,16 @@ fn after_struck_text(
 }
 
 /// Stamps retained content, removes owned insertions, and protects the final pilcrow.
-pub(crate) fn suggest_delete(
+fn suggest_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     ctx: &EditCtx,
     revision: &Any,
-    start: u32,
-    end: u32,
+    range: &StoryRange,
     chunks: &[Chunk],
+    mut projection: Option<&mut IndexedReplacement>,
 ) -> DeleteOutcome {
+    let (start, end) = (range.start, range.end);
     let final_pilcrow = chunks
         .iter()
         .any(|chunk| {
@@ -237,6 +372,9 @@ pub(crate) fn suggest_delete(
                         After::Changed
                     };
                     remove_units(txn, story, overlap_start, overlap, chunks, after);
+                    if let Some(projection) = projection.as_deref_mut() {
+                        projection.delete(overlap_start, overlap_end);
+                    }
                     changes.push(Change::Remove {
                         from: overlap_start,
                         to: overlap_end,
@@ -249,6 +387,9 @@ pub(crate) fn suggest_delete(
                         overlap,
                         Attrs::from([(Arc::from(DEL), revision.clone())]),
                     );
+                    if let Some(projection) = projection.as_deref_mut() {
+                        projection.mark_deleted(chunk, overlap_start, overlap_end, revision);
+                    }
                 }
             }
         }
@@ -362,25 +503,56 @@ impl EditingDoc {
         policy: FormatPolicy,
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<Receipt> {
+        self.refuse_cell_write(&at.story)?;
         validate_text(text)?;
         let mut txn = self.transact_for(ctx);
         self.insert_text_observed_in(&mut txn, ctx, at, text, policy, observe)
+    }
+
+    /// [`Self::insert_text`] with one run per slice; see [`Self::insert_runs_observed_in`].
+    pub(crate) fn insert_runs(
+        &self,
+        ctx: &EditCtx,
+        at: Position,
+        runs: &[RunSlice<'_>],
+        policy: FormatPolicy,
+    ) -> OpResult<Receipt> {
+        let mut txn = self.transact_for(ctx);
+        self.insert_runs_observed_in(&mut txn, ctx, at, runs, policy, |_| {})
     }
 
     pub(crate) fn insert_text_observed_in(
         &self,
         txn: &mut TransactionMut<'_>,
         ctx: &EditCtx,
-        mut at: Position,
+        at: Position,
         text: &str,
         policy: FormatPolicy,
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<Receipt> {
-        validate_text(text)?;
+        self.insert_runs_observed_in(txn, ctx, at, &[RunSlice::plain(text)], policy, observe)
+    }
+
+    /// [`Self::insert_text_observed_in`] with one run per slice, each taking the insertion
+    /// point's formatting with its overlay written over it. `observe` sees the first run's
+    /// attributes.
+    pub(crate) fn insert_runs_observed_in(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        ctx: &EditCtx,
+        mut at: Position,
+        runs: &[RunSlice<'_>],
+        policy: FormatPolicy,
+        observe: impl FnOnce(&Attrs),
+    ) -> OpResult<Receipt> {
+        for run in runs {
+            validate_text(run.text)?;
+        }
+        let total: u32 = runs.iter().map(|run| utf16_len(run.text)).sum();
         let story = story_ref(txn, &at.story)?;
         check_position(&story, txn, at.index)?;
         let indexed = IndexedStory::in_txn(self, &at.story, txn);
-        if text.is_empty() {
+        if total == 0 {
             let range = text_edit_range(
                 &at.story,
                 &story,
@@ -407,23 +579,43 @@ impl EditingDoc {
                 .or_else(|| {
                     adjacent_paragraph_change_revision_id(&chunks, at.index, txn, &ctx.author)
                 })
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(txn))
         });
         let formatting = insertion_attrs(&chunks, at.index, &policy, txn);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let attrs = stamped_attrs(formatting, ins);
-        observe(&attrs);
+        let pending = PendingSplice::capture(
+            self,
+            txn,
+            &at.story,
+            &story,
+            at.index,
+            at.index,
+            &chunks,
+            indexed.as_ref(),
+            !ctx.is_suggesting() && matches!(policy, FormatPolicy::Inherit),
+        );
+        let mut observe = Some(observe);
         let carry = Carry::capture(&story, txn, at.index, at.index, indexed.as_ref());
-        story.insert_with_attributes(txn, at.index, text, attrs);
-        let end = at.index + utf16_len(text);
+        let mut end = at.index;
+        for run in runs.iter().filter(|run| !run.text.is_empty()) {
+            let attrs = stamped_attrs(overlaid(&formatting, *run), ins.clone());
+            if let Some(observe) = observe.take() {
+                observe(&attrs);
+            }
+            story.insert_with_attributes(txn, end, run.text, attrs);
+            end += utf16_len(run.text);
+        }
         if let Some(carry) = carry {
             carry.inserted(txn, at.index, end - at.index);
         }
+        if let Some(pending) = pending {
+            pending.finish(self, txn, &story, at.index, end);
+        }
         let bounds = bounds.map(|mut bounds| {
             if at.index <= bounds.pilcrow {
-                bounds.pilcrow += utf16_len(text);
+                bounds.pilcrow += total;
             }
             bounds
         });
@@ -446,6 +638,7 @@ impl EditingDoc {
         range: StoryRange,
         observe: impl FnOnce(bool),
     ) -> OpResult<Receipt> {
+        self.refuse_cell_write(&range.story)?;
         let len = crate::format::range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -488,13 +681,23 @@ impl EditingDoc {
         let revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(txn))
         });
+        let pending = PendingSplice::capture(
+            self,
+            txn,
+            &range.story,
+            &story,
+            range.start,
+            range.end,
+            &chunks,
+            indexed.as_ref(),
+            !ctx.is_suggesting(),
+        );
         let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
         let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
             let revision = revision_value(id, &ctx.revision_author());
-            let outcome =
-                suggest_delete(txn, &story, ctx, &revision, range.start, range.end, &chunks);
+            let outcome = suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
             (range.end - outcome.removed, outcome)
         } else {
             let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
@@ -502,6 +705,9 @@ impl EditingDoc {
         };
         if let Some(carry) = carry {
             carry.apply(txn, &outcome.changes, &[]);
+        }
+        if let Some(pending) = pending {
+            pending.finish(self, txn, &story, range.start, range.start);
         }
         let bounds = bounds.map(|mut bounds| {
             bounds.pilcrow -= before_len - story.len(txn);
@@ -534,38 +740,99 @@ impl EditingDoc {
         range: StoryRange,
         text: &str,
     ) -> OpResult<(Receipt, u32)> {
+        self.refuse_cell_write(&range.story)?;
         validate_text(text)?;
         let len = crate::format::range_len(&range)?;
         if len == 0 && text.is_empty() {
             return Err(OpError::EmptyRange);
         }
+        let story = range.story.clone();
         let mut txn = self.transact_for(ctx);
-        self.replace_range_placed_in(&mut txn, ctx, range, text)
+        let before = self.committed_epoch();
+        self.formatted_story_indexes_in(&story, &txn)?;
+        let ((receipt, at), projection) =
+            self.replace_runs_projected(&mut txn, ctx, range, &[RunSlice::plain(text)], true)?;
+        if let Some(projection) = &projection
+            && !projection.splices.is_empty()
+        {
+            self.story_revisions.lock().unwrap().replacement = Some((
+                story.clone(),
+                StoryTextChange {
+                    inserted_or_removed: projection.inserted > 0 || projection.removed > 0,
+                    removed: projection.removed > 0,
+                    plain_insertion: projection.removed == 0 && !ctx.is_suggesting(),
+                },
+            ));
+        }
+        drop(txn);
+        if let Some(projection) = projection {
+            self.advance_indexes_after_replacement(
+                &story,
+                before,
+                self.committed_epoch(),
+                projection,
+            );
+        }
+        Ok((receipt, at))
     }
 
-    pub(crate) fn replace_range_placed_in(
+    /// [`Self::replace_range_placed`] with one run per slice; see
+    /// [`Self::replace_runs_placed_in`].
+    pub(crate) fn replace_runs_placed(
+        &self,
+        ctx: &EditCtx,
+        range: StoryRange,
+        runs: &[RunSlice<'_>],
+    ) -> OpResult<(Receipt, u32)> {
+        let mut txn = self.transact_for(ctx);
+        self.replace_runs_placed_in(&mut txn, ctx, range, runs)
+    }
+
+    /// Replaces text with one run per slice, applying its overlay to inherited formatting.
+    pub(crate) fn replace_runs_placed_in(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        ctx: &EditCtx,
+        range: StoryRange,
+        runs: &[RunSlice<'_>],
+    ) -> OpResult<(Receipt, u32)> {
+        self.replace_runs_projected(txn, ctx, range, runs, false)
+            .map(|(receipt, _)| receipt)
+    }
+
+    fn replace_runs_projected(
         &self,
         txn: &mut TransactionMut<'_>,
         ctx: &EditCtx,
         mut range: StoryRange,
-        text: &str,
-    ) -> OpResult<(Receipt, u32)> {
-        validate_text(text)?;
+        runs: &[RunSlice<'_>],
+        project: bool,
+    ) -> OpResult<((Receipt, u32), Option<IndexedReplacement>)> {
+        for run in runs {
+            validate_text(run.text)?;
+        }
+        let total: u32 = runs.iter().map(|run| utf16_len(run.text)).sum();
         let len = crate::format::range_len(&range)?;
-        if len == 0 && text.is_empty() {
+        if len == 0 && total == 0 {
             return Err(OpError::EmptyRange);
         }
         let story = story_ref(txn, &range.story)?;
         check_range(&story, txn, range.start, len)?;
+        let indexed = IndexedStory::in_txn(self, &range.story, txn);
         if len == 0 {
-            range.start = past_leading_blocks(&story, txn, range.start);
+            range.start = past_leading_blocks_indexed(&story, txn, range.start, indexed.as_ref());
             range.end = range.start;
         }
-        let chunks = range_chunks(&story, txn, &mut range);
+        let (chunks, _) = range_chunks_observed_indexed(&story, txn, &mut range, indexed.as_ref());
         let len = range.end - range.start;
+        let bounds = indexed
+            .as_ref()
+            .and_then(|index| index.bounds_at(txn, range.start))
+            .filter(|bounds| bounds.start <= range.start && range.end <= bounds.pilcrow);
+        let before_len = story.len(txn);
         let after = after_struck_text(&story, txn, ctx, &range, len, &chunks);
         let mut at = after.unwrap_or(range.start);
-        if !text.is_empty() {
+        if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
         let revision_id = ctx.is_suggesting().then(|| {
@@ -573,7 +840,7 @@ impl EditingDoc {
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(txn))
         });
         let formatting = chunks
             .iter()
@@ -598,44 +865,106 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let carry = Carry::capture(&story, txn, range.start, range.end, None);
+        let pending = PendingSplice::capture(
+            self,
+            txn,
+            &range.story,
+            &story,
+            range.start,
+            range.end,
+            &chunks,
+            indexed.as_ref(),
+            !ctx.is_suggesting(),
+        );
+        let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
+        let mut projection = bounds
+            .as_ref()
+            .filter(|_| project)
+            .filter(|bounds| {
+                let content_start =
+                    past_leading_blocks_indexed(&story, txn, bounds.start, indexed.as_ref());
+                let makes_block_leading = range.start == content_start
+                    && chunks
+                        .iter()
+                        .any(|chunk| chunk.start == range.end && chunk.is_block_embed(txn));
+                range.start >= content_start
+                    && !makes_block_leading
+                    && chunks.iter().all(|chunk| {
+                        chunk.end() <= range.start
+                            || chunk.start >= range.end
+                            || matches!(chunk.kind, ChunkKind::Text(_))
+                    })
+            })
+            .map(|_| IndexedReplacement {
+                start: range.start,
+                removed: 0,
+                inserted: total,
+                splices: Vec::new(),
+            });
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome =
-                    suggest_delete(txn, &story, ctx, revision, range.start, range.end, &chunks);
+                let outcome = suggest_delete(
+                    txn,
+                    &story,
+                    ctx,
+                    revision,
+                    &range,
+                    &chunks,
+                    projection.as_mut(),
+                );
                 if after.is_some() {
                     at -= outcome.removed;
                 }
                 changes = outcome.changes;
             } else {
-                changes = plain_delete(
-                    txn,
-                    &story,
-                    range.start,
-                    range.end,
-                    &chunks,
-                    !text.is_empty(),
-                )
-                .changes;
+                changes =
+                    plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
             }
         }
-        if !text.is_empty() {
-            story.insert_with_attributes(txn, at, text, stamped_attrs(formatting, revision));
+        let removed = before_len - story.len(txn);
+        if let Some(projection) = &mut projection {
+            projection.removed = removed;
+            if !ctx.is_suggesting() && len > 0 {
+                projection.delete(range.start, range.end);
+            }
         }
-        let end = at + utf16_len(text);
+        let mut end = at;
+        for run in runs.iter().filter(|run| !run.text.is_empty()) {
+            let attrs = stamped_attrs(overlaid(&formatting, *run), revision.clone());
+            if let Some(projection) = &mut projection {
+                projection.splices.push(IndexedSplice {
+                    start: end,
+                    end,
+                    text: run.text.to_owned(),
+                    attrs: attrs.clone(),
+                });
+            }
+            story.insert_with_attributes(txn, end, run.text, attrs);
+            end += utf16_len(run.text);
+        }
         if let Some(carry) = carry {
             changes.push(Change::Insert { at, len: end - at });
             carry.apply(txn, &changes, &[]);
         }
-        let loc_range = loc_range_in_txn(&range.story, &story, txn, at, end)?;
+        if let Some(pending) = pending {
+            pending.finish(self, txn, &story, at, end);
+        }
+        let bounds = bounds.map(|mut bounds| {
+            bounds.pilcrow = bounds.pilcrow - removed + total;
+            bounds
+        });
+        let loc_range = text_edit_range(&range.story, &story, txn, at, end, bounds)?;
         Ok((
-            Receipt {
-                new_para_ids: Vec::new(),
-                revision_ids: revision_id.into_iter().collect(),
-                range: Some(loc_range),
-            },
-            at,
+            (
+                Receipt {
+                    new_para_ids: Vec::new(),
+                    revision_ids: revision_id.into_iter().collect(),
+                    range: Some(loc_range),
+                },
+                at,
+            ),
+            projection,
         ))
     }
 
@@ -659,6 +988,7 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<(Receipt, u32)> {
+        self.refuse_cell_write(&range.story)?;
         let mut txn = self.transact_for(ctx);
         self.replace_range_rich_placed_in(&mut txn, ctx, range, runs)
     }
@@ -696,17 +1026,27 @@ impl EditingDoc {
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(txn))
         });
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
+        let pending = PendingSplice::capture(
+            self,
+            txn,
+            &range.story,
+            &story,
+            range.start,
+            range.end,
+            &chunks,
+            None,
+            !ctx.is_suggesting(),
+        );
         let carry = Carry::capture(&story, txn, range.start, range.end, None);
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome =
-                    suggest_delete(txn, &story, ctx, revision, range.start, range.end, &chunks);
+                let outcome = suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
                 if after.is_some() {
                     at -= outcome.removed;
                 }
@@ -749,6 +1089,9 @@ impl EditingDoc {
             });
             carry.apply(txn, &changes, &[]);
         }
+        if let Some(pending) = pending {
+            pending.finish(self, txn, &story, at, cursor);
+        }
         let loc_range = loc_range_in_txn(&range.story, &story, txn, at, cursor)?;
         Ok((
             Receipt {
@@ -771,12 +1114,13 @@ impl EditingDoc {
         let chunks = position_chunks(&story, &txn, &mut at.index);
         let revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(&txn))
         });
         let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
+        self.mark_provenance_range(&txn, &story, at.index, at.index);
         let carry = Carry::capture(&story, &txn, at.index, at.index, None);
         let embed = story.insert_embed_with_attributes(
             &mut txn,
@@ -807,12 +1151,13 @@ impl EditingDoc {
         let chunks = position_chunks(&story, &txn, &mut at.index);
         let revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
-                .unwrap_or_else(|| self.next_id())
+                .unwrap_or_else(|| self.next_id(&txn))
         });
         let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
+        self.mark_provenance_range(&txn, &story, at.index, at.index);
         let carry = Carry::capture(&story, &txn, at.index, at.index, None);
         story.insert_with_attributes(&mut txn, at.index, "\t", stamped_attrs(formatting, ins));
         if let Some(carry) = carry {

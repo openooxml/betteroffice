@@ -13,11 +13,13 @@ pub use snapshot::SnapshotGraphBuilder;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use xlsx_model::{CellRange, CellRef, ColId, DefinedName, RowId, SheetId, Table, Workbook};
+use xlsx_model::{
+    CellRange, CellRef, CellValue, ColId, DefinedName, RowId, SheetId, Table, Workbook,
+};
 
 use crate::TableSpec;
 use crate::deps::{offset_target, positional_argument, range_join_span, references};
-use crate::eval::{ParseCache, parse_cached};
+use crate::eval::{ParseCache, parse_cached, parse_definition_cached};
 use crate::functions::Func;
 use crate::parser::Expr;
 use crate::reference::table_rect;
@@ -82,19 +84,42 @@ pub struct DepGraph {
     /// formula cells the recalcs over this graph left unevaluated, with the
     /// uncomputable functions behind each, sorted; a recalc replaces the entry
     /// of every cell it evaluates.
-    unevaluated: std::sync::Mutex<BTreeMap<NodeKey, Vec<String>>>,
+    unevaluated: std::sync::Mutex<BTreeMap<NodeKey, Gap>>,
+    /// the listed cells with no value of excel's to keep, with what a recalc
+    /// wrote for them, so the next one writes them again. a cell holding
+    /// anything else came from elsewhere, an undo or an op writing its value,
+    /// and keeps it, unless it reads an answer: that computes like any
+    /// formula. an entry outlives a value typed over the formula, so undoing
+    /// that brings the answer back.
+    answered: std::sync::Mutex<HashMap<NodeKey, Answer>>,
+}
+
+/// what a recalc wrote for a formula with no value of excel's to keep.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Answer {
+    pub(crate) formula: String,
+    pub(crate) value: CellValue,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Gap {
+    pub(crate) functions: Vec<String>,
+    pub(crate) iterative: bool,
 }
 
 /// a formula cell whose result an engine gap reached, or that reads a cell an
-/// uncomputable function left so: it is never written, keeping excel's cached
-/// value or a blank. a gap of this engine alone keeps the cached value, or
-/// shows the computed error when the file stored none.
+/// uncomputable or unknown function left so. an uncomputable function's cell
+/// is never written, keeping excel's cached value or a blank. an unknown
+/// function's keeps excel's cached value too, but with none the engine's
+/// answer stands: `#NAME?`, or what a handler made of it. iterative cycle
+/// members keep their values. other gaps keep the cached value or
+/// show the computed error when the file stored none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnevaluatedCell {
     pub sheet: SheetId,
     pub cell: CellRef,
-    /// the uncomputable functions involved, sorted; empty when only gaps of
-    /// this engine were.
+    /// the uncomputable and unknown functions involved, sorted; empty when
+    /// no uncomputable or unknown function was involved.
     pub functions: Vec<String>,
 }
 
@@ -103,15 +128,25 @@ pub struct UnevaluatedCell {
 /// one list per sheet otherwise.
 const BAND_ROWS: u32 = 16;
 const MAX_RANGE_BANDS: u32 = 16;
+/// columns per block of a [`ReaderIndex`]'s tall ranges. a tall range is
+/// filed under each of its columns when it spans at most `BLOCK_COLUMNS`,
+/// under each block its columns touch when it touches at most
+/// `MAX_TALL_BLOCKS`, and in one list per sheet otherwise.
+const BLOCK_COLUMNS: u32 = 16;
+const MAX_TALL_BLOCKS: u32 = 64;
 
 /// the reverse edges into one sheet by cell: single-cell reads by address,
-/// short ranges by the band they start in, tall ones in a list.
+/// short ranges by the band they start in, tall ones in a list, indexed by
+/// the columns or column blocks of all but the widest.
 pub(crate) struct ReaderIndex<'g> {
     graph: &'g DepGraph,
     sheet: SheetId,
     cells: HashMap<(RowId, ColId), Vec<NodeKey>>,
     bands: HashMap<u32, Vec<(CellRange, NodeKey)>>,
     tall: Vec<(CellRange, NodeKey)>,
+    tall_columns: HashMap<ColId, Vec<usize>>,
+    tall_blocks: HashMap<u32, Vec<usize>>,
+    wide: Vec<usize>,
 }
 
 impl ReaderIndex<'_> {
@@ -130,8 +165,20 @@ impl ReaderIndex<'_> {
         let banded = (first..=band)
             .filter_map(|band| self.bands.get(&band))
             .flatten();
+        let mut candidates: Vec<usize> = [
+            self.tall_columns.get(&cell.col),
+            self.tall_blocks.get(&(cell.col / BLOCK_COLUMNS)),
+            Some(&self.wide),
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
+        candidates.sort_unstable();
+        let tall = candidates.into_iter().map(|at| &self.tall[at]);
         let ranged = banded
-            .chain(&self.tall)
+            .chain(tall)
             .filter(|(range, _)| range.contains(target));
         let nodes = readers.copied().chain(ranged.map(|&(_, node)| node));
         out.extend(nodes.map(|node| (node.sheet, node.cell())));
@@ -190,6 +237,22 @@ impl DepGraph {
         Self::build_with(wb, ParseCache::default())
     }
 
+    /// [`Self::build`], moving in the asts `previous` holds for `wb`'s formulas.
+    pub(crate) fn build_reusing(wb: &Workbook, previous: &DepGraph) -> Self {
+        let mut pool = std::mem::take(&mut *previous.asts.lock().expect("parse cache poisoned"));
+        if pool.is_empty() {
+            return Self::build(wb);
+        }
+        let mut asts = HashMap::new();
+        let cells = wb.sheets.iter().flat_map(|sheet| sheet.iter_cells());
+        for formula in cells.filter_map(|(_, cell)| cell.formula.as_deref()) {
+            if let Some((source, ast)) = pool.remove_entry(formula_source(formula)) {
+                asts.insert(source, ast);
+            }
+        }
+        Self::build_with(wb, std::sync::Mutex::new(asts))
+    }
+
     fn build_with(wb: &Workbook, asts: ParseCache) -> Self {
         let names = wb
             .sheets
@@ -226,6 +289,7 @@ impl DepGraph {
             spills_by_sheet: HashMap::new(),
             asts,
             unevaluated: std::sync::Mutex::default(),
+            answered: std::sync::Mutex::default(),
         };
         for (i, sheet) in wb.sheets.iter().enumerate() {
             let sid = SheetId(i as u32);
@@ -279,6 +343,7 @@ impl DepGraph {
             .unevaluated
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = carried;
+        self.adopt_answered(&previous);
         drop(previous);
         for &(sheet, cell) in rewritten {
             let readers = self
@@ -344,10 +409,11 @@ impl DepGraph {
                             continue;
                         };
                         let defined = &self.defined_names[index];
+                        let owner = defined.local_sheet.unwrap_or(sheet);
                         if expanded.insert((sheet, index))
-                            && let Some(parsed) = parse_cached(asts, definition_source(defined))
+                            && let Some(parsed) = self.parse_definition(asts, owner, defined)
                         {
-                            bodies.push((defined.local_sheet.unwrap_or(sheet), parsed));
+                            bodies.push((owner, parsed));
                         }
                     }
                     Expr::FuncCall { func, args, .. } => {
@@ -413,6 +479,7 @@ impl DepGraph {
             spills_by_sheet: HashMap::new(),
             asts: ParseCache::default(),
             unevaluated: std::sync::Mutex::default(),
+            answered: std::sync::Mutex::default(),
         }
     }
 
@@ -525,6 +592,9 @@ impl DepGraph {
             cells: HashMap::new(),
             bands: HashMap::new(),
             tall: Vec::new(),
+            tall_columns: HashMap::new(),
+            tall_blocks: HashMap::new(),
+            wide: Vec::new(),
         };
         for &(range, node) in self.by_sheet.get(&sheet).into_iter().flatten() {
             let (first, last) = (range.start.row / BAND_ROWS, range.end.row / BAND_ROWS);
@@ -534,7 +604,23 @@ impl DepGraph {
             } else if last - first < MAX_RANGE_BANDS {
                 index.bands.entry(first).or_default().push((range, node));
             } else {
+                let at = index.tall.len();
                 index.tall.push((range, node));
+                let (first, last) = (
+                    range.start.col / BLOCK_COLUMNS,
+                    range.end.col / BLOCK_COLUMNS,
+                );
+                if range.end.col - range.start.col < BLOCK_COLUMNS {
+                    for col in range.start.col..=range.end.col {
+                        index.tall_columns.entry(col).or_default().push(at);
+                    }
+                } else if last - first < MAX_TALL_BLOCKS {
+                    for block in first..=last {
+                        index.tall_blocks.entry(block).or_default().push(at);
+                    }
+                } else {
+                    index.wide.push(at);
+                }
             }
         }
         index
@@ -557,12 +643,20 @@ impl DepGraph {
             .unwrap_or_else(|err| err.into_inner())
             .iter()
             .filter(|(key, _)| self.deps.contains_key(key))
-            .map(|(key, functions)| UnevaluatedCell {
+            .map(|(key, gap)| UnevaluatedCell {
                 sheet: key.sheet,
                 cell: key.cell(),
-                functions: functions.clone(),
+                functions: gap.functions.clone(),
             })
             .collect()
+    }
+
+    /// forgets every cell marked unevaluated, as a build starts.
+    pub fn clear_unevaluated(&self) {
+        self.unevaluated
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
     }
 
     /// marks cells unevaluated, for a graph built over values earlier recalcs
@@ -573,7 +667,13 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         for cell in cells {
-            unevaluated.insert(NodeKey::new(cell.sheet, cell.cell), cell.functions);
+            unevaluated.insert(
+                NodeKey::new(cell.sheet, cell.cell),
+                Gap {
+                    functions: cell.functions,
+                    iterative: false,
+                },
+            );
         }
     }
 
@@ -589,6 +689,98 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .extend(adopted);
+        self.adopt_answered(other);
+    }
+
+    pub(crate) fn adopt_answered(&self, other: &DepGraph) {
+        let adopted = other
+            .answered
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        self.answered
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .extend(adopted);
+    }
+
+    /// what a recalc wrote for `cell` when an unknown function reached it and
+    /// it held no value of excel's, if it did.
+    pub(crate) fn answered(&self, sheet: SheetId, cell: CellRef) -> Option<Answer> {
+        self.answered
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&NodeKey::new(sheet, cell))
+            .cloned()
+    }
+
+    /// records what a recalc wrote for such a cell, or that it wrote nothing
+    /// of the kind.
+    pub(crate) fn set_answered(&self, sheet: SheetId, cell: CellRef, answer: Option<Answer>) {
+        let mut answered = self.answered.lock().unwrap_or_else(|err| err.into_inner());
+        let key = NodeKey::new(sheet, cell);
+        match answer {
+            Some(answer) => {
+                answered.insert(key, answer);
+            }
+            None => {
+                answered.remove(&key);
+            }
+        }
+    }
+
+    /// moves every answer as an edit moved its cell and rewrote its formula:
+    /// `map` says where each goes and what its formula now reads, or `None`
+    /// when the edit took it away.
+    pub fn rebase_answered(
+        &self,
+        mut map: impl FnMut(SheetId, CellRef, &str) -> Option<(SheetId, CellRef, String)>,
+    ) {
+        let mut answered = self.answered.lock().unwrap_or_else(|err| err.into_inner());
+        *answered = std::mem::take(&mut *answered)
+            .into_iter()
+            .filter_map(|(key, answer)| {
+                let (sheet, cell, formula) = map(key.sheet, key.cell(), &answer.formula)?;
+                let value = answer.value;
+                Some((NodeKey::new(sheet, cell), Answer { formula, value }))
+            })
+            .collect();
+    }
+
+    /// a move wrote each `(sheet, from, to, formula)`: `to` holds `from`'s
+    /// formula as `formula` now, and answers as `from` did or not at all. `from`
+    /// keeps its answer, so undoing the move finds it. every answer is read
+    /// before any is written, as a move's source and target may overlap.
+    pub fn carry_answers(&self, moves: &[(SheetId, CellRef, CellRef, String)]) {
+        let mut answered = self.answered.lock().unwrap_or_else(|err| err.into_inner());
+        let carried: Vec<_> = moves
+            .iter()
+            .map(|(sheet, from, to, formula)| {
+                let value = answered
+                    .get(&NodeKey::new(*sheet, *from))
+                    .map(|answer| answer.value.clone());
+                (NodeKey::new(*sheet, *to), formula, value)
+            })
+            .collect();
+        for (to, formula, value) in carried {
+            match value {
+                Some(value) => {
+                    let formula = formula.clone();
+                    answered.insert(to, Answer { formula, value });
+                }
+                None => {
+                    answered.remove(&to);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_iterative_gap(&self, sheet: SheetId, cell: CellRef) -> bool {
+        self.unevaluated
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&NodeKey::new(sheet, cell))
+            .is_some_and(|gap| gap.iterative)
     }
 
     /// the functions `cell` is held unevaluated with, if it is.
@@ -601,25 +793,18 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .get(&NodeKey::new(sheet, cell))
-            .cloned()
+            .map(|gap| gap.functions.clone())
     }
 
-    /// records what one evaluation found: `Some` marks the cell unevaluated
-    /// with those functions, `None` clears it.
-    pub(crate) fn set_unevaluated(
-        &self,
-        sheet: SheetId,
-        cell: CellRef,
-        functions: Option<Vec<String>>,
-    ) {
+    pub(crate) fn set_unevaluated(&self, sheet: SheetId, cell: CellRef, gap: Option<Gap>) {
         let mut unevaluated = self
             .unevaluated
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let key = NodeKey::new(sheet, cell);
-        match functions {
-            Some(functions) => {
-                unevaluated.insert(key, functions);
+        match gap {
+            Some(gap) => {
+                unevaluated.insert(key, gap);
             }
             None => {
                 unevaluated.remove(&key);
@@ -632,9 +817,100 @@ impl DepGraph {
         self.volatile.iter().map(|k| (k.sheet, k.cell()))
     }
 
+    /// removes the last edge of the lowest node that has one, from both indexes.
+    #[cfg(feature = "test-counters")]
+    #[doc(hidden)]
+    pub fn drop_one_edge(&mut self) -> bool {
+        let Some((&key, entry)) = self
+            .deps
+            .iter_mut()
+            .filter(|(_, entry)| !entry.edges.is_empty())
+            .min_by_key(|(key, _)| **key)
+        else {
+            return false;
+        };
+        let Some((sheet, range)) = entry.edges.pop() else {
+            return false;
+        };
+        if let Some(readers) = self.by_sheet.get_mut(&sheet)
+            && let Some(index) = readers.iter().position(|&read| read == (range, key))
+        {
+            readers.remove(index);
+        }
+        true
+    }
+
+    /// the first part differing from `other`; spills, answers and currency only when `evaluated`.
+    #[cfg(feature = "test-counters")]
+    #[doc(hidden)]
+    pub fn structural_difference(&self, other: &Self, evaluated: bool) -> Option<&'static str> {
+        let nodes = self.deps.len() != other.deps.len()
+            || self.deps.iter().any(|(key, entry)| {
+                other
+                    .deps
+                    .get(key)
+                    .is_none_or(|found| found.edges != entry.edges || *found.ast != *entry.ast)
+            });
+        let answers = *self.answered.lock().unwrap_or_else(|err| err.into_inner())
+            != *other.answered.lock().unwrap_or_else(|err| err.into_inner());
+        let currency = *self
+            .currency_coercion
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            != *other
+                .currency_coercion
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+        [
+            ("sheet names", self.names != other.names),
+            (
+                "defined names",
+                self.defined_names != other.defined_names
+                    || self.defined_name_indices != other.defined_name_indices,
+            ),
+            ("tables", self.tables != other.tables),
+            ("nodes", nodes),
+            ("reverse edges", self.by_sheet != other.by_sheet),
+            ("volatile cells", self.volatile != other.volatile),
+            (
+                "spills",
+                evaluated
+                    && (self.spills != other.spills
+                        || self.spills_by_sheet != other.spills_by_sheet),
+            ),
+            ("answers", evaluated && answers),
+            ("currency evidence", evaluated && currency),
+        ]
+        .into_iter()
+        .find_map(|(part, differs)| differs.then_some(part))
+    }
+
     /// parsed asts shared with `engine::run_recalc` evaluation.
     pub(crate) fn asts(&self) -> &ParseCache {
         &self.asts
+    }
+
+    fn is_sheet_span(&self, owner: SheetId, first: &str, last: &str) -> bool {
+        self.names.contains_key(&first.to_lowercase())
+            && self.names.contains_key(&last.to_lowercase())
+            && self.defined_name(owner, first).is_none()
+    }
+
+    fn parse_formula(&self, owner: SheetId, source: &str) -> Option<Arc<Expr>> {
+        parse_cached(&self.asts, source, &|first, last| {
+            self.is_sheet_span(owner, first, last)
+        })
+    }
+
+    fn parse_definition(
+        &self,
+        asts: &ParseCache,
+        owner: SheetId,
+        defined: &DefinedName,
+    ) -> Option<Arc<Expr>> {
+        parse_definition_cached(asts, definition_source(defined), &|first, last| {
+            self.is_sheet_span(owner, first, last)
+        })
     }
 
     /// the node's parsed ast; `None` when the cell carries no (parseable)
@@ -647,7 +923,7 @@ impl DepGraph {
 
     /// parse a formula and register its edges + volatility. no-op on parse error.
     fn install(&mut self, key: NodeKey, src: &str) {
-        let Some(expr) = parse_cached(&self.asts, formula_source(src)) else {
+        let Some(expr) = self.parse_formula(key.sheet, formula_source(src)) else {
             return;
         };
         let edges = self.resolve_edges(key, &expr);
@@ -765,10 +1041,11 @@ impl DepGraph {
             if !expanded.insert(key) {
                 continue;
             }
-            let Some(expression) = parse_cached(&self.asts, definition_source(defined)) else {
+            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
+            let Some(expression) = self.parse_definition(&self.asts, definition_sheet, defined)
+            else {
                 continue;
             };
-            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
             self.add_references(definition_sheet, &expression, out, seen);
             // a name's body reads structured references of its own
             self.add_table_references(node, &expression, out, seen);
@@ -842,10 +1119,11 @@ impl DepGraph {
             if !expanded.insert((lookup_sheet, name.to_ascii_lowercase())) {
                 continue;
             }
-            let Some(expression) = parse_cached(&self.asts, definition_source(defined)) else {
+            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
+            let Some(expression) = self.parse_definition(&self.asts, definition_sheet, defined)
+            else {
                 continue;
             };
-            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
             push_uncomputable_calls(definition_sheet, &expression, &mut found, &mut pending);
         }
         found.into_iter().collect()
@@ -866,10 +1144,11 @@ impl DepGraph {
             if !expanded.insert(key) {
                 continue;
             }
-            let Some(expression) = parse_cached(&self.asts, definition_source(defined)) else {
+            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
+            let Some(expression) = self.parse_definition(&self.asts, definition_sheet, defined)
+            else {
                 continue;
             };
-            let definition_sheet = defined.local_sheet.unwrap_or(lookup_sheet);
             if push_volatile_name_uses(definition_sheet, &expression, &mut pending) {
                 return true;
             }
@@ -880,7 +1159,7 @@ impl DepGraph {
 
 #[cfg(test)]
 impl DepGraph {
-    fn assert_matches(&self, other: &Self) {
+    pub(crate) fn assert_matches(&self, other: &Self) {
         let Self {
             names,
             defined_names,
@@ -1103,7 +1382,7 @@ fn push_uncomputable_calls(
         match expression {
             Expr::FuncCall { name, func, args } => {
                 if func.is_none()
-                    && let Some(name) = crate::functions::uncomputable(name)
+                    && let Some(name) = crate::functions::unanswerable(name)
                 {
                     found.insert(name);
                 }

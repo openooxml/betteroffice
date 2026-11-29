@@ -5,7 +5,7 @@ use betteroffice_fonts::LastResortOffice;
 use xlsx_raster::RasterFonts;
 use xlsx_render::{DisplayList, DrawCmd};
 
-use crate::{Error, Result, Workbook};
+use crate::{Error, PngFontFace, Result, Workbook};
 
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_FACES: usize = 256;
@@ -86,30 +86,34 @@ impl Workbook {
     ) -> Result<MutexGuard<'_, FontRegistry>> {
         let mut registry = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         for command in &display.commands {
-            if let DrawCmd::Text {
+            let DrawCmd::Text {
                 font_family,
                 bold,
                 italic,
                 text,
                 ..
             } = command
-            {
+            else {
+                continue;
+            };
+            let pieces = xlsx_render::run_pieces(command).unwrap_or_default();
+            let own = (font_family, *bold, *italic, &**text);
+            let runs = pieces.iter().map(|piece| {
+                let text = &text[piece.range.clone()];
+                (&piece.font_family, piece.bold, piece.italic, text)
+            });
+            for (font_family, bold, italic, text) in std::iter::once(own).chain(runs) {
                 let family = font_family.as_deref().unwrap_or("Calibri");
-                let scripts =
-                    ooxml_text::paragraph_scripts_with_han_fallback([text.as_ref()], false);
-                let key = (
-                    family.trim().to_lowercase(),
-                    *bold,
-                    *italic,
-                    scripts.clone(),
-                );
+                let requested = primary_family(family);
+                let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
+                let key = (family.trim().to_lowercase(), bold, italic, scripts.clone());
                 if registry.resolved.contains(&key) {
                     continue;
                 }
                 let faces = self.font_manager.resolve(
-                    family,
-                    *bold,
-                    *italic,
+                    requested,
+                    bold,
+                    italic,
                     &scripts,
                     LastResortOffice::Word,
                 );
@@ -134,8 +138,8 @@ impl Workbook {
                         .fonts
                         .register_shared_font(
                             family,
-                            *bold,
-                            *italic,
+                            bold,
+                            italic,
                             Arc::clone(&data),
                             face.bold,
                             face.italic,
@@ -156,6 +160,118 @@ impl Workbook {
     }
 }
 
+/// The family a CSS-style list such as a chart's `"Calibri", sans-serif` asks for first, as the canvas reads it.
+fn primary_family(family: &str) -> &str {
+    let head = family.split(',').next().unwrap_or(family).trim();
+    let head = head
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            head.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .unwrap_or(head);
+    if head.is_empty() { family } else { head }
+}
+
+/// The family a run can take a supplied face for: its own name, or a chart's first named family.
+fn suppliable_family(family: &str, chart: bool) -> Option<&str> {
+    const GENERIC: [&str; 9] = [
+        "serif",
+        "sans-serif",
+        "monospace",
+        "cursive",
+        "fantasy",
+        "system-ui",
+        "ui-sans-serif",
+        "ui-serif",
+        "ui-monospace",
+    ];
+    if family.is_empty() {
+        return None;
+    }
+    if !chart {
+        return Some(family);
+    }
+    let head = primary_family(family);
+    (!head.is_empty() && !GENERIC.contains(&head.to_lowercase().as_str())).then_some(head)
+}
+
+/// The supplied face for a font: its family, dropping bold before italic, the last of equal faces winning.
+fn supplied_face<'a, 'b>(
+    faces: &'b [PngFontFace<'a>],
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<&'b PngFontFace<'a>> {
+    let family = family.trim().to_lowercase();
+    [
+        (bold, italic),
+        (bold, false),
+        (false, italic),
+        (false, false),
+    ]
+    .into_iter()
+    .find_map(|(bold, italic)| {
+        faces.iter().rev().find(|face| {
+            face.family.trim().to_lowercase() == family
+                && face.bold == bold
+                && face.italic == italic
+        })
+    })
+}
+
+/// The fonts for an export given `faces`: those alone, as the canvas export paints without the bundled faces.
+pub(crate) fn supplied_fonts(
+    display: &DisplayList,
+    faces: &[PngFontFace<'_>],
+) -> Result<RasterFonts> {
+    let mut fonts = RasterFonts::default();
+    let mut seen = HashSet::new();
+    for command in &display.commands {
+        let DrawCmd::Text {
+            font_family,
+            bold,
+            italic,
+            chart,
+            ..
+        } = command
+        else {
+            continue;
+        };
+        let pieces = xlsx_render::run_pieces(command).unwrap_or_default();
+        let own = (font_family, *bold, *italic);
+        let runs = pieces
+            .iter()
+            .map(|piece| (&piece.font_family, piece.bold, piece.italic));
+        for (font_family, bold, italic) in std::iter::once(own).chain(runs) {
+            let Some(family) = font_family else {
+                continue;
+            };
+            if !seen.insert((family.trim().to_lowercase(), bold, italic, *chart)) {
+                continue;
+            }
+            if let Some(face) = suppliable_family(family, *chart)
+                .and_then(|name| supplied_face(faces, name, bold, italic))
+            {
+                fonts
+                    .register_font(
+                        family,
+                        bold,
+                        italic,
+                        face.bytes.to_vec(),
+                        face.bold,
+                        face.italic,
+                    )
+                    .map_err(|_| Error::FontUnavailable {
+                        family: face.family.to_owned(),
+                    })?;
+            }
+        }
+    }
+    Ok(fonts)
+}
+
 impl FontRegistry {
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
@@ -164,6 +280,39 @@ impl FontRegistry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn supplied_faces_match_as_the_canvas_export_does() {
+        let face = |family, bold, italic, bytes| PngFontFace {
+            family,
+            bold,
+            italic,
+            bytes,
+        };
+        let faces = [
+            face("Body", false, false, &b"regular"[..]),
+            face(" body ", false, true, &b"italic"[..]),
+            face("BODY", false, false, &b"last regular"[..]),
+        ];
+        let chosen = |family, bold, italic| {
+            supplied_face(&faces, family, bold, italic).map(|face| face.bytes)
+        };
+        assert_eq!(chosen("body", false, false), Some(&b"last regular"[..]));
+        assert_eq!(chosen("Body", true, true), Some(&b"italic"[..]));
+        assert_eq!(chosen("Body", true, false), Some(&b"last regular"[..]));
+        assert_eq!(chosen("Other", false, false), None);
+    }
+
+    #[test]
+    fn charts_supply_their_first_named_family_only() {
+        assert_eq!(
+            suppliable_family("\"Aptos\", sans-serif", true),
+            Some("Aptos")
+        );
+        assert_eq!(suppliable_family("sans-serif, Aptos", true), None);
+        assert_eq!(suppliable_family("A, B", false), Some("A, B"));
+        assert_eq!(suppliable_family("", false), None);
+    }
+
     use super::*;
     use crate::{Cell, CellRef, CellValue, OpenOptions, Sheet, SheetId, Viewport, WorkbookModel};
     #[cfg(feature = "fonts-latin")]
@@ -197,6 +346,39 @@ mod tests {
         );
         model.sheets.push(sheet);
         Workbook::from_model(model).unwrap().save().unwrap()
+    }
+
+    #[test]
+    fn every_png_target_paints_with_the_supplied_faces() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let faces = [PngFontFace {
+            family: "Calibri",
+            bold: false,
+            italic: false,
+            bytes: &[1, 2, 3],
+        }];
+        let targets = [
+            crate::PngTarget::Viewport {
+                sheet: SheetId(0),
+                viewport: viewport(),
+            },
+            crate::PngTarget::Range {
+                sheet: SheetId(0),
+                range: crate::CellRange::new(CellRef::new(0, 0), CellRef::new(0, 0)),
+            },
+            crate::PngTarget::UsedRange { sheet: SheetId(0) },
+        ];
+        for target in targets {
+            let result = workbook.render_png_with_faces(
+                target.clone(),
+                &crate::RenderOptions::default(),
+                Some(&faces),
+            );
+            assert!(
+                matches!(&result, Err(Error::FontUnavailable { family }) if family == "Calibri"),
+                "{target:?}: {result:?}"
+            );
+        }
     }
 
     fn viewport() -> Viewport {
@@ -235,6 +417,86 @@ mod tests {
         assert_eq!(fonts.fonts.font_data("Calibri", true, false).unwrap(), bold);
     }
 
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_family_list_resolves_its_first_family() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let mut display = workbook.display_list(&viewport()).unwrap();
+        for command in &mut display.commands {
+            if let DrawCmd::Text { font_family, .. } = command {
+                *font_family = Some("\"Calibri\", sans-serif".into());
+            }
+        }
+        let fonts = workbook.raster_fonts(&display).unwrap();
+        let bold = BundledFonts::default()
+            .resolve_family("Calibri", true, false)
+            .unwrap()
+            .load()
+            .unwrap();
+        assert_eq!(
+            fonts
+                .fonts
+                .font_data("\"Calibri\", sans-serif", true, false)
+                .unwrap(),
+            bold
+        );
+    }
+
+    fn with_runs(display: &mut DisplayList, runs: &[xlsx_render::TextRun]) {
+        for command in &mut display.commands {
+            if let DrawCmd::Text { runs: slot, .. } = command {
+                *slot = runs.to_vec();
+            }
+        }
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_run_resolves_a_font_of_its_own() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let mut display = workbook.display_list(&viewport()).unwrap();
+        let regular_run = xlsx_render::TextRun {
+            start: 0,
+            end: 3,
+            bold: Some(false),
+            ..Default::default()
+        };
+        with_runs(&mut display, &[regular_run]);
+        let fonts = workbook.raster_fonts(&display).unwrap();
+        let regular = BundledFonts::default()
+            .resolve_family("Calibri", false, false)
+            .unwrap()
+            .load()
+            .unwrap();
+        assert_eq!(
+            fonts.fonts.font_data("Calibri", false, false),
+            Some(&regular[..])
+        );
+    }
+
+    #[test]
+    fn a_run_takes_the_supplied_face_of_its_family() {
+        let bytes = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let mut display = workbook.display_list(&viewport()).unwrap();
+        let run = xlsx_render::TextRun {
+            start: 0,
+            end: 3,
+            font_family: Some("Cambria".into()),
+            bold: Some(false),
+            ..Default::default()
+        };
+        with_runs(&mut display, &[run]);
+        let faces = [PngFontFace {
+            family: "Cambria",
+            bold: false,
+            italic: false,
+            bytes,
+        }];
+        let fonts = supplied_fonts(&display, &faces).unwrap();
+        assert_eq!(fonts.font_data("Cambria", false, false), Some(&bytes[..]));
+    }
+
     #[test]
     fn backstop_preserves_the_embedded_carlito_raster() {
         let workbook = Workbook::open_with_options(
@@ -256,7 +518,13 @@ mod tests {
         );
         assert_eq!(
             workbook
-                .render_png_for(SheetId(0), &viewport())
+                .render_png(
+                    crate::PngTarget::Viewport {
+                        sheet: SheetId(0),
+                        viewport: viewport()
+                    },
+                    &crate::RenderOptions::default()
+                )
                 .unwrap()
                 .bytes,
             xlsx_raster::render_png(&display).unwrap()

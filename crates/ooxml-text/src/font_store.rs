@@ -1,6 +1,5 @@
 //! Font registry over raw font bytes.
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -37,14 +36,18 @@ pub(crate) struct ShapeCacheKey {
     pub features: Vec<([u8; 4], u32)>,
     pub direction: u8,
     pub language: Option<String>,
+    pub before: String,
+    pub after: String,
 }
 
 impl ShapeCacheKey {
     /// Retained bytes for cache accounting: the owned text plus the owned
-    /// key fields callers control (features, language).
+    /// key fields callers control (features, language, context).
     fn weight(&self) -> usize {
         self.text.len()
             + self.language.as_ref().map_or(0, String::len)
+            + self.before.len()
+            + self.after.len()
             + self.features.len() * std::mem::size_of::<([u8; 4], u32)>()
     }
 }
@@ -152,6 +155,30 @@ impl FontId {
     }
 }
 
+/// Why [`FontStore::update_outlines`] refused new bytes for a face.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutlineUpdateError {
+    /// The [`FontId`] does not belong to this store.
+    UnknownFont,
+    /// The new bytes are not a parseable sfnt font.
+    Parse(String),
+    /// A table other than `CFF ` (or `head`'s checksum adjustment) differs,
+    /// so shaping, metrics or layout could change.
+    TablesDiffer,
+}
+
+impl std::fmt::Display for OutlineUpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownFont => f.write_str("unknown font id"),
+            Self::Parse(message) => write!(f, "font parse error: {message}"),
+            Self::TablesDiffer => f.write_str("new outlines change a table other than CFF"),
+        }
+    }
+}
+
+impl std::error::Error for OutlineUpdateError {}
+
 /// Errors produced when registering or querying fonts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontError {
@@ -248,6 +275,26 @@ impl FontMetrics {
     }
 }
 
+/// The bytes a [`FontEntry`] holds: static, an owned buffer, or a buffer
+/// shared with the caller. None of them moves its heap bytes once stored.
+enum FontBytes {
+    Static(&'static [u8]),
+    Owned(Vec<u8>),
+    Shared(std::sync::Arc<[u8]>),
+}
+
+impl Deref for FontBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            FontBytes::Static(bytes) => bytes,
+            FontBytes::Owned(bytes) => bytes,
+            FontBytes::Shared(bytes) => bytes,
+        }
+    }
+}
+
 struct FontEntry {
     backstop_style: OnceLock<Option<(bool, bool)>>,
     /// Entry owning the bytes, for a metrics-only view of another face;
@@ -256,13 +303,15 @@ struct FontEntry {
     // Declared before `data` so the borrowing parser views drop first.
     //
     // SAFETY invariants for the `'static` lifetimes below: both views borrow
-    // `data`'s allocation. `data` is static bytes or an owned Vec that is never
-    // reassigned, never mutated, and dropped only when the whole entry drops
-    // (entries are never removed individually — the store only grows or drops
-    // wholesale). Moving `FontEntry` (e.g. a `Vec` realloc) moves the Vec
-    // pointer, not the heap bytes, so the views stay valid.
+    // `data`'s allocation. `data` is static bytes, an owned Vec or a shared
+    // buffer that is never mutated in place and dropped (for a shared one, this
+    // entry's reference released) only when the whole entry drops (entries are
+    // never removed individually — the store only grows or drops wholesale) or
+    // when `FontStore::update_outlines` replaces it, which takes `&mut FontStore`
+    // and drops `face` before `data`. Moving `FontEntry` (e.g. a `Vec` realloc)
+    // moves the Vec or Arc pointer, not the heap bytes, so the views stay valid.
     face: Option<Box<rustybuzz::Face<'static>>>,
-    data: Cow<'static, [u8]>,
+    data: FontBytes,
     metrics: FontMetrics,
     /// Horizontal multiplier for fallback advances, offsets and outlines.
     advance_scale: f32,
@@ -300,6 +349,7 @@ static BASE_LATIN_ENTRIES: [OnceLock<FontEntry>; 4] = [const { OnceLock::new() }
 /// Registering bytes it already holds adds an alias sharing them.
 pub struct FontStore {
     id: u64,
+    outline_revision: u64,
     fonts: Vec<RegisteredFontEntry>,
     faces: HashMap<u64, Vec<usize>>,
     face_count: usize,
@@ -391,6 +441,7 @@ impl FontStore {
     pub fn new() -> Self {
         Self {
             id: NEXT_FONT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            outline_revision: 0,
             fonts: Vec::new(),
             faces: HashMap::new(),
             face_count: 0,
@@ -407,6 +458,13 @@ impl FontStore {
     /// this value instead of silently reusing another store's outlines.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Advances on every [`FontStore::update_outlines`]: outline caches keyed by
+    /// [`FontId`] drop what they hold when it changes. Metrics and shaping never
+    /// change with it.
+    pub fn outline_revision(&self) -> u64 {
+        self.outline_revision
     }
 
     /// How many fonts the store holds. Fonts are only ever added, so a store with the same id
@@ -444,8 +502,26 @@ impl FontStore {
         }
     }
 
+    /// [`FontStore::register`] for bytes held either way, copied only when
+    /// borrowed and the store does not already hold them.
+    pub fn register_cow(&mut self, bytes: std::borrow::Cow<'_, [u8]>) -> Result<FontId, FontError> {
+        match bytes {
+            std::borrow::Cow::Borrowed(bytes) => self.register_slice(bytes),
+            std::borrow::Cow::Owned(bytes) => self.register(bytes),
+        }
+    }
+
     /// [`FontStore::register`] for borrowed bytes, copied only when the store
     /// does not already hold them.
+    /// [`Self::register`] keeping `bytes` shared with the caller rather than
+    /// copying them, for faces another owner already holds.
+    pub fn register_shared(&mut self, bytes: std::sync::Arc<[u8]>) -> Result<FontId, FontError> {
+        match self.find_face(&bytes) {
+            Some(owner) => Ok(self.register_alias(owner)),
+            None => self.register_face_bytes(FontBytes::Shared(bytes)),
+        }
+    }
+
     pub fn register_slice(&mut self, bytes: &[u8]) -> Result<FontId, FontError> {
         match self.find_face(bytes) {
             Some(owner) => Ok(self.register_alias(owner)),
@@ -461,7 +537,7 @@ impl FontStore {
                 backstop_style: OnceLock::new(),
                 bytes_of: Some(owner.0 as usize),
                 face: None,
-                data: Cow::Borrowed(&[]),
+                data: FontBytes::Static(&[]),
                 metrics,
                 advance_scale: 1.0,
                 widths: None,
@@ -472,7 +548,11 @@ impl FontStore {
     }
 
     fn register_face(&mut self, bytes: Vec<u8>) -> Result<FontId, FontError> {
-        let entry = Self::parse_entry(Cow::Owned(bytes))?;
+        self.register_face_bytes(FontBytes::Owned(bytes))
+    }
+
+    fn register_face_bytes(&mut self, bytes: FontBytes) -> Result<FontId, FontError> {
+        let entry = Self::parse_entry(bytes)?;
         let index = self.fonts.len();
         self.faces
             .entry(face_key(&entry.data))
@@ -483,7 +563,7 @@ impl FontStore {
         Ok(FontId(index as u32))
     }
 
-    fn parse_entry(data: Cow<'static, [u8]>) -> Result<FontEntry, FontError> {
+    fn parse_entry(data: FontBytes) -> Result<FontEntry, FontError> {
         let font = FontRef::new(&data).map_err(|e| FontError::Parse(e.to_string()))?;
 
         let head = font.head().map_err(|_| FontError::MissingTable("head"))?;
@@ -552,13 +632,15 @@ impl FontStore {
         let selection = entry.metrics.os2_fs_selection;
         let family = family.trim().to_lowercase();
         let family = crate::word_fonts::requested_family_name(&family);
-        let table = family_metrics(family, selection & (1 << 5) != 0, selection & 1 != 0);
-        let requested = crate::word_fonts::requested_line_metrics(family).map(|mut requested| {
-            if table.is_some() {
-                requested.advance_scale = 1.0;
-            }
-            requested
-        });
+        let bold = selection & (1 << 5) != 0;
+        let table = family_metrics(family, bold, selection & 1 != 0);
+        let requested =
+            crate::word_fonts::requested_line_metrics_styled(family, bold).map(|mut requested| {
+                if table.is_some() {
+                    requested.advance_scale = 1.0;
+                }
+                requested
+            });
         let widths = table.filter(|metrics| !runs_at_own_widths(self, owner, metrics));
         if requested.is_none() && widths.is_none() {
             return Ok(base);
@@ -613,7 +695,7 @@ impl FontStore {
                 backstop_style: OnceLock::new(),
                 bytes_of: Some(owner),
                 face: None,
-                data: Cow::Borrowed(&[]),
+                data: FontBytes::Static(&[]),
                 metrics,
                 advance_scale,
                 widths,
@@ -708,10 +790,78 @@ impl FontStore {
         .collect())
     }
 
+    /// Replaces the outlines of the face holding `id`'s bytes with `bytes`,
+    /// a face whose every table except `CFF ` is byte-identical (`head` may
+    /// differ only in its checksum adjustment), such as a sliced face
+    /// reassembled with more outline chunks. Every id sharing those bytes
+    /// (aliases and measurement views) draws the new outlines; ids, metrics,
+    /// cmap and shaping caches stay, since layout tables are unchanged.
+    pub fn update_outlines(
+        &mut self,
+        id: FontId,
+        bytes: Vec<u8>,
+    ) -> Result<(), OutlineUpdateError> {
+        let owner = self
+            .fonts
+            .get(id.0 as usize)
+            .ok_or(OutlineUpdateError::UnknownFont)?
+            .bytes_of
+            .unwrap_or(id.0 as usize);
+        let current = &self
+            .fonts
+            .get(owner)
+            .ok_or(OutlineUpdateError::UnknownFont)?
+            .data;
+        if !same_layout_tables(current, &bytes)? {
+            return Err(OutlineUpdateError::TablesDiffer);
+        }
+        let old_key = face_key(current);
+        let new_key = face_key(&bytes);
+        // SAFETY: see the `FontEntry` field invariants; the old face is
+        // dropped before the bytes it borrows, and moving the Vec into the
+        // entry keeps its heap allocation.
+        let pinned: &'static [u8] =
+            unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+        let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
+        let entry = &mut self.fonts[owner].entry;
+        entry.face = None;
+        entry.data = FontBytes::Owned(bytes);
+        entry.face = face;
+        if let Some(indices) = self.faces.get_mut(&old_key) {
+            indices.retain(|&index| index != owner);
+            if indices.is_empty() {
+                self.faces.remove(&old_key);
+            }
+        }
+        self.faces.entry(new_key).or_default().push(owner);
+        self.outline_revision += 1;
+        Ok(())
+    }
+
     /// The registered face owning this id's unscaled font bytes.
     pub fn byte_owner(&self, id: FontId) -> Result<FontId, FontError> {
         let entry = self.entry(id)?;
         Ok(FontId(entry.bytes_of.unwrap_or(id.0 as usize) as u32))
+    }
+
+    /// The first registration that measures and paints exactly as `id` does:
+    /// the same bytes, metrics and widths. Registering a font or its substitute
+    /// view again yields a new id for one face, and this names that face
+    /// whatever the host's registration history. Base Latin ids name themselves.
+    pub fn canonical_face(&self, id: FontId) -> FontId {
+        let Some(target) = self.fonts.get(id.0 as usize) else {
+            return id;
+        };
+        let owner = target.bytes_of.unwrap_or(id.0 as usize);
+        let widths = |entry: &FontEntry| entry.widths.map(std::ptr::from_ref);
+        let mut fonts = self.fonts.iter().enumerate();
+        let first = fonts.find(|(index, entry)| {
+            entry.bytes_of.unwrap_or(*index) == owner
+                && entry.metrics == target.metrics
+                && entry.advance_scale == target.advance_scale
+                && widths(entry) == widths(target)
+        });
+        first.map_or(id, |(index, _)| FontId(index as u32))
     }
 
     /// Parsed shaping face memoized at registration. `None` when rustybuzz
@@ -931,7 +1081,7 @@ impl FontStore {
         if let Some((bold, italic)) = id.base_latin_style() {
             return Ok(
                 BASE_LATIN_ENTRIES[(id.0 - BASE_LATIN_ID_START) as usize].get_or_init(|| {
-                    Self::parse_entry(Cow::Borrowed(base_latin::face(bold, italic)))
+                    Self::parse_entry(FontBytes::Static(base_latin::face(bold, italic)))
                         .expect("embedded backstop face is valid")
                 }),
             );
@@ -955,6 +1105,51 @@ impl FontStore {
     fn font_ref(entry: &FontEntry) -> FontRef<'_> {
         FontRef::new(&entry.data).expect("bytes validated at register()")
     }
+}
+
+fn sfnt_tables(
+    bytes: &[u8],
+) -> Result<std::collections::BTreeMap<[u8; 4], &[u8]>, OutlineUpdateError> {
+    let parse = || OutlineUpdateError::Parse("truncated sfnt table directory".to_owned());
+    let count = usize::from(u16::from_be_bytes(
+        bytes
+            .get(4..6)
+            .ok_or_else(parse)?
+            .try_into()
+            .map_err(|_| parse())?,
+    ));
+    let mut tables = std::collections::BTreeMap::new();
+    for index in 0..count {
+        let record = bytes
+            .get(12 + index * 16..28 + index * 16)
+            .ok_or_else(parse)?;
+        let offset = u32::from_be_bytes(record[8..12].try_into().map_err(|_| parse())?) as usize;
+        let length = u32::from_be_bytes(record[12..16].try_into().map_err(|_| parse())?) as usize;
+        let end = offset.checked_add(length).ok_or_else(parse)?;
+        let tag: [u8; 4] = record[..4].try_into().map_err(|_| parse())?;
+        tables.insert(tag, bytes.get(offset..end).ok_or_else(parse)?);
+    }
+    Ok(tables)
+}
+
+/// Whether two faces differ at most in `CFF ` and `head`'s checksum adjustment.
+fn same_layout_tables(current: &[u8], next: &[u8]) -> Result<bool, OutlineUpdateError> {
+    FontRef::new(next).map_err(|error| OutlineUpdateError::Parse(error.to_string()))?;
+    let (current, next) = (sfnt_tables(current)?, sfnt_tables(next)?);
+    if current.keys().ne(next.keys()) || !current.contains_key(b"CFF ") {
+        return Ok(false);
+    }
+    Ok(current.iter().all(|(tag, table)| match tag {
+        b"CFF " => true,
+        b"head" => {
+            let other = next[tag];
+            table.len() == other.len()
+                && table.len() >= 12
+                && table[..8] == other[..8]
+                && table[12..] == other[12..]
+        }
+        _ => *table == next[tag],
+    }))
 }
 
 fn face_key(bytes: &[u8]) -> u64 {
@@ -1001,6 +1196,8 @@ mod tests {
             features: Vec::new(),
             direction: 1,
             language: None,
+            before: String::new(),
+            after: String::new(),
         }
     }
 
@@ -1086,6 +1283,38 @@ mod tests {
     }
 
     #[test]
+    fn owned_and_borrowed_bytes_share_one_face() {
+        let mut store = FontStore::default();
+        let owned = store
+            .register_cow(std::borrow::Cow::Owned(LIBERATION_SANS.to_vec()))
+            .unwrap();
+        let borrowed = store
+            .register_cow(std::borrow::Cow::Borrowed(LIBERATION_SANS))
+            .unwrap();
+        assert_ne!(owned, borrowed);
+        assert_eq!(store.face_count(), 1);
+    }
+
+    /// A shared buffer is kept rather than copied, and still shares one
+    /// face with the same bytes registered any other way.
+    #[test]
+    fn shared_bytes_are_kept_and_share_one_face() {
+        let mut store = FontStore::new();
+        let bytes: std::sync::Arc<[u8]> = LIBERATION_SANS.to_vec().into();
+        let shared = store
+            .register_shared(std::sync::Arc::clone(&bytes))
+            .unwrap();
+        assert_eq!(store.font_bytes(shared).unwrap().as_ptr(), bytes.as_ptr());
+        assert_eq!(std::sync::Arc::strong_count(&bytes), 2);
+        let copied = store.register_slice(LIBERATION_SANS).unwrap();
+        assert_ne!(shared, copied);
+        assert_eq!(store.face_count(), 1);
+        assert!(store.metrics(shared).unwrap().units_per_em > 0);
+        drop(store);
+        assert_eq!(std::sync::Arc::strong_count(&bytes), 1);
+    }
+
+    #[test]
     fn different_bytes_register_as_their_own_faces() {
         let mut store = FontStore::new();
         let first = store.register_slice(LIBERATION_SANS).unwrap();
@@ -1110,6 +1339,28 @@ mod tests {
         let view = store.register_named_substitute(alias, "Calibri").unwrap();
         assert_eq!(store.byte_owner(view).unwrap(), owner);
         assert_eq!(store.face_count(), 1);
+    }
+
+    #[test]
+    fn repeated_registrations_name_their_first_and_distinct_views_stay_distinct() {
+        let mut store = FontStore::new();
+        let owner = store.register_slice(LIBERATION_SANS).unwrap();
+        let view = store
+            .register_named_substitute(owner, "Arial Narrow")
+            .unwrap();
+        let alias = store.register_slice(LIBERATION_SANS).unwrap();
+        let repeat = store
+            .register_named_substitute(alias, "Arial Narrow")
+            .unwrap();
+        let other = store.register_named_substitute(alias, "MS Mincho").unwrap();
+        assert_eq!(store.font_count(), 5);
+        assert_eq!(store.canonical_face(owner), owner);
+        assert_eq!(store.canonical_face(alias), owner);
+        assert_eq!(store.canonical_face(view), view);
+        assert_eq!(store.canonical_face(repeat), view);
+        assert_eq!(store.canonical_face(other), other);
+        let unknown = FontId::from_u32(u32::MAX);
+        assert_eq!(store.canonical_face(unknown), unknown);
     }
 
     #[test]

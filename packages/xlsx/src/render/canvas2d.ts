@@ -7,23 +7,29 @@
  * no allocation of app state and no reads back from the canvas.
  */
 
+import type { CellScriptFamilies, ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
 import type {
   DisplayList,
   DrawCmd,
+  ImageCmd,
   LineCmd,
   PathCmd,
   PatternFillCmd,
   Rect,
   TextAlign,
   TextCmd,
+  TextWrap,
 } from '../display-list/types';
+import { fontSizePx, fontString } from './fontString';
 import { PATTERN_MASKS } from './patterns';
 import { paintNumberFormat } from './number-format';
+import { runPieces, wrapRunLines, type TextPiece } from './textRuns';
 import { wrapLines, wrappedLineY } from './wrap';
 
-const PX_PER_PT = 96 / 72;
 const STACKED_LINE_HEIGHT_RATIO = 1.2;
 const STACKED_ASCENT_RATIO = 0.8;
+const WRAPPED_ASCENT_PER_PT = (96 / 72) * 0.7;
+const WRAPPED_DESCENT_PER_PT = (96 / 72) * 0.2;
 
 const ALIGN_TO_TEXT_ALIGN: Record<NonNullable<TextCmd['align']>, CanvasTextAlign> = {
   left: 'left',
@@ -44,6 +50,16 @@ const LINE_DASH: Record<Exclude<NonNullable<LineCmd['style']>, 'double'>, number
 
 const patternCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern>>();
 
+export type PictureSource = ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
+
+export interface PaintOptions {
+  /**
+   * The decoded image for an `image` command's `assetId`. Without one, or when
+   * it returns nothing, the picture is skipped.
+   */
+  resolveImage?: (assetId: string) => PictureSource | null | undefined;
+}
+
 /**
  * Paint a display list into a 2D context. `dpr` maps device-independent list
  * coordinates onto the backing store, so callers size the canvas at
@@ -53,7 +69,8 @@ export function paintDisplayList(
   ctx: CanvasRenderingContext2D,
   dl: DisplayList,
   dpr: number,
-  origin: { x: number; y: number } = { x: 0, y: 0 }
+  origin: { x: number; y: number } = { x: 0, y: 0 },
+  options: PaintOptions = {}
 ): void {
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, origin.x, origin.y);
@@ -61,12 +78,29 @@ export function paintDisplayList(
   ctx.rect(0, 0, dl.width, dl.height);
   ctx.clip();
   ctx.clearRect(0, 0, dl.width, dl.height);
-  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin);
+  const left = Math.max(0, -origin.x / dpr);
+  const top = Math.max(0, -origin.y / dpr);
+  const right = Math.min(dl.width, ((ctx.canvas?.width ?? Infinity) - origin.x) / dpr);
+  const bottom = Math.min(dl.height, ((ctx.canvas?.height ?? Infinity) - origin.y) / dpr);
+  const bounds = { x: left, y: top, w: right - left, h: bottom - top };
+  const { cellScriptFamilies } = dl as ScriptFontDisplayList;
+  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin, options, bounds, cellScriptFamilies);
   ctx.restore();
 }
 
-function paintCommand(ctx: CanvasRenderingContext2D, cmd: DrawCmd, dpr: number, origin: { x: number; y: number }): void {
+function paintCommand(
+  ctx: CanvasRenderingContext2D,
+  cmd: DrawCmd,
+  dpr: number,
+  origin: { x: number; y: number },
+  options: PaintOptions,
+  bounds: Rect,
+  cellScriptFamilies?: CellScriptFamilies,
+): void {
   switch (cmd.op) {
+    case 'image':
+      paintClipped(ctx, cmd.clip, () => paintImage(ctx, cmd, options));
+      return;
     case 'fillRect':
       paintClipped(ctx, cmd.clip, () => {
         ctx.fillStyle = cmd.color;
@@ -83,7 +117,7 @@ function paintCommand(ctx: CanvasRenderingContext2D, cmd: DrawCmd, dpr: number, 
       paintClipped(ctx, cmd.clip, () => paintPath(ctx, cmd));
       return;
     case 'text':
-      paintText(ctx, cmd);
+      paintText(ctx, cmd, bounds, cellScriptFamilies);
       return;
   }
 }
@@ -97,7 +131,9 @@ function paintPattern(ctx: CanvasRenderingContext2D, cmd: PatternFillCmd, dpr: n
   const key = `${cmd.pattern}/${cmd.fg}/${cmd.bg}/${dpr}`;
   let pattern = cache.get(key);
   if (!pattern) {
-    const tile = typeof OffscreenCanvas === 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(8, 8);
+    const tile = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(8, 8)
+      : typeof document !== 'undefined' ? document.createElement('canvas')
+      : new (ctx.canvas.constructor as new (width: number, height: number) => HTMLCanvasElement)(8, 8);
     tile.width = 8;
     tile.height = 8;
     const context = tile.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -130,6 +166,17 @@ function paintPattern(ctx: CanvasRenderingContext2D, cmd: PatternFillCmd, dpr: n
   ctx.fillRect(x, y, (Math.round((cmd.x + cmd.w) * dpr + origin.x) - origin.x) / dpr - x,
     (Math.round((cmd.y + cmd.h) * dpr + origin.y) - origin.y) / dpr - y);
   ctx.restore();
+}
+
+function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: PaintOptions): void {
+  const image = options.resolveImage?.(cmd.assetId);
+  if (!image) return;
+  const [width, height] = 'naturalWidth' in image ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
+  const { left = 0, top = 0, right = 0, bottom = 0 } = cmd.crop ?? {};
+  const sw = width * (1 - left - right);
+  const sh = height * (1 - top - bottom);
+  if (!(sw > 0 && sh > 0 && cmd.w > 0 && cmd.h > 0)) return;
+  ctx.drawImage(image, width * left, height * top, sw, sh, cmd.x, cmd.y, cmd.w, cmd.h);
 }
 
 function paintClipped(
@@ -241,7 +288,7 @@ function strokeSegment(
 // this run so it never bleeds into later commands. underline/strike are drawn
 // as lines positioned off the measured run box, since canvas has no native
 // text-decoration.
-function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd): void {
+function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, cellScriptFamilies?: CellScriptFamilies): void {
   ctx.save();
   if (cmd.clip) {
     ctx.beginPath();
@@ -249,9 +296,16 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd): void {
     ctx.clip();
   }
   ctx.fillStyle = cmd.color;
-  ctx.font = fontString(cmd);
+  const pieces = cmd.runs?.length ? runPieces(cmd) : undefined;
+  const font = fontString(cmd, pieces ? undefined : cellScriptFamilies);
+  ctx.font = font;
+  (ctx as CanvasRenderingContext2D & { textRendering?: string }).textRendering = 'geometricPrecision';
   ctx.textBaseline = 'alphabetic';
-  if (cmd.stacked) {
+  if (pieces && cmd.wrap) {
+    paintWrappedPieces(ctx, cmd, cmd.wrap, pieces, newPiecePaint(font, cellScriptFamilies), bounds);
+  } else if (pieces) {
+    paintPieces(ctx, cmd, pieces, cmd.y, newPiecePaint(font, cellScriptFamilies));
+  } else if (cmd.stacked) {
     paintStackedText(ctx, cmd);
   } else if (cmd.rotationDeg !== undefined && cmd.rotationDeg !== null) {
     paintRotatedText(ctx, cmd, cmd.rotationDeg);
@@ -262,8 +316,9 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd): void {
     const align = cmd.align ?? 'left';
     ctx.textAlign = ALIGN_TO_TEXT_ALIGN[align];
     const lines = wrapLines(cmd.text, wrap.width, (run) => ctx.measureText(run).width);
-    lines.forEach((line, index) => {
-      paintRun(ctx, { ...cmd, y: wrappedLineY(cmd.y, index, lines.length, wrap) }, line, cmd.x, align);
+    const count = Math.min(lines.length, wrap.maxLines ?? lines.length);
+    lines.slice(0, count).forEach((line, index) => {
+      paintRun(ctx, { ...cmd, y: wrappedLineY(cmd.y, index, count, wrap) }, line, cmd.x, align);
     });
   } else {
     const align = cmd.align ?? 'left';
@@ -271,6 +326,141 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd): void {
     paintRun(ctx, cmd, cmd.text, cmd.x, align);
   }
   ctx.restore();
+}
+
+/**
+ * What painting one command's pieces has done to the canvas so far: the font string it last assigned, each piece
+ * style's font string, and the width of every text it measured in each font. Lives for one command's paint.
+ */
+interface PiecePaint {
+  font: string;
+  fonts: Map<TextPiece['cmd'], string>;
+  widths: Map<string, Map<string, number>>;
+  cellScriptFamilies?: CellScriptFamilies;
+}
+
+function newPiecePaint(font: string, cellScriptFamilies?: CellScriptFamilies): PiecePaint {
+  return { font, fonts: new Map(), widths: new Map(), cellScriptFamilies };
+}
+
+function pieceFont(paint: PiecePaint, piece: TextPiece): string {
+  let font = paint.fonts.get(piece.cmd);
+  if (font === undefined) {
+    font = fontString(piece.cmd, paint.cellScriptFamilies);
+    paint.fonts.set(piece.cmd, font);
+  }
+  return font;
+}
+
+function useFont(ctx: CanvasRenderingContext2D, paint: PiecePaint, font: string): void {
+  if (paint.font === font) return;
+  ctx.font = font;
+  paint.font = font;
+}
+
+function measurePiece(ctx: CanvasRenderingContext2D, paint: PiecePaint, piece: TextPiece, text: string): number {
+  const font = pieceFont(paint, piece);
+  let widths = paint.widths.get(font);
+  if (widths === undefined) {
+    widths = new Map();
+    paint.widths.set(font, widths);
+  }
+  let width = widths.get(text);
+  if (width === undefined) {
+    useFont(ctx, paint, font);
+    width = ctx.measureText(text).width;
+    widths.set(text, width);
+  }
+  return width;
+}
+
+function paintPieces(ctx: CanvasRenderingContext2D, cmd: TextCmd, pieces: TextPiece[], y: number, paint: PiecePaint): void {
+  const widths = pieces.map((piece) => measurePiece(ctx, paint, piece, piece.text));
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  const align = cmd.align ?? 'left';
+  let x = align === 'right' ? cmd.x - total : align === 'center' ? cmd.x - total / 2 : cmd.x;
+  ctx.textAlign = 'left';
+  pieces.forEach((piece, index) => {
+    useFont(ctx, paint, pieceFont(paint, piece));
+    paintPiece(ctx, piece.cmd, piece.text, x, y, widths[index]!);
+    x += widths[index]!;
+  });
+}
+
+function paintWrappedPieces(
+  ctx: CanvasRenderingContext2D,
+  cmd: TextCmd,
+  wrap: TextWrap,
+  pieces: TextPiece[],
+  paint: PiecePaint,
+  bounds: Rect,
+): void {
+  const wrapped = wrapRunLines(cmd.text, pieces, wrap.width, (piece, part) => measurePiece(ctx, paint, piece, part));
+  const lines = wrapped.slice(0, Math.max(0, wrap.maxLines ?? wrapped.length));
+  const layout = pieces.some((piece) => piece.cmd.fontSize !== pieces[0]!.cmd.fontSize)
+    ? wrappedLineMetrics(cmd.y, cmd.fontSize, wrap, lines)
+    : undefined;
+  if (!layout) {
+    lines.forEach((line, index) => {
+      paintPieces(ctx, cmd, line, wrappedLineY(cmd.y, index, lines.length, wrap), paint);
+    });
+    return;
+  }
+
+  const clip = cmd.clip ?? bounds;
+  const clipTop = Math.max(clip.y, bounds.y);
+  const clipBottom = Math.min(clip.y + clip.h, bounds.y + bounds.h);
+  const clipLeft = Math.max(clip.x, bounds.x);
+  const clipRight = Math.min(clip.x + clip.w, bounds.x + bounds.w);
+  if (clipTop >= clipBottom || clipLeft >= clipRight) return;
+
+  const { blockTop, metrics } = layout;
+  const baseSized = metrics.every(({ size }) => size === cmd.fontSize);
+  for (const [index, line] of lines.entries()) {
+    const { top, size } = metrics[index]!;
+    const ascent = size * WRAPPED_ASCENT_PER_PT;
+    const baseline = baseSized ? wrappedLineY(cmd.y, index, lines.length, wrap) : blockTop + (top + ascent);
+    const lineTop = baseSized ? baseline - ascent : blockTop + top;
+    if (lineTop >= clipBottom) break;
+    if (baseline + size * WRAPPED_DESCENT_PER_PT > clipTop) paintPieces(ctx, cmd, line, baseline, paint);
+  }
+}
+
+function wrappedLineMetrics(y: number, fontSize: number, wrap: TextWrap, lines: TextPiece[][]) {
+  if (!Number.isFinite(fontSize) || fontSize <= 0 || !Number.isFinite(wrap.lineHeight) || wrap.lineHeight <= 0) {
+    return undefined;
+  }
+
+  const metrics: { top: number; size: number }[] = [];
+  let totalHeight = 0;
+  for (const line of lines) {
+    const size = line.reduce((largest, piece) => Math.max(largest, piece.cmd.fontSize), line[0]?.cmd.fontSize ?? fontSize);
+    const height = wrap.lineHeight * (size / fontSize);
+    if (!Number.isFinite(height) || height <= 0) return undefined;
+    metrics.push({ top: totalHeight, size });
+    totalHeight += height;
+  }
+  const last = metrics[metrics.length - 1];
+  if (!last) return undefined;
+  const lastBaseline = last.top + last.size * WRAPPED_ASCENT_PER_PT;
+  const lastBottom = lastBaseline + last.size * WRAPPED_DESCENT_PER_PT;
+  if (!Number.isFinite(totalHeight) || !Number.isFinite(lastBottom)) return undefined;
+  const topAnchor = y - fontSize * WRAPPED_ASCENT_PER_PT;
+  const bottomAnchor = y + fontSize * WRAPPED_DESCENT_PER_PT - lastBottom;
+  const blockTop = wrap.valign === 'top' ? topAnchor : wrap.valign === 'center' ? topAnchor / 2 + bottomAnchor / 2 : bottomAnchor;
+  return Number.isFinite(blockTop) ? { blockTop, metrics } : undefined;
+}
+
+/** `paintRun` for a piece painted left-aligned at `y`, `width` wide, in a font without highlight or dashed underline. */
+function paintPiece(ctx: CanvasRenderingContext2D, cmd: TextCmd, text: string, x: number, y: number, width: number): void {
+  ctx.fillStyle = cmd.color;
+  ctx.fillText(text, x, y);
+  if (!cmd.underline && !cmd.strike) return;
+  const fontSize = fontSizePx(cmd);
+  const thickness = Math.max(fontSize * 0.05, 0.5);
+  ctx.fillStyle = cmd.color;
+  if (cmd.underline) fillUnderline(ctx, cmd, x, y + fontSize * 0.1, width, thickness);
+  if (cmd.strike) ctx.fillRect(x, y - fontSize * 0.26, width, thickness);
 }
 
 function rotatedAvailableLength(box: Rect, deg: number, fontSize: number): number {
@@ -363,7 +553,8 @@ function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: numb
   }
   const thickness = Math.max(fontSize * 0.05, 0.5);
   ctx.fillStyle = cmd.color;
-  if (cmd.underline || cmd.dashedUnderline) ctx.fillRect(-width / 2, baseline + fontSize * 0.1, width, thickness);
+  if (cmd.underline) fillUnderline(ctx, cmd, -width / 2, baseline + fontSize * 0.1, width, thickness);
+  else if (cmd.dashedUnderline) ctx.fillRect(-width / 2, baseline + fontSize * 0.1, width, thickness);
   if (cmd.strike) ctx.fillRect(-width / 2, baseline - fontSize * 0.26, width, thickness);
   ctx.restore();
 }
@@ -397,7 +588,7 @@ function paintStackedText(ctx: CanvasRenderingContext2D, cmd: TextCmd): void {
     ctx.fillText(cluster, x, baseline);
     const thickness = Math.max(fontSize * 0.05, 0.5);
     ctx.fillStyle = cmd.color;
-    if (cmd.underline) ctx.fillRect(x, baseline + fontSize * 0.1, w, thickness);
+    if (cmd.underline) fillUnderline(ctx, cmd, x, baseline + fontSize * 0.1, w, thickness);
     if (cmd.strike) ctx.fillRect(x, baseline - fontSize * 0.26, w, thickness);
     if (cmd.dashedUnderline) {
       ctx.save();
@@ -423,23 +614,6 @@ function paintRun(
   if (cmd.underline || cmd.strike || cmd.dashedUnderline) paintDecorations(ctx, cmd, text, x, align);
 }
 
-// css font shorthand: `[italic] [bold] <size>px <family>`. Workbook fonts are
-// often not installed on the host (Calibri on macOS); without a fallback the
-// browser's unknown-family default is serif.
-function fontString(cmd: TextCmd): string {
-  const style = cmd.italic ? 'italic ' : '';
-  const weight = cmd.bold ? 'bold ' : '';
-  const family = cmd.fontFamily
-    ? cmd.chart
-      ? cmd.fontFamily
-      : `"${cmd.fontFamily.replace(/"/g, '\\"')}", sans-serif`
-    : 'sans-serif';
-  return `${style}${weight}${fontSizePx(cmd)}px ${family}`;
-}
-
-function fontSizePx(cmd: TextCmd): number {
-  return cmd.fontSize * PX_PER_PT;
-}
 
 function paintDecorations(
   ctx: CanvasRenderingContext2D,
@@ -453,7 +627,7 @@ function paintDecorations(
   const fontSize = fontSizePx(cmd);
   const thickness = Math.max(fontSize * 0.05, 0.5);
   ctx.fillStyle = cmd.color;
-  if (cmd.underline) ctx.fillRect(x0, cmd.y + fontSize * 0.1, width, thickness);
+  if (cmd.underline) fillUnderline(ctx, cmd, x0, cmd.y + fontSize * 0.1, width, thickness);
   if (cmd.strike) ctx.fillRect(x0, cmd.y - fontSize * 0.26, width, thickness);
   if (cmd.dashedUnderline) {
     ctx.save();
@@ -462,6 +636,21 @@ function paintDecorations(
     ctx.setLineDash([3, 2]);
     strokeSegment(ctx, x0, cmd.y + fontSize * 0.1, x0 + width, cmd.y + fontSize * 0.1);
     ctx.restore();
+  }
+}
+
+/** A double kind adds a second line one line width and at least a pixel below the first. */
+function fillUnderline(
+  ctx: CanvasRenderingContext2D,
+  cmd: TextCmd,
+  x: number,
+  y: number,
+  width: number,
+  thickness: number
+): void {
+  ctx.fillRect(x, y, width, thickness);
+  if (cmd.underlineStyle === 'double' || cmd.underlineStyle === 'doubleAccounting') {
+    ctx.fillRect(x, y + thickness + Math.max(thickness, 1), width, thickness);
   }
 }
 

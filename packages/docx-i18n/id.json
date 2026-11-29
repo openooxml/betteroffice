@@ -488,7 +488,9 @@
         "pageUp": "Page Up",
         "pageDown": "Page Down",
         "ctrl": "Ctrl",
-        "del": "Del"
+        "del": "Del",
+        "shift": "Shift",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "Menyisipkan tabel",
     "tableDeleted": "Menghapus tabel"
   },
+  "pasteOptions": {
+    "button": "Opsi Tempel (Ctrl)",
+    "keepSource": "Pertahankan Pemformatan Sumber",
+    "merge": "Gabungkan Pemformatan",
+    "textOnly": "Pertahankan Teks Saja"
+  },
   "contextMenu": {
     "ariaLabel": "Menu tindakan AI",
     "textMenuAriaLabel": "Menu pengeditan teks",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "Belum ada dokumen yang dimuat",
     "failedToLoad": "Gagal Memuat Dokumen",
     "failedToLoadDescription": "Berkas mungkin rusak, atau menggunakan sesuatu yang belum dapat dibaca editor ini.",
+    "recoveryFailedDescription": "Editor berhenti dan tidak dapat memulihkan perubahan terakhir Anda. Berkasnya tidak rusak.",
+    "failedToLoadDamaged": "File rusak atau bukan dokumen Word yang lengkap.",
+    "failedToLoadUnsupported": "Dokumen ini menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "editorUnavailable": "Editor tidak dapat dimuat",
     "editorUnavailableDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
     "reloadPage": "Muat ulang halaman",
@@ -725,6 +736,8 @@
     "failedToParse": "Gagal membaca dokumen",
     "linkRemoved": "Tautan dihapus",
     "linkCopied": "Tautan disalin ke papan klip",
+    "pasteFailed": "Tempel tidak dapat diselesaikan. Tidak ada yang diubah.",
+    "cutRefused": "Pilihan berisi objek yang tidak dapat dipotong. Tidak ada yang diubah.",
     "failedToSave": "Gagal menyimpan dokumen",
     "documentInput": "Masukan dokumen",
     "documentPreview": "Pratinjau dokumen",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "Halaman {number}",
+    "unbuiltPagesNotMirrored": "Halaman {from} hingga {to} belum ada dalam tampilan baca.",
+    "goToPage": "Buka halaman {number}",
     "headerLabel": "Header halaman",
     "footerLabel": "Footer halaman",
+    "chartNoData": "Tidak ada data",
+    "pictureName": "Gambar",
+    "bulletMarker": "butir",
     "selected": "Dipilih",
     "selectionCleared": "Pilihan dihapus",
     "commentedText": "Teks yang dikomentari",
@@ -854,7 +872,7 @@
       "targetChanged": "Konten yang menjadi tujuan tindakan ini berubah sebelum dapat diterapkan.",
       "commandFailed": "Perintah tidak dapat diselesaikan.",
       "permissionDenied": "Aplikasi host tidak mengizinkan plugin ini menggunakan perintah ini.",
-      "unsupportedPolicy": "Plugin belum dapat menjalankan perintah ini. Gunakan batch edit sebagai gantinya.",
+      "unsupportedPolicy": "Perintah ini memerlukan tindakan pengguna di antarmuka plugin itu sendiri.",
       "pluginUnavailable": "Plugin tidak lagi aktif.",
       "aborted": "Tindakan plugin dibatalkan sebelum perintah dijalankan."
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "Plugin",
     "panelTabs": "Panel plugin",
     "collapsePanel": "Ciutkan {title}",
-    "expandPanel": "Luaskan {title}"
+    "expandPanel": "Luaskan {title}",
+    "miniToolbar": "Format pilihan"
   }
 }

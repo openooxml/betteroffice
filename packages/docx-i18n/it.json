@@ -488,7 +488,9 @@
         "pageUp": "PagSu",
         "pageDown": "PagGiù",
         "ctrl": "Ctrl",
-        "del": "Canc"
+        "del": "Canc",
+        "shift": "Maiusc",
+        "alt": "Alt"
       }
     },
     "objectGeometry": {
@@ -540,6 +542,12 @@
     "tableInserted": "Tabella inserita",
     "tableDeleted": "Tabella eliminata"
   },
+  "pasteOptions": {
+    "button": "Opzioni Incolla (Ctrl)",
+    "keepSource": "Mantieni formattazione originale",
+    "merge": "Unisci formattazione",
+    "textOnly": "Mantieni solo testo"
+  },
   "contextMenu": {
     "ariaLabel": "Menu delle azioni IA",
     "textMenuAriaLabel": "Menu di modifica del testo",
@@ -585,6 +593,9 @@
     "noDocumentLoaded": "Nessun documento caricato",
     "failedToLoad": "Impossibile aprire questo documento",
     "failedToLoadDescription": "Il file potrebbe essere danneggiato o usa qualcosa che questo editor non è ancora in grado di leggere.",
+    "recoveryFailedDescription": "L’editor si è arrestato e non è riuscito a recuperare le ultime modifiche. Il file è integro.",
+    "failedToLoadDamaged": "Il file è danneggiato o non è un documento Word completo.",
+    "failedToLoadUnsupported": "Questo documento usa qualcosa che questo editor non sa ancora leggere.",
     "editorUnavailable": "Impossibile caricare l'editor",
     "editorUnavailableDescription": "Controlla la connessione, quindi ricarica la pagina.",
     "reloadPage": "Ricarica pagina",
@@ -725,6 +736,8 @@
     "failedToParse": "Impossibile analizzare il documento",
     "linkRemoved": "Collegamento rimosso",
     "linkCopied": "Collegamento copiato negli Appunti",
+    "pasteFailed": "Impossibile completare l’operazione Incolla. Non è stato modificato nulla.",
+    "cutRefused": "La selezione contiene oggetti che non possono essere tagliati. Non è stato modificato nulla.",
     "failedToSave": "Impossibile salvare il documento",
     "documentInput": "Immissione documento",
     "documentPreview": "Anteprima documento",
@@ -794,8 +807,13 @@
   },
   "a11y": {
     "pageLabel": "Pagina {number}",
+    "unbuiltPagesNotMirrored": "Le pagine da {from} a {to} non sono ancora nella vista di lettura.",
+    "goToPage": "Vai alla pagina {number}",
     "headerLabel": "Intestazione pagina",
     "footerLabel": "Piè di pagina",
+    "chartNoData": "Nessun dato",
+    "pictureName": "Immagine",
+    "bulletMarker": "punto elenco",
     "selected": "Selezionato",
     "selectionCleared": "Selezione annullata",
     "commentedText": "Testo commentato",
@@ -854,7 +872,7 @@
       "targetChanged": "Il contenuto per cui questa azione è stata aperta è cambiato prima che potesse essere applicato.",
       "commandFailed": "Impossibile completare il comando.",
       "permissionDenied": "L'applicazione host non ha consentito a questo plug-in di usare questo comando.",
-      "unsupportedPolicy": "I plug-in non possono ancora eseguire questo comando. Usa invece un batch di modifiche.",
+      "unsupportedPolicy": "Questo comando richiede un'azione dell'utente nell'interfaccia del plug-in stesso.",
       "pluginUnavailable": "Il plug-in non è più attivo.",
       "aborted": "L'azione del plug-in è stata annullata prima dell'esecuzione del comando."
     }
@@ -863,6 +881,7 @@
     "toolbarGroup": "Plugin",
     "panelTabs": "Pannelli del plug-in",
     "collapsePanel": "Comprimi {title}",
-    "expandPanel": "Espandi {title}"
+    "expandPanel": "Espandi {title}",
+    "miniToolbar": "Formattazione della selezione"
   }
 }

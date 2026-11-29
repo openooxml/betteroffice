@@ -815,8 +815,9 @@ fn keystrokes_with_a_repeated_final_section_stay_resident() {
 }
 
 /// Filler paragraphs over several small pages around a table and a bookmarked
-/// paragraph. The local patch declines edits in either, so typing there
-/// re-lowers the whole body.
+/// paragraph. The local patch declines edits in either: typing in the
+/// bookmarked paragraph re-lowers the whole body, typing in a cell only its
+/// table.
 fn relowering_package() -> Vec<u8> {
     use super::lowering_fixture::{Package, para, run};
     let filler = |from: u32, count: u32| -> String {
@@ -882,6 +883,7 @@ fn typed_edits_that_re_lower_the_body_keep_the_full_pass() {
     ] {
         for key in 0..3 {
             let label = format!("{label}: key {key}");
+            let pages = page_count(&engine);
             REGION_FULL_PASSES.with(|count| count.set(0));
             let work = keystroke_work(&engine, || {
                 assert!(
@@ -889,12 +891,18 @@ fn typed_edits_that_re_lower_the_body_keep_the_full_pass() {
                     "{label}"
                 );
             });
-            assert!(work.full_lowerings > 0, "{label}: {work:?}");
-            assert_eq!(
-                REGION_FULL_PASSES.with(Cell::get),
-                1,
-                "{label}: the keystroke left the full pass, {work:?}"
-            );
+            let passes = REGION_FULL_PASSES.with(Cell::get);
+            if story == "body" {
+                assert!(work.full_lowerings > 0, "{label}: {work:?}");
+                assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
+            } else {
+                // a cell's table patch re-lowers the one table instead of the
+                // body, which still lays out as one section
+                assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                if page_count(&engine) == pages {
+                    assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                }
+            }
             host.assert_matches_cold(&label);
         }
     }
@@ -1271,4 +1279,939 @@ fn edits_beside_a_shape_placed_by_page_side_lay_out_as_a_full_recompute_does() {
     host.assert_matches_cold("enter beside the shape");
     host.command("body", end - 25, end - 25, Some("x"));
     host.assert_matches_cold("typing beside the shape");
+}
+
+/// Body filler, plain, nested, list-holding, SEQ-holding and (with `floating`)
+/// floating tables, with list items and SEQ fields around them, seeded as a
+/// host opens it.
+fn cell_tables_engine(client_id: u64, floating: bool) -> (EngineSession, Vec<u8>) {
+    use super::lowering_fixture::{NS, Package, para, run};
+    let filler = |from: u32, count: u32| -> String {
+        (from..from + count)
+            .map(|index| {
+                para(
+                    &format!("{:08X}", 0xE00 + index),
+                    &run(&format!(
+                        "Filler paragraph {index} with enough words to wrap over two lines."
+                    )),
+                )
+            })
+            .collect()
+    };
+    let item = |id: u32, text: &str| {
+        format!(
+            r#"<w:p w14:paraId="{id:08X}"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{}</w:p>"#,
+            run(text)
+        )
+    };
+    let cell = |content: String| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{content}</w:tc>"#)
+    };
+    let table = |properties: &str, rows: &[[String; 2]]| {
+        let rows: String = rows
+            .iter()
+            .map(|[left, right]| {
+                format!("<w:tr>{}{}</w:tr>", cell(left.clone()), cell(right.clone()))
+            })
+            .collect();
+        format!(
+            r#"<w:tbl><w:tblPr>{properties}<w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let plain = table(
+        "",
+        &[
+            [
+                para("00000F01", &run("Plain cell")),
+                format!(
+                    "{}{}",
+                    para("00000F02", &run("A right cell long enough to wrap")),
+                    para("00000F03", &run("Its second paragraph"))
+                ),
+            ],
+            [
+                para("00000F04", &run("Lower left")),
+                para("00000F05", &run("Lower right")),
+            ],
+        ],
+    );
+    let inner = table(
+        "",
+        &[[
+            para("00000F11", &run("Inner cell")),
+            para("00000F12", &run("Inner right")),
+        ]],
+    );
+    let nested = table(
+        "",
+        &[[
+            format!("{inner}{}", para("00000F13", &run("After the inner table"))),
+            para("00000F14", &run("Outer right")),
+        ]],
+    );
+    let listed = table(
+        "",
+        &[[
+            item(0xF21, "A list item in a cell"),
+            para("00000F22", &run("Beside the list item")),
+        ]],
+    );
+    let seq = |text: &str| {
+        format!(
+            r#"{}<w:fldSimple w:instr=" SEQ Table \* ARABIC "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+            run(text)
+        )
+    };
+    let numbered = table(
+        "",
+        &[[
+            para("00000F61", &seq("A numbered caption in a cell ")),
+            para("00000F62", &run("Beside the caption")),
+        ]],
+    );
+    let floated = table(
+        r#"<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:tblpY="1"/>"#,
+        &[[
+            para("00000F31", &run("Floating cell")),
+            para("00000F32", &run("Floating right")),
+        ]],
+    );
+    let body = format!(
+        "{}{}{}{}{plain}{}{nested}{}{listed}{}{numbered}{}{}{}{}",
+        para("00000F60", &seq("Table ")),
+        filler(0, 4),
+        item(0xF41, "First list item"),
+        item(0xF42, "Second list item"),
+        filler(4, 4),
+        filler(8, 4),
+        item(0xF43, "A list item after the table"),
+        para("00000F63", &seq("Table ")),
+        if floating { floated } else { String::new() },
+        para("00000F51", &run("A body paragraph after the tables")),
+        filler(12, 8),
+    );
+    let numbering = format!(
+        r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="360" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let bytes = Package::new(&body).numbering(&numbering).bytes();
+    (seeded_engine(client_id, &bytes), bytes)
+}
+
+/// The cell story holding the paragraph keyed `id`.
+fn cell_holding(engine: &EngineSession, id: &str) -> String {
+    use yrs::{ReadTxn, Transact};
+    let cells: Vec<String> = {
+        let txn = engine.doc().yrs_doc().transact();
+        let stories = txn.get_map(crate::STORIES).unwrap();
+        crate::live_stories(&stories, &txn)
+            .map(|(story, _)| story.to_string())
+            .filter(|story| story.starts_with("body:t"))
+            .collect()
+    };
+    cells
+        .into_iter()
+        .find(|story| {
+            engine
+                .doc()
+                .paragraph_index(story)
+                .is_ok_and(|index| index.para_span(id).is_some())
+        })
+        .unwrap()
+}
+
+/// A resident text command over `range` of the cell story `story`: its work,
+/// the full region passes it ran and whether the page count held, as a page
+/// count change falls back by design.
+fn cell_command(
+    host: &mut CommandHost<'_>,
+    label: &str,
+    story: &str,
+    (start, end): (u32, u32),
+    text: Option<&str>,
+) -> (KeystrokeWork, usize, bool) {
+    let engine = host.engine;
+    let pages = page_count(engine);
+    REGION_FULL_PASSES.with(|count| count.set(0));
+    let work = keystroke_work(engine, || {
+        assert!(host.command(story, start, end, text), "{label}");
+    });
+    let passes = REGION_FULL_PASSES.with(Cell::get);
+    (work, passes, page_count(engine) == pages)
+}
+
+/// [`cell_command`], then checked against a cold full pass.
+fn cell_keystroke(
+    host: &mut CommandHost<'_>,
+    label: &str,
+    story: &str,
+    range: (u32, u32),
+    text: Option<&str>,
+) -> (KeystrokeWork, usize, bool) {
+    let outcome = cell_command(host, label, story, range, text);
+    host.assert_matches_cold(label);
+    outcome
+}
+
+#[test]
+fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    for floating in [false, true] {
+        let client_id = 9740 + u64::from(floating);
+        let (engine, bytes) = cell_tables_engine(client_id, floating);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let mut undo = engine.doc().undo_manager();
+        TABLE_PATCHES.with(|patches| patches.set((0, 0)));
+        let mut resident = 0;
+        let cases = [
+            ("a plain cell", "00000F01", true),
+            ("a cell's second paragraph", "00000F03", true),
+            ("a nested table's cell", "00000F11", true),
+            ("a cell after a nested table", "00000F13", true),
+            ("a cell beside a list item", "00000F22", false),
+            ("a list item in a cell", "00000F21", false),
+            ("a cell beside a SEQ field", "00000F62", false),
+        ];
+        for (label, id, patched) in cases {
+            let story = cell_holding(&engine, id);
+            let at = engine
+                .doc()
+                .paragraph_index(&story)
+                .unwrap()
+                .para_span(id)
+                .unwrap()
+                .0
+                + 2;
+            let label = format!("{label}, floating {floating}");
+            for (key, text) in ["x", "한", "😀"].into_iter().enumerate() {
+                let label = format!("{label}: typing {text}");
+                let (work, passes, pages_held) =
+                    cell_keystroke(&mut host, &label, &story, (at, at), Some(text));
+                if patched {
+                    assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                    // the host repeats the final section; floating tables take the full pass
+                    if !floating && pages_held {
+                        assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                        resident += 1;
+                    }
+                } else if key == 0 {
+                    assert!(work.full_lowerings > 0, "{label}: {work:?}");
+                    assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
+                }
+            }
+            // the 한 typed after the x, before the emoji typed last
+            let label = format!("{label}: delete");
+            let (work, passes, pages_held) =
+                cell_keystroke(&mut host, &label, &story, (at + 2, at + 3), None);
+            if patched {
+                assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                if !floating && pages_held {
+                    assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                    resident += 1;
+                }
+            }
+        }
+        assert_eq!(
+            resident,
+            if floating { 0 } else { 16 },
+            "floating {floating}: patched keystrokes on the region fast path"
+        );
+        let (placed, copied) = TABLE_PATCHES.with(Cell::get);
+        // only a full region pass, which floating tables take, records the lowering it measured
+        assert_eq!(
+            placed > 0,
+            floating,
+            "floating {floating}: in-place table patches {placed}"
+        );
+        assert_eq!(
+            placed + copied,
+            16,
+            "floating {floating}: every patched keystroke patches"
+        );
+        let after = paragraph_start(&engine, "00000F51") + 3;
+        host.command("body", after, after, Some("y"));
+        host.assert_matches_cold(&format!(
+            "typing in the body after the tables, floating {floating}"
+        ));
+        let story = cell_holding(&engine, "00000F05");
+        host.command(&story, 2, 2, Some("z"));
+        host.assert_matches_cold(&format!(
+            "a cell after typing in the body, floating {floating}"
+        ));
+        undo.add_undo_barrier();
+        assert!(undo.undo());
+        host.relayout(None);
+        host.assert_matches_cold(&format!("undo, floating {floating}"));
+        host.command(&story, 2, 2, Some("w"));
+        host.assert_matches_cold(&format!("a cell after undo, floating {floating}"));
+    }
+}
+
+#[test]
+fn typing_into_a_cell_story_shown_by_two_tables_matches_a_fresh_session() {
+    use super::lowering_fixture::{Package, para, run};
+    use yrs::{Map, Text, Transact};
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let cell = |id: &str| format!("<w:tc>{}</w:tc>", para(id, &run("Cell text")));
+    let table = |cells: String, columns: usize| {
+        let grid = r#"<w:gridCol w:w="1500"/>"#.repeat(columns);
+        format!("<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
+    };
+    let body = format!(
+        "{}{}{}",
+        table(cell("00000F71"), 1),
+        table(cell("00000F72") + &cell("00000F73"), 2),
+        para("00000F74", &run("A body paragraph after the tables")),
+    );
+    let bytes = Package::new(&body).bytes();
+    let client_id = 9761;
+    let engine = seeded_engine(client_id, &bytes);
+    let shared = cell_holding(&engine, "00000F71");
+    let (index, rows) = {
+        let txn = engine.doc().yrs_doc().transact();
+        let mut index = 0;
+        let mut tables = Vec::new();
+        for diff in crate::story_ref(&txn, "body")
+            .unwrap()
+            .diff(&txn, yrs::types::text::YChange::identity)
+        {
+            if let yrs::Out::YMap(map) = &diff.insert
+                && crate::map_string(map, &txn, crate::KIND_KEY).as_deref() == Some("table")
+            {
+                tables.push((index, map.get(&txn, "rows")));
+            }
+            index += crate::out_len(&diff.insert);
+        }
+        let Some((index, Some(yrs::Out::Any(rows)))) = tables.pop() else {
+            panic!("the second table has rows");
+        };
+        (index, rows)
+    };
+    let mut rows_json = String::new();
+    rows.to_json(&mut rows_json);
+    let mut rows: serde_json::Value = serde_json::from_str(&rows_json).unwrap();
+    rows[0]["cells"][1]["story"] = json!(shared);
+    engine
+        .doc()
+        .apply_raw_ops(
+            "body",
+            vec![crate::RawOp::SetEmbedAttr {
+                index,
+                key: "rows".to_owned(),
+                value: yrs::Any::from_json(&rows.to_string()).unwrap(),
+            }],
+            &crate::EditCtx::local("", ""),
+        )
+        .unwrap();
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+    let label = "typing into a cell story two tables show";
+    let (work, passes, _) = cell_keystroke(&mut host, label, &shared, (0, 0), Some("x"));
+    // no table patch: the body is lowered again, which the full pass lays out
+    assert!(work.full_lowerings > 0, "{label}: {work:?}");
+    assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
+}
+
+/// The index of the top-level table whose cells hold the paragraph keyed `id`
+/// among the blocks pagination measured.
+fn measured_table_holding(engine: &EngineSession, id: &str) -> usize {
+    fn holds(block: &LayoutBlock, id: &str) -> bool {
+        match block {
+            LayoutBlock::Paragraph(paragraph) => format!("{:?}", paragraph.id).contains(id),
+            LayoutBlock::Table(table) => table.rows.iter().any(|row| {
+                row.cells
+                    .iter()
+                    .any(|cell| cell.blocks.iter().any(|block| holds(block, id)))
+            }),
+            _ => false,
+        }
+    }
+    let pagination = engine.pagination.borrow();
+    pagination
+        .input
+        .as_ref()
+        .unwrap()
+        .measured
+        .iter()
+        .position(|measured| {
+            matches!(measured.block, LayoutBlock::Table(_)) && holds(&measured.block, id)
+        })
+        .unwrap()
+}
+
+#[test]
+fn tables_after_a_typed_cell_shift_with_their_measurements_and_lay_out_as_a_full_recompute_does() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    // with a floating table the full pass certifies the float flow; without
+    // one the host-shaped request stays on the region fast path
+    for floating in [true, false] {
+        let client_id = if floating { 9813 } else { 9840 };
+        let (engine, bytes) = cell_tables_engine(client_id, floating);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let edited = measured_table_holding(&engine, "00000F01");
+        let later = ["00000F11", "00000F22"].map(|id| measured_table_holding(&engine, id));
+        let cell = cell_holding(&engine, "00000F01");
+        for (key, text) in [Some("x"), Some("한"), None].into_iter().enumerate() {
+            let label = format!("floating {floating}, key {key}");
+            CERTIFIED_FLOAT_WORK.with(|work| *work.borrow_mut() = Default::default());
+            BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+            let range = match text {
+                Some(_) => (2, 2),
+                None => (2, 3),
+            };
+            let (work, passes, pages_held) = cell_command(&mut host, &label, &cell, range, text);
+            assert_eq!(work.full_lowerings, 0, "{label}");
+            let measured = if floating {
+                CERTIFIED_FLOAT_WORK.with(|work| work.borrow().0.clone())
+            } else {
+                assert!(pages_held, "{label}: the page count held");
+                assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.clone())
+            };
+            assert!(
+                measured.contains(&edited),
+                "{label}: the edited table is measured again"
+            );
+            assert!(
+                later.iter().all(|index| !measured.contains(index)),
+                "{label}: the later tables {later:?} keep their measurements, but {measured:?} were measured again"
+            );
+            host.assert_matches_cold(&label);
+        }
+    }
+}
+
+/// Filler around a table long enough to cross small pages, whose first row
+/// repeats as a header, then two short tables with one line between them.
+fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
+    use super::lowering_fixture::{Package, para, run};
+    let filler = |from: u32, count: u32| -> String {
+        (from..from + count)
+            .map(|index| {
+                para(
+                    &format!("{:08X}", 0x1400 + index),
+                    &run(&format!(
+                        "Filler paragraph {index} with enough words to wrap over two lines."
+                    )),
+                )
+            })
+            .collect()
+    };
+    let cell = |id: u32, text: String| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            para(&format!("{id:08X}"), &run(&text))
+        )
+    };
+    let row = |properties: &str, id: u32, text: &str| {
+        format!(
+            "<w:tr>{properties}{}{}</w:tr>",
+            cell(id, format!("{text} left")),
+            cell(id + 1, format!("{text} right"))
+        )
+    };
+    let table = |rows: String| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let rows: String = (0..16)
+        .map(|index| row("", 0x1510 + 2 * index, &format!("Row {index}")))
+        .collect();
+    let long = table(format!(
+        "{}{rows}",
+        row("<w:trPr><w:tblHeader/></w:trPr>", 0x1500, "Header")
+    ));
+    let first = table(row("", 0x1600, "First"));
+    let second = table(row("", 0x1610, "Second"));
+    let body = format!(
+        r#"{}{long}{}{first}{}{second}{}<w:sectPr><w:pgSz w:w="4320" w:h="2880"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#,
+        filler(0, 2),
+        filler(2, 3),
+        para("00001700", &run("Between")),
+        filler(5, 6),
+    );
+    let bytes = Package::new(&body).bytes();
+    (seeded_engine(client_id, &bytes), bytes)
+}
+
+/// The table fragments of each laid-out page: their block, first row and
+/// repeated header rows.
+fn table_fragments_by_page(engine: &EngineSession) -> Vec<Vec<(String, usize, f64)>> {
+    let pagination = engine.pagination.borrow();
+    pagination
+        .layout
+        .as_ref()
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| {
+            page.fragments
+                .iter()
+                .filter_map(|fragment| match fragment {
+                    docx_layout::types::Fragment::Table(table) => Some((
+                        format!("{:?}", table.block_id),
+                        table.row_start,
+                        table.header_row_count.unwrap_or(0.0),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn cell_edits_across_pages_and_beside_another_table_stay_on_the_region_fast_path() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9841;
+    let (engine, bytes) = long_tables_engine(client_id);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+    let pages = table_fragments_by_page(&engine);
+    let long = pages
+        .iter()
+        .flatten()
+        .find(|(_, row, _)| *row == 0)
+        .map(|(block, ..)| block.clone())
+        .unwrap();
+    let continued: Vec<_> = pages
+        .iter()
+        .flatten()
+        .filter(|(block, row, _)| *block == long && *row > 0)
+        .collect();
+    assert!(
+        !continued.is_empty(),
+        "the long table crosses pages: {pages:?}"
+    );
+    assert!(
+        continued.iter().all(|(.., headers)| *headers == 1.0),
+        "each later page repeats the header row: {pages:?}"
+    );
+    let shared = pages
+        .iter()
+        .find(|tables| tables.iter().filter(|(block, ..)| *block != long).count() == 2)
+        .unwrap_or_else(|| panic!("the two short tables share a page: {pages:?}"));
+    assert_eq!(
+        shared.len(),
+        2,
+        "only the short tables on their page: {pages:?}"
+    );
+    for (label, id) in [
+        ("the repeated header row", 0x1500),
+        ("the long table's first row", 0x1511),
+        ("the long table's last row", 0x152F),
+        ("the first of two tables on a page", 0x1600),
+        ("the second of two tables on a page", 0x1611),
+    ] {
+        let id = format!("{id:08X}");
+        let story = cell_holding(&engine, &id);
+        let at = engine
+            .doc()
+            .paragraph_index(&story)
+            .unwrap()
+            .para_span(&id)
+            .unwrap()
+            .0
+            + 2;
+        for (text, range) in [
+            (Some("x"), (at, at)),
+            (Some("한"), (at + 1, at + 1)),
+            (None, (at, at + 1)),
+        ] {
+            let label = format!("{label}: {}", text.unwrap_or("delete"));
+            let (work, passes, pages_held) = cell_keystroke(&mut host, &label, &story, range, text);
+            assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+            assert!(pages_held, "{label}: the page count held");
+            assert_eq!(
+                passes, 0,
+                "{label}: the keystroke ran the full pass, {work:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cell_edits_reuse_untouched_blocks_with_document_grid_and_line_unit_spacing() {
+    cell_edit_reuses_untouched_blocks(
+        9861,
+        r#"<w:docGrid w:type="lines" w:linePitch="480"/>"#,
+        r#"<w:spacing w:beforeLines="50" w:afterLines="75"/>"#,
+        "",
+    );
+}
+
+#[test]
+fn cell_edits_reuse_untouched_tables_with_contextual_spacing() {
+    cell_edit_reuses_untouched_blocks(
+        9862,
+        "",
+        "",
+        r#"<w:spacing w:before="240" w:after="240"/><w:contextualSpacing/>"#,
+    );
+}
+
+fn cell_edit_reuses_untouched_blocks(
+    client_id: u64,
+    grid: &str,
+    body_properties: &str,
+    cell_properties: &str,
+) {
+    use super::lowering_fixture::{Package, run};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let paragraph = |id: u32, properties: &str, text: &str| {
+        format!(
+            r#"<w:p w14:paraId="{id:08X}"><w:pPr>{properties}</w:pPr>{}</w:p>"#,
+            run(text)
+        )
+    };
+    let blocks: String = (0..3)
+        .map(|index| {
+            let id = 0x1A01 + index * 3;
+            let first = paragraph(id, cell_properties, "First cell paragraph");
+            let second = paragraph(id + 1, cell_properties, "Second cell paragraph");
+            let between = paragraph(id + 2, body_properties, "Body paragraph");
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid><w:tr><w:tc>{first}{second}</w:tc></w:tr></w:tbl>{between}"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{blocks}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/>{grid}</w:sectPr>"#
+    );
+    let bytes = Package::new(&body).bytes();
+    let engine = seeded_engine(client_id, &bytes);
+    let mut request = lowering_pages::region_request(&engine, &bytes, font);
+    let sections = request["regions"]["sections"].as_array_mut().unwrap();
+    sections.truncate(1);
+    repeat_final_section(&mut request);
+    let mut host = CommandHost::open_with(&engine, request.to_string()).seeded(client_id, bytes);
+    let story = cell_holding(&engine, "00001A01");
+    let label = "typing in the first table";
+    BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+    let (_, passes, pages_held) = cell_command(&mut host, label, &story, (2, 2), Some("x"));
+    let measured = BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.len());
+    println!("MEASURE-COUNT {client_id} full={passes} measured={measured}");
+    assert!(pages_held, "{label}: the page count held");
+    assert_eq!(passes, 0, "{label}: full region passes");
+    host.assert_matches_cold(label);
+    assert_eq!(measured, 1, "{label}: only the edited table is measured");
+}
+
+#[test]
+fn cell_edits_in_a_body_with_a_section_break_keep_the_full_pass() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    for section_break in [false, true] {
+        let client_id = 9842 + u64::from(section_break);
+        let (engine, bytes) = structured_engine(client_id, section_break);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let story = cell_holding(&engine, "00000D01");
+        for (key, text) in ["x", "y"].into_iter().enumerate() {
+            let label = format!("section break {section_break}: key {key}");
+            let at = 2 + key as u32;
+            let (work, passes, pages_held) =
+                cell_keystroke(&mut host, &label, &story, (at, at), Some(text));
+            assert_eq!(
+                work.full_lowerings, 0,
+                "{label}: the table is patched, {work:?}"
+            );
+            assert!(pages_held, "{label}: the page count held");
+            let full = usize::from(section_break);
+            assert_eq!(passes, full, "{label}: full region passes");
+        }
+    }
+}
+
+fn table_class_packages() -> [(&'static str, Vec<u8>, &'static str); 7] {
+    use super::lowering_fixture::{Package, para, run};
+
+    const SECTION: &str = r#"<w:sectPr><w:pgSz w:w="4320" w:h="2880"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#;
+    let cell = |properties: &str, content: &str| {
+        format!("<w:tc><w:tcPr>{properties}</w:tcPr>{content}</w:tc>")
+    };
+    let text_cell = |id: &str, text: &str| cell("", &para(id, &run(text)));
+    let row = |properties: &str, left: &str, right: &str| {
+        format!("<w:tr>{properties}{left}{right}</w:tr>")
+    };
+    let table = |columns: usize, column_width: usize, rows: &str| {
+        let width = columns * column_width;
+        let grid = format!(r#"<w:gridCol w:w="{column_width}"/>"#).repeat(columns);
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let long_table = |header: bool| {
+        let rows: String = (0..28)
+            .map(|index| {
+                let id = 0x1810 + 2 * index;
+                let properties = if header && index == 0 {
+                    "<w:trPr><w:tblHeader/></w:trPr>"
+                } else {
+                    ""
+                };
+                row(
+                    properties,
+                    &text_cell(&format!("{id:08X}"), &format!("Row {index}")),
+                    &text_cell(&format!("{:08X}", id + 1), "Beside it"),
+                )
+            })
+            .collect();
+        table(2, 1500, &rows)
+    };
+
+    let target = "00001801";
+    let left = text_cell(target, "Editable cell");
+    let right = text_cell("00001802", "Beside it");
+    let plain = table(2, 1500, &row("", &left, &right));
+    let inner = table(1, 1200, &row("", &left, ""));
+    let outer_left = cell("", &format!("{inner}{}", para("00001803", "")));
+    let nested = table(2, 1500, &row("", &outer_left, &right));
+    let floating = cell(
+        "",
+        &para(target, &format!("{}{ANCHORED_SHAPE}", run("Editable cell"))),
+    );
+    let anchored = table(2, 1500, &row("", &floating, &right));
+    let merge_start = cell(
+        r#"<w:gridSpan w:val="2"/><w:vMerge w:val="restart"/>"#,
+        &para(target, &run("Merged cell")),
+    );
+    let merge_end = cell(r#"<w:gridSpan w:val="2"/><w:vMerge/>"#, "<w:p/>");
+    let merged = table(
+        3,
+        1200,
+        &format!(
+            "{}{}",
+            row("", &merge_start, &right),
+            row("", &merge_end, &text_cell("00001803", "Below it"))
+        ),
+    );
+    let section_break = format!(
+        r#"<w:p w14:paraId="00001803"><w:pPr>{SECTION}</w:pPr>{}</w:p>{plain}"#,
+        run("Before the section break")
+    );
+    [
+        ("plain", plain, target),
+        ("multipage", long_table(false), "00001818"),
+        ("repeated-header", long_table(true), "00001818"),
+        ("nested", nested, target),
+        ("anchored-float", anchored, target),
+        ("merged", merged, target),
+        ("section-break", section_break, target),
+    ]
+    .map(|(case, body, id)| (case, Package::new(&format!("{body}{SECTION}")).bytes(), id))
+}
+
+#[test]
+fn cell_edits_across_table_classes_lay_out_as_a_full_recompute_does() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let cases = table_class_packages();
+    let case_count = cases.len();
+    let mut steps = 0;
+    for (index, (case, bytes, id)) in cases.into_iter().enumerate() {
+        let client_id = 9850 + index as u64;
+        let engine = seeded_engine(client_id, &bytes);
+        let request = repeated_final_section_request(font);
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let multipage = matches!(case, "multipage" | "repeated-header");
+        if multipage {
+            assert!(page_count(&engine) >= 3, "{case}");
+        } else if case == "plain" {
+            assert_eq!(page_count(&engine), 1, "{case}");
+        }
+        let paste = " more words".repeat(if multipage { 24 } else { 5 });
+        let mut edit = |id: &str, step: &str, (start, end): (u32, u32), text: Option<&str>| {
+            let story = cell_holding(&engine, id);
+            let at = engine
+                .doc()
+                .paragraph_index(&story)
+                .unwrap()
+                .para_span(id)
+                .unwrap()
+                .0
+                + 2;
+            let label = format!("{case}/{step}");
+            let before = page_count(&engine);
+            REGION_FULL_PASSES.with(|count| count.set(0));
+            BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+            assert!(host.command(&story, at + start, at + end, text), "{label}");
+            let full = REGION_FULL_PASSES.with(Cell::get);
+            let measured = BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.len());
+            if case == "section-break" {
+                assert_eq!(full, 1, "{label}: a section break keeps the full pass");
+            } else if page_count(&engine) == before {
+                assert_eq!(full, 0, "{label}: the edit ran the full region pass");
+            }
+            host.assert_matches_cold(&label);
+
+            let pagination = engine.pagination.borrow();
+            let pages = &pagination.layout.as_ref().unwrap().pages;
+            let bytes = engine
+                .with_display_list(|display| serde_json::to_vec(&(pages, display)).unwrap())
+                .unwrap();
+            let digest = bytes
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            println!(
+                "LAYOUT-DIGEST {label} {digest:016x} pages={} full={full} measured={measured}",
+                pages.len()
+            );
+            steps += 1;
+        };
+        edit(id, "key-1", (0, 0), Some("x"));
+        edit(id, "key-2", (1, 1), Some("y"));
+        edit(id, "key-3", (2, 2), Some("z"));
+        edit(id, "delete", (0, 2), None);
+        edit(id, "paste", (1, 1), Some(&paste));
+        if case == "nested" {
+            edit("00001802", "outer-key", (0, 0), Some("x"));
+        }
+    }
+    println!("CASES {case_count} STEPS {steps}");
+}
+
+#[test]
+fn page_text_headings_are_reused_until_the_body_changes() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let (engine, bytes) = cell_tables_engine(9812, false);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request);
+    let pages: Vec<usize> = (0..page_count(&engine)).collect();
+    let fresh = |engine: &EngineSession| {
+        let cached = engine.page_text_headings.take();
+        let texts = engine.page_texts_json(&pages).unwrap();
+        engine.page_text_headings.replace(cached);
+        texts
+    };
+    engine.page_texts_json(&pages).unwrap();
+    let headings = engine.page_text_headings().unwrap();
+    let cell = cell_holding(&engine, "00000F01");
+    assert!(host.command(&cell, 1, 1, Some("x")));
+    assert_eq!(engine.page_texts_json(&pages).unwrap(), fresh(&engine));
+    assert!(
+        Rc::ptr_eq(&headings, &engine.page_text_headings().unwrap()),
+        "a cell edit keeps the body's headings"
+    );
+    host.command("body", 1, 1, Some("y"));
+    assert_eq!(engine.page_texts_json(&pages).unwrap(), fresh(&engine));
+    assert!(
+        Rc::ptr_eq(&headings, &engine.page_text_headings().unwrap()),
+        "plain text typed into the body keeps its paragraphs"
+    );
+    host.command("body", 1, 2, None);
+    assert_eq!(engine.page_texts_json(&pages).unwrap(), fresh(&engine));
+    assert!(
+        !Rc::ptr_eq(&headings, &engine.page_text_headings().unwrap()),
+        "a body delete reads them again"
+    );
+}
+
+mod equal_column_pictures;
+mod equal_columns_as_released;
+mod equal_side_margin_shift;
+mod resident_matches_fresh;
+
+#[test]
+fn edits_after_a_partial_document_completes_lay_out_as_a_full_recompute_does() {
+    use super::lowering_fixture::{NS, Package, para, run};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = format!(
+        concat!(
+            "{}",
+            r#"<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid><w:tr>"#,
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            "{}",
+            r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr>"#,
+        ),
+        para("00001901", &run("Body text")),
+        para("00001902", &run("Plain cell")),
+        para("00001903", &run("Other cell")),
+        para("00001904", &run("After the table")),
+    );
+    let header = format!(
+        "<w:hdr {NS}>{}</w:hdr>",
+        para(
+            "00001905",
+            r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> pages</w:t></w:r>"#,
+        )
+    );
+    let bytes = Package::new(&body)
+        .part("header1.xml", "rIdHeader", "header", "header", &header)
+        .bytes();
+
+    for (variant, repeated, cell) in [
+        ("repeated-cell", true, true),
+        ("single-cell", false, true),
+        ("repeated-body", true, false),
+        ("single-body", false, false),
+    ] {
+        let client_id = 9860;
+        let engine = seeded_engine(client_id, &bytes);
+        let mut request = lowering_pages::region_request(&engine, &bytes, font);
+        request["regions"]["sections"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        if repeated {
+            repeat_final_section(&mut request);
+        }
+        request["cachedPageTotals"] = json!(false);
+        engine.set_partial_document(true);
+        let mut host =
+            CommandHost::open_with(&engine, request.to_string()).seeded(client_id, bytes.clone());
+        let pages = page_count(&engine);
+        assert!(pages > 0);
+        let headers = engine.retained_headers_footers_json().unwrap().unwrap();
+        let headers: serde_json::Value = serde_json::from_str(&headers).unwrap();
+        assert_eq!(
+            headers["variants"][0]["fieldWidths"][0]["perPage"],
+            json!(vec![0.0; pages]),
+            "{variant}: partial NUMPAGES widths"
+        );
+
+        let (story, paragraph) = if cell {
+            (cell_holding(&engine, "00001902"), "00001902")
+        } else {
+            ("body".to_owned(), "00001901")
+        };
+        let at = engine
+            .doc()
+            .paragraph_index(&story)
+            .unwrap()
+            .para_span(paragraph)
+            .unwrap()
+            .0
+            + 2;
+        engine.set_partial_document(false);
+        assert!(
+            host.command(&story, at, at, Some("x")),
+            "{variant}: the command applied"
+        );
+        assert_eq!(page_count(&engine), pages, "{variant}: page count");
+        host.assert_matches_cold(variant);
+    }
 }

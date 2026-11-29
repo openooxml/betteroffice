@@ -285,7 +285,7 @@ impl Provenance {
                 .entry((pin.story.clone(), pin.unit))
                 .or_insert_with(|| {
                     if let Some(range) = ranges.get(&pin.story)
-                        && story_ref(&txn, &pin.story).is_ok()
+                        && crate::story_text(&txn, &pin.story).is_some()
                     {
                         (pin.unit < range.len).then(|| {
                             StickyIndex::new(
@@ -359,6 +359,7 @@ pub(crate) struct RawSource {
 pub(crate) struct SourceParts {
     pub document: String,
     pub parts: Vec<(String, Vec<u8>)>,
+    pub(crate) scanned_depth: Option<usize>,
 }
 
 impl SourceParts {
@@ -408,7 +409,21 @@ impl SourceParts {
             .into_iter()
             .filter(|(path, _)| kept.contains(&path.to_ascii_lowercase()))
             .collect();
-        Self { document, parts }
+        Self {
+            document,
+            parts,
+            scanned_depth: None,
+        }
+    }
+
+    pub(crate) fn package_depth(&self) -> usize {
+        self.scanned_depth.unwrap_or_else(|| {
+            self.parts
+                .iter()
+                .map(|(_, bytes)| docx_parse::nesting::scan_story_nesting(bytes).0)
+                .max()
+                .unwrap_or(0)
+        })
     }
 
     fn part(&self, path: &str) -> Option<&[u8]> {

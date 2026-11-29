@@ -9,7 +9,7 @@ import type {
   WorkbookAck, WorkbookCommand, WorkbookCommandPayload, WorkbookFormatTokenResult, WorkbookToolbarPayload,
 } from './commandProtocol';
 import type { WorkbookSession } from './client';
-import { classifyRefusal, createWorkbookCommandState, workbookAdmissionBudget } from './commandHandlers';
+import { classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import * as toolbarCommands from './commandToolbar';
 import { WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
@@ -17,6 +17,7 @@ import { batchRequests, capturedWorkbookCommand, createTestWorkbookSession } fro
 
 let bytes: Uint8Array;
 let plainBytes: Uint8Array;
+let protectedBytes: Uint8Array;
 
 beforeAll(async () => {
   await wasm.initWasm(await readFile(new URL('../wasm/generated/xlsx_wasm_bg.wasm', import.meta.url)));
@@ -40,6 +41,14 @@ beforeAll(async () => {
   plain.file('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c></row></sheetData></worksheet>');
   plain.file('xl/worksheets/sheet2.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>');
   plainBytes = await plain.generateAsync({ type: 'uint8array' });
+  const guarded = new JSZip();
+  guarded.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+  guarded.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  guarded.file('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Protected" sheetId="1" r:id="rId1"/></sheets></workbook>');
+  guarded.file('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  guarded.file('xl/styles.xml', '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>');
+  guarded.file('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row><row r="2"><c r="B2" s="1"><v>4</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>');
+  protectedBytes = await guarded.generateAsync({ type: 'uint8array' });
 });
 
 function command<K extends WorkbookCommand['kind']>(
@@ -878,6 +887,27 @@ describe('workbook commands', () => {
       await session.submit(command(session, 3, 'redo', { args: [] }));
       const redone = await JSZip.loadAsync(await session.save());
       expect(await redone.file('xl/workbook.xml')!.async('string')).toBe(xml);
+    } finally { await session.dispose(); }
+  });
+
+  test('queued numeric name scope refuses after concurrent sheet deletion', async () => {
+    const session = await createTestWorkbookSession(bytes, batchRequests);
+    try {
+      const remove = command(session, 1, 'applyOps', { args: [[{ type: 'removeSheet', index: 1 }]] });
+      const scoped = command(session, 2, 'applyOps', {
+        args: [[{ type: 'setDefinedName', name: 'Scoped', refers_to: '1', scope: 0 }]],
+      }, 1);
+      const deleted = command(session, 3, 'applyOps', {
+        args: [[{ type: 'deleteDefinedName', name: 'Scoped', scope: 0 }]],
+      }, 1);
+      const global = command(session, 4, 'applyOps', {
+        args: [[{ type: 'setDefinedName', name: 'Global', refers_to: '1', scope: null }]],
+      }, 1);
+      const statuses = await Promise.all([remove, scoped, deleted, global].map((item) => session.submit(item)));
+      expect(statuses[0]).toMatchObject({ status: 'applied', committed: true });
+      expect(statuses[1]).toMatchObject({ status: 'refused', reason: 'stale-target', committed: false });
+      expect(statuses[2]).toMatchObject({ status: 'refused', reason: 'stale-target', committed: false });
+      expect(statuses[3]).toMatchObject({ status: 'applied', committed: true });
     } finally { await session.dispose(); }
   });
 
@@ -1726,6 +1756,10 @@ describe('workbook commands', () => {
     { method: 'applyOps', message: 'defined name Dynamic cannot be safely rewritten', reason: 'unsupported' },
     { method: 'applyOps', message: 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', reason: 'unsupported' },
     { method: 'applyOps', message: 'xl/tables/table1.xml references cells this edit would move, and it cannot be rewritten', reason: 'unsupported' },
+    { method: 'applyOps', message: 'sheet name contains a character xml cannot carry, and the workbook references the sheet', reason: 'invalid-step' },
+    { method: 'applyOps', message: "the data validation formulas on sheet 'Other' cannot follow the sheet rename", reason: 'invalid-step' },
+    { method: 'applyOps', message: "the sparkline formulas on sheet 'Q1 Sales' cannot follow the sheet rename", reason: 'invalid-step' },
+    { method: 'applyOps', message: "the extension data validation formulas on sheet 'Other' cannot follow the sheet removal", reason: 'invalid-step' },
   ] as const) {
     for (const fault of ['precommit', 'postcommit', 'trap'] as const) {
       test(`${fault} ${refusal.message} retains refusal and context guards`, async () => {
@@ -2043,8 +2077,116 @@ describe('workbook commands', () => {
     } finally { failing.mockRestore(); await session.dispose(); }
   });
 
+  test('structural refusals carry the engine message and what the edit would have broken', () => {
+    for (const [method, message, cause] of [
+      ['applyOps', 'xl/charts/chart1.xml references cells this edit would move, and it cannot be rewritten', 'chart'],
+      ['applyOps', 'xl/drawings/drawing2.xml references cells this edit would move, and it cannot be rewritten', 'chart'],
+      ['applyOps', 'xl/tables/table1.xml references cells this edit would move, and it cannot be rewritten', 'table'],
+      ['applyOps', 'xl/pivotTables/pivotTable1.xml references cells this edit would move, and it cannot be rewritten', 'pivot'],
+      ['applyOps', 'xl/pivotCache/pivotCacheDefinition1.xml references cells this edit would move, and it cannot be rewritten', 'pivot'],
+      ['applyOps', 'xl/workbook.xml references cells this edit would move, and it cannot be rewritten', 'other'],
+      ['applyOps', 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', 'chart'],
+      ['applyOps', 'anchor 0 of xl/drawings/drawing1.xml is held by two sheets that disagree on where it sits', 'chart'],
+      ['applyOps', 'chart xl/charts/chart1.xml cannot change how it follows a grid edit', 'chart'],
+      ['resizeChart', 'chart xl/drawings/drawing1.xml#0 is pinned to the sheet and cannot be resized', 'chart'],
+      ['resizeChart', 'chart xl/drawings/drawing1.xml#0 cannot be resized: a one-cell extent is not written back', 'chart'],
+      ['applyOps', 'formula at sheet 0, B1 cannot be safely rewritten', 'other'],
+      ['applyOps', 'defined name Dynamic cannot be safely rewritten', 'other'],
+      ['editCell', 'table header edit is unsupported: formulas are not supported in Excel table headers', 'table'],
+      ['editCells', 'table header edit is unsupported: cannot rename table Sales column Region: a reference in xl/tables/table1.xml cannot be safely rewritten', 'table'],
+      ['applyOps', 'table header edit is unsupported: table header edits are not supported in a shared session', 'table'],
+      ['applyOps', 'cannot move sheet 0 tracks: merged range B4:D5 crosses the moved tracks', 'other'],
+      ['applyOps', 'cannot move sheet 0 tracks: table Sales covers the moved tracks', 'table'],
+      ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
+      ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
+      ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],
+      ['fillRange', 'fill cannot safely preserve hyperlinks', 'fill'],
+      ['fillRange', 'fill cannot safely preserve comments', 'fill'],
+      ['fillRange', 'fill cannot safely preserve data validations', 'fill'],
+      ['fillRange', 'fill cannot safely preserve conditional formats', 'fill'],
+      ['moveRange', 'range move cannot safely preserve charts', 'chart'],
+      ['moveRange', 'range move cannot safely preserve Excel tables', 'table'],
+      ['moveRange', 'range move cannot safely preserve merged cells', 'other'],
+      ['moveRange', 'xl/pivotTables/pivotTable1.xml references cells this move would relocate, and it cannot be rewritten', 'pivot'],
+      ['moveRange', 'xl/worksheets/sheet1.xml contains worksheet features a cell move cannot safely preserve', 'other'],
+    ] as const) {
+      expect(structuralRefusalCause(message)).toBe(cause);
+      expect(classifyRefusal(new Error(message), method)).toMatchObject({
+        reason: 'unsupported',
+        result: { failure: { code: 'unsupported', cause, message } },
+      });
+    }
+    for (const message of [
+      'structural operations are unavailable in collaborative mode',
+      'collaborative sheets can only be added at the end of the workbook',
+    ]) {
+      const refusal = classifyRefusal(new Error(message), 'applyOps');
+      expect(refusal?.reason).toBe('unsupported');
+      expect(refusal?.result).toBeUndefined();
+    }
+  });
+
+  test('table header refusals keep the worker usable and preserve the batch failure code', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const base = 'http://schemas.openxmlformats.org';
+    const rels = `${base}/officeDocument/2006/relationships`;
+    const main = `${base}/spreadsheetml/2006/main`;
+    const types = await zip.file('[Content_Types].xml')!.async('string');
+    zip.file('[Content_Types].xml', types.replace('</Types>',
+      '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>'));
+    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    zip.file('xl/worksheets/sheet1.xml', sheet
+      .replace('<c r="A1"><v>1</v></c>', '<c r="A1" t="inlineStr"><is><t>Region</t></is></c>')
+      .replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rIdTable"/></tableParts></worksheet>`));
+    zip.file('xl/worksheets/_rels/sheet1.xml.rels',
+      `<Relationships xmlns="${base}/package/2006/relationships"><Relationship Id="rIdTable" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+    zip.file('xl/tables/table1.xml',
+      `<table xmlns="${main}" id="1" displayName="Sales" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="Region"/></tableColumns></table>`);
+    const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const expectVersion = session.confirmedBasis.version;
+      const message = 'table header edit is unsupported: formulas are not supported in Excel table headers';
+      const unsupported = { status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'table', message } } };
+      expect(await session.submit(command(session, 1, 'editCell', { args: [0, 0, 0, '=1+1'] })))
+        .toMatchObject(unsupported);
+      expect(await session.submit(command(session, 2, 'applyOps', { args: [[{
+        type: 'setCell', sheet: 0, at: { row: 0, col: 0 },
+        cell: { value: { kind: 'empty' }, formula: '1+1', style: null },
+      }]] }))).toMatchObject(unsupported);
+      expect(await session.submit(command(session, 3, 'applyEdits', { args: [{
+        expectVersion, steps: [{ op: 'setCellInputs', target: selected, inputs: [['=1+1']] }],
+      }] }))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false,
+        result: { failure: { code: 'invalid-step', message } } });
+      expect(session.confirmedBasis.version).toBe(expectVersion);
+      expect(session.failure).toBeUndefined();
+      expect(await session.submit(command(session, 4, 'editCell', { args: [0, 2, 0, '8'] })))
+        .toMatchObject({ status: 'applied', committed: true });
+    } finally { await session.dispose(); }
+  });
+
+  test('an unsupported column move is an ordinary structural refusal', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const saved = await session.save();
+      const version = session.confirmedBasis.version;
+      expect(await session.submit(command(session, 1, 'applyOps', { args: [[
+        { type: 'moveCols', sheet: 0, col: 3, count: 1, before: 5 },
+      ]] }))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'other',
+          message: 'cannot move sheet 0 tracks: moving rows or columns is not supported yet' } } });
+      expect(await session.save()).toEqual(saved);
+      expect(session.confirmedBasis.version).toBe(version);
+      expect(await session.submit(command(session, 2, 'editCell', { args: [0, 0, 0, '2'] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
   test('copy origin errors from batch edits are classified as invalid commands', () => {
     expect(classifyRefusal(new Error('bad edit args: copy origin is outside the grid'), 'editCells'))
+      .toMatchObject({ reason: 'invalid-command' });
+    expect(classifyRefusal(new Error('bad chart resize args: missing field `sheet`'), 'resizeChart'))
       .toMatchObject({ reason: 'invalid-command' });
   });
 
@@ -2087,6 +2229,88 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('fillRange tiles copied cells and refuses protected features without mutating', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    try {
+      expect(await session.submit(command(session, 1, 'editCell', {
+        args: [0, 0, 0, '7'],
+      }))).toMatchObject({ status: 'applied', committed: true });
+      const before = session.confirmedBasis.version;
+      expect(await session.submit(command(session, 2, 'fillRange', {
+        args: [0, 'A1', 'A1:A3'],
+      }))).toMatchObject({ status: 'applied', committed: true });
+      expect(session.confirmedBasis.version).not.toBe(before);
+      expect((await session.call.cellInputs(0, 'A1:A3')).cells.map((row) => row[0].input))
+        .toEqual(['7', '7', '7']);
+      expect(await session.submit(command(session, 3, 'undo', { args: [] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect((await session.call.cellInputs(0, 'A2')).cells[0][0].input).toBe('');
+    } finally { await session.dispose(); }
+
+    const refusing = await createTestWorkbookSession(bytes);
+    try {
+      const version = refusing.confirmedBasis.version;
+      expect(await refusing.submit(command(refusing, 1, 'fillRange', {
+        args: [0, 'A1', 'A1:E2'],
+      }))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
+      expect(refusing.confirmedBasis.version).toBe(version);
+      expect((await refusing.call.cellInputs(0, 'A1:E2')).cells.flat()
+        .filter((cell) => cell.input !== '').map((cell) => cell.a1)).toEqual(['A1', 'B1']);
+    } finally { await refusing.dispose(); }
+  });
+
+  test('fillRange refuses locked or restyled destinations on a protected sheet and fills unlocked ones', async () => {
+    const session = await createTestWorkbookSession(protectedBytes);
+    const inputs = async () => (await session.call.cellInputs(0, 'A1:C2')).cells
+      .map((row) => row.map((cell) => cell.input));
+    try {
+      const version = session.confirmedBasis.version;
+      let seq = 0;
+      for (const [source, destination, message] of [
+        ['B1', 'B1:C1', 'C1 is locked on protected sheet "Protected"'],
+        ['B1', 'B1:C2', 'C1 is locked on protected sheet "Protected"'],
+        ['A1', 'A1:B1', 'sheet "Protected" is protected'],
+      ] as const) {
+        expect(await session.submit(command(session, ++seq, 'fillRange', { args: [0, source, destination] })))
+          .toMatchObject({ status: 'refused', reason: 'locked-target', committed: false,
+            result: { failure: { code: 'locked-target', message } } });
+        expect(session.confirmedBasis.version).toBe(version);
+        expect(await inputs()).toEqual([['1', '2', ''], ['', '4', '']]);
+      }
+      expect(await session.submit(command(session, ++seq, 'fillRange', { args: [0, 'B1', 'B1:B2'] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(await inputs()).toEqual([['1', '2', ''], ['', '2', '']]);
+    } finally { await session.dispose(); }
+  });
+
+  for (const calculation of [undefined, { nowSerial: 46_000.5, randSeed: 123456789 }]) {
+    test(`applyEdits commands refuse a protectedSheets override ${calculation ? 'with' : 'without'} a calculation context`, async () => {
+      const session = await createTestWorkbookSession(protectedBytes, undefined, { calculation });
+      const edit = (a1: string, input: string) => ({
+        expectVersion: session.confirmedBasis.version, source: 'agent',
+        steps: [{ op: 'setCellInputs', target: { sheetId: 'sheet:0', range: { kind: 'a1', a1 } }, inputs: [[input]] }],
+      });
+      const inputs = async () => (await session.call.cellInputs(0, 'A1:B1')).cells[0].map((cell) => cell.input);
+      try {
+        const version = session.confirmedBasis.version;
+        let seq = 0;
+        for (const a1 of ['A1', 'B1']) {
+          expect(await session.submit(command(session, ++seq, 'applyEdits', {
+            args: [{ ...edit(a1, 'through'), protectedSheets: 'allow' }],
+          }))).toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+          expect(session.confirmedBasis.version).toBe(version);
+          expect(await inputs()).toEqual(['1', '2']);
+        }
+        expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [edit('A1', 'through')] })))
+          .toMatchObject({ status: 'refused', reason: 'locked-target', committed: false });
+        expect(await inputs()).toEqual(['1', '2']);
+        expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [edit('B1', 'typed')] })))
+          .toMatchObject({ status: 'applied', committed: true });
+        expect(await inputs()).toEqual(['1', 'typed']);
+      } finally { await session.dispose(); }
+    });
+  }
+
   test('moveRange rewrites dependent formulas and undoes through worker commands', async () => {
     const session = await createTestWorkbookSession(plainBytes);
     try {
@@ -2118,7 +2342,7 @@ describe('workbook commands', () => {
 
   for (const kind of Object.keys(WORKBOOK_REPLAY_MUTATORS) as WorkbookReplayMethod[]) {
     test(`applies replay mutator ${kind} without an edit peer`, async () => {
-      const source = kind === 'moveRange' ? plainBytes : bytes;
+      const source = kind === 'moveRange' || kind === 'fillRange' ? plainBytes : bytes;
       const session = await createTestWorkbookSession(source);
       let seq = 0;
       const send = (op: WorkbookCommand) => session.submit(op);
@@ -2143,7 +2367,14 @@ describe('workbook commands', () => {
             payload = { args: [0, chart.id, 24, 12] };
             break;
           }
+          case 'resizeChart': {
+            const chart = main.displayList({ x: 0, y: 0, width: 800, height: 800 }).charts?.find((item) => item.resizable);
+            if (!chart) throw new Error('Missing synthetic resizable chart');
+            payload = { args: [0, chart.id, { left: 0, top: 0, right: 24, bottom: 12 }] };
+            break;
+          }
           case 'moveRange': payload = { args: [0, 'A1', 'A2'] }; break;
+          case 'fillRange': payload = { args: [0, 'A1', 'A1:A2'] }; break;
           case 'setActiveSheet': payload = { args: [1] }; break;
           case 'undo':
           case 'redo':
@@ -2177,6 +2408,7 @@ describe('workbook commands', () => {
           expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe(kind === 'undo' ? '1' : '7');
         }
         if (kind === 'moveRange') expect((await session.call.cellInputs(0, 'A2')).cells[0][0].input).toBe('1');
+        if (kind === 'fillRange') expect((await session.call.cellInputs(0, 'A2')).cells[0][0].input).toBe('1');
         if (kind === 'patchRangeStyle' || kind === 'applyFormat') expect(session.editState.formatting?.bold).toBe(true);
         if (kind === 'setNumberFormat') expect(session.editState.formatting?.numberFormat).toBe('percent');
         if (kind === 'setActiveSheet') expect(session.state.activeSheet).toBe(1);

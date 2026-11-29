@@ -68,6 +68,23 @@ class FakeWorker implements ResidentEngineWorkerPort {
   }
 }
 
+test('a custom port without addEventListener gets its font pack requests answered once', async () => {
+  const port = new FakeWorker();
+  let resolveReply!: () => void;
+  const replied = new Promise<void>((resolve) => { resolveReply = resolve; });
+  const post = spyOn(port, 'postMessage').mockImplementation(() => { resolveReply(); });
+  const client = new ResidentEngineWorkerClient(port);
+  try {
+    const message = { protocol: 1, kind: 'font-pack-request', id: 'pack', pack: 'intl' };
+    port.onmessage!({ data: message } as unknown as MessageEvent<DocxEngineWorkerResponse>);
+    await replied;
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ kind: 'font-pack-reply', id: 'pack' }));
+  } finally {
+    client.destroy();
+  }
+});
+
 test('font decoder RPC transfers exact copies and returns font and payload before open', async () => {
   const port = new FakeWorker();
   const client = new ResidentEngineWorkerClient(port);
@@ -192,6 +209,19 @@ function setup() {
   const client = new ResidentEngineWorkerClient(worker);
   return { worker, client };
 }
+
+test('font environment commands leave the caller\'s face bytes attached', async () => {
+  const { worker, client } = setup();
+  const data = new Uint8Array([1, 2, 3]);
+  const pending = client.edit({ session: 'room', incarnation: 1, seq: 1, basis: { epoch: 1, version: 0 },
+    kind: 'setFontEnvironment', payload: { faces: [{ family: 'Calibri', data }], chains: {}, families: ['Calibri'] } });
+  const request = worker.requestAt(0);
+  structuredClone(request, { transfer: worker.transfers[0]! });
+  worker.reply({ id: request.id, ok: false, error: 'test complete' });
+  await expect(pending).rejects.toThrow('test complete');
+  expect(worker.transfers[0]).toEqual([]);
+  expect(data).toEqual(new Uint8Array([1, 2, 3]));
+});
 
 test('remote command updates transfer an owned buffer and preserve caller bytes', async () => {
   const { worker, client } = setup();

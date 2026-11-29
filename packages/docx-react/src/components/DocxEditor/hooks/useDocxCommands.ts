@@ -1,14 +1,21 @@
+import { readClipboardFragment } from '../internals/clipboardHtml';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createT, deepMerge, en } from '@betteroffice/docx-i18n';
 import type { LocaleStrings, Translations } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import { captureInlinePositionEmuFromDisplayList } from '@betteroffice/docx/layout/render';
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
-import { createYrsSidebarProjection } from '@betteroffice/docx/layout/render';
+import { createYrsSidebarProjection, yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
-import { sameYrsSelection, type YrsSession } from '@betteroffice/docx/yrs';
+import {
+  sameYrsSelection,
+  type YrsChangeTarget,
+  type YrsRevisionInfo,
+  type YrsSession,
+  type YrsStoryRange,
+} from '@betteroffice/docx/yrs';
 import {
   createDocxCommandController,
   DocxCommandAdmissionError,
@@ -18,11 +25,12 @@ import {
   type DocxDeferredCommand,
   type DocxDeferredTarget,
 } from '../../../commands/createDocxCommandStore';
-import type {
-  DocxCommandEnvironment,
-  DocxCommandControl,
-  DocxRevisionEnvironment,
-  DocxSelectionEnvironment,
+import {
+  contributedCommandGate,
+  type DocxCommandEnvironment,
+  type DocxCommandControl,
+  type DocxRevisionEnvironment,
+  type DocxSelectionEnvironment,
 } from '../../../commands/evaluate';
 import type {
   DocxCommandArgs,
@@ -122,6 +130,11 @@ const IMMEDIATE_COMMANDS: ReadonlySet<DocxCommandId> = new Set<DocxCommandId>([
   'replace',
   'reportIssue',
   'zoom',
+  'cut',
+  'copy',
+  'paste',
+  'pasteAsPlainText',
+  'selectAll',
   'insertImage',
   'imageProperties',
   'pageSetup',
@@ -129,6 +142,13 @@ const IMMEDIATE_COMMANDS: ReadonlySet<DocxCommandId> = new Set<DocxCommandId>([
 ]);
 
 const CELL_STORY = /:t\d+:r\d+c\d+/;
+
+function clipboardRefused(env: DocxCommandEnvironment): DocxCommandResult {
+  return {
+    ok: false,
+    failure: { code: 'command-failed', message: env.translate('commands.reasons.commandFailed') },
+  };
+}
 
 /** Inserts a decoded picture at the selection its picker was opened for. */
 export type DocxImageInsert = (
@@ -288,6 +308,77 @@ function revisionIndex(session: YrsSession, version: string): RevisionIndex {
   return { session, version, ids, navigation, spans };
 }
 
+function listedReviewStamp(stamp: unknown, ids: ReadonlySet<string>): boolean {
+  if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return false;
+  const value = stamp as Record<string, unknown>;
+  const identity = 'info' in value ? value.info : value;
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return false;
+  const fields = identity as Record<string, unknown>;
+  const id = 'id' in fields ? fields.id : fields.revisionId;
+  if (typeof id === 'string') return ids.has(id);
+  return typeof id === 'number' && Number.isSafeInteger(id) && !Object.is(id, -0) && ids.has(String(id));
+}
+
+function listedReviewPropertyChanges(changes: unknown, ids: ReadonlySet<string>): boolean {
+  return Array.isArray(changes) && changes.every((stamp) => listedReviewStamp(stamp, ids));
+}
+
+function fullReviewRange(
+  session: YrsSession,
+  story: string,
+  revisions: readonly YrsRevisionInfo[]
+): YrsStoryRange | null {
+  // Structural deletions can move paragraph boundaries or discard cell stories between accepts.
+  if (revisions.some(({ kind }) => kind === 'pPrDel' || kind === 'trDel' || kind === 'tableDel')) {
+    return null;
+  }
+  const ids = new Set(revisions.map(({ revisionId }) => revisionId));
+  const segments = session.storySegments(story);
+  const last = segments.at(-1);
+  if (last?.kind !== 'pilcrow') return null;
+
+  let first: string | undefined;
+  let offset = 0;
+  for (const segment of segments) {
+    const { attributes } = segment;
+    if (
+      ('ins' in attributes && !listedReviewStamp(attributes.ins, ids)) ||
+      ('del' in attributes && !listedReviewStamp(attributes.del, ids)) ||
+      ('rPrChange' in attributes && !listedReviewPropertyChanges(attributes.rPrChange, ids))
+    ) return null;
+
+    if (segment.kind === 'pilcrow') {
+      const { paraId, properties } = segment;
+      if (
+        !paraId || 'del' in attributes || 'pPrDel' in properties ||
+        ('pPrIns' in properties && !listedReviewStamp(properties.pPrIns, ids)) ||
+        ('pPrChange' in properties && !listedReviewPropertyChanges(properties.pPrChange, ids))
+      ) return null;
+
+      if (segment === last) {
+        // The range ends before the final paragraph mark.
+        if ('ins' in attributes || 'pPrIns' in properties || 'pPrChange' in properties) return null;
+        break;
+      }
+      if (paraId === last.paraId) return null;
+      first ??= paraId;
+      offset = 0;
+    } else if (segment.kind === 'text') {
+      offset += segment.text.length;
+    } else {
+      // Table and inline control payloads can carry nested revisions.
+      if (segment.embedKind === 'table' || segment.embedKind === 'sdt') return null;
+      offset += 1;
+    }
+  }
+  if (first === undefined && offset === 0) return null;
+  return {
+    story,
+    start: { paraId: first ?? last.paraId, offset: 0 },
+    end: { paraId: last.paraId, offset },
+  };
+}
+
 function selectionEnvironment(
   toolbar: YrsToolbarSelection,
   inputs: DocxCommandInputs
@@ -327,8 +418,12 @@ export interface DocxCommandsHandle {
   ): Promise<DocxCommandResult>;
 }
 
+interface DocxCommandBindingHandle extends DocxCommandsHandle {
+  acceptReviewChanges(revisionIds: readonly number[]): Promise<void>;
+}
+
 /** Creates the editor's command store and binds it to live editor state. */
-export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHandle {
+export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBindingHandle {
   const [controller] = useState(createDocxCommandController);
   const latest = useRef(inputs);
   latest.current = inputs;
@@ -498,7 +593,8 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
     const perform = <K extends DocxCommandId>(
       id: K,
       rawArgs: DocxCommandArgs[K],
-      env: DocxCommandEnvironment
+      env: DocxCommandEnvironment,
+      clipboardText?: Promise<string>
     ): DocxCommandResult | Promise<DocxCommandResult> => {
       const current = latest.current;
       const editor = bridge();
@@ -766,6 +862,56 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
         case 'reportIssue':
           openReportIssue();
           return OPENED;
+        case 'selectAll':
+          current.pagedEditorRef.current?.selectAll();
+          return executed(true);
+        case 'copy':
+        case 'cut': {
+          const paged = current.pagedEditorRef.current;
+          if (!paged) return executed(false);
+          const read = paged.readSelectedText();
+          if (!read) return executed(paged.copySelection(id === 'cut'));
+          return read.then((text) => navigator.clipboard.writeText(text)).then(
+            () => executed(true),
+            () => clipboardRefused(env)
+          );
+        }
+        case 'paste':
+        case 'pasteAsPlainText': {
+          const paged = current.pagedEditorRef.current;
+          if (!paged) return executed(false);
+          return (async () => {
+            const fragmentRead = id === 'paste' ? readClipboardFragment() : Promise.resolve(null);
+            const textRead = clipboardText ?? navigator.clipboard.readText();
+            fragmentRead.catch(() => {});
+            textRead.catch(() => {});
+            await paged.flushPendingInput().catch(() => {});
+            const session = paged.getYrsSession();
+            const target = () =>
+              JSON.stringify([
+                documentVersion.current,
+                session ? readSessionVersion(session) : null,
+                session?.selection() ?? null,
+                session?.cellSelection() ?? null,
+              ]);
+            const opened = target();
+            try {
+              const fragment = await fragmentRead;
+              const text = await textRead;
+              if (!text && !fragment) return executed(false);
+              if (paged.getYrsSession() !== session || target() !== opened) {
+                return {
+                  ok: false,
+                  failure: { code: 'target-changed', message: env.translate('commands.reasons.targetChanged') },
+                };
+              }
+              paged.pasteContent(text, fragment);
+              return executed(true);
+            } catch {
+              return clipboardRefused(env);
+            }
+          })();
+        }
         case 'zoom': {
           const { scale } = args as DocxCommandArgs['zoom'];
           if (scale === current.zoom) return executed(false);
@@ -881,6 +1027,103 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
   );
 
   return useMemo(() => {
+    const acceptReviewChanges = async (revisionIds: readonly number[]) => {
+      const { session } = latest.current;
+      if (!session || binding.isViewer?.() || revisionIds.length === 0) return;
+
+      try {
+        await binding.admit(() => {
+          const current = latest.current;
+          const editor = current.pagedEditorRef.current;
+          if (
+            !editor || current.session !== session || editor.getYrsSession() !== session ||
+            binding.isViewer?.() || contributedCommandGate(true, binding.environment(true))
+          ) return;
+
+          const sidebarIds = new Map<number, string>();
+          const stories = new Map<string, YrsRevisionInfo[]>();
+          for (const revision of session.listRevisions()) {
+            const sidebarId = yrsIdToNumericId(revision.revisionId);
+            if (!sidebarIds.has(sidebarId)) sidebarIds.set(sidebarId, revision.revisionId);
+            const story = revision.range.story;
+            const listed = stories.get(story) ?? [];
+            listed.push(revision);
+            stories.set(story, listed);
+          }
+          const requested = new Set<string>();
+          for (const sidebarId of revisionIds) {
+            const revisionId = sidebarIds.get(sidebarId);
+            if (revisionId !== undefined) requested.add(revisionId);
+          }
+          if (requested.size === 0) return;
+
+          let changed = false;
+          const accept = (target: YrsChangeTarget) => {
+            try {
+              if (session.acceptChange(target).revisionIds.length === 0) return false;
+              changed = true;
+              return true;
+            } catch (error) {
+              const message = error instanceof Error ? error.message : error;
+              if (
+                'revisionId' in target && typeof message === 'string' &&
+                /^tracked change ".*" was not found$/.test(message)
+              ) return false;
+              console.error('[docx commands] reviewAccept failed', error);
+              return false;
+            }
+          };
+          const byId = new Set<string>();
+          const undoMode = session.undoCaptureMode();
+          const grouped = undoMode !== 'manual';
+          session.beginUndoCapture();
+          if (grouped) {
+            session.addUndoBoundary();
+            session.setUndoCaptureMode('manual');
+          }
+          try {
+            for (const [story, listed] of stories) {
+              try {
+                if (!session.hasStory(story)) continue;
+                if (listed.every(({ revisionId }) => requested.has(revisionId))) {
+                  const range = fullReviewRange(session, story, listed);
+                  if (range && accept(range)) continue;
+                }
+              } catch (error) {
+                console.error('[docx commands] reviewAccept failed', error);
+              }
+              for (const { revisionId } of listed) byId.add(revisionId);
+            }
+            for (const revisionId of requested) {
+              if (byId.has(revisionId)) accept({ revisionId });
+            }
+          } finally {
+            if (grouped && latest.current.session === session) {
+              try {
+                session.setUndoCaptureMode(undoMode);
+                session.addUndoBoundary();
+              } catch (error) {
+                console.error('[docx commands] reviewAccept failed', error);
+              }
+            }
+            const currentEditor = latest.current.pagedEditorRef.current;
+            if (changed && currentEditor?.getYrsSession() === session) {
+              try {
+                currentEditor.syncYrsInputState(true);
+              } finally {
+                if (latest.current.pagedEditorRef.current?.getYrsSession() === session) {
+                  latest.current.refreshTrackedChanges(session);
+                }
+              }
+            }
+          }
+        });
+      } catch (error) {
+        if (!(error instanceof DocxCommandAdmissionError)) {
+          console.error('[docx commands] reviewAccept failed', error);
+        }
+      }
+    };
     const complete: DocxCommandsHandle['complete'] = (dialog, write) => {
       const continuation = continuations.current.get(dialog);
       if (continuation) return continuation.complete(write);
@@ -892,6 +1135,6 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandsHa
         },
       });
     };
-    return { controller, open: openDialog, complete };
-  }, [controller, openDialog]);
+    return { controller, open: openDialog, complete, acceptReviewChanges };
+  }, [binding, controller, openDialog]);
 }

@@ -12,17 +12,22 @@ use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use xlsx_calc::graph::DepGraph;
-use xlsx_calc::{RecalcResult, parse_formula, recalc_after_with_seed};
+use xlsx_calc::parser::parse_formula_for_cell;
+use xlsx_calc::{RecalcResult, recalc_after_with_seed};
+use xlsx_model::numfmt::format_renders_date;
 use xlsx_model::{CellRange, CellRef, CellValue, Sheet, SheetId};
-use xlsx_ops::{CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty};
+use xlsx_ops::{
+    CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty, table_header_at,
+};
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
-use xlsx_render::display_text;
+use xlsx_render::{display_text, format_code_for_cell};
 
 use super::staging::CommitHistory;
 use super::target::{CellTarget, FindRequest, RangeTarget, ReadRequest, Resolved, cell_target};
 use super::{
     StagedApply, Workbook, authority_error, calculation_result, cell_states_semantically_equal,
-    committed_formula, current_cell_state, edit_cell_state, validate_cell_state,
+    cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
+    entered_formula, entered_text, typed_formula_fails, validate_cell_input_state,
     validate_model_sheets, validate_op, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
@@ -134,6 +139,32 @@ pub struct StepGuard {
     pub cells: Vec<Vec<CellGuard>>,
 }
 
+/// Which formula cells `replaceText` rewrites. Both modes search each cell's entered text;
+/// value mode reports formula cells whose result matches instead of rewriting them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplaceLookIn {
+    #[default]
+    Values,
+    Formulas,
+}
+
+/// What a `replaceText` step searches, as Excel's Within. `workbook` marks one sheet of a
+/// replace across the workbook: a hidden, very hidden or non-worksheet target is skipped.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplaceWithin {
+    #[default]
+    Sheet,
+    Workbook,
+}
+
+impl ReplaceWithin {
+    fn is_sheet(&self) -> bool {
+        *self == Self::Sheet
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     tag = "op",
@@ -167,6 +198,28 @@ pub enum EditOperation {
         target: RangeTarget,
         patch: StylePatch,
     },
+    /// Literal replacement in each cell's entered text inside `target`, case-insensitive
+    /// unless `match_case`; the result is entered as if typed, as `setCellInputs` does.
+    ///
+    /// `values` reports formula cells as skipped; `formulas` rewrites them too. Dates,
+    /// booleans, errors, merged followers, array-filled and locked cells are skipped; a
+    /// rich text cell or an entry that would not parse is refused alone while the rest
+    /// applies. Limit exhaustion refuses the whole batch. It takes no `expect` guards.
+    ReplaceText {
+        target: RangeTarget,
+        query: String,
+        replacement: String,
+        /// Match only a cell whose whole searched text equals `query`.
+        #[serde(default)]
+        entire_cell: bool,
+        #[serde(default)]
+        look_in: ReplaceLookIn,
+        /// Match letter case exactly.
+        #[serde(default)]
+        match_case: bool,
+        #[serde(default, skip_serializing_if = "ReplaceWithin::is_sheet")]
+        within: ReplaceWithin,
+    },
 }
 
 impl EditOperation {
@@ -176,7 +229,8 @@ impl EditOperation {
             | Self::SetCellValues { target, .. }
             | Self::SetFormulas { target, .. }
             | Self::SetNumberFormat { target, .. }
-            | Self::PatchStyle { target, .. } => target,
+            | Self::PatchStyle { target, .. }
+            | Self::ReplaceText { target, .. } => target,
         }
     }
 }
@@ -316,6 +370,51 @@ pub(super) fn refusal(version: DocumentVersion, failure: EditFailure) -> EditRef
     EditRefusal { version, failure }
 }
 
+/// What one `replaceText` step searched and changed. Present only for that operation.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceStats {
+    /// Cells whose searched text matched `query`, including cells that could not be rewritten.
+    pub matched: u32,
+    /// Cells whose stored input changed.
+    pub replaced: u32,
+    /// Formula cells whose result matched in `values` mode; replacement leaves them untouched.
+    pub skipped_formulas: u32,
+    /// Matches on merged followers, array fills or locked cells of a protected sheet.
+    pub skipped_locked: u32,
+    /// Dates, booleans and errors whose displayed or entered text matched; they are untouched.
+    #[serde(default)]
+    pub skipped_values: u32,
+    /// A1 references of the first skipped values, at most 10,000.
+    #[serde(default)]
+    pub skipped_cells: Vec<String>,
+    /// Matched cells left unchanged because their new entry cannot be stored, at most 10,000.
+    #[serde(default)]
+    pub refused_cells: Vec<RefusedCell>,
+    /// Every refused cell, including those past the `refused_cells` cap.
+    #[serde(default)]
+    pub refused: u32,
+}
+
+/// One matched cell a replace left unchanged, and why.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedCell {
+    /// A1 reference on the step's sheet.
+    pub cell: String,
+    pub reason: String,
+}
+
+fn refuse_cell(stats: &mut ReplaceStats, cell: CellRef, reason: String) {
+    stats.refused = stats.refused.saturating_add(1);
+    if stats.refused_cells.len() < MAX_DIAGNOSTIC_CELLS {
+        stats.refused_cells.push(RefusedCell {
+            cell: cell.to_a1(),
+            reason,
+        });
+    }
+}
+
 /// What one step did, in request order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +424,8 @@ pub struct EditReceipt {
     pub target: RangeTarget,
     /// Row-major.
     pub changed_cells: Vec<CellTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<ReplaceStats>,
 }
 
 /// What one step would do against the validated state. It reserves nothing.
@@ -335,6 +436,8 @@ pub struct EditPreview {
     pub target: RangeTarget,
     pub would_change: bool,
     pub changed_cell_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<ReplaceStats>,
 }
 
 /// What recalculating after an applied batch did beyond the cells it wrote.
@@ -429,7 +532,8 @@ impl Claims {
         match operation {
             EditOperation::SetCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => Self {
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::ReplaceText { .. } => Self {
                 content: true,
                 number_format: false,
                 style: Vec::new(),
@@ -471,6 +575,7 @@ struct Planned {
     target: RangeTarget,
     claims: Claims,
     effect: Effect,
+    replace: Option<ReplaceStats>,
 }
 
 struct Plan {
@@ -492,7 +597,94 @@ fn utf16_units(text: &str) -> u64 {
     text.encode_utf16().count() as u64
 }
 
-fn validate_formula(source: &str) -> std::result::Result<(), String> {
+/// Lowercased text plus each original char boundary as (folded, original) byte offsets.
+fn fold_case(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut folded = String::with_capacity(text.len());
+    let mut bounds = Vec::with_capacity(text.len() + 1);
+    for (at, ch) in text.char_indices() {
+        bounds.push((folded.len(), at));
+        folded.extend(ch.to_lowercase());
+    }
+    bounds.push((folded.len(), text.len()));
+    (folded, bounds)
+}
+
+/// Byte ranges in `text` of non-overlapping `query` matches, left to right.
+fn match_ranges(text: &str, query: &str, match_case: bool) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    if match_case {
+        return text
+            .match_indices(query)
+            .map(|(at, found)| (at, at + found.len()))
+            .collect();
+    }
+    let (haystack, bounds) = fold_case(text);
+    let (needle, _) = fold_case(query);
+    let original = |offset: usize| {
+        bounds
+            .binary_search_by_key(&offset, |&(folded, _)| folded)
+            .ok()
+            .map(|index| bounds[index].1)
+    };
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(found) = haystack[from..].find(needle.as_str()) {
+        let start = from + found;
+        let end = start + needle.len();
+        if let (Some(first), Some(last)) = (original(start), original(end)) {
+            ranges.push((first, last));
+            from = end;
+        } else {
+            from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    ranges
+}
+
+/// Whether `text` matches `query` as Excel's Find does: case-insensitive unless `match_case`.
+pub(super) fn text_matches(text: &str, query: &str, entire_cell: bool, match_case: bool) -> bool {
+    if !entire_cell {
+        !match_ranges(text, query, match_case).is_empty()
+    } else if match_case {
+        text == query
+    } else {
+        fold_case(text).0 == fold_case(query).0
+    }
+}
+
+/// Literal replacement; `None` when `text` does not match `query`.
+fn replacement_match(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    entire_cell: bool,
+    match_case: bool,
+) -> Option<String> {
+    if entire_cell {
+        return text_matches(text, query, true, match_case).then(|| replacement.to_owned());
+    }
+    let ranges = match_ranges(text, query, match_case);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut next = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, end) in ranges {
+        next.push_str(&text[last..start]);
+        next.push_str(replacement);
+        last = end;
+    }
+    next.push_str(&text[last..]);
+    Some(next)
+}
+
+fn validate_formula(
+    source: &str,
+    workbook: &xlsx_model::Workbook,
+    sheet: SheetId,
+) -> std::result::Result<(), String> {
     if source.is_empty() {
         return Err("is empty".to_owned());
     }
@@ -505,7 +697,7 @@ fn validate_formula(source: &str) -> std::result::Result<(), String> {
     if xlsx_ops::is_formula_source(source) {
         return Ok(());
     }
-    parse_formula(source)
+    parse_formula_for_cell(source, workbook, sheet)
         .map(|_| ())
         .map_err(|error| format!("does not parse: {error}"))
 }
@@ -612,16 +804,27 @@ impl Workbook {
         let target = resolved.target(keys);
         let defined = DefinedFunctionNames::new(&self.model.defined_names);
         let names = defined.visible_from(Some(resolved.sheet));
-        let mut addressed = resolved.cells();
-        if step.expect.is_some() {
-            addressed *= 2;
-        }
-        *visits = visits.saturating_add(addressed);
-        if *visits > MAX_CELL_VISITS {
+        let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
+        if replaces && step.expect.is_some() {
             return Err(at(
-                EditFailureCode::LimitExceeded,
-                format!("a batch addresses at most {MAX_CELL_VISITS} target and guard cells"),
+                EditFailureCode::InvalidStep,
+                "replaceText takes no expect guards".to_owned(),
             ));
+        }
+        // A replace scans stored cells only; charging its rectangle would refuse a
+        // large target that holds a handful of cells.
+        if !replaces {
+            let mut addressed = resolved.cells();
+            if step.expect.is_some() {
+                addressed *= 2;
+            }
+            *visits = visits.saturating_add(addressed);
+            if *visits > MAX_CELL_VISITS {
+                return Err(at(
+                    EditFailureCode::LimitExceeded,
+                    format!("a batch addresses at most {MAX_CELL_VISITS} target and guard cells"),
+                ));
+            }
         }
         if let Some((code, message)) =
             self.step_write_refusal(&step.operation, resolved, allow_protected)
@@ -686,6 +889,17 @@ impl Workbook {
                     })
                     .sum::<u64>();
             }
+            EditOperation::ReplaceText {
+                query, replacement, ..
+            } => {
+                if query.is_empty() {
+                    return Err(at(
+                        EditFailureCode::InvalidStep,
+                        "a replaceText query cannot be empty".to_owned(),
+                    ));
+                }
+                text += utf16_units(query) + utf16_units(replacement);
+            }
             EditOperation::SetNumberFormat {
                 format: NumberFormatMutation::Custom { pattern },
                 ..
@@ -718,7 +932,7 @@ impl Workbook {
         }
         if let EditOperation::SetFormulas { formulas, .. } = &step.operation {
             for (cell, source) in resolved.iter().zip(formulas.iter().flatten()) {
-                validate_formula(source).map_err(|problem| {
+                validate_formula(source, &self.model, resolved.sheet).map_err(|problem| {
                     at(
                         EditFailureCode::InvalidStep,
                         format!("the formula for {} {problem}", cell.to_a1()),
@@ -743,7 +957,7 @@ impl Workbook {
             return Err(conflict);
         }
         let sheet = &self.model.sheets[resolved.sheet.0 as usize];
-        if let Some((cell, reason)) = write_lock(sheet, resolved.range) {
+        if !replaces && let Some((cell, reason)) = write_lock(sheet, resolved.range) {
             return Err(at(
                 EditFailureCode::LockedTarget,
                 format!("{} {reason}", cell.to_a1()),
@@ -759,11 +973,14 @@ impl Workbook {
                 }
             }
         }
+        let mut replace = None;
         let effect = match &step.operation {
             EditOperation::SetCellInputs { inputs, .. } => {
                 let mut states = Vec::new();
                 for (cell, input) in resolved.iter().zip(inputs.iter().flatten()) {
-                    let (state, format) = edit_cell_state(
+                    let header =
+                        table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
+                    let (mut state, format) = edit_cell_state(
                         &self.model,
                         &defined,
                         resolved.sheet,
@@ -771,13 +988,24 @@ impl Workbook {
                         input,
                         now_serial,
                     );
-                    validate_cell_state(&state).map_err(|error| {
-                        at(
-                            EditFailureCode::InvalidStep,
-                            format!("the input for {}: {error}", cell.to_a1()),
-                        )
-                    })?;
+                    entered_formula(&self.model, resolved.sheet, cell, state.formula.take())
+                        .and_then(|formula| {
+                            state.formula = formula;
+                            validate_cell_input_state(&state, header)
+                        })
+                        .map_err(|error| {
+                            let message = if matches!(
+                                error,
+                                Error::Operation(OpError::TableHeaderUnsupported(_))
+                            ) {
+                                error.to_string()
+                            } else {
+                                format!("the input for {}: {error}", cell.to_a1())
+                            };
+                            at(EditFailureCode::InvalidStep, message)
+                        })?;
                     if format.is_some()
+                        || header
                         || !cell_states_semantically_equal(
                             &current_cell_state(&self.model, resolved.sheet, cell),
                             &state,
@@ -792,23 +1020,30 @@ impl Workbook {
                 let mut states = Vec::new();
                 for (cell, value) in resolved.iter().zip(values.iter().flatten()) {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
+                    let header =
+                        table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
                     let state = CellState {
-                        value: value.clone(),
+                        value: match value {
+                            CellValue::Empty if header => CellValue::Text {
+                                value: String::new(),
+                            },
+                            value => value.clone(),
+                        },
                         formula: None,
                         style: written_cell_style(
                             &self.model,
                             resolved.sheet,
                             cell,
-                            matches!(value, CellValue::Empty),
+                            !header && matches!(value, CellValue::Empty),
                         ),
                     };
-                    validate_cell_state(&state).map_err(|error| {
+                    validate_cell_input_state(&state, header).map_err(|error| {
                         at(
                             EditFailureCode::InvalidStep,
                             format!("the value for {}: {error}", cell.to_a1()),
                         )
                     })?;
-                    if !cell_states_semantically_equal(&current, &state) {
+                    if header || !cell_states_semantically_equal(&current, &state) {
                         states.push((cell, state, None));
                     }
                 }
@@ -818,13 +1053,30 @@ impl Workbook {
                 let mut states = Vec::new();
                 for (cell, source) in resolved.iter().zip(formulas.iter().flatten()) {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
-                    let state = CellState {
-                        value: CellValue::Empty,
-                        formula: Some(committed_formula(
+                    let formula = entered_formula(
+                        &self.model,
+                        resolved.sheet,
+                        cell,
+                        Some(committed_formula(
                             source.clone(),
                             current.formula.as_deref(),
                             names,
                         )),
+                    )
+                    .map_err(|error| {
+                        let message = if matches!(
+                            error,
+                            Error::Operation(OpError::TableHeaderUnsupported(_))
+                        ) {
+                            error.to_string()
+                        } else {
+                            format!("the formula for {}: {error}", cell.to_a1())
+                        };
+                        at(EditFailureCode::InvalidStep, message)
+                    })?;
+                    let state = CellState {
+                        value: CellValue::Empty,
+                        formula,
                         style: written_cell_style(&self.model, resolved.sheet, cell, false),
                     };
                     if !cell_states_semantically_equal(&current, &state) {
@@ -837,6 +1089,158 @@ impl Workbook {
             EditOperation::PatchStyle { patch, .. } => {
                 Effect::Style((!claims.style.is_empty()).then(|| patch.clone()))
             }
+            EditOperation::ReplaceText {
+                query,
+                replacement,
+                entire_cell,
+                look_in,
+                match_case,
+                within,
+                ..
+            } => {
+                let sheet_ref = &self.model.sheets[resolved.sheet.0 as usize];
+                let mut states = Vec::new();
+                let mut stats = ReplaceStats::default();
+                let rich_texts = std::cell::OnceCell::new();
+                let searched = match within {
+                    ReplaceWithin::Sheet => self.is_worksheet(resolved.sheet),
+                    ReplaceWithin::Workbook => self.searched_by_default(resolved.sheet.0 as usize),
+                };
+                let cells = searched
+                    .then(|| sheet_ref.cells_in_range(resolved.range))
+                    .into_iter()
+                    .flatten();
+                for (cell, stored) in cells {
+                    *visits = visits.saturating_add(1);
+                    if *visits > MAX_CELL_VISITS {
+                        return Err(at(
+                            EditFailureCode::LimitExceeded,
+                            format!("a replace scans at most {MAX_CELL_VISITS} stored cells"),
+                        ));
+                    }
+                    if stored.formula.is_some() && *look_in == ReplaceLookIn::Values {
+                        // Excel's value search still finds a formula's result; it is
+                        // visible to the user but has no independent text to rewrite.
+                        let display =
+                            display_text(&self.model.styles, self.model.date_system, stored);
+                        if text_matches(&display, query, *entire_cell, *match_case) {
+                            stats.matched += 1;
+                            stats.skipped_formulas += 1;
+                        }
+                        continue;
+                    }
+                    let (prefix, entered) =
+                        entered_text(&self.model, resolved.sheet, cell, stored, names);
+                    // Dates, booleans and errors have no locale-free entry, so they stay.
+                    let locale_shaped = stored.formula.is_none()
+                        && match &stored.value {
+                            CellValue::Bool { .. } | CellValue::Error { .. } => true,
+                            CellValue::Number { value } => format_renders_date(
+                                &format_code_for_cell(&self.model.styles, stored),
+                                *value,
+                            ),
+                            CellValue::Empty | CellValue::Text { .. } => false,
+                        };
+                    if locale_shaped {
+                        let display =
+                            display_text(&self.model.styles, self.model.date_system, stored);
+                        if text_matches(&display, query, *entire_cell, *match_case)
+                            || text_matches(&entered, query, *entire_cell, *match_case)
+                        {
+                            stats.matched += 1;
+                            stats.skipped_values += 1;
+                            if stats.skipped_cells.len() < MAX_DIAGNOSTIC_CELLS {
+                                stats.skipped_cells.push(cell.to_a1());
+                            }
+                        }
+                        continue;
+                    }
+                    let Some(next) =
+                        replacement_match(&entered, query, replacement, *entire_cell, *match_case)
+                    else {
+                        continue;
+                    };
+                    stats.matched += 1;
+                    if next == entered {
+                        continue;
+                    }
+                    // A merged follower, an array-filled cell or a locked cell on a
+                    // protected sheet has no independent text to rewrite; skip it
+                    // instead of blocking the whole replace.
+                    if !allow_protected && self.content_locked_cell(resolved.sheet, cell).is_some()
+                    {
+                        stats.skipped_locked += 1;
+                        continue;
+                    }
+                    if write_lock(sheet_ref, CellRange::new(cell, cell)).is_some() {
+                        stats.skipped_locked += 1;
+                        continue;
+                    }
+                    let place = format!("{}!{}", sheet_ref.name, cell.to_a1());
+                    if self.cell_text_may_be_rich(resolved.sheet, cell, &rich_texts) {
+                        let reason = if self
+                            .cell_text_runs(resolved.sheet, cell)
+                            .is_some_and(|runs| !runs.is_empty())
+                        {
+                            format!("{place} holds rich text that a replace would flatten")
+                        } else {
+                            format!("{place} may hold rich text that a replace would flatten")
+                        };
+                        refuse_cell(&mut stats, cell, reason);
+                        continue;
+                    }
+                    let input = format!("{prefix}{next}");
+                    let header =
+                        table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
+                    *units = units.saturating_add(utf16_units(&input));
+                    if *units > MAX_TEXT_UNITS {
+                        return Err(at(
+                            EditFailureCode::LimitExceeded,
+                            format!(
+                                "a batch carries at most {MAX_TEXT_UNITS} UTF-16 units of text"
+                            ),
+                        ));
+                    }
+                    if !header && typed_formula_fails(&self.model, resolved.sheet, cell, &input) {
+                        let reason = format!("{place}: the new formula {input} does not parse");
+                        refuse_cell(&mut stats, cell, reason);
+                        continue;
+                    }
+                    let (mut state, format) = edit_cell_state(
+                        &self.model,
+                        &defined,
+                        resolved.sheet,
+                        cell,
+                        &input,
+                        now_serial,
+                    );
+                    let typed = state.formula.take();
+                    let stored_as = entered_formula(&self.model, resolved.sheet, cell, typed)
+                        .and_then(|formula| {
+                            state.formula = formula;
+                            validate_cell_input_state(&state, header)
+                        });
+                    if let Err(error) = stored_as {
+                        if matches!(error, Error::Operation(OpError::TableHeaderUnsupported(_))) {
+                            return Err(at(EditFailureCode::InvalidStep, error.to_string()));
+                        }
+                        refuse_cell(&mut stats, cell, format!("{place}: {error}"));
+                        continue;
+                    }
+                    if format.is_some()
+                        || header
+                        || !cell_states_semantically_equal(
+                            &current_cell_state(&self.model, resolved.sheet, cell),
+                            &state,
+                        )
+                    {
+                        states.push((cell, state, format));
+                    }
+                }
+                stats.replaced = states.len() as u32;
+                replace = Some(stats);
+                Effect::Content(states)
+            }
         };
         Ok(Planned {
             index,
@@ -844,6 +1248,7 @@ impl Workbook {
             target,
             claims,
             effect,
+            replace,
         })
     }
 
@@ -949,7 +1354,7 @@ impl Workbook {
         if ops.is_empty() {
             return unchanged(steps);
         }
-        let baseline = self.authority.encode_state_as_update_v1();
+        let baseline = self.authority()?.encode_state_as_update_v1();
         if baseline.len() > MAX_STAGING_BYTES {
             return refuse(failure(
                 EditFailureCode::LimitExceeded,
@@ -963,42 +1368,64 @@ impl Workbook {
         let mut preview = self.model.clone();
         let mut changed: Vec<BTreeSet<(u32, u32)>> = vec![BTreeSet::new(); steps.len()];
         let mut per_op = Vec::with_capacity(ops.len());
-        for (step, op) in &ops {
-            validate_op(&preview, op)?;
+        let mut staged_ops = Vec::with_capacity(ops.len());
+        for (step, op) in ops {
+            validate_op(&preview, &op)?;
             let formats = preview.styles.cell_xfs.len();
-            let inverse = match xlsx_ops::apply_in_place(&mut preview, op) {
-                Ok(inverse) => inverse.0,
-                Err(error @ (OpError::InvalidStyle(_) | OpError::NumFmtTableFull)) => {
+            let staged = (|| -> Result<_> {
+                if let Op::SetCell { sheet, at, cell } = &op
+                    && table_header_at(&preview.tables, *sheet, *at).is_some()
+                {
+                    self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
+                    if cell_write_is_unchanged(&preview, *sheet, *at, cell)? {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(xlsx_ops::apply_in_place(&mut preview, &op)?.0))
+            })();
+            let inverse = match staged {
+                Ok(Some(inverse)) => inverse,
+                Ok(None) => continue,
+                Err(Error::Operation(
+                    error @ (OpError::InvalidStyle(_)
+                    | OpError::NumFmtTableFull
+                    | OpError::TableHeaderUnsupported(_)),
+                )) => {
                     let code = match error {
                         OpError::NumFmtTableFull => EditFailureCode::LimitExceeded,
                         _ => EditFailureCode::InvalidStep,
                     };
-                    let planned = &steps[*step as usize];
+                    let planned = &steps[step as usize];
                     return refuse(
-                        failure(code, error.to_string(), Some(planned.target.clone())).at(*step),
+                        failure(code, error.to_string(), Some(planned.target.clone())).at(step),
                     );
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             };
             if (formats..preview.styles.cell_xfs.len())
                 .any(|index| !cell_format_fits(&preview.styles.cell_format(Some(index as u32))))
             {
-                let planned = &steps[*step as usize];
+                let planned = &steps[step as usize];
                 return refuse(
                     failure(
                         EditFailureCode::LimitExceeded,
                         "a resulting cell format exceeds the size a workbook can share".to_owned(),
                         Some(planned.target.clone()),
                     )
-                    .at(*step),
+                    .at(step),
                 );
             }
-            for undone in &inverse {
-                if let Op::SetCell { at, .. } = undone {
-                    changed[*step as usize].insert((at.row, at.col));
+            if let Op::SetCell { at, .. } = &op {
+                changed[step as usize].insert((at.row, at.col));
+            } else {
+                for undone in &inverse {
+                    if let Op::SetCell { at, .. } = undone {
+                        changed[step as usize].insert((at.row, at.col));
+                    }
                 }
             }
             per_op.push(inverse);
+            staged_ops.push(op);
         }
         if changed.iter().all(BTreeSet::is_empty) {
             return unchanged(steps);
@@ -1013,7 +1440,7 @@ impl Workbook {
             EditHistory::None => CommitHistory::None,
         };
         let prepared = match self.prepare_commit(
-            ops.into_iter().map(|(_, op)| op).collect(),
+            staged_ops,
             StagedApply::new(preview, inverse),
             SyncOrigin::User,
             history,
@@ -1027,11 +1454,21 @@ impl Workbook {
                     None,
                 ));
             }
+            Err(error @ Error::Operation(OpError::TableHeaderUnsupported(_))) => {
+                return refuse(failure(
+                    EditFailureCode::InvalidStep,
+                    error.to_string(),
+                    None,
+                ));
+            }
             Err(error) => return Err(error),
         };
         if !self
-            .authority
-            .rehearse_local_update(&baseline, prepared.update())
+            .authority()?
+            .rehearse_local_update(
+                &baseline,
+                prepared.update().expect("batch commits stage an update"),
+            )
             .map_err(authority_error)?
         {
             return Err(Error::CollaborativeState(
@@ -1083,6 +1520,7 @@ impl Workbook {
                     target: planned.target.clone(),
                     would_change: !cells.is_empty(),
                     changed_cell_count: cells.len() as u32,
+                    replace: planned.replace.clone(),
                 })
                 .collect(),
         }))
@@ -1125,6 +1563,7 @@ impl Workbook {
                     .iter()
                     .map(|cell| cell_target(&keys, planned.resolved.sheet, *cell))
                     .collect(),
+                replace: planned.replace.clone(),
             })
             .collect();
         let Some(mut prepared) = staged else {
@@ -1152,18 +1591,34 @@ impl Workbook {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => super::assume_unevaluated(&graph, &self.last_calculation),
         }
-        let recalculated = recalc_after_with_seed(
-            &mut prepared.model,
-            &mut graph,
-            &seeds,
-            request.calculation.now_serial,
-            self.rand_seed,
-        );
+        let recalculated = if prepared.table_references_rewritten()
+            || self.model.tables != prepared.model.tables
+        {
+            xlsx_calc::engine::recalc_all_kept(
+                &mut prepared.model,
+                &mut graph,
+                request.calculation.now_serial,
+                self.rand_seed,
+            )
+        } else {
+            recalc_after_with_seed(
+                &mut prepared.model,
+                &mut graph,
+                &seeds,
+                request.calculation.now_serial,
+                self.rand_seed,
+            )
+        };
         let changed_sheets = steps
             .iter()
             .zip(&changed)
             .filter(|(_, cells)| !cells.is_empty())
             .map(|(planned, _)| planned.resolved.sheet)
+            .chain(prepared.rewritten_table_cells().filter_map(|(sheet, at)| {
+                (super::stored_formula(&self.model, sheet, at)
+                    != super::stored_formula(&prepared.model, sheet, at))
+                .then_some(sheet)
+            }))
             .chain(recalculated.changed.iter().map(|(sheet, _)| *sheet))
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -1204,7 +1659,9 @@ impl Workbook {
         let update = self.commit_prepared(prepared)?;
         self.dirty_geometry_cells(&recalculated.changed);
         self.graph = Some(graph);
+        self.mark_graph_current();
         self.last_calculation = calculation_result(&recalculated);
+        self.calculated_now = request.calculation.now_serial;
         self.publish(update);
         Ok(Ok(application))
     }
@@ -1273,7 +1730,7 @@ impl Workbook {
             None if protection.is_none() => false,
             _ => {
                 return Err(Error::InvalidRequest(
-                    "protectedSheets must be refuse or allow".to_owned(),
+                    super::target::PROTECTED_SHEETS_VALUES.to_owned(),
                 ));
             }
         };
@@ -1281,7 +1738,7 @@ impl Workbook {
             .map_err(|error| Error::InvalidRequest(error.to_string()))?;
         if allow && (request.source != EditSource::Agent || self.is_collaborative()) {
             return Err(Error::InvalidRequest(
-                "protectedSheets allow requires a standalone agent workbook".to_owned(),
+                super::target::PROTECTED_SHEETS_STANDALONE.to_owned(),
             ));
         }
         Ok((request, allow))
@@ -1358,4 +1815,55 @@ fn capped_targets(keys: &[String], cells: &[(SheetId, CellRef)]) -> (Vec<CellTar
         .map(|(sheet, cell)| cell_target(keys, *sheet, *cell))
         .collect();
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CELL_WRITE_CHECKS;
+    use super::*;
+    use crate::RangeAddress;
+
+    #[test]
+    fn a_table_free_batch_skips_the_header_write_comparison() {
+        let mut model = xlsx_model::Workbook::default();
+        model.sheets.push(Sheet::new("Sheet1"));
+        let mut workbook = Workbook::from_model(model).unwrap();
+        let sheet = SheetId(0);
+        workbook
+            .edit_cell(
+                sheet,
+                CellRef::new(0, 0),
+                "old",
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        workbook
+            .edit_cell(
+                sheet,
+                CellRef::new(0, 1),
+                "=1+1",
+                CalculationOptions::default(),
+            )
+            .unwrap();
+
+        let before = CELL_WRITE_CHECKS.get();
+        let applied = workbook
+            .apply_edits(&EditRequest {
+                expect_version: workbook.version(),
+                source: Default::default(),
+                history: Default::default(),
+                calculation: Default::default(),
+                steps: vec![EditStep::new(EditOperation::SetCellValues {
+                    target: RangeTarget {
+                        sheet_id: "sheet:0".into(),
+                        range: RangeAddress::A1 { a1: "A1:B1".into() },
+                    },
+                    values: vec![vec![CellValue::Number { value: 3.0 }; 2]],
+                })],
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.receipts[0].changed_cells.len(), 2);
+        assert_eq!(CELL_WRITE_CHECKS.get(), before);
+    }
 }

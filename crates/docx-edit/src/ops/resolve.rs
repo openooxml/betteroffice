@@ -243,6 +243,7 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
         {
             for key in [
                 "numPr",
+                crate::LIST_DEF,
                 "listIsBullet",
                 "listNumFmt",
                 "listMarker",
@@ -527,6 +528,7 @@ impl EditingDoc {
         target: &ChangeTarget,
         mode: ResolveMode,
     ) -> OpResult<Receipt> {
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let mut resolved: Vec<String> = Vec::new();
         match target {

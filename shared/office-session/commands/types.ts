@@ -63,6 +63,7 @@ export type CommandAck<S, E, F> = {
   version: number;
   outcomes: CommandOutcome[];
   selection?: S;
+  cause?: 'remote';
   editState?: E;
   frame?: FrameEnvelope<F>;
   revisions?: { selection: number; layout: number };
@@ -103,6 +104,8 @@ export type CommandLane = 'input' | 'collab' | 'background';
 export type SubmitOptions<X> = {
   lane?: CommandLane;
   after?: CommandTicket;
+  /** Keep this command unsent until its dependency settles. */
+  waitForAfter?: boolean;
   expectVersion?: boolean;
   inputTime?: number;
   lastInputTime?: number;
@@ -151,6 +154,7 @@ export type EditSessionState<S, E> = {
   throughSeq: number;
   presentedThroughSeq: number;
   selection: S | undefined;
+  selectionCause?: 'remote';
   editState: E | undefined;
 };
 

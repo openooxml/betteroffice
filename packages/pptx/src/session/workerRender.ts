@@ -1,12 +1,12 @@
 import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { PPTX_RENDER_PORT, type PptxPaintFont, type PptxRenderReply, type PptxRenderRequest } from '../../../../shared/office-session/render/pptxWorkerRender';
+import { PPTX_RENDER_PORT, type DefaultFontPaintFace, type PptxPaintFont, type PptxRenderReply, type PptxRenderRequest } from '../../../../shared/office-session/render/pptxWorkerRender';
 import { clampToSurface } from '../../../../shared/office-session/render/rects';
 import { readFontTraits } from '../../../../shared/fontTraits';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { SlideDisplayList } from '../types';
 import { browserPresentationImageBlob, decodeBrowserImageBlob, needsElementDecode } from '../render/browserImage';
-import { buildRaster, createSlideRasterImages, slideRasterCache, zero, type RasterEntry } from '../../../../shared/office-session/render/pptxSlideRaster';
-import { paintSlide, sizeCanvasForSlide } from '../render/canvas';
+import { buildRaster, createSlideRasterImages, paintRasterDirect, slideRasterCache, zero, type RasterEntry } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { paintSlide, sizeCanvasForSlide, type PaintFontCoverage } from '../render/canvas';
 import { createBrowserFrameImages } from '../render/browserFrameImages';
 import { frameAssetIds } from './frame';
 
@@ -17,6 +17,16 @@ export interface WorkerSlideFrame {
   mediaBytes(assetId: string): Uint8Array;
 }
 
+/** A slide laid out for an ahead-of-time raster, tagged with the document version it shows. */
+export interface WorkerSlideRender {
+  slideId: string;
+  version: string;
+  displayList: SlideDisplayList;
+  mediaBytes(assetId: string): Uint8Array;
+}
+
+type WorkerSlideSource = (slideId: string) => WorkerSlideRender | undefined;
+
 interface WorkerSlideMedia {
   assetId: string;
   bytes: ArrayBuffer;
@@ -24,7 +34,10 @@ interface WorkerSlideMedia {
   error?: { cause: unknown };
 }
 
-export function createPptxWorkerRenderer(port: MessagePort) {
+export function createPptxWorkerRenderer(
+  port: MessagePort, slides: () => WorkerSlideSource | undefined = () => undefined,
+  coverage: () => PaintFontCoverage | undefined = () => undefined,
+) {
   const fontSet = (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts;
   const installed: FontFace[] = [];
   const mediaCache = new Map<string, WorkerSlideMedia>();
@@ -44,6 +57,7 @@ export function createPptxWorkerRenderer(port: MessagePort) {
   let fontError: unknown;
   let disposed = false;
   let running = false;
+  let supersede: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let previous: { slideId: string; epoch: number; content: number; factor: number; width: number; height: number;
     list: SlideDisplayList; } | undefined;
@@ -81,6 +95,71 @@ export function createPptxWorkerRenderer(port: MessagePort) {
   } catch {}
   if (!supported) post({ kind: 'unsupported' });
 
+  function frameMedia(frame: Pick<WorkerSlideFrame, 'displayList' | 'mediaBytes'>, strict = false): WorkerSlideMedia[] {
+    return [...frameAssetIds(frame.displayList)].flatMap((assetId) => {
+      if (!mediaCache.has(assetId)) {
+        let view: Uint8Array;
+        try { view = frame.mediaBytes(assetId); } catch (error) { if (strict) throw error; return []; }
+        const asset: WorkerSlideMedia = { assetId, bytes: new ArrayBuffer(1), mainOnly: false };
+        try {
+          const blob = browserPresentationImageBlob(view);
+          asset.mainOnly = needsElementDecode(blob);
+          if (!asset.mainOnly) mediaBlobs.set(asset.bytes, blob);
+        } catch (cause) { asset.error = { cause }; }
+        mediaCache.set(assetId, asset);
+      }
+      const asset = mediaCache.get(assetId);
+      if (asset?.error) throw asset.error.cause;
+      return asset ? [asset] : [];
+    });
+  }
+
+  let prerenderToken = 0;
+  async function prerender(slideId: string, token: number) {
+    prerenderToken = token;
+    const viewport = view, fonts = generation;
+    if (disposed || !viewport) return;
+    const live = () => !disposed && prerenderToken === token && generation === fonts && view === viewport;
+    let canvas: OffscreenCanvas | undefined;
+    let lease: ReturnType<typeof images.pin> | undefined;
+    try {
+      await fontWork;
+      if (!live() || fontError) return;
+      const slide = slides()?.(slideId);
+      if (!slide) return;
+      const media = frameMedia(slide, true);
+      if (media.some((asset) => asset.mainOnly)) return;
+      const factor = viewport.scale * viewport.dpr;
+      const width = Math.ceil(slide.displayList.width * factor);
+      const height = Math.ceil(slide.displayList.height * factor);
+      lease = images.pin({ displayList: slide.displayList, frame: { media } });
+      canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
+      if (!ctx) return;
+      const fontCoverage = coverage();
+      if (fontCoverage) {
+        await (await import('../render/textFamilies')).prepareTextFamilies(slide.displayList, fontCoverage);
+        if (!live()) return;
+      }
+      await paintRasterDirect(ctx, slide.displayList, viewport.dpr, viewport.scale, lease, fontCoverage
+        ? (context, list, dpr, scale, options) => paintSlide(context, list, dpr, scale, { ...options, fontCoverage }) : paintSlide, live);
+      if (!live()) return;
+      const bitmap = typeof canvas.transferToImageBitmap === 'function' ? canvas.transferToImageBitmap()
+        : await createImageBitmap(canvas);
+      if (!live()) { bitmap.close(); return; }
+      try { port.postMessage({ kind: 'prerender', slideId, token, version: slide.version, fonts, factor, width, height, bitmap }, [bitmap]); }
+      catch { bitmap.close(); }
+    } catch {} finally {
+      lease?.release();
+      if (canvas) zero(canvas);
+    }
+  }
+
+  function advance() {
+    revision += 1;
+    supersede?.();
+  }
+
   function schedule() {
     if (disposed || !supported || running || timer !== undefined || !latest || !view || awaitingReply) return;
     timer = setTimeout(() => { timer = undefined; void paint(); }, 0);
@@ -108,22 +187,7 @@ export function createPptxWorkerRenderer(port: MessagePort) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (!valid()) return;
       }
-      const media = [...frameAssetIds(frame.displayList)].flatMap((assetId) => {
-        if (!mediaCache.has(assetId)) {
-          let view: Uint8Array;
-          try { view = frame.mediaBytes(assetId); } catch { return []; }
-          const asset: WorkerSlideMedia = { assetId, bytes: new ArrayBuffer(1), mainOnly: false };
-          try {
-            const blob = browserPresentationImageBlob(view);
-            asset.mainOnly = needsElementDecode(blob);
-            if (!asset.mainOnly) mediaBlobs.set(asset.bytes, blob);
-          } catch (cause) { asset.error = { cause }; }
-          mediaCache.set(assetId, asset);
-        }
-        const asset = mediaCache.get(assetId);
-        if (asset?.error) throw asset.error.cause;
-        return asset ? [asset] : [];
-      });
+      const media = frameMedia(frame);
       const mainOnly = media.filter((asset) => asset.mainOnly).map(({ assetId }) => assetId);
       if (mainOnly.length) {
         full = true;
@@ -136,12 +200,19 @@ export function createPptxWorkerRenderer(port: MessagePort) {
       const replace = full || !previous || previous.slideId !== frame.slideId || previous.factor !== factor ||
         previous.width !== width || previous.height !== height;
       const baseEpoch = replace ? null : previous!.epoch;
+      const fontCoverage = coverage();
+      if (fontCoverage) {
+        await Promise.race([import('../render/textFamilies').then((text) => text.prepareTextFamilies(frame.displayList, fontCoverage)),
+          new Promise<void>((resolve) => { supersede = resolve; })]);
+        if (!valid()) return;
+      }
       const lease = images.pin({ displayList: frame.displayList, frame: { media } });
       const jobs = [lease.ready];
       const cache = slideRasterCache<OffscreenCanvas>(images);
       try {
         entry = buildRaster((w, h) => new OffscreenCanvas(w, h), frame.displayList, viewport.dpr, viewport.scale,
-          lease, cache.byKey, cache.pool, jobs, () => {}, { paintSlide, sizeCanvasForSlide });
+          lease, cache.byKey, cache.pool, jobs, () => {}, { sizeCanvasForSlide, paintSlide: fontCoverage
+            ? (ctx, list: SlideDisplayList, dpr, scale, options) => paintSlide(ctx, list, dpr, scale, { ...options, fontCoverage }) : paintSlide });
       } catch (error) { lease.release(); throw error; }
       held?.release(); held = entry;
       await entry.ready;
@@ -164,13 +235,18 @@ export function createPptxWorkerRenderer(port: MessagePort) {
         else { entry.release(); if (held === entry) held = undefined; }
       }
       running = false;
+      supersede = undefined;
       inline?.resolve();
       if (!disposed && (revision !== id || generation !== fonts)) schedule();
     }
   }
 
   function fonts(faces: readonly PptxPaintFont[]) {
-    if (disposed || !supported || !faces.length) return;
+    if (faces.length) refreshFonts(faces);
+  }
+
+  function refreshFonts(faces: readonly PptxPaintFont[]) {
+    if (disposed || !supported) return;
     if (parked) { parked.push(faces); return; }
     generation += 1;
     fontWork = fontWork.then(async () => {
@@ -187,14 +263,19 @@ export function createPptxWorkerRenderer(port: MessagePort) {
       const cache = slideRasterCache<OffscreenCanvas>(images);
       for (const raster of cache.pool.canvases) zero(raster.canvas);
       cache.pool.canvases.length = 0;
-      revision += 1; schedule();
+      advance(); schedule();
     });
-    revision += 1; schedule();
+    advance(); schedule(); announceFonts();
+  }
+
+  function announceFonts() {
+    if (disposed) return;
+    try { port.postMessage({ kind: 'font-generation', fonts: generation }); } catch {}
   }
 
   function resetMedia() {
     if (disposed) return;
-    revision += 1;
+    advance();
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     latest = undefined;
@@ -209,6 +290,7 @@ export function createPptxWorkerRenderer(port: MessagePort) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    supersede?.();
     if (timer !== undefined) clearTimeout(timer);
     held?.release(); held = undefined;
     images.dispose(); mediaCache.clear(); mediaBlobs = new WeakMap();
@@ -222,20 +304,21 @@ export function createPptxWorkerRenderer(port: MessagePort) {
     if (message.kind === 'dispose') { dispose(); return; }
     if (disposed || !supported) return;
     if (message.kind === 'fonts') { fonts(message.faces); return; }
+    if (message.kind === 'prerender') { void prerender(message.slideId, message.token); return; }
     if (message.kind === 'view') {
       if (!(Number.isFinite(message.scale) && Number.isFinite(message.dpr) && message.scale > 0 && message.dpr > 0)) return;
       if (view?.scale === message.scale && view.dpr === message.dpr) return;
       view = { scale: message.scale, dpr: message.dpr };
       if (parked) { const queued = parked; parked = undefined; for (const faces of queued) fonts(faces); }
     }
-    full = true; revision += 1; schedule();
+    full = true; advance(); schedule();
   };
   port.onmessageerror = dispose;
   port.start();
   return {
     frame(frame: WorkerSlideFrame) {
       if (disposed || !supported) return;
-      latest = frame; awaitingReply = true; revision += 1;
+      latest = frame; awaitingReply = true; advance();
     },
     afterReply() { awaitingReply = false; schedule(); },
     pending: () => !disposed && supported && awaitingReply && !!latest && !!view,
@@ -254,11 +337,12 @@ export function createPptxWorkerRenderer(port: MessagePort) {
       });
     },
     fonts,
+    invalidateFonts: () => refreshFonts([]),
     resetMedia,
-    defaultFonts(faces: readonly DefaultFontFace[]) {
+    defaultFonts(faces: readonly DefaultFontPaintFace[]) {
       fonts(faces.map((face) => {
         const traits = face.ownWeight ? undefined : readFontTraits(new Uint8Array(face.bytes));
-        return { family: face.family, source: face.bytes.slice(0), descriptors: {
+        return { family: face.paintFamily ?? face.family, source: face.bytes.slice(0), descriptors: {
           weight: traits ? String(traits.weight) : face.bold ? '700' : '400',
           style: traits ? traits.italic ? 'italic' : traits.oblique ? 'oblique' : 'normal' : face.italic ? 'italic' : 'normal',
         } };
@@ -274,10 +358,12 @@ function renderPortMessage(message: unknown): message is { kind: typeof PPTX_REN
 
 export function listenPptxWorkerRender(transport: SessionTransport) {
   let renderer: ReturnType<typeof createPptxWorkerRenderer> | undefined;
+  let source: WorkerSlideSource | undefined;
+  let coverage: (() => PaintFontCoverage | undefined) | undefined;
   const off = transport.listen((message) => {
     if (!renderPortMessage(message)) return;
     renderer?.dispose();
-    renderer = createPptxWorkerRenderer(message.port);
+    renderer = createPptxWorkerRenderer(message.port, () => source, () => coverage?.());
   });
   return {
     transport: { ...transport, listen: (listener) => transport.listen((message) => {
@@ -290,6 +376,9 @@ export function listenPptxWorkerRender(transport: SessionTransport) {
     paintNow: () => renderer?.paintNow() ?? Promise.resolve(undefined),
     resetMedia: () => renderer?.resetMedia(),
     defaultFonts: (faces: readonly DefaultFontFace[]) => renderer?.defaultFonts(faces),
-    dispose() { off(); renderer?.dispose(); renderer = undefined; },
+    slides(value: WorkerSlideSource) { source = value; },
+    fontCoverage(value: () => PaintFontCoverage | undefined) { coverage = value; },
+    invalidateFonts: () => renderer?.invalidateFonts(),
+    dispose() { off(); renderer?.dispose(); renderer = undefined; source = undefined; },
   };
 }

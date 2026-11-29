@@ -2,7 +2,9 @@ import type { CollaborationPipeHost } from '../../../../shared/collaboration-pip
 import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
+import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
+import { canvasUnavailable } from '../render/png';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import { SessionFailure, type MethodHandlers, type MethodPolicy } from '../../../../shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
@@ -11,18 +13,20 @@ import { wasmAssetUrl } from '../wasm/asset';
 import {
   decodeFontFace, engineAllocationFailure, initWasm, isPngExportAvailable, openWorkbook, openWorkbookPeer, StaleProposalError, workbookDisplayListJson, workbookPeerHydration,
   workbookPeerSnapshot,
-  openWorkbookRecoveryCheckpoint, adoptWorkbookPeerVersion,
+  openWorkbookRecoveryCheckpoint, adoptWorkbookPeerVersion, translateFormulasOn,
   type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle,
   type Viewport, type WasmInitOptions,
 } from '../wasm/loader';
-import { workbookPngDisplayListJson, workbookRangePngDisplayListJson } from '../wasm/pngDisplayList';
+import type { XlsxPngTarget } from '../wasm/pngTarget';
+import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
+import { settledDisplayListJson } from './settledFrame';
 import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
-  WorkbookPngUnavailableError,
+  type WorkbookPngOptions,
   type WorkbookCollaborationPipeReply,
   type WorkbookSessionEvents,
   type WorkbookSessionMethods,
@@ -47,6 +51,18 @@ type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } &
 type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods;
 export const workbookCollaborationHostLoader = { load: () => import('./collaborationHost') };
 
+/** A worker preview the engine refused; the refusal and its failure code cross the session with it. */
+class WorkbookPreviewRefusal extends Error {
+  readonly code: string;
+
+  constructor(readonly refusal: unknown) {
+    super(`Preview refused: ${JSON.stringify(refusal)}`);
+    this.name = 'WorkbookPreviewRefusal';
+    const failure = (refusal as { failure?: { code?: unknown } }).failure;
+    this.code = typeof failure?.code === 'string' ? failure.code : 'refused';
+  }
+}
+
 function sheets(info: SheetInfo): WorkbookSheetSummary[] {
   return info.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index] }));
 }
@@ -61,7 +77,6 @@ export function createWorkbookSessionHost(
   options: {
     initWasm?: (source?: ArrayBuffer | WebAssembly.Module, options?: WasmInitOptions) => Promise<void>;
     wasmModule?(): WebAssembly.Module | undefined;
-    renderPng?(displayListJson: string): Promise<Uint8Array>;
   } = {}
 ): SessionHost<Events> {
   let handle: WorkbookHandle | undefined;
@@ -156,26 +171,10 @@ export function createWorkbookSessionHost(
       mergedRanges: opened.visibleMergedRanges(sheet, viewport) };
   }
 
-  function pngExportAvailable() {
-    return isPngExportAvailable() || options.renderPng !== undefined;
-  }
-
-  function renderPng(
-    sheet: number, render: (opened: WorkbookHandle) => Uint8Array,
-    displayList: (opened: WorkbookHandle) => string
-  ) {
+  function renderPng(target: XlsxPngTarget, pngOptions: WorkbookPngOptions) {
     const opened = workbook();
-    if (!pngExportAvailable()) throw new WorkbookPngUnavailableError();
-    checkSheet(opened, sheet);
-    const active = opened.sheetInfo().activeSheet;
-    try {
-      if (sheet !== active) opened.setActiveSheet(sheet);
-      if (isPngExportAvailable()) return transferBytes(render(opened));
-      const json = displayList(opened);
-      return deferReply(options.renderPng!(json).then(transferBytes));
-    } finally {
-      if (sheet !== active) opened.setActiveSheet(active);
-    }
+    if (!isPngExportAvailable()) throw canvasUnavailable();
+    return deferReply(opened.renderPng(target, pngOptions).then(transferBytes));
   }
 
   function transferBytes(bytes: Uint8Array) {
@@ -296,9 +295,9 @@ export function createWorkbookSessionHost(
           validateWorkbookReplayEnvelope({ sequence: 1, calculation: { nowSerial: 0, randSeed: 0 }, op });
           if (op.calculation) speculative.setCalculationContext(op.calculation);
           const result = applyWorkbookReplayOp(speculative, op);
-          if (workbookReplayRefused(result)) throw new Error(`Preview refused: ${JSON.stringify(result)}`);
+          if (workbookReplayRefused(result)) throw new WorkbookPreviewRefusal(result);
         }
-        const buffer = encoder.encode(workbookDisplayListJson(speculative, viewport, sheet)).buffer;
+        const buffer = encoder.encode(settledDisplayListJson(() => workbookDisplayListJson(speculative, viewport, sheet))).buffer;
         return transferable({ displayList: buffer, version: speculative.version(), epoch: 0,
           sequence, sheet, viewport, mergedRanges: speculative.visibleMergedRanges(sheet, viewport) }, [buffer]);
       } finally { speculative.dispose(); }
@@ -388,6 +387,7 @@ export function createWorkbookSessionHost(
       if (checkpoint.epoch !== recovery.epoch || checkpoint.version !== recovery.revision ||
         checkpoint.throughSeq !== recovery.throughSeq) throw new TypeError('Workbook recovery envelope mismatch');
       if (isCollaborativeWorkbookRecovery(recovery.engine)) throw new Error('Recovery is unavailable for collaborative workbooks');
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(input.wasm, { png: input.png });
       if (disposed) throw new Error('Workbook session is disposed');
@@ -404,7 +404,7 @@ export function createWorkbookSessionHost(
           sheets: commands.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index] })),
           activeSheet: info.activeSheet, commandContext: { ...commandIdentity,
             basis: { epoch: commands.epoch, version: opened.version() } },
-          throughSeq: commands.throughSeq, revision: recovery.revision, historyReset: commands.historyReset === true, pngExport: pngExportAvailable(),
+          throughSeq: commands.throughSeq, revision: recovery.revision, historyReset: commands.historyReset === true, pngExport: isPngExportAvailable(),
           selection: commands.selection, editState: commands.editState };
       } catch (error) {
         handle = undefined;
@@ -427,6 +427,7 @@ export function createWorkbookSessionHost(
       retainedHydration = retainPeerHydration;
       let wasm = input.wasm;
       if (retainPeerHydration && wasm instanceof ArrayBuffer) wasm = await WebAssembly.compile(wasm);
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(wasm, { png: input.png });
       wasm ??= options.wasmModule?.();
@@ -442,6 +443,7 @@ export function createWorkbookSessionHost(
         collaborative: input.collaborative,
         clientId: input.clientId,
         calculation,
+        recalculate: input.recalculate,
       });
       collaborative = input.collaborative === true;
       try {
@@ -482,13 +484,14 @@ export function createWorkbookSessionHost(
         }
         commands = createWorkbookCommandState(commandIdentity, { epoch: 1, version: opened.version() },
           { sheetId: info.sheetIds[info.activeSheet], range: { kind: 'a1', a1: 'A1' } }, info.sheetIds, calculation ?? null);
+        commands.collaborative = collaborative && !retainPeerHydration;
         installCommandHost();
         if (retainPeerHydration) host.emit('peerOpened', { version: opened.version(), initialCalculation });
         const projection = { ...commands };
         if (initial || !retainPeerHydration && input.includeEditState) projectEditState(opened, projection);
         const state = { format: 'xlsx' as const, stage: 'ready' as const, version, dirty,
           ...(collaborative && !retainPeerHydration ? { clientId: opened.clientId } : {}),
-          sheets: summaries, activeSheet: info.activeSheet, pngExport: pngExportAvailable(),
+          sheets: summaries, activeSheet: info.activeSheet, pngExport: isPngExportAvailable(),
           commandContext: { ...commandIdentity, basis: { epoch: commands.epoch, version: opened.version() } },
           ...(!retainPeerHydration && projection.editState ? { editState: projection.editState, selection: commands.selection } : {}) };
         if (!initial) return state;
@@ -592,6 +595,7 @@ export function createWorkbookSessionHost(
       checkSheet(opened, sheet);
       return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range) };
     },
+    translateFormulas: (_, items) => translateFormulasOn(workbook(), items),
     captureFormat(_, sheet, range) {
       const opened = workbook();
       checkSheet(opened, sheet);
@@ -600,14 +604,8 @@ export function createWorkbookSessionHost(
     sheets: () => sheets({ ...workbook().sheetInfo(),
       ...(commands?.throughSeq ? { sheetIds: commands.sheetIds } : {}) }),
     calculationStatus: () => workbook().calculationStatus(),
-    renderPng(_, viewport, options = {}) {
-      return renderPng(options.sheet ?? workbook().sheetInfo().activeSheet,
-        (opened) => opened.renderPng(viewport), (opened) => workbookPngDisplayListJson(opened, viewport));
-    },
-    renderRangePng(_, options, frameOptions = {}) {
-      return renderPng(frameOptions.sheet ?? workbook().sheetInfo().activeSheet,
-        (opened) => opened.renderRangePng(options), (opened) => workbookRangePngDisplayListJson(opened, options));
-    },
+    renderPng: (_, target, pngOptions = {}) => renderPng(target, pngOptions),
+    renderPngFonts: (_, target, pngOptions = {}) => workbookPngFonts(workbook(), target, { ...pngOptions, fonts: undefined }),
     exportStructured: (_, options) => exported(options),
     exportMarkdown(_, options, markdownOptions) {
       const opened = workbook();
@@ -629,6 +627,12 @@ export function createWorkbookSessionHost(
       const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 &&
         bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : new Uint8Array(bytes).buffer;
       return transferable(buffer, [buffer]);
+    },
+    saveWithWarnings() {
+      const { bytes, warnings } = workbook().saveWithWarnings();
+      const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 &&
+        bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : new Uint8Array(bytes).buffer;
+      return transferable({ bytes: buffer, warnings }, [buffer]);
     },
     dispose() {
       workbook();

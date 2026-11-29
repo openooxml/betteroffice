@@ -8,9 +8,9 @@ type Format = (typeof FORMATS)[number];
 
 const JS_TARGET: Record<Format, RegExp> = {
   docx: /^\{\s*page: number;?\s*\}$/,
-  pptx: /^\{\s*slide: number;?\s*\}$/,
+  pptx: /^\{\s*slide: number(?: \| string)?;?\s*\}$/,
   vsdx: /^\{\s*page: number;?\s*\}$/,
-  xlsx: /^\{\s*sheet: number;\s*viewport: \w+;?\s*\}\s*\|\s*\{\s*sheet: number;\s*range: string;?\s*\}$/,
+  xlsx: /^\|?\s*\{\s*sheet: number(?: \| string)?;\s*viewport: \w+;?\s*\}\s*\|\s*\{\s*sheet: number(?: \| string)?;\s*range: (?!number\b|boolean\b)\w+(?: \| '\w+')?;?\s*\}$/,
 };
 
 function aliasBody(text: string, name: string): string | undefined {
@@ -34,7 +34,7 @@ export function jsMatches(format: Format, text: string): boolean {
 }
 
 export function pythonMatches(text: string): boolean {
-  return /def render_png\(\s*self,\s*target(?::(?!\s*(?:int|str|float)\b)[^,)]+)?,\s*\*,[^)]*\bscale\b[^)]*\)\s*->\s*bytes\s*:/.test(text);
+  return /def render_png\(\s*self,\s*target(?::(?!\s*(?:int|str|float)\b)[^,)]+)?,\s*\*,[^)]*\bscale\b[^)]*\)\s*->\s*(?:bytes|Png)\s*:/.test(text);
 }
 
 export function rustMatches(text: string): boolean {
@@ -67,7 +67,7 @@ function rustShape(format: Format): boolean {
 function nativeRenderPng(format: Format): boolean {
   const path = resolve(ROOT, `bindings/${format}-native/index.d.ts`);
   return existsSync(resolve(ROOT, `bindings/${format}-native/package.json`)) && existsSync(path) &&
-    /\brenderPng\(/.test(readFileSync(path, 'utf8'));
+    /\brenderPng(?:Target)?\(/.test(readFileSync(path, 'utf8'));
 }
 
 const CHECKS: Record<string, () => boolean> = Object.fromEntries(FORMATS.flatMap((format) => [
@@ -78,10 +78,7 @@ const CHECKS: Record<string, () => boolean> = Object.fromEntries(FORMATS.flatMap
 ]));
 
 const PENDING = [
-  'docx js', 'docx native renderPng', 'docx python', 'docx rust',
-  'pptx js', 'pptx native renderPng', 'pptx python', 'pptx rust',
-  'vsdx js', 'vsdx native renderPng', 'vsdx python', 'vsdx rust',
-  'xlsx js', 'xlsx python', 'xlsx rust',
+  'vsdx native renderPng',
 ];
 
 describe('the shape checks tell right from wrong', () => {
@@ -91,6 +88,8 @@ describe('the shape checks tell right from wrong', () => {
     ['vsdx', js, true],
     ['pptx', js, false],
     ['pptx', 'renderPng(target: { slide: number }, options?: RenderPngOptions): Promise<Uint8Array>;', true],
+    ['pptx', 'type T = { slide: number | string };\nrenderPng(target: T, options?: RenderPngOptions): Promise<Uint8Array>;', true],
+    ['pptx', 'renderPng(target: { slide: boolean }, options?: RenderPngOptions): Promise<Uint8Array>;', false],
     ['docx', 'renderPng(index: number, options?: RenderPngOptions): Promise<Uint8Array>;', false],
     ['docx', 'renderPng(target: { page: number }): Promise<Uint8Array>;', false],
     ['docx', 'renderPng(target: { page: number }, options?: RenderPngOptions): Uint8Array;', false],
@@ -100,10 +99,16 @@ describe('the shape checks tell right from wrong', () => {
     ['xlsx', 'renderPng(target: { sheet: number; viewport: Viewport } | { sheet: number; range: string }, options?: O): Promise<Uint8Array>;', true],
     ['xlsx', 'type Target = { sheet: number; viewport: Viewport };\nrenderPng(target: Target, options?: O): Promise<Uint8Array>;', false],
     ['xlsx', 'renderPng(target: Missing, options?: O): Promise<Uint8Array>;', false],
+    ['xlsx', 'type Target =\n  | { sheet: number | string; viewport: Viewport }\n  | { sheet: number | string; range: XlsxRangeAddress };\nrenderPng(target: Target, options?: O): Promise<Uint8Array>;', true],
+    ['xlsx', 'type Target =\n  | { sheet: number | string; viewport: Viewport }\n  | { sheet: number | string; range: XlsxRangeAddress | \'used\' };\nrenderPng(target: Target, options?: O): Promise<Uint8Array>;', true],
+    ['xlsx', 'type Target = { sheet: number | string; viewport: Viewport } | { sheet: number | string; range: number };\nrenderPng(target: Target, options?: O): Promise<Uint8Array>;', false],
+    ['xlsx', 'type Target = { sheet: boolean; viewport: Viewport } | { sheet: boolean; range: string };\nrenderPng(target: Target, options?: O): Promise<Uint8Array>;', false],
   ] as const)('js %s %s', (format, text, expected) => expect(jsMatches(format, text)).toBe(expected));
 
   test.each([
     ['def render_png(self, target: PageTarget, *, scale: float = 1.0) -> bytes: ...', true],
+    ['def render_png(self, target: PngTarget, *, scale: float = ...) -> Png: ...', true],
+    ['def render_png(self, target: PngTarget, *, scale: float = ...) -> Png | None: ...', false],
     ['def render_png(\n    self,\n    target,\n    *,\n    scale: float = 1.0,\n    background: str | None = None,\n) -> bytes: ...', true],
     ['def render_png(self, target: int, *, scale: float = 1.0) -> bytes: ...', false],
     ['def render_png(self, target: PageTarget) -> None: ...', false],

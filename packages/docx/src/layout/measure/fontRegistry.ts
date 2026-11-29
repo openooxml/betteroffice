@@ -1,4 +1,22 @@
+/** Where a sliced face's files are, as `@betteroffice/fonts` loaders carry it; opaque to the registry. */
+export type SliceLocation = object;
+
+/** What the registry uses of a face `@betteroffice/fonts/progressive` opens. */
+export interface ProgressiveFontFace {
+  bytes(): ArrayBuffer;
+}
+
 import { baseLatinAlias, baseLatinCandidate, coverageFromBits, symbolFamily, wordsCoverage, type FontCoverage } from './fontCoverage';
+import { ImplicitFontAbsentError, isImplicitFontProvider } from './defaultFontProvider';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../shared/fontCdnDiagnostics';
+
+const standInKey = Symbol.for('@betteroffice/docx/standInFamily');
+
+/** What the default provider tells the registry about the families it stands in for. */
+interface StandInHook {
+  standsIn(family: string): boolean;
+  report(family: string): boolean;
+}
 
 async function parsedCoverage(data: Uint8Array): Promise<FontCoverage | undefined> {
   try {
@@ -15,6 +33,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
   measureAs?: string;
   /** Only stands in for a primary face that failed to load. */
   onlyIfPrimaryFails?: boolean;
+  /** Locates a sliced face whose outlines load as they are needed. */
+  slices?: SliceLocation;
   /** @internal Precomputed base Latin coverage bits of the face. */
   coverage?: string;
   /** @internal The face's decoded bytes, shared with the font cache: read them, never change or transfer them. */
@@ -73,12 +93,14 @@ export interface BundledFontProvider {
    * contract as {@link BundledFontProvider.resolve}; providers without
    * script faces simply omit the method. These faces are coverage fallbacks
    * first, metric approximations second — CJK metric compatibility is much
-   * weaker than the Carlito/Calibri class of substitutes.
+   * weaker than the Carlito/Calibri class of substitutes. `family` is the
+   * family the text requests, which can select a closer face of the script.
    */
   resolveScriptFallback?(
     script: FontScript,
     bold: boolean,
-    italic: boolean
+    italic: boolean,
+    family?: string
   ): (() => Promise<ArrayBuffer>) | undefined;
   /** Coverage for characters absent from a bundled substitute. */
   resolveGlyphFallback?(
@@ -146,6 +168,10 @@ function chainKey(family: string, bold: boolean, italic: boolean): string {
   return `${familyKey(family)}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
 }
 
+function scriptKey(script: FontScript, family: string | undefined): string {
+  return family === undefined ? script : `${script}|${familyKey(family)}`;
+}
+
 /** A provider or async factory; `undefined` means no bundled bytes. @public */
 export type BundledFontProviderSource =
   | BundledFontProvider
@@ -154,6 +180,8 @@ export type BundledFontProviderSource =
 interface ChainResolution {
   ids: number[];
   retryable: boolean;
+  /** The head of `ids` when it is the family's own face: an embedded or app face, or the face the provider resolves it to. */
+  own?: number;
 }
 
 interface ScriptResolution {
@@ -220,9 +248,9 @@ export class TextMeasureFontRegistry {
    */
   private bufferIds = new WeakMap<ArrayBuffer, Promise<number>>();
   private loaderIds = new WeakMap<() => Promise<ArrayBuffer>, Promise<number>>();
-  private scriptIds = new Map<FontScript, Promise<ScriptResolution>>();
-  /** Settled per-script results for the synchronous view. */
-  private scriptResults = new Map<FontScript, ScriptResolution>();
+  private scriptIds = new Map<string, Promise<ScriptResolution>>();
+  /** Settled per-script, per-requested-family results for the synchronous view. */
+  private scriptResults = new Map<string, ScriptResolution>();
   /** Chain memo — concurrent `getFontIdChain` calls share one resolution. */
   private chains = new Map<string, Promise<ChainResolution>>();
   /** Settled chains for the synchronous view. */
@@ -230,13 +258,40 @@ export class TextMeasureFontRegistry {
   /** Bumped on invalidation so stale in-flight resolutions can't repopulate caches. */
   private generation = 0;
 
+  /** Script-fallback faces registered from their skeleton and core, by font id. */
+  private progressiveIds = new Map<number, ProgressiveFontFace>();
+  /** The id each measurement view measures the bytes of. */
+  private viewBases = new Map<number, number>();
+  private readonly progressive?: (slices: SliceLocation) => Promise<ProgressiveFontFace>;
+  private readonly standInTail: boolean;
+  private readonly baseLatinStandIn: boolean;
+
+  /** `progressive` opens sliced faces, which register from their skeleton and core. */
   constructor(sink: TextEngineFontSink, opts?: {
     bundled?: BundledFontProviderSource;
     baseLatin?: BundledFontProviderSource;
+    progressive?: (slices: SliceLocation) => Promise<ProgressiveFontFace>;
+    /** Explicit stand-ins always append the last-resort face. */
+    standInTail?: boolean;
+    baseLatinStandIn?: boolean;
   }) {
     this.sink = sink;
     this.bundledSource = opts?.bundled;
     this.baseLatinSource = opts?.baseLatin;
+    this.progressive = opts?.progressive;
+    this.standInTail = opts?.standInTail === true;
+    this.baseLatinStandIn = opts?.baseLatinStandIn !== false;
+  }
+
+  /** The sliced faces registered from their skeleton and core, by font id. */
+  progressiveFaces(): ReadonlyMap<number, ProgressiveFontFace> {
+    return this.progressiveIds;
+  }
+
+  /** Whether `id`, or the face a measurement view `id` measures, was registered from a sliced face's skeleton and core. */
+  isProgressive(id: number): boolean {
+    const base = this.viewBases.get(id);
+    return this.progressiveIds.has(id) || (base !== undefined && this.progressiveIds.has(base));
   }
 
   /** Shares in-flight resolution but evicts misses for retry. */
@@ -326,6 +381,11 @@ export class TextMeasureFontRegistry {
     return resolution?.ids;
   }
 
+  /** The settled head of a family's chain when it is the family's own face: an embedded or app face, or the face the provider resolves it to; never a last-resort or glyph fallback face. */
+  getCachedFamilyFace(family: string, bold: boolean, italic: boolean): number | undefined {
+    return this.chainResults.get(chainKey(family, bold, italic))?.own;
+  }
+
   coverageOf(id: number): FontCoverage | undefined {
     return this.coverage.get(id);
   }
@@ -407,9 +467,9 @@ export class TextMeasureFontRegistry {
   }
 
   /** Resolves unique script fallbacks in order; stable misses cache and failures retry. */
-  getScriptFallbackIds(scripts: FontScript[]): Promise<number[]> {
+  getScriptFallbackIds(scripts: FontScript[], family?: string): Promise<number[]> {
     const unique = [...new Set(scripts)];
-    return Promise.all(unique.map((script) => this.resolveScript(script))).then((resolutions) => {
+    return Promise.all(unique.map((script) => this.resolveScript(script, family))).then((resolutions) => {
       const out: number[] = [];
       for (const { id } of resolutions) {
         if (id !== null && !out.includes(id)) out.push(id);
@@ -421,22 +481,24 @@ export class TextMeasureFontRegistry {
   /** Synchronous settled view; retryable results are evicted after one pass. */
   getCachedScriptFallbackIds(
     scripts: FontScript[],
-    consumeRetryable = true
+    consumeRetryable = true,
+    family?: string
   ): readonly number[] | undefined {
     const results = this.scriptResults;
-    const resolutions: Array<[FontScript, ScriptResolution]> = [];
+    const resolutions: Array<[string, ScriptResolution]> = [];
     for (const script of scripts) {
-      const resolution = results.get(script);
+      const key = scriptKey(script, family);
+      const resolution = results.get(key);
       if (!resolution) return undefined;
-      resolutions.push([script, resolution]);
+      resolutions.push([key, resolution]);
     }
     const out: number[] = [];
-    for (const [script, resolution] of resolutions) {
+    for (const [key, resolution] of resolutions) {
       const { id } = resolution;
       if (id !== null && !out.includes(id)) out.push(id);
       if (consumeRetryable && resolution.retryable) {
         queueMicrotask(() => {
-          if (results.get(script) === resolution) results.delete(script);
+          if (results.get(key) === resolution) results.delete(key);
         });
       }
     }
@@ -462,6 +524,8 @@ export class TextMeasureFontRegistry {
     this.lastResortIds = new Map();
     this.bufferIds = new WeakMap();
     this.loaderIds = new WeakMap();
+    this.progressiveIds = new Map();
+    this.viewBases = new Map();
     this.scriptIds = new Map();
     this.scriptResults = new Map();
     this.chains = new Map();
@@ -482,6 +546,12 @@ export class TextMeasureFontRegistry {
     const key = chainKey(family, bold, italic);
     const ids: number[] = [];
     let retryable = false;
+    let cdnUnavailable = false;
+    const fromCdn = (pending: Promise<number | null>) => pending.catch((error: unknown) => {
+      if (!isImplicitFontCdnError(error)) throw error;
+      cdnUnavailable = true;
+      return null;
+    });
 
     for (const byFamily of [this.facesByFamily, this.appFacesByFamily]) {
       const face = this.pickEmbeddedFace(family, bold, italic, byFamily);
@@ -506,11 +576,12 @@ export class TextMeasureFontRegistry {
     }
     let primaryRegistered = false;
     if (loader) {
-      const id = await this.registerBundled(key, loader, family);
+      const id = await fromCdn(this.registerBundled(key, loader, family));
       if (id !== null && !ids.includes(id)) ids.push(id);
       if (id === null) retryable = true;
       primaryRegistered = id !== null;
     }
+    const own = ids[0];
 
     // Terminal link: the always-available last-resort base face. Appended after
     // the embedded + metric-compatible faces so the chain NEVER ends empty — a
@@ -518,9 +589,13 @@ export class TextMeasureFontRegistry {
     // bytes to measure with, keeping the block on the native path instead of the
     // browser fallback. Deduped by engine id (a family whose metric-compat IS
     // the base face, e.g. Arial→Liberation Sans, contributes one id).
+    const standIn = (bundled as { [standInKey]?: StandInHook } | undefined)?.[standInKey];
+    const standsIn = standIn?.standsIn(family) === true;
+    const noOtherFace = ids.length === 0;
+    const tail = !standsIn || noOtherFace || this.standInTail;
     let lastResort: BundledFontLoader | undefined;
     try {
-      lastResort = bundled?.resolveLastResort?.(family, bold, italic, 'word');
+      if (tail && !cdnUnavailable) lastResort = bundled?.resolveLastResort?.(family, bold, italic, 'word');
     } catch (error) {
       retryable = true;
       this.warnFailure(
@@ -529,15 +604,16 @@ export class TextMeasureFontRegistry {
       );
     }
     if (lastResort && !(lastResort.onlyIfPrimaryFails && primaryRegistered)) {
-      const id = await this.registerLastResort(key, lastResort, family);
+      const id = await fromCdn(this.registerLastResort(key, lastResort, family));
       if (id !== null && !ids.includes(id)) ids.push(id);
       if (id === null) retryable = true;
+      else if (standsIn && noOtherFace && standIn?.report(family)) this.warnStandIn(family);
     }
 
     try {
-      const coverage = bundled?.resolveGlyphFallback?.(family, bold, italic, 'word');
+      const coverage = tail && !cdnUnavailable ? bundled?.resolveGlyphFallback?.(family, bold, italic, 'word') : undefined;
       if (coverage) {
-        const id = await this.registerLastResort(`${key}|coverage`, coverage, family);
+        const id = await fromCdn(this.registerLastResort(`${key}|coverage`, coverage, family));
         if (id !== null && !ids.includes(id)) ids.push(id);
         if (id === null) retryable = true;
       }
@@ -545,7 +621,20 @@ export class TextMeasureFontRegistry {
       retryable = true;
     }
 
-    if (ids.length === 0) {
+    if (this.baseLatinStandIn && ids.length === 0 && (loader || lastResort) &&
+        (!cdnUnavailable || !isImplicitFontProvider(bundled))) {
+      const provider = bundled as (BundledFontProvider & {
+        resolveBaseLatin?(bold: boolean, italic: boolean, family?: string): BundledFontLoader | undefined;
+      }) | undefined;
+      const base = provider?.resolveBaseLatin?.(bold, italic, family);
+      if (base) {
+        const id = await fromCdn(this.registerLastResort(`${key}|base-latin`, base, family));
+        if (id !== null) ids.push(id);
+        else retryable = true;
+      }
+    }
+
+    if (ids.length === 0 && !cdnUnavailable) {
       this.warnFallback(
         family,
         bundled !== undefined,
@@ -553,7 +642,15 @@ export class TextMeasureFontRegistry {
       );
     }
 
-    return { ids, retryable };
+    return own === undefined ? { ids, retryable } : { ids, retryable, own };
+  }
+
+  private warnStandIn(family: string): void {
+    console.warn(
+      `[fontRegistry] no font bytes for "${family}": a last-resort face stands in for it, so line ` +
+        'breaks can differ from Word. Pass the font to the editor or embed it in the document. ' +
+        'Reported once per family.'
+    );
   }
 
   /**
@@ -612,6 +709,7 @@ export class TextMeasureFontRegistry {
     if (!substitute) return base;
     try {
       const id = substitute.call(this.sink, base, family);
+      if (id !== base) this.viewBases.set(id, base);
       const coverage = this.coverage.get(base);
       if (coverage) this.coverage.set(id, coverage);
       const exact = this.inexact.get(base);
@@ -667,11 +765,49 @@ export class TextMeasureFontRegistry {
     if (coverage) this.coverage.set(id, coverage);
   }
 
+  /** Registers a sliced face's skeleton and core when progressive loading is on, else the whole face. */
+  private registerFaceLoader(loader: BundledFontLoader, label: string): Promise<number> {
+    const open = this.progressive;
+    const slices = loader.slices;
+    if (open === undefined || slices === undefined) return this.registerLoader(loader);
+    let pending = this.loaderIds.get(loader);
+    if (!pending) {
+      const ids = this.loaderIds;
+      const generation = this.generation;
+      pending = (async () => {
+        let face: ProgressiveFontFace;
+        try {
+          face = await open(slices);
+        } catch (error) {
+          if (isImplicitFontCdnError(error)) throw error;
+          this.warnFailure(
+            `[fontRegistry] sliced face for "${label}" failed to open; loading it whole: ` +
+              `${error instanceof Error ? error.message : String(error)}`
+          );
+          const { loadWholeForExport } = slices as SliceLocation & { loadWholeForExport?(): Promise<ArrayBuffer> };
+          const bytes = await (loadWholeForExport?.call(slices) ?? (loader.readOnlyBytes ?? loader)()).catch((failure: unknown) => {
+            if (isImplicitFontCdnError(failure)) reportImplicitCdnFailure(failure);
+            throw failure;
+          });
+          return this.registerBuffer(bytes, undefined, loader);
+        }
+        const known = loader.coverage === undefined ? undefined
+          : Object.assign(async () => face.bytes(), { coverage: loader.coverage });
+        const id = await this.registerBuffer(face.bytes(), undefined, known);
+        if (generation === this.generation) this.progressiveIds.set(id, face);
+        return id;
+      })();
+      evictFailedPromise(ids, loader, pending, () => false);
+      ids.set(loader, pending);
+    }
+    return pending;
+  }
+
   private registerLoader(loader: BundledFontLoader, face?: { family: string; bold: boolean; italic: boolean }): Promise<number> {
     let pending = this.loaderIds.get(loader);
     if (!pending) {
       const ids = this.loaderIds;
-      pending = Promise.resolve().then(() => loader()).then((bytes) => this.registerBuffer(bytes, face, loader));
+      pending = Promise.resolve().then(() => (loader.readOnlyBytes ?? loader)()).then((bytes) => this.registerBuffer(bytes, face, loader));
       evictFailedPromise(ids, loader, pending, () => false);
       ids.set(loader, pending);
     }
@@ -713,9 +849,11 @@ export class TextMeasureFontRegistry {
       const ids = this.bundledIds;
       pending = (async () => {
         try {
-          const base = await this.registerLoader(loader);
+          const base = await this.registerFaceLoader(loader, family);
           return this.measuredAs(base, loader.measureAs ?? family);
         } catch (error) {
+          if (isImplicitFontCdnError(error)) throw error;
+          if (error instanceof ImplicitFontAbsentError) return null;
           this.warnFailure(
             `[fontRegistry] bundled face for "${family}" failed to load or register; ` +
               `falling back: ${error instanceof Error ? error.message : String(error)}`
@@ -744,7 +882,9 @@ export class TextMeasureFontRegistry {
       pending = (async () => {
         try {
           return this.measuredAs(await this.registerLoader(loader), family);
-        } catch {
+        } catch (error) {
+          if (isImplicitFontCdnError(error)) throw error;
+          if (error instanceof ImplicitFontAbsentError) return null;
           this.warnFailure(
             `[fontRegistry] last-resort base face for "${family}" failed to load or register; ` +
               'falling back'
@@ -758,8 +898,9 @@ export class TextMeasureFontRegistry {
     return pending;
   }
 
-  private resolveScript(script: FontScript): Promise<ScriptResolution> {
-    let pending = this.scriptIds.get(script);
+  private resolveScript(script: FontScript, family: string | undefined): Promise<ScriptResolution> {
+    const key = scriptKey(script, family);
+    let pending = this.scriptIds.get(key);
     if (!pending) {
       const ids = this.scriptIds;
       const results = this.scriptResults;
@@ -770,7 +911,9 @@ export class TextMeasureFontRegistry {
         if (bundled === undefined && typeof this.bundledSource === 'function') retryable = true;
         let loader: (() => Promise<ArrayBuffer>) | undefined;
         try {
-          loader = bundled?.resolveScriptFallback?.(script, false, false);
+          loader = family === undefined
+            ? bundled?.resolveScriptFallback?.(script, false, false)
+            : bundled?.resolveScriptFallback?.(script, false, false, family);
         } catch (error) {
           retryable = true;
           this.warnFailure(
@@ -780,21 +923,21 @@ export class TextMeasureFontRegistry {
         }
         if (loader) {
           try {
-            id = await this.registerLoader(loader);
+            id = await this.registerFaceLoader(loader, script);
           } catch (error) {
             retryable = true;
-            this.warnFailure(
+            if (!isImplicitFontCdnError(error) && !(error instanceof ImplicitFontAbsentError)) this.warnFailure(
               `[fontRegistry] script-fallback face for "${script}" failed to load or register; ` +
                 `falling back: ${error instanceof Error ? error.message : String(error)}`
             );
           }
         }
         const resolution = { id, retryable };
-        results.set(script, resolution);
+        results.set(key, resolution);
         return resolution;
       })();
-      evictFailedPromise(ids, script, pending, (resolution) => resolution.retryable);
-      ids.set(script, pending);
+      evictFailedPromise(ids, key, pending, (resolution) => resolution.retryable);
+      ids.set(key, pending);
     }
     return pending;
   }

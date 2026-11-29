@@ -54,12 +54,15 @@ pub(super) struct Lineage {
 
 impl Lineage {
     fn capture(workbook: &Workbook) -> SnapshotResult<Self> {
+        let built = workbook
+            .authority()
+            .map_err(|failure| error(failure.to_string()))?;
         let Workbook {
             #[cfg(feature = "fonts")]
                 font_manager: _,
             #[cfg(all(feature = "fonts", feature = "raster"))]
                 fonts: _,
-            authority,
+            authority: _,
             mode: _,
             pending_remote_updates,
             model,
@@ -77,6 +80,7 @@ impl Lineage {
             active_sheet,
             undo,
             graph: _,
+            graph_reuse: _,
             rand_seed,
             proposals,
             last_calculation: _,
@@ -88,7 +92,9 @@ impl Lineage {
             version_nonce,
             committed_changes,
             chart_cache: _,
+            conditional_cache: _,
             source_part_hashes: _,
+            calculated_now: _,
         } = workbook;
         workbook.require_snapshot_standalone()?;
         if *edited_since_open
@@ -151,9 +157,9 @@ impl Lineage {
             active_sheet: *active_sheet,
             seed: *rand_seed,
             recalculated: *recalculated_since_open,
-            projection_valid: authority.snapshot_projection_valid()?,
-            state_vector: authority.encode_state_vector_v1(),
-            authority_revision: authority.snapshot_revision(),
+            projection_valid: built.snapshot_projection_valid()?,
+            state_vector: built.encode_state_vector_v1(),
+            authority_revision: built.snapshot_revision(),
         })
     }
 
@@ -183,10 +189,13 @@ impl Lineage {
         if !observers.listeners.is_empty() || observers.next_id != 0 {
             return Ok(false);
         }
+        let Some(built) = workbook.authority.built.get() else {
+            return Ok(false);
+        };
         let mut proposals = workbook.proposals.clone();
         Ok(proposals.next_id() == "p1"
-            && self.projection_valid == workbook.authority.snapshot_projection_valid()?
-            && self.authority_revision == workbook.authority.snapshot_revision())
+            && self.projection_valid == built.snapshot_projection_valid()?
+            && self.authority_revision == built.snapshot_revision())
     }
 }
 
@@ -248,7 +257,9 @@ impl WorkbookSnapshotEncoder {
         let part_budget = SnapshotBudget::new(1, part_bytes)?;
         let record_budget = record_budget()?;
         let authority = AuthoritySnapshotEncoder::new(
-            &workbook.authority,
+            workbook
+                .authority()
+                .map_err(|failure| error(failure.to_string()))?,
             SnapshotBudget::new(budget.max_records(), part_bytes)?,
         )?;
         let split_fallback = authority.split_fallback();
@@ -294,7 +305,10 @@ impl WorkbookSnapshotEncoder {
                 .div_ceil(part_budget.max_bytes())
                 .max(1) as u64;
         }
-        let (client_id, guid, next_sheet_id) = workbook.authority.snapshot_identity();
+        let (client_id, guid, next_sheet_id) = workbook
+            .authority()
+            .map_err(|failure| error(failure.to_string()))?
+            .snapshot_identity();
         let header = SnapshotHeader {
             snapshot_id,
             mode: SnapshotMode::Standalone,
@@ -985,6 +999,7 @@ pub struct WorkbookSnapshotBuilder {
     source: Option<SourceBuilder>,
     source_received_bytes: usize,
     restored: Option<Workbook>,
+    projection_valid: bool,
     graph: Option<SnapshotGraphBuilder>,
     anchor_sheet: usize,
     anchor_chart: usize,
@@ -1001,8 +1016,8 @@ pub struct WorkbookSnapshotBuilder {
     unevaluated: Unevaluated,
 }
 
-/// the restored session's re-derivation of the cells an uncomputable call
-/// leaves unevaluated, a step per advance like every other phase.
+/// the restored session's re-derivation of the cells an uncomputable or
+/// unknown call leaves unevaluated, a step per advance like every other phase.
 enum Unevaluated {
     /// looking through defined names, then each sheet's cells after the last
     /// one looked at, for a formula that may call an uncomputable function.
@@ -1036,6 +1051,7 @@ impl WorkbookSnapshotBuilder {
             source: None,
             source_received_bytes: 0,
             restored: None,
+            projection_valid: false,
             graph: None,
             anchor_sheet: 0,
             anchor_chart: 0,
@@ -1759,12 +1775,16 @@ impl WorkbookSnapshotBuilder {
             return Ok(SnapshotProgress::pending());
         }
         if !self.authority_validated {
-            self.authority_validated = workbook.authority.validate_snapshot_model(
-                &mut workbook.model,
-                &mut self.authority_validation,
-                &mut self.authority_keys,
-                budget,
-            )?;
+            self.authority_validated = workbook
+                .authority
+                .get()
+                .map_err(|failure| error(failure.to_string()))?
+                .validate_snapshot_model(
+                    &mut workbook.model,
+                    &mut self.authority_validation,
+                    &mut self.authority_keys,
+                    budget,
+                )?;
             return Ok(SnapshotProgress::pending());
         }
         if !self.anchors_done {
@@ -1923,6 +1943,11 @@ impl WorkbookSnapshotBuilder {
             workbook.adopt_derived_unevaluated();
             self.unevaluated = Unevaluated::Done;
         }
+        workbook
+            .authority
+            .get_mut()
+            .map_err(|failure| error(failure.to_string()))?
+            .set_snapshot_projection_valid(self.projection_valid);
         self.ready = Some(HydratedWorkbook {
             workbook: self
                 .restored
@@ -1965,12 +1990,13 @@ impl WorkbookSnapshotBuilder {
             .take()
             .ok_or_else(|| error("snapshot authority builder is missing"))?
             .finish_drained()?;
-        authority.set_snapshot_projection_valid(projection_valid);
+        self.projection_valid = projection_valid;
         let model_builder = self
             .model
             .take()
             .ok_or_else(|| error("snapshot model builder is missing"))?;
         let full_precision = model_builder.full_precision_setting();
+        let iterate = model_builder.iterate_setting();
         let mut model = model_builder.finish()?;
         if model.styles.snapshot_field_counts() != style_counts
             || model.sheets.get(header.active_sheet.0 as usize).is_none()
@@ -2000,12 +2026,14 @@ impl WorkbookSnapshotBuilder {
             .map(SourceBuilder::finish)
             .transpose()
             .map_err(error)?;
-        if full_precision.is_none() {
-            model.full_precision = match authority.full_precision_setting() {
-                Some(precision) => precision,
-                None => crate::snapshot::source_full_precision(source_container.as_ref())?,
-            };
-        }
+        let source_bytes = source_container.as_ref().map(|source| source.as_bytes());
+        let (full_precision, iterate) = crate::snapshot::restore_calculation_settings(
+            source_bytes,
+            full_precision.or(authority.full_precision_setting()),
+            iterate.or(authority.iterate_setting()),
+        )?;
+        model.full_precision = full_precision;
+        model.iterate = iterate;
         if authority
             .full_precision_setting()
             .is_some_and(|precision| precision != model.full_precision)
@@ -2013,6 +2041,10 @@ impl WorkbookSnapshotBuilder {
             return Err(error("snapshot calculation precision differs"));
         }
         authority.restore_full_precision(model.full_precision);
+        authority.restore_iterate(model.iterate);
+        if authority.reads_builtin_number_formats() {
+            model.styles.read_builtin_number_formats();
+        }
         if !model.styles.has_xf_xml_markers()
             && let Some(source) = &source_container
             && let Some(styles) = super::source_style_xml_markers(source.as_bytes())
@@ -2075,7 +2107,7 @@ impl WorkbookSnapshotBuilder {
             .map_err(|source| error(source.to_string()))?,
             #[cfg(all(feature = "fonts", feature = "raster"))]
             fonts: Mutex::new(crate::font::FontRegistry::default()),
-            authority,
+            authority: super::AuthoritySlot::built(authority),
             mode: WorkbookMode::Standalone,
             pending_remote_updates: Vec::new(),
             model,
@@ -2094,6 +2126,7 @@ impl WorkbookSnapshotBuilder {
             active_sheet,
             undo: UndoStack::new(),
             graph: None,
+            graph_reuse: super::GraphReuse::default(),
             rand_seed,
             proposals: ProposalSet::new(),
             last_calculation,
@@ -2105,7 +2138,9 @@ impl WorkbookSnapshotBuilder {
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),
+            conditional_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
+            calculated_now: None,
         });
         Ok(())
     }
