@@ -83,7 +83,7 @@ mod transport {
                 "type": "tableRow", "cells": [{"type": "tableCell", "content": []}]
             }]}]);
             let leaf = json!([{"type": "paragraph", "content": [], "sourceOrdinal": 1}]);
-            let depth = 260;
+            let depth = docx_parse::nesting::MAX_NESTING_CEILING;
             let fragments = BodyFragments {
                 content: table.to_string(),
                 final_section_properties: Some(SectionProperties {
