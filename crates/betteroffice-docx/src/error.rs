@@ -158,6 +158,12 @@ impl From<docx_edit::structured::ExportError> for Error {
     fn from(error: docx_edit::structured::ExportError) -> Self {
         match error {
             docx_edit::structured::ExportError::Parse(message) => {
+                if let Some(part) = docx_parse::nesting::nesting_depth_part(&message) {
+                    return Self::Parse(docx_parse::ParseError::ResourceLimit {
+                        kind: "nestingDepth",
+                        part: part.to_owned(),
+                    });
+                }
                 Self::Edit(docx_edit::EditError::InvalidUpdate(message))
             }
             docx_edit::structured::ExportError::Refused(failure) => Self::Export(failure),

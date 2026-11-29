@@ -114,6 +114,10 @@ export class EditSession {
      */
     apply_local_update(update: Uint8Array): void;
     /**
+     * @internal
+     */
+    apply_local_update_with_provenance(update: Uint8Array, sidecar: Uint8Array): void;
+    /**
      * Applies a paragraph style and rebases inherited character formatting, preserving direct
      * formatting. Without a source package, only `pStyle` changes.
      */
@@ -182,6 +186,10 @@ export class EditSession {
      */
     begin_shared_reads(): void;
     bootstrap_peer(state: Uint8Array, metadata: Uint8Array, source?: Uint8Array | null): void;
+    /**
+     * @internal
+     */
+    bootstrap_peer_with_provenance(state: Uint8Array, metadata: Uint8Array, source: Uint8Array | null | undefined, sidecar: Uint8Array): void;
     /**
      * Display-only input JSON in, one binary `FrameDelta` v1 out (exposed as
      * a transferable `Uint8Array`). `expected_frame_epoch` is the epoch of the
@@ -415,6 +423,10 @@ export class EditSession {
      * limit.
      */
     encode_diff_chunks(remote_state_vector: Uint8Array, max_chunk_bytes: number): Array<any>;
+    /**
+     * @internal
+     */
+    encode_edit_provenance_for_transfer(bytes: Uint8Array, base?: Uint8Array | null): Uint8Array;
     encode_peer_metadata(): Uint8Array;
     /**
      * The full document state as one yrs v1 update. Hand it to
@@ -875,6 +887,14 @@ export class EditSession {
      */
     paragraph_save_plan(): string;
     /**
+     * @internal
+     */
+    paragraph_save_plan_with_local_provenance(): string;
+    /**
+     * @internal
+     */
+    paragraph_segments(story: string, para_id: string): string;
+    /**
      * Compact paragraph-position projection built in one story traversal:
      * `[{"paraId","length"}, …]` in document order, where `length` counts the
      * UTF-16 text, inline embed units and one unit per block embed (table,
@@ -932,6 +952,14 @@ export class EditSession {
      * stories: 0 once the states are known, 1 when more slices are needed, 2 when declined.
      */
     prime_save_seed_states_slice(paragraphs: number, inflated: number, max_bytes: number): number;
+    /**
+     * @internal
+     */
+    project_document_json(input_json: string): string;
+    /**
+     * @internal
+     */
+    project_story_json(story_id: string, input_json: string): string;
     proposal_revision_ranges_json(ids_json: string): string;
     /**
      * Versioned paragraph texts:
@@ -1478,6 +1506,10 @@ export class EditSession {
      */
     version(): string;
     /**
+     * @internal
+     */
+    work_counts(): string;
+    /**
      * The Word paragraph IDs a DOCX package holds, as JSON mapping each XML
      * part URI to its paragraphs' IDs in document order, in canonical form.
      */
@@ -1892,6 +1924,7 @@ export interface InitOutput {
     readonly editsession_apply_input_profile_json: (a: number) => [number, number];
     readonly editsession_apply_input_profiled: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_apply_local_update: (a: number, b: number, c: number) => [number, number];
+    readonly editsession_apply_local_update_with_provenance: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_apply_paragraph_style: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number];
     readonly editsession_apply_raw_ops: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_apply_seed_raw_ops: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -1902,6 +1935,7 @@ export interface InitOutput {
     readonly editsession_begin_region_layout: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_begin_shared_reads: (a: number) => void;
     readonly editsession_bootstrap_peer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly editsession_bootstrap_peer_with_provenance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly editsession_build_display_list_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_build_display_list_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_build_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -1941,6 +1975,7 @@ export interface InitOutput {
     readonly editsession_edit_text_resident: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly editsession_encode_diff: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_encode_diff_chunks: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly editsession_encode_edit_provenance_for_transfer: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_encode_peer_metadata: (a: number) => [number, number, number, number];
     readonly editsession_encode_state: (a: number) => [number, number];
     readonly editsession_encode_state_vector: (a: number) => [number, number];
@@ -2015,6 +2050,8 @@ export interface InitOutput {
     readonly editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_identities: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_save_plan_with_local_provenance: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_segments: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_paragraph_spans: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_style_numbers: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_unit: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -2025,6 +2062,8 @@ export interface InitOutput {
     readonly editsession_prime_last_slice_cost: (a: number) => number;
     readonly editsession_prime_save_seed_states: (a: number, b: number, c: number) => number;
     readonly editsession_prime_save_seed_states_slice: (a: number, b: number, c: number, d: number) => number;
+    readonly editsession_project_document_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_project_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_proposal_revision_ranges_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_paragraphs_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_stories_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2056,6 +2095,7 @@ export interface InitOutput {
     readonly editsession_run_inheritance: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
+    readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_seed_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_seed_from_docx: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_seed_opaque_sequences: (a: number, b: number, c: number) => [number, number];
@@ -2121,6 +2161,7 @@ export interface InitOutput {
     readonly editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_validate_table_fragment: (a: number, b: number, c: number) => [number, number];
     readonly editsession_version: (a: number) => [number, number];
+    readonly editsession_work_counts: (a: number) => [number, number];
     readonly editsession_written_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_yrs_blocks_for_story: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];

@@ -1023,11 +1023,11 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         } => {
             let story = session.story(story_id)?;
             let inherited = inherited_style(&story, *start);
-            session.delete_text(&context, story_id, *start, *end)?;
-            session.insert_text(
+            session.replace_text(
                 &context,
                 story_id,
                 *start,
+                *end,
                 text,
                 style.as_ref().unwrap_or(&inherited),
             )?;
