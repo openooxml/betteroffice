@@ -309,8 +309,14 @@ fn matching_characters(
         0
     };
     let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
-    let old_chars: Vec<_> = old[..old_end].iter().map(|(character, _)| *character).collect();
-    let new_chars: Vec<_> = new[..new_end].iter().map(|(character, _)| *character).collect();
+    let old_chars: Vec<_> = old[..old_end]
+        .iter()
+        .map(|(character, _)| *character)
+        .collect();
+    let new_chars: Vec<_> = new[..new_end]
+        .iter()
+        .map(|(character, _)| *character)
+        .collect();
     let limits = ooxml_diff::DiffLimits::new(
         usize::MAX,
         250_000,
@@ -697,7 +703,10 @@ impl DeckSession {
                 };
                 let mut replacement_fonts = Vec::with_capacity(middle.len());
                 let (mut old_start, mut new_start) = (0, 0);
-                for (from, to) in matches.into_iter().chain([(old_middle.len(), middle.len())]) {
+                for (from, to) in matches
+                    .into_iter()
+                    .chain([(old_middle.len(), middle.len())])
+                {
                     let replaced = (old_start < from).then(|| old_fonts[old_start]);
                     replacement_fonts.extend(
                         middle_latin[new_start..to]
@@ -708,7 +717,8 @@ impl DeckSession {
                         break;
                     }
                     let (character, family) = middle_latin[to];
-                    let changed_family = family.filter(|_| old_latin[text_prefix + from].1 != family);
+                    let changed_family =
+                        family.filter(|_| old_latin[text_prefix + from].1 != family);
                     let carried = old_fonts[from].or_else(|| {
                         authored_fonts
                             .as_ref()
@@ -721,7 +731,8 @@ impl DeckSession {
                 }
                 for segment in replacement_fonts.chunk_by_mut(|a, b| a.1 == b.1) {
                     if let Some(family) = segment[0].1 {
-                        let text: String = segment.iter().map(|&(character, _, _)| character).collect();
+                        let text: String =
+                            segment.iter().map(|&(character, _, _)| character).collect();
                         if uses_east_asian_slot(&text) {
                             for (_, _, font) in segment {
                                 *font = Some(Some(family));
@@ -737,7 +748,10 @@ impl DeckSession {
                         .iter()
                         .any(|(_, _, font)| font.flatten().is_some())
                     || uses_east_asian_slot(
-                        &middle.iter().map(|(character, _)| character).collect::<String>(),
+                        &middle
+                            .iter()
+                            .map(|(character, _)| character)
+                            .collect::<String>(),
                     );
                 let replacement_font = |position: usize| {
                     replacement_fonts[position].2.filter(|family| {
@@ -931,7 +945,8 @@ impl DeckSession {
     }
 
     fn has_authored_east_asian_face(&self, story_id: &str, index: u32) -> EditResult<bool> {
-        let Some(body) = crate::target::story_source_body(&self.package, &self.snapshot()?, story_id)
+        let Some(body) =
+            crate::target::story_source_body(&self.package, &self.snapshot()?, story_id)
         else {
             return Ok(false);
         };
