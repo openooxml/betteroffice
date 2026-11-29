@@ -37,6 +37,29 @@ test('each loader is wrapped once, whichever method returns it', () => {
   expect(watched.resolveLastResort!('Arial', false, false, 'word')).toBe(loader);
 });
 
+test('supplied regular Arial keeps the Han script fallback', () => {
+  const loader: BundledFontLoader = async () => bytes;
+  const provider = { ...providerOf(loader), resolveScriptFallback: () => loader };
+  const supplied = [{ family: 'arial', bold: false, italic: false }];
+  const { provider: watched } = recordFaceLoads(provider, fonts, supplied);
+  expect(watched.resolveScriptFallback!('cjk-sc', false, false, 'Arial')).toBeFunction();
+});
+
+test('Arial uses Noto Naskh Arabic for Arabic in PNG exports', async () => {
+  const complete = (await resolveCompleteFontProvider())!;
+  const { provider } = recordFaceLoads(complete, fonts, [{ family: 'Arial', bold: true, italic: true }]);
+  const naskh = fonts.resolveBundledFamilyFace('Noto Naskh Arabic', false, false)!;
+  const fallback = provider.resolveScriptFallback!('arabic', true, true, 'Arial')!;
+  expect(await fallback()).toEqual(await fonts.loadBundledFontBytes(naskh));
+});
+
+test('supplied bold Arial keeps the regular Arial face', () => {
+  const loader: BundledFontLoader = async () => bytes;
+  const supplied = [{ family: 'arial', bold: true, italic: false }];
+  const { provider: watched } = recordFaceLoads(providerOf(loader), fonts, supplied);
+  expect(watched.resolve('Arial', false, false)).toBeFunction();
+});
+
 test('a failed load is recorded with its face and family and still rejects, through the loader and its read-only bytes', async () => {
   const offline = new Error('offline');
   const inner: BundledFontLoader = Object.assign(() => Promise.reject(offline), { readOnlyBytes: () => Promise.reject(offline) });

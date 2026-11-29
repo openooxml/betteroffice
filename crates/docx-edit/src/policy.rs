@@ -11,7 +11,7 @@ use crate::ops::ChunkKind;
 use crate::{DEL, EditingDoc, INS, KIND_KEY, map_string};
 
 /// Owner links followed before a story's ancestry counts as unbounded.
-pub(crate) const MAX_OWNERSHIP_DEPTH: usize = 32;
+pub(crate) const MAX_OWNERSHIP_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 
 /// The embed owning one child story.
 pub(crate) struct Owner {
