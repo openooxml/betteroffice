@@ -1,3 +1,4 @@
+import { edenGC, fullGC } from 'bun:jsc';
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
   createDisplayListQueries as createQueries,
@@ -106,21 +107,21 @@ describe('createDisplayListQueries handle lifecycle', () => {
     // Host state keyed by the donor that reaches its successor, as a display window does.
     const hostState = new WeakMap<object, { latest: DisplayListQueries }>();
     const dropped = dropFacadeWithDonor(engine, hostState);
-    const alive = (): boolean => dropped.deref() !== undefined;
     let collected = false;
-    for (let i = 0; i < 20 && !collected; i++) {
+    for (const collect of [edenGC, edenGC, fullGC, fullGC]) {
       await new Promise<void>((resolve) =>
         setTimeout(() => {
-          Bun.gc(true);
+          collect();
           resolve();
         }, 0)
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
-      collected = !alive();
+      collected = dropped.deref() === undefined;
+      if (collected) break;
     }
     expect(collected).toBe(true);
     expect(hostState).toBeInstanceOf(WeakMap);
-  });
+  }, 20_000);
 
   test('adoption chains across unqueried generations as one page-delta', () => {
     const { engine, calls } = fakeEngine();
