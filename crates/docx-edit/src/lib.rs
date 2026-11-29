@@ -1151,10 +1151,12 @@ impl EditingDoc {
         let removed_story_sub =
             doc.get_or_insert_map(REMOVED_STORIES)
                 .observe_deep(move |txn, events| {
-                    stamped
-                        .lock()
-                        .unwrap()
-                        .stamp(txn, events, false, committed.load(Ordering::Relaxed));
+                    stamped.lock().unwrap().stamp(
+                        txn,
+                        events,
+                        false,
+                        committed.load(Ordering::Relaxed),
+                    );
                     identity::StoryStateCache::evict_root_changes(&cached, txn, events);
                 });
         let (projection_markers, projection_marker_subs) = projection::MarkerIndex::watch(&doc);
@@ -1593,7 +1595,8 @@ impl EditingDoc {
         self.formatted_story_indexes_in(story_id, &txn)
             .ok()
             .and_then(|(segments, paragraphs)| {
-                ops::IndexedStory::new(segments, paragraphs).snapshot_window(&txn, start, end, false)
+                ops::IndexedStory::new(segments, paragraphs)
+                    .snapshot_window(&txn, start, end, false)
             })
             .unwrap_or_else(|| ops::snapshot_range(&story, &txn, start, end))
             .iter()
