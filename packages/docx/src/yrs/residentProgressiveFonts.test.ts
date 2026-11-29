@@ -160,6 +160,45 @@ test('outlines a frame draws install before it paints, one fetch per chunk acros
   expect(await resident.ensure(new Map([[99, new Set([glyph])]]))).toEqual(new Set());
 });
 
+test.each([false, true])('an unmarked face does not report another frame’s install for an unchanged glyph (timed out: %s)', async (timedOut) => {
+  const { source } = syntheticSlices('concurrent-frames');
+  const frameStarted = Promise.withResolvers<void>();
+  const frameReady = Promise.withResolvers<void>();
+  const unchangedGlyph = timedOut ? 2 : 0;
+  const loaded = new Set([0]);
+  const face = {
+    get revision() { return loaded.size; },
+    bytes: () => new ArrayBuffer(0),
+    complete: () => false,
+    loadedChunks: () => loaded,
+    chunksOfGlyphs: (ids: Iterable<number>) => [...ids],
+    async ensureGlyphs(ids: Iterable<number>) {
+      if ([...ids].includes(unchangedGlyph)) {
+        frameStarted.resolve();
+        await frameReady.promise;
+      } else {
+        loaded.add(1);
+      }
+      return loaded.size;
+    },
+  };
+  const resident = new ResidentProgressiveFonts([{ slot: 0, source }], [10], [], { updateFontOutlines() {} },
+    decodeSynthetic, () => {}, async () => ({ openProgressiveFace: async () => face, readFontAsset: async () => new ArrayBuffer(0) }));
+  try {
+    const frame = resident.ensure(new Map([[10, new Set([unchangedGlyph])]]), timedOut ? 0 : undefined);
+    await frameStarted.promise;
+    expect(await resident.ensure(new Map([[10, new Set([1])]]))).toEqual(new Set([10]));
+    if (timedOut) await frame;
+    frameReady.resolve();
+    expect(await frame).toEqual(new Set());
+    await resident.whenInstalled();
+    expect(resident.lateInstalls).toBe(0);
+  } finally {
+    frameReady.resolve();
+    resident.dispose();
+  }
+});
+
 test('a frame stops waiting at the guard, logs once, and repaints when the outlines arrive', async () => {
   const { resident, logs, updates } = fonts();
   let release!: () => void;
@@ -387,6 +426,36 @@ test('an engine trap while a fill installs its face reaches the trap listeners, 
   expect(logs).toEqual([]);
 });
 
+test.each(['core.bin', 'one.bin'])('a fill decoding %s still reports an engine trap after disposal', async (target) => {
+  const { assets, source } = syntheticSlices('disposed-fill');
+  const { openProgressiveFace } = await import('@betteroffice/fonts/progressive');
+  const decoding = Promise.withResolvers<void>();
+  const blocked = Promise.withResolvers<ArrayBuffer>();
+  const thrown = new WebAssembly.RuntimeError('unreachable');
+  const trapped: Error[] = [];
+  const logs: string[] = [];
+  const targetBytes = new Uint8Array(assets.get(target)!);
+  const resident = new ResidentProgressiveFonts([{ slot: 0, source, fill: true }], [10], [], { updateFontOutlines() {} },
+    async (bytes) => {
+      const matches = bytes.byteLength === targetBytes.byteLength &&
+        new Uint8Array(bytes).every((byte, index) => byte === targetBytes[index]);
+      if (!matches) return bytes;
+      decoding.resolve();
+      return blocked.promise;
+    }, (message) => logs.push(message), async () => ({ openProgressiveFace,
+      async readFontAsset(file: string) { return assets.get(file)!.slice(0); },
+    }));
+  resident.onTrapped((error) => trapped.push(error));
+  resident.scheduleFill();
+  await decoding.promise;
+  const filled = resident.whenFilled();
+  resident.dispose();
+  blocked.reject(thrown);
+  await filled;
+  expect(trapped).toEqual([thrown]);
+  expect(logs).toEqual([]);
+});
+
 test('a face not marked to fill loads only as frames need it', async () => {
   const { resident } = fonts();
   resident.scheduleFill();
@@ -455,6 +524,43 @@ test('a fill that fails logs and leaves the face loading as frames need it', asy
   expect(hits.get(chunkFile(41))).toBe(2);
 });
 
+test('a face refused during its fill does not stop the next face from filling', async () => {
+  const first = syntheticSlices('refused-fill');
+  const second = syntheticSlices('next-fill');
+  const { openProgressiveFace } = await import('@betteroffice/fonts/progressive');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const refused: number[] = [];
+  const filled: number[] = [];
+  const resident = new ResidentProgressiveFonts([
+    { slot: 0, source: first.source, fill: true }, { slot: 1, source: second.source, fill: true },
+  ], [10, 20], [], {
+    updateFontOutlines(id) { if (id === 10) throw new Error('tables differ'); },
+  }, decodeSynthetic, () => {}, async () => ({ openProgressiveFace,
+    async readFontAsset(file: string, url: URL) {
+      if (url.hostname === 'refused-fill.example' && file === 'one.bin') {
+        started.resolve();
+        await release.promise;
+      }
+      return (url.hostname === 'refused-fill.example' ? first : second).assets.get(file)!.slice(0);
+    },
+  }));
+  resident.onRefused((owner) => refused.push(owner));
+  resident.onFilled((owners) => filled.push(...owners));
+  resident.scheduleFill();
+  try {
+    await started.promise;
+    await resident.ensure(new Map([[10, new Set([2])]]));
+    expect(refused).toEqual([10]);
+    release.resolve();
+    await resident.whenFilled();
+    expect(filled).toEqual([20]);
+  } finally {
+    release.resolve();
+    resident.dispose();
+  }
+});
+
 test('a face filled under one font environment draws under the next without fetching again', async () => {
   const shared: SharedOutlineFaces = new Map();
   const first = fonts(undefined, [filling], undefined, undefined, shared);
@@ -499,6 +605,34 @@ test.each(['chunk URL', 'timeout'] as const)('a replacement uses the new outline
     ]);
     expect(shared.size).toBe(1);
   } finally { next.dispose(); }
+});
+
+test('slots with the same slice index retain and use their own outline sources', async () => {
+  const { assets, source } = syntheticSlices('distinct-sources');
+  const replacement = { ...source, urls: { ...source.urls, 'two.bin': 'https://replacement.example/two.bin' }, timeoutMs: 1_000 };
+  const { openProgressiveFace } = await import('@betteroffice/fonts/progressive');
+  const reads: Array<{ file: string; url: string; timeoutMs?: number }> = [];
+  const load = async () => ({ openProgressiveFace,
+    async readFontAsset(file: string, url: URL, timeoutMs?: number) {
+      reads.push({ file, url: url.href, timeoutMs });
+      return assets.get(file)!.slice(0);
+    },
+  });
+  const shared: SharedOutlineFaces = new Map();
+  const open = (specs: ProgressiveFontSpec[]) => new ResidentProgressiveFonts(specs, specs.map(({ slot }) => 10 + slot), [],
+    { updateFontOutlines() {} }, decodeSynthetic, () => {}, load, shared);
+  const previous = open([{ slot: 0, source: replacement }]);
+  await previous.ensure(new Map([[10, new Set([1])]]));
+  previous.dispose();
+  reads.length = 0;
+  const resident = open([{ slot: 0, source }, { slot: 1, source: replacement }]);
+  try {
+    expect(await resident.ensure(new Map([[11, new Set([2])]]))).toEqual(new Set([11]));
+    expect(reads).toEqual([{ file: 'two.bin', url: replacement.urls['two.bin'], timeoutMs: 1_000 }]);
+    expect(resident.fontIdsOf(new Set([11]))).toEqual(new Set([11]));
+    expect(await resident.ensure(new Map([[10, new Set([2])]]))).toEqual(new Set([10]));
+    expect(shared.size).toBe(2);
+  } finally { resident.dispose(); }
 });
 
 test('default document fonts register and request only what the document draws', async () => {

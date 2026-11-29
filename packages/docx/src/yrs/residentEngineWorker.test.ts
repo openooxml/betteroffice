@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
@@ -718,6 +719,48 @@ test('replacing worker fonts with no sliced faces releases decoded outlines', as
     expect(cached.size).toBe(0);
     expect(w.harness.outlineFaces!().size).toBe(0);
   } finally { client.destroy(); }
+});
+
+test('a decode trap after replacing fonts is terminal even when another slice failed first', async () => {
+  const { client, w, replies } = await commandWorker();
+  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  const skeleton = Uint8Array.of(1);
+  const core = Uint8Array.of(2);
+  const entry = (file: string, bytes: Uint8Array) => ({ file, encodedLength: 1, byteLength: 1, sha256: hash(bytes) });
+  const index = new TextEncoder().encode(JSON.stringify({ format: 1, skeleton: entry('skeleton.bin', skeleton),
+    core: entry('core.bin', core), chunks: [] }));
+  const assets = new Map([['index.json', index], ['skeleton.bin', skeleton], ['core.bin', core]]);
+  const source = { ref: { format: 1, index: 'index.json', indexSha256: hash(index) },
+    urls: Object.fromEntries([...assets.keys()].map(file => [file, `https://worker-fill-trap.example/${file}`])) };
+  let skeletonFailed!: () => void;
+  let coreDecoded!: () => void;
+  let releaseCore!: () => void;
+  const failed = new Promise<void>(resolve => { skeletonFailed = resolve; });
+  const decoded = new Promise<void>(resolve => { coreDecoded = resolve; });
+  const release = new Promise<void>(resolve => { releaseCore = resolve; });
+  w.harness.fetchImage = async (input) => {
+    const file = new URL(input).pathname.slice(1);
+    if (file === 'core.bin') await release;
+    return new Response(assets.get(file));
+  };
+  w.harness.decodePackedFontFace.mockImplementation(bytes => {
+    if (bytes[0] === 1) {
+      skeletonFailed();
+      throw new Error('invalid skeleton');
+    }
+    coreDecoded();
+    throw new WebAssembly.RuntimeError('unreachable');
+  });
+  try {
+    await client.commandInit({ ...COMMAND_INIT, layoutInput: '{}', fonts: [Uint8Array.of(1, 2)],
+      fontRegistrationSlots: { fontChains: {} }, progressiveFonts: [{ slot: 0, source, fill: true }] });
+    await failed;
+    await client.edit({ ...commandEnvelope(1), kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } });
+    releaseCore();
+    await decoded;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(replies).toContainEqual(expect.objectContaining({ id: 0, ok: false, terminal: true }));
+  } finally { releaseCore(); client.destroy(); }
 });
 
 test('font decoding initializes the resident engine before open and transfers font and payload', async () => {
