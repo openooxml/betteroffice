@@ -143,15 +143,19 @@ export class ResidentProgressiveFonts {
       }
       return current;
     };
-    const byFace = new Map<string, number>();
+    const bySource = new Map<string, number>();
     const liveSources = new Set<string>();
     for (const spec of specs) {
       const id = ids[spec.slot];
       if (id === null || id === undefined) continue;
-      const face = `${spec.source.ref.indexSha256}|${spec.source.ref.index}`;
-      const known = byFace.get(face);
+      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
+      const implicitCdnFiles = new Set(source.implicitCdnFiles);
+      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
+        Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
+      liveSources.add(key);
+      const known = bySource.get(key);
       const owner = known ?? id;
-      if (known === undefined) byFace.set(face, id);
+      if (known === undefined) bySource.set(key, id);
       else {
         const state = this.owners.get(known)!;
         if (!state.ids.includes(id)) state.ids.push(id);
@@ -162,11 +166,6 @@ export class ResidentProgressiveFonts {
         if (view !== null && view !== undefined && rootSlot(slot) === spec.slot) this.ownerOf.set(view, owner);
       }
       if (known !== undefined) continue;
-      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
-      const implicitCdnFiles = new Set(source.implicitCdnFiles);
-      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
-        Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
-      liveSources.add(key);
       const url = Object.assign(async (file: string) => {
         const href = source.urls[file];
         if (href === undefined) throw new Error(`Font slice ${file} has no URL`);
@@ -208,7 +207,7 @@ export class ResidentProgressiveFonts {
     this.lateListeners.clear();
     this.refusalListeners.clear();
     this.fillListeners.clear();
-    this.trapListeners.clear();
+    if (!this.filling) this.trapListeners.clear();
   }
 
   get size(): number {
@@ -273,10 +272,10 @@ export class ResidentProgressiveFonts {
       const state = this.owners.get(owner)!;
       const before = state.installed;
       await this.load(owner, ids, module);
-      // Outlines a fill loaded that this frame does not draw reach the engine with the fill's own install, so a
-      // frame during a fill rebuilds the face only for a glyph the engine lacks. A fill may have installed these
-      // outlines meanwhile; they changed for this frame all the same.
-      if ((!this.drawsInstalled(state, ids) && this.install(owner)) || state.installed > before) {
+      const installed = state.fill
+        ? (!this.drawsInstalled(state, ids) && this.install(owner)) || state.installed > before
+        : this.install(owner);
+      if (installed) {
         changed.add(owner);
         if (!waiting) {
           this.late += 1;
@@ -330,6 +329,7 @@ export class ResidentProgressiveFonts {
         }
         this.log(`[docx] filling sliced faces stopped: ${error instanceof Error ? error.message : String(error)}`);
       }).finally(() => {
+        if (this.disposed) this.trapListeners.clear();
         if (this.filling === filling) this.filling = undefined;
       });
       this.filling = filling;
@@ -352,21 +352,24 @@ export class ResidentProgressiveFonts {
   }
 
   private async fill(): Promise<void> {
-    for (const [owner, state] of this.owners) {
+    faces: for (const [owner, state] of this.owners) {
       if (!state.fill || state.complete || state.refused) continue;
       try {
         await this.quiet();
-        if (this.disposed || state.refused) return;
+        if (this.disposed) return;
+        if (state.refused) continue;
         if (!state.face) {
           let module: ProgressiveModule;
           try {
             module = await this.progressiveModule();
           } catch (error) {
+            if (isEngineTrap(error)) throw error;
             if (this.disposed) return;
             this.refuse(owner, `the progressive font module is unavailable here: ${error instanceof Error ? error.message : String(error)}`);
             continue;
           }
-          if (this.disposed || state.refused) return;
+          if (this.disposed) return;
+          if (state.refused) continue;
           state.face ??= await state.open(module);
         }
         const face = state.face;
@@ -375,11 +378,13 @@ export class ResidentProgressiveFonts {
         const missing = chunks.call(face).filter((chunk) => !loadedChunks.call(face).has(chunk));
         for (let start = 0; start < missing.length; start += FILL_BATCH) {
           await this.quiet();
-          if (this.disposed || state.refused) return;
+          if (this.disposed) return;
+          if (state.refused) continue faces;
           await ensureChunks.call(face, missing.slice(start, start + FILL_BATCH));
         }
         await this.quiet();
-        if (this.disposed || state.refused) return;
+        if (this.disposed) return;
+        if (state.refused) continue;
         if (this.install(owner)) {
           const owners = new Set([owner]);
           for (const listener of [...this.fillListeners]) listener(owners);
@@ -454,8 +459,7 @@ export class ResidentProgressiveFonts {
     if (!face || this.disposed || state.refused || face.revision <= state.installed) return false;
     try {
       const bytes = new Uint8Array(face.bytes());
-      // The chunks `bytes` holds; a face loading more meanwhile only adds to them.
-      const chunks = new Set(face.loadedChunks?.() ?? []);
+      const chunks = state.fill ? new Set(face.loadedChunks?.() ?? []) : state.installedChunks;
       for (const id of state.ids) this.engine.updateFontOutlines(id, bytes);
       state.installed = face.revision;
       state.installedChunks = chunks;

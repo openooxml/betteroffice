@@ -117,6 +117,10 @@ function typingKey({ key, ctrlKey, metaKey, altKey }: React.KeyboardEvent): bool
   return key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Process' || key === 'Dead';
 }
 
+function fontEnvironmentSignature(fonts: DocxEditorProps['fonts'], fill: DocxEditorProps['preloadFontScripts']): string {
+  return JSON.stringify([fonts ?? [], [...new Set(fill)].sort()]);
+}
+
 export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function PeerlessDocxEditor(props, ref) {
   const errorHandler = useRef(props.onError);
   errorHandler.current = props.onError;
@@ -237,6 +241,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [props.onPrint, reportRecoverableError]);
   const prepareFontFamily = useRef<(family: string) => Promise<DocxFontEnvironment>>(async () => { throw new Error('Worker fonts are unavailable'); });
   const pickedFonts = useRef(new WeakMap<DocxFontEnvironment, { source: object; requirements: ResidentFontRequirement[];
+    signature: string; provider: DocxEditorProps['measurementFontProvider']; whole: boolean;
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
@@ -256,7 +261,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontEnvironmentApplied: (environment: DocxFontEnvironment) => {
       const picked = pickedFonts.current.get(environment);
       const opened = fontSource.current;
-      if (picked && opened === picked.source) { opened.requirements = picked.requirements; opened.covers = picked.covers; }
+      if (picked && opened === picked.source) {
+        opened.requirements = picked.requirements;
+        opened.covers = picked.covers;
+        opened.signature = picked.signature;
+        opened.provider = picked.provider;
+        if (picked.whole) opened.wholeFaces = 'sent';
+        updateFontEnvironment();
+      }
     } };
   const revealParagraph = useRef<ReturnType<typeof useWorkerNavigation>['revealParagraph']>(async () => false);
   const createOwned = () => {
@@ -802,7 +814,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const families = [...new Set([...requirements.map(item => item.family),
         ...(metadata.package.fontTable?.fonts ?? []).map(font => font.name)])];
       const covers = measurement?.coverageCheck(requirements);
-      const initialSignature = JSON.stringify([[], initialFill ?? []]);
+      const initialSignature = fontEnvironmentSignature(undefined, initialFill);
       fontSource.current = { document: metadata, layoutInput: JSON.stringify(layout), families, requirements,
         initial: fontEnvironmentForRegistrations(fonts, config.fontChains, requirements, families, fontStyles, progressive),
         signature: settings.current.fonts === undefined && !settings.current.reportFonts ? initialSignature : null,
@@ -899,7 +911,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       return;
     }
     const { fonts, measurementFontProvider: provider, preloadFontScripts: fill } = settings.current;
-    const signature = JSON.stringify([fonts ?? [], fill ?? []]);
+    const signature = fontEnvironmentSignature(fonts, opened.wholeFaces ? undefined : fill);
     if (requirementsChanged) fontRefresh.current.pending = false;
     else {
       if (fontJob.current?.signature === signature && fontJob.current.provider === provider) return;
@@ -941,7 +953,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         requirements = uncovered;
         const embedded = await extractEmbeddedFontFaces(opened.document);
         payload = await prepareWorkerFontEnvironment({ fonts, provider, runtime: client.fontRuntime, embedded, requirements, own: next, families: opened.families,
-          progressive: !whole, fill,
+          progressive: !whole, fill: whole ? undefined : fill,
           compat: opened.document.package.settings?.compatibilityFlags, signal: abort.signal, onCoverage: check => { covers = check; } });
       }
       if (!isCurrent()) return;
@@ -950,7 +962,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           payload.faces.length = 0;
           const accepted = outcome.status !== 'refused' && outcome.status !== 'cancelled';
           if (accepted && active.current === current && fontSource.current === opened && worker.current === client) {
-            opened.signature = signature; opened.provider = provider; opened.requirements = requirements; opened.covers = covers; opened.initial.faces.length = 0;
+            opened.signature = whole ? fontEnvironmentSignature(fonts, undefined) : signature;
+            opened.provider = provider; opened.requirements = requirements; opened.covers = covers; opened.initial.faces.length = 0;
             if (whole) opened.wholeFaces = 'sent';
           }
           if (!isCurrent()) return;
@@ -987,6 +1000,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontAbort.current = abort;
     const refresh = fontRefresh.current;
     refresh.pick = abort.signal;
+    let prepared = false;
     try {
       await current.binding.admission.whenCompositionSettled?.();
       await current.binding.session.flush();
@@ -999,17 +1013,24 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       }
       const embedded = await extractEmbeddedFontFaces(opened.document);
       let covers: ((requirements: ResidentFontRequirement[]) => boolean) | undefined;
-      const payload = await prepareWorkerFontEnvironment({ fonts: settings.current.fonts,
-        runtime: client.fontRuntime, progressive: opened.wholeFaces === false, fill: settings.current.preloadFontScripts,
-        provider: settings.current.measurementFontProvider, embedded, requirements, own, families: [...opened.families, family],
+      const { fonts, measurementFontProvider: provider, preloadFontScripts } = settings.current;
+      const whole = opened.wholeFaces !== false;
+      const fill = whole ? undefined : preloadFontScripts;
+      const payload = await prepareWorkerFontEnvironment({ fonts,
+        runtime: client.fontRuntime, progressive: !whole, fill,
+        provider, embedded, requirements, own, families: [...opened.families, family],
         compat: opened.document.package.settings?.compatibilityFlags, signal: abort.signal, onCoverage: check => { covers = check; } });
       if (active.current !== current || fontSource.current !== opened || worker.current !== client) throw new Error('Document was replaced');
       abort.signal.throwIfAborted();
-      pickedFonts.current.set(payload, { source: opened, requirements, covers });
+      pickedFonts.current.set(payload, { source: opened, requirements, covers, signature: fontEnvironmentSignature(fonts, fill), provider, whole });
+      prepared = true;
       return payload;
     } finally {
       if (refresh.pick === abort.signal) {
         refresh.pick = null;
+        if (!prepared && !fontJob.current && active.current === current && fontSource.current === opened && worker.current === client) {
+          updateFontEnvironment();
+        }
         if (refresh.pending && !fontJob.current) { refresh.pending = false; refreshFonts.current(); }
       }
     }

@@ -3383,7 +3383,15 @@ function openProgressiveFonts(
   const fonts = new ResidentProgressiveFonts(
     specs, slots.ids, slots.substituteOf,
     { updateFontOutlines: (fontId, bytes) => owner.updateFontOutlines(fontId, bytes) },
-    async (encoded, maxOutput) => copyDecodedFace(decodePackedFontFace(new Uint8Array(encoded), 'zstd', undefined, maxOutput)).font,
+    async (encoded, maxOutput) => {
+      if (trap) throw trap;
+      try {
+        return copyDecodedFace(decodePackedFontFace(new Uint8Array(encoded), 'zstd', undefined, maxOutput)).font;
+      } catch (error) {
+        if (isEngineTrap(error)) trapped(0, error as Error);
+        throw error;
+      }
+    },
     undefined, undefined, shared,
   );
   if (fonts.size === 0) return null;
