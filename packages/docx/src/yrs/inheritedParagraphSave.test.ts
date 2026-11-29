@@ -57,7 +57,7 @@ function fixture(
   <w:p><w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
-  ${table ? '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>' : ''}
+  ${table ? '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -311,7 +311,7 @@ for (const { attribute, bidi, directBidi, side } of [
 ]) {
   const direction = directBidi ? 'direct RTL' : bidi ? 'style RTL' : 'LTR';
   for (const [seeder, save] of [['native', 'public'], ['native', 'repack'], ['projected', 'repack']] as const) {
-    test(`${seeder} ${save} keeps w:${attribute} inherited in a ${direction} paragraph on rewrite`, async () => {
+    test(`${seeder} ${save} preserves the effective w:${attribute} indent in a ${direction} paragraph on rewrite`, async () => {
       const inheritedBidi = bidi && !directBidi;
       const bytes = fixture(
         directBidi ? '<w:bidi/>' : '',
@@ -330,7 +330,11 @@ for (const { attribute, bidi, directBidi, side } of [
       const index = directBidi ? 2 : 1;
       if (save === 'public') expect(xml.match(/<w:tc\b/g)).toHaveLength(2);
       expect(paragraphs(xml)[0]).toContain('Edited ');
-      expect(paragraphs(xml)[index]).not.toContain('<w:ind');
+      if (attribute === 'left' || directBidi) {
+        expect(paragraphs(xml)[index]).not.toContain('<w:ind');
+      } else if (save === 'repack') {
+        expect(paragraphs(xml)[index]).toContain(`<w:ind w:${attribute === 'start' ? 'left' : 'right'}="720"/>`);
+      }
 
       const reopened = await createYrsSession({ clientId: 66104 });
       try {
@@ -361,10 +365,53 @@ test('an indent edit to zero overrides an inherited indent on rewrite', async ()
   expect(paragraphs(xml)[0]).toContain('<w:ind w:left="0"/>');
 });
 
-test('an RTL indent edit equal to its inherited physical side stays inherited', async () => {
-  const bytes = fixture('', '<w:bidi/><w:ind w:start="720"/>');
-  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentRight: 720 }));
-  expect(paragraphs(xml)[0]).not.toContain('<w:ind');
+for (const { name, style, attrs, indent } of [
+  {
+    name: 'keeps a right indent edit with inherited RTL start',
+    style: '<w:bidi/><w:ind w:start="720"/>',
+    attrs: { indentRight: 720 },
+    indent: '<w:ind w:left="720" w:right="720"/>',
+  },
+  {
+    name: 'keeps a left indent edit with inherited RTL end',
+    style: '<w:bidi/><w:ind w:end="720"/>',
+    attrs: { indentLeft: 720 },
+    indent: '<w:ind w:left="720" w:right="720"/>',
+  },
+  ...[['start', 1440], ['leftChars', 200], ['startChars', 200]].map(([attribute, value]) => ({
+    name: `keeps a left indent edit with inherited w:${attribute}`,
+    style: `<w:ind w:left="720" w:${attribute}="${value}"/>`,
+    attrs: { indentLeft: 720 },
+    indent: '<w:ind w:left="720"/>',
+  })),
+]) {
+  test(name, async () => {
+    const xml = await repackAfter(fixture('', style), (session) => setFirst(session, attrs));
+    expect(paragraphs(xml)[0]).toContain(indent);
+  });
+}
+
+test('keeps an RTL right indent override over document defaults', async () => {
+  const styles = `<w:styles xmlns:w="${W}">
+  <w:docDefaults><w:pPrDefault><w:pPr><w:ind w:right="720"/></w:pPr></w:pPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:bidi/><w:ind w:start="360"/></w:pPr></w:style>
+</w:styles>`;
+  const xml = await repackAfter(fixture('', '', '', { styles }), (session) => setFirst(session, { indentRight: 360 }));
+  expect(paragraphs(xml)[0]).toContain('<w:ind w:left="360" w:right="360"/>');
+});
+
+test('leaves an untouched cell paragraph with an inherited zero indent', async () => {
+  const bytes = fixture('', '<w:ind w:left="0"/>', '', { table: true });
+  const xml = await repackAfter(bytes, editFirstText);
+  const cell = paragraphs(xml).find((paragraph) => paragraph.includes('Cell QA'));
+  expect(cell).toBeDefined();
+  expect(cell).not.toContain('<w:ind');
+});
+
+test('writes inherited RTL start and right on rewrite (same as before)', async () => {
+  const bytes = fixture('', '<w:bidi/><w:ind w:start="720" w:right="1440"/>');
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[1]).toContain('<w:ind w:left="720" w:right="1440"/>');
 });
 
 test('a numbered paragraph keeps a direct indent equal to its style on rewrite', async () => {

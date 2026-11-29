@@ -4092,33 +4092,30 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 const NESTED_STORY_ID = /^(.*?)(?::t\d+:r\d+c\d+(?:~\d+)?|:sdt\d+)$/;
 
-type StyleIndent = Partial<Record<'left' | 'right' | 'start' | 'end', number>>;
+const sourceComplexIndentStyles = new WeakMap<ArrayBuffer, Set<string> | null>();
+const legacyZeroIndentBaseline: ParagraphFormatting = { indentLeft: 0, indentRight: 0 };
 
-interface ResolvedRtlIndent {
-  left?: number;
-  right?: number;
-  foldedStart?: number;
-  foldedEnd?: number;
-}
-
-const sourceStyleIndents = new WeakMap<ArrayBuffer, Map<string, StyleIndent> | null>();
-
-function readStyleIndents(buffer: ArrayBuffer | undefined): Map<string, StyleIndent> | null {
+function readComplexIndentStyles(buffer: ArrayBuffer | undefined): Set<string> | null {
   if (!buffer) return null;
-  const cached = sourceStyleIndents.get(buffer);
+  const cached = sourceComplexIndentStyles.get(buffer);
   if (cached !== undefined) return cached;
   let xml: string | null;
   try {
-    xml = readDocxContainer(buffer).text('word/styles.xml');
+    const container = readDocxContainer(buffer);
+    const hasUnparsedDirectIndents = container.paths().some((part) =>
+      part.endsWith('.xml') && part !== 'word/styles.xml' && part !== 'word/numbering.xml' &&
+      /<(?:[\w.-]+:)?ind(?=\s)[^<>]*\s(?:[\w.-]+:)?(?:startChars|endChars)\s*=/.test(container.text(part) ?? '')
+    );
+    xml = hasUnparsedDirectIndents ? null : container.text('word/styles.xml');
   } catch {
-    return null;
+    xml = null;
   }
   if (!xml) {
-    sourceStyleIndents.set(buffer, null);
+    sourceComplexIndentStyles.set(buffer, null);
     return null;
   }
 
-  const indents = new Map<string, StyleIndent>();
+  const styles = new Set<string>();
   const parents: string[] = [];
   let styleId = '';
   for (const [, close, name, attributes, empty] of xml.matchAll(
@@ -4131,25 +4128,16 @@ function readStyleIndents(buffer: ArrayBuffer | undefined): Map<string, StyleInd
     }
     if (name === 'style' && parents.length === 1 && parents[0] === 'styles') {
       styleId = styleIndentAttribute(attributes ?? '', 'styleId') ?? '';
-      if (styleId) indents.delete(styleId);
     }
-    if (name === 'ind') {
+    if (name === 'bidi' || (name === 'ind' && /\s+(?:[\w.-]+:)?(?:start|end|[\w.-]+Chars)\s*=/.test(attributes ?? ''))) {
       const path = parents.join('/');
-      const owner = path === 'styles/style/pPr' ? styleId || undefined
-        : path === 'styles/docDefaults/pPrDefault/pPr' ? '' : undefined;
-      if (owner !== undefined && !indents.has(owner)) {
-        const indent: StyleIndent = {};
-        for (const side of ['left', 'right', 'start', 'end'] as const) {
-          const value = Number.parseInt(styleIndentAttribute(attributes ?? '', side) ?? '', 10);
-          if (Number.isFinite(value)) indent[side] = value;
-        }
-        indents.set(owner, indent);
-      }
+      if (path === 'styles/style/pPr' && styleId) styles.add(styleId);
+      if (path === 'styles/docDefaults/pPrDefault/pPr') styles.add('');
     }
     if (!empty) parents.push(name);
   }
-  sourceStyleIndents.set(buffer, indents);
-  return indents;
+  sourceComplexIndentStyles.set(buffer, styles);
+  return styles;
 }
 
 function styleIndentAttribute(attributes: string, name: string): string | undefined {
@@ -4278,7 +4266,7 @@ class SaveContext {
   private readonly styles: StyleResolver;
   private readonly syntheticDefaults: boolean;
   private readonly inherited = new Map<string, ParagraphFormatting | undefined>();
-  private readonly rtlIndents = new Map<string, ResolvedRtlIndent>();
+  private readonly complexStyleIndents = new Map<string, boolean>();
   private readonly styleDefinitions: Document['package']['styles'];
   private runInheritance: YrsRunInheritance | null = null;
   private readonly inheritedRuns = new Map<string, TextFormatting>();
@@ -4619,38 +4607,22 @@ class SaveContext {
     });
   }
 
-  private inheritedRtlIndents(styleId: string): ResolvedRtlIndent {
-    const cached = this.rtlIndents.get(styleId);
-    if (cached) return cached;
+  private hasComplexStyleIndent(styleId: string): boolean {
+    const cached = this.complexStyleIndents.get(styleId);
+    if (cached !== undefined) return cached;
 
-    const inherited: ResolvedRtlIndent = {};
-    const source = readStyleIndents(this.base.originalBuffer);
-    if (source) {
-      const chain: string[] = [];
-      const visited = new Set<string>();
-      let style = (styleId ? this.styles.getStyle(styleId) : undefined)
-        ?? this.styles.getDefaultParagraphStyle();
-      while (style && !visited.has(style.styleId)) {
-        visited.add(style.styleId);
-        chain.push(style.styleId);
-        style = style.basedOn ? this.styles.getStyle(style.basedOn) : undefined;
-      }
-      chain.push('');
-      for (const id of chain.reverse()) {
-        const indent = source.get(id);
-        if (!indent) continue;
-        inherited.left = indent.left ?? indent.end ?? inherited.left;
-        inherited.right = indent.right ?? indent.start ?? inherited.right;
-        if (indent.left !== undefined || indent.start !== undefined) {
-          inherited.foldedStart = indent.left === undefined ? indent.start : undefined;
-        }
-        if (indent.right !== undefined || indent.end !== undefined) {
-          inherited.foldedEnd = indent.right === undefined ? indent.end : undefined;
-        }
-      }
+    const source = readComplexIndentStyles(this.base.originalBuffer);
+    let complex = source === null || source.has('');
+    const visited = new Set<string>();
+    let style = (styleId ? this.styles.getStyle(styleId) : undefined)
+      ?? this.styles.getDefaultParagraphStyle();
+    while (style && !complex && !visited.has(style.styleId)) {
+      visited.add(style.styleId);
+      complex = source?.has(style.styleId) === true;
+      style = style.basedOn ? this.styles.getStyle(style.basedOn) : undefined;
     }
-    this.rtlIndents.set(styleId, inherited);
-    return inherited;
+    this.complexStyleIndents.set(styleId, complex);
+    return complex;
   }
 
   private inheritedFormatting(storyId: string, properties: Attrs): ParagraphFormatting | undefined {
@@ -4660,10 +4632,11 @@ class SaveContext {
       : storyId;
     const cell = this.cellParagraphs.has(baselineStoryId);
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
-    if (this.syntheticDefaults && !cell && !nested) {
-      return undefined;
-    }
     const numbered = properties.numPr != null;
+    const legacyIndent = cell || numbered || properties.listNumFmt != null;
+    if (this.syntheticDefaults && !cell && !nested) {
+      return legacyIndent ? legacyZeroIndentBaseline : undefined;
+    }
     const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     const tableFormatting = this.cellParagraphs.get(baselineStoryId);
     const key = cell
@@ -4673,8 +4646,10 @@ class SaveContext {
       const resolved = cell
         ? this.inheritance().paragraphFormatting(style || null, tableFormatting)
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
-      if (resolved === undefined || (!numbered && resolved.numPr != null)) {
+      if (resolved === undefined) {
         this.inherited.set(key, undefined);
+      } else if (!numbered && resolved.numPr != null) {
+        this.inherited.set(key, legacyZeroIndentBaseline);
       } else if (numbered || nested) {
         const formatting: ParagraphFormatting = {};
         if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
@@ -4683,31 +4658,26 @@ class SaveContext {
           formatting.adjustRightInd = resolved.adjustRightInd;
         }
         this.inherited.set(key, formatting);
-      } else if (cell) {
-        const formatting = { ...resolved };
-        delete formatting.indentLeft;
-        delete formatting.indentRight;
-        this.inherited.set(key, formatting);
       } else {
         this.inherited.set(key, resolved);
       }
     }
     const formatting = this.inherited.get(key);
-    if (
-      !formatting ||
-      (properties.bidi ?? formatting.bidi) !== true ||
-      (formatting.indentLeft === undefined && formatting.indentRight === undefined)
-    ) {
-      return formatting;
+    if (legacyIndent) {
+      return { ...formatting, ...legacyZeroIndentBaseline };
     }
-    const indent = this.inheritedRtlIndents(style);
-    const start = indent.foldedStart !== undefined && properties.indentLeft === indent.foldedStart;
-    const end = indent.foldedEnd !== undefined && properties.indentRight === indent.foldedEnd;
-    return {
-      ...formatting,
-      indentLeft: start ? indent.right : indent.left,
-      indentRight: end ? indent.left : indent.right,
-    };
+    if (
+      formatting &&
+      (formatting.indentLeft !== undefined || formatting.indentRight !== undefined) &&
+      (properties.bidi != null || this.hasComplexStyleIndent(style))
+    ) {
+      return {
+        ...formatting,
+        indentLeft: formatting.indentLeft === 0 ? 0 : undefined,
+        indentRight: formatting.indentRight === 0 ? 0 : undefined,
+      };
+    }
+    return formatting;
   }
 
   private copiedParagraphProperties(story: string, properties: Attrs, items: InlineItem[], preceding: readonly Paragraph[]): Attrs {
