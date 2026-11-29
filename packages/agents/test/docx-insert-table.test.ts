@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { openDocx, type DocumentToolError, type DocxAgentDocument } from '../src';
-import { editFixture } from './fixture';
+import { editFixture, tableCell } from './fixture';
 
 const GRID_ACCENT = '<w:style w:type="table" w:styleId="GridAccent"><w:name w:val="Grid Accent"/><w:tblPr><w:tblBorders>' +
   ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(side => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="4472C4"/>`).join('') +
@@ -10,6 +10,15 @@ const GRID_ACCENT = '<w:style w:type="table" w:styleId="GridAccent"><w:name w:va
 async function styledFixture() {
   const zip = await JSZip.loadAsync(await editFixture());
   zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', `${GRID_ACCENT}</w:styles>`));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+const section = (width: number) => `<w:sectPr><w:pgSz w:w="${width}" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`;
+
+async function bodyFixture(body: string) {
+  const zip = await JSZip.loadAsync(await editFixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?<\/w:body>/, `<w:body>${body}${section(12240)}</w:body>`));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
@@ -23,7 +32,7 @@ afterEach(() => { opened.splice(0).forEach(doc => doc.close()); });
 
 const item = (doc: DocxAgentDocument, text: string) => doc.list({ limit: 100 }).items.find(entry => entry.text === text)!;
 const documentXml = async (bytes: Uint8Array) => (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string');
-const blocks = (xml: string) => xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>|<w:p\b[^>]*\/>/g) ?? [];
+const blocks = (xml: string) => xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>|<w:p\b[^>]*\/>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? [];
 const textOf = (block: string) => [...block.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map(match => match[1]).join('|');
 const tables = (xml: string) => xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g) ?? [];
 
@@ -150,4 +159,58 @@ test('insert_table takes the text width a set_section earlier in the batch leave
   const table = tables(await documentXml(await doc.export()))[0]!;
   expect(table).toContain('<w:tblW w:w="10800" w:type="dxa"/>');
   expect(table).toContain('<w:gridCol w:w="5400"/><w:gridCol w:w="5400"/>');
+}, 30_000);
+
+test('insert_table saves the table after an empty body anchor', async () => {
+  const anchor = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>';
+  const existing = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${tableCell('Existing')}</w:tr></w:tbl><w:p><w:r><w:t>After</w:t></w:r></w:p>`;
+  for (const following of ['', existing]) {
+    const doc = await open(await bodyFixture(anchor + following));
+    const { version, items: [first] } = doc.list({ story: 'body' });
+    await doc.edit({ version, edits: [{ op: 'insert_table', after: first!.ref, rows: [['New']] }] });
+
+    const saved = blocks(await documentXml(await doc.export()));
+    expect(saved.map(textOf)).toEqual(following ? ['', 'New', '', 'Existing', 'After'] : ['', 'New', '']);
+    expect(saved[0]).toContain('<w:jc w:val="center"');
+  }
+}, 30_000);
+
+test('insert_table saves the grid at the width of the section after the anchor', async () => {
+  const doc = await open(await bodyFixture(
+    `<w:p><w:pPr>${section(8640)}</w:pPr><w:r><w:t>Section end</w:t></w:r></w:p>` +
+    '<w:p><w:r><w:t>Next section</w:t></w:r></w:p>',
+  ));
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Section end').ref, rows: [['A', 'B']] }] });
+
+  const saved = blocks(await documentXml(await doc.export()));
+  expect(saved.map(textOf)).toEqual(['Section end', 'A|B', 'Next section']);
+  expect(saved[0]).toContain('<w:sectPr>');
+  expect(saved[1]).toContain('<w:tblW w:w="9360" w:type="dxa"/>');
+  expect(saved[1]).toContain('<w:gridCol w:w="4680"/><w:gridCol w:w="4680"/>');
+}, 30_000);
+
+test('insert_table refuses XML-invalid cell text and leaves the saved batch unchanged', async () => {
+  const doc = await open(await editFixture());
+  const before = await documentXml(await doc.export());
+  const version = doc.list().version;
+  const after = item(doc, 'Quarterly report').ref;
+  const errors: DocumentToolError[] = [];
+  for (const invalid of ['\u0000', '\u0008', '\u001f', '\ufffe', '\uffff', '\ud800']) {
+    errors.push(await refusal(doc.edit({ version, edits: [
+      { op: 'insert_table', after, rows: [['Valid first edit']] },
+      { op: 'insert_table', after, rows: [['Valid cell', `Invalid ${invalid}`]] },
+    ] })));
+  }
+  errors.push(await refusal(doc.edit({ version, edits: [
+    { op: 'insert_table', after, rows: [['Valid first edit']] },
+    { op: 'insert_table_row', row: item(doc, 'Q1').ref, position: 'after', cells: ['Valid cell', '\uffff'] },
+  ] })));
+
+  expect(await documentXml(await doc.export())).toBe(before);
+  expect(doc.list().version).toBe(version);
+  for (const error of errors) {
+    expect(error.code).toBe('INVALID_ARGUMENT');
+    expect(error.message).toContain('valid XML 1.0 characters');
+    expect(error.details).toMatchObject({ failedIndex: 1 });
+  }
 }, 30_000);
