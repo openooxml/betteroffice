@@ -12,7 +12,7 @@ import { useMenuTranslation } from '../i18n/useMenuTranslation';
 import { slideActionStyles } from '../components/editorChromeStyles';
 import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessViewStore';
 import { peerlessDeleteSlide, peerlessInsertSlide, peerlessMoveSlide } from './peerlessSlideCommands';
-import { activatePeerlessSlide } from './peerlessNavigation';
+import { activatePeerlessSlide, jumpPeerlessSlide, peerlessSlideKeyJump } from './peerlessNavigation';
 import { slideTitle } from './slideMirror';
 import { peerlessPainterFactories, type PeerlessPresentation } from './usePeerlessPresentation';
 
@@ -142,10 +142,20 @@ const Slide = memo(function Slide({ id, name, index, total, active, disabled, fr
     onPointerCancel={() => run.dropPrerender?.()}
     onPointerLeave={() => run.dropPrerender?.()}
     onKeyDown={(event) => {
-      if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      if (event.altKey) {
+        if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const next = index + (event.key === 'ArrowUp' ? -1 : 1);
+        if (next >= 0 && next < run.client.state.slides.length) void peerlessMoveSlide(run, id, next).catch(() => {});
+        return;
+      }
+      const jump = peerlessSlideKeyJump(event);
+      if (!jump || event.defaultPrevented || event.currentTarget.ownerDocument.activeElement !== event.currentTarget) return;
       event.preventDefault();
-      const next = index + (event.key === 'ArrowUp' ? -1 : 1);
-      if (next >= 0 && next < run.client.state.slides.length) void peerlessMoveSlide(run, id, next).catch(() => {});
+      const target = jumpPeerlessSlide(run, jump, id);
+      if (target === null) return;
+      const buttons = event.currentTarget.closest('aside')?.querySelectorAll<HTMLButtonElement>('button[data-slide-id]');
+      if (buttons) [...buttons].find((button) => button.dataset.slideId === target)?.focus();
     }}
     onClick={() => {
       const presented = !active && run.presentPrerendered?.(id) === true;

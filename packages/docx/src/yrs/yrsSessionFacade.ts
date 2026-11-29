@@ -45,6 +45,7 @@ import type {
 import type { EditSession } from './wasm/index';
 import { resolveCommentMedia } from './hostMedia';
 import { registerSessionInternals } from './sessionInternals';
+import { sectionSavePlanTestSeam } from './sectionSavePlanTestSeam';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { finalSectionStartMetadata, pageBreakTarget, sectionClosingParaIds, splitSection } from './sectionBreak';
 import type { ResidentPartMetadata } from './residentParts';
@@ -1617,6 +1618,8 @@ export function wrapSession(
     },
     paragraphSpans: (story) => JSON.parse(session.paragraph_spans(story)) as YrsParagraphLength[],
     storySegments: (story) => JSON.parse(session.story_segments(story)) as YrsStorySegment[],
+    paragraphSegments: (story, paraId) => JSON.parse(session.paragraph_segments(story, paraId)) as YrsStorySegment[] | null,
+    workCounts: () => JSON.parse(session.work_counts()) as ReturnType<YrsSession['workCounts']>,
     storiesChangedSince: (since) =>
       JSON.parse(session.stories_changed_since(since)) as { revision: number; stories: string[] },
     storySegmentUnitDigests: (story) =>
@@ -1906,6 +1909,7 @@ export function wrapSession(
     failComparedDocx: (message) => session.fail_compared_docx_json(message),
   });
 
+  sectionSavePlanTestSeam.hook?.attach(facade, session);
   return facade;
 }
 

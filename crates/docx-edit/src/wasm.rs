@@ -51,6 +51,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+mod section_plan;
+
 #[wasm_bindgen(typescript_custom_section)]
 const DECODED_FONT_FACE: &str =
     r#"export interface DecodedFontFace { font: Uint8Array; payload?: Uint8Array; }"#;
@@ -102,6 +104,13 @@ fn js_err(error: impl std::fmt::Display) -> JsValue {
 impl From<EngineError> for JsValue {
     fn from(error: EngineError) -> Self {
         match error.kind {
+            EngineErrorKind::Message
+                if docx_parse::nesting::nesting_depth_part(&error.message).is_some() =>
+            {
+                let value = js_sys::Error::new(&error.message);
+                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
+                value.into()
+            }
             EngineErrorKind::PeerMetadata { code } => {
                 let value = js_sys::Error::new(&error.message);
                 value.set_name("PeerMetadataError");
@@ -979,6 +988,24 @@ impl EditSession {
         self.core.materialize_docx().map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_document_json(input_json)
+            .map_err(js_err)
+    }
+
+    /// @internal
+    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_story_json(story_id, input_json)
+            .map_err(js_err)
+    }
+
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSession::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
@@ -1439,6 +1466,14 @@ impl EditSession {
 
     pub fn list_sections_json(&self) -> Result<String, JsValue> {
         self.core.list_sections_json().map_err(JsValue::from)
+    }
+
+    #[doc(hidden)]
+    #[wasm_bindgen(skip_typescript)]
+    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
+        section_plan::plan_json(input_json)
+            .map_err(EngineError::message)
+            .map_err(JsValue::from)
     }
 
     pub fn section_margins_json(&self) -> String {
@@ -2820,6 +2855,18 @@ impl EditSession {
         self.core.story_segments(story).map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
+        self.core
+            .paragraph_segments(story, para_id)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn work_counts(&self) -> String {
+        self.core.work_counts()
+    }
+
     /// `story_segments` split after each pilcrow into units, as one hex digest
     /// per unit: `["digest", …]`. Equal digests mean equal segments.
     pub fn story_segment_unit_digests(&self, story: &str) -> Result<String, JsValue> {
@@ -3025,20 +3072,20 @@ impl EditSession {
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_structured_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
 /// [`export_docx_structured_json`] rendered as Markdown.
 #[wasm_bindgen]
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::list_content_controls_json`]. No session is created.
 #[wasm_bindgen]
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(js_err)
+    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes that match `query` exactly.
@@ -3048,14 +3095,15 @@ pub fn find_docx_content_controls_json(
     query: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::find_docx_content_controls_json(bytes, query, options).map_err(js_err)
+    crate::session::free::find_docx_content_controls_json(bytes, query, options)
+        .map_err(JsValue::from)
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
 /// `options` is `{"maxBytes"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
@@ -3065,7 +3113,8 @@ pub fn render_docx_markdown_with_pages_json(
     content: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_with_pages_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_with_pages_json(content, options)
+        .map_err(JsValue::from)
 }
 
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when

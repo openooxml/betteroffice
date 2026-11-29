@@ -567,8 +567,10 @@ fn write_margins(writer: &mut XmlWriter, margins: Option<&CellMargins>, element:
     let values = [
         (margins.top.as_ref(), "w:top"),
         (margins.left.as_ref(), "w:left"),
+        (margins.start.as_ref(), "w:start"),
         (margins.bottom.as_ref(), "w:bottom"),
         (margins.right.as_ref(), "w:right"),
+        (margins.end.as_ref(), "w:end"),
     ];
     if !values.iter().any(|(value, _)| value.is_some()) {
         return;
@@ -748,6 +750,93 @@ mod tests {
         assert_eq!(
             serialize_table(&table, &mut context()).unwrap(),
             "<w:tbl><w:tblPr><w:tblStyle w:val=\"bad&quot;/&gt;&lt;evil&amp;\"/><w:tblW w:w=\"1008\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1008\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"
+        );
+    }
+
+    #[test]
+    fn logical_margins_keep_their_order_in_a_right_to_left_table() {
+        let table: Table = serde_json::from_value(serde_json::json!({
+            "type": "table",
+            "formatting": {"bidi": true, "cellMargins": {
+                "top": {"value": 10, "type": "dxa"},
+                "start": {"value": 20, "type": "dxa"},
+                "bottom": {"value": 30, "type": "dxa"},
+                "end": {"value": 40, "type": "dxa"}
+            }},
+            "rows": [{"type": "tableRow", "cells": [
+                {"type": "tableCell", "content": [], "formatting": {"margins": {
+                    "top": {"value": 50, "type": "dxa"},
+                    "start": {"value": 60, "type": "dxa"},
+                    "bottom": {"value": 70, "type": "dxa"},
+                    "end": {"value": 80, "type": "dxa"}
+                }}},
+                {"type": "tableCell", "content": [], "formatting": {"margins": {
+                    "start": {"value": 90, "type": "dxa"},
+                    "end": {"value": 100, "type": "dxa"}
+                }}},
+                {"type": "tableCell", "content": [], "formatting": {"margins": {
+                    "top": {"value": 110, "type": "dxa"},
+                    "left": {"value": 120, "type": "dxa"},
+                    "start": {"value": 130, "type": "dxa"},
+                    "bottom": {"value": 140, "type": "dxa"},
+                    "right": {"value": 150, "type": "dxa"},
+                    "end": {"value": 160, "type": "dxa"}
+                }}}
+            ]}]
+        }))
+        .unwrap();
+        let xml = serialize_table(&table, &mut context()).unwrap();
+        assert!(
+            xml.contains(
+                "<w:tblPr><w:bidiVisual/><w:tblCellMar>\
+                 <w:top w:w=\"10\" w:type=\"dxa\"/><w:start w:w=\"20\" w:type=\"dxa\"/>\
+                 <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:end w:w=\"40\" w:type=\"dxa\"/>\
+                 </w:tblCellMar></w:tblPr>"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                "<w:tcMar><w:top w:w=\"50\" w:type=\"dxa\"/><w:start w:w=\"60\" w:type=\"dxa\"/>\
+                 <w:bottom w:w=\"70\" w:type=\"dxa\"/><w:end w:w=\"80\" w:type=\"dxa\"/></w:tcMar>"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                "<w:tcMar><w:start w:w=\"90\" w:type=\"dxa\"/><w:end w:w=\"100\" w:type=\"dxa\"/></w:tcMar>"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                "<w:tcMar><w:top w:w=\"110\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/>\
+                 <w:start w:w=\"130\" w:type=\"dxa\"/><w:bottom w:w=\"140\" w:type=\"dxa\"/>\
+                 <w:right w:w=\"150\" w:type=\"dxa\"/><w:end w:w=\"160\" w:type=\"dxa\"/></w:tcMar>"
+            ),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn physical_cell_margin_xml_is_unchanged() {
+        let cell: TableCell = serde_json::from_value(serde_json::json!({
+            "type": "tableCell",
+            "content": [],
+            "formatting": {"margins": {
+                "top": {"value": 10, "type": "dxa"},
+                "left": {"value": 20, "type": "dxa"},
+                "bottom": {"value": 30, "type": "dxa"},
+                "right": {"value": 40, "type": "dxa"}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            serialize_table_cell(&cell, &mut context()).unwrap(),
+            "<w:tc><w:tcPr><w:tcMar>\
+             <w:top w:w=\"10\" w:type=\"dxa\"/><w:left w:w=\"20\" w:type=\"dxa\"/>\
+             <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:right w:w=\"40\" w:type=\"dxa\"/>\
+             </w:tcMar></w:tcPr><w:p/></w:tc>"
         );
     }
 
