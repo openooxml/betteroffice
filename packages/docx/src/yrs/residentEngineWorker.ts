@@ -728,7 +728,6 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           const prepared = preparedFonts.get(command);
           if (!prepared) throw new Error('Worker font environment was not prepared');
           const snapshot = fonts.commit(prepared, (faces, chains, progressive) => {
-            const previousFaces = sharedOutlineFaces;
             engine.clearFonts();
             glyphCache = null;
             setProgressiveFonts(null);
@@ -738,7 +737,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               ids: registered.ids,
               substituteOf: faces.map((font) => font instanceof Uint8Array ? undefined : font.substituteOf),
             };
-            setProgressiveFonts(openProgressiveFonts(progressive, init, previousFaces));
+            setProgressiveFonts(openProgressiveFonts(progressive, init));
             const input = JSON.parse(init.layoutInput);
             input.measurement = { ...input.measurement, fontChains: chains };
             init.layoutInput = registered.remap(JSON.stringify(input));
@@ -1437,7 +1436,7 @@ let retainedFrame: RetainedFrame | null = null;
 let glyphCache: GlyphCache | null = null;
 let echoGlyphState: EchoGlyphState | null = null;
 let progressiveFonts: ResidentProgressiveFonts | null = null;
-let sharedOutlineFaces: SharedOutlineFaces = new Map();
+const sharedOutlineFaces: SharedOutlineFaces = new Map();
 /** Set while `commandInit` builds and sends its reply: whole-face requests wait until the host knows the session. */
 let holdWholeFaceRequests = false;
 let heldWholeFaceRequest: { session: string; incarnation: number; epoch: number } | null = null;
@@ -1446,7 +1445,6 @@ let heldWholeFaceRequest: { session: string; incarnation: number; epoch: number 
 function setProgressiveFonts(next: ResidentProgressiveFonts | null): void {
   if (progressiveFonts !== next) progressiveFonts?.dispose();
   progressiveFonts = next;
-  if (!next) sharedOutlineFaces = new Map();
 }
 
 function requestWholeFaces(identity: { session: string; incarnation: number; epoch: number }): void {
@@ -1848,7 +1846,6 @@ async function handle(request: ScheduledRequest): Promise<void> {
     }
     if (openedViaSource) fontsRevision = -1;
     setFrameDisplayWindow(session, init.displayWindow, init.retainBuiltPages);
-    const previousFaces = sharedOutlineFaces;
     hydrate({
       workerAuthoritative: true, clientId: 0, state: new Uint8Array(0), selection: null,
       fonts: init.fonts, fontsRevision: 0, renderInputs: [], measureInputs: [],
@@ -1861,7 +1858,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     unsubscribe?.();
     unsubscribe = null;
     pendingUpdates = [];
-    setProgressiveFonts(openProgressiveFonts(init.progressiveFonts, init, previousFaces));
+    setProgressiveFonts(openProgressiveFonts(init.progressiveFonts, init));
     holdWholeFaceRequests = true;
     try {
       replyCommand(request.id, 'commandInitial', await bindResidentCommands(init).initial());
@@ -3372,12 +3369,11 @@ const scheduler = createResidentScheduler({
 function openProgressiveFonts(
   specs: readonly ProgressiveFontSpec[] | undefined,
   identity: { session: string; incarnation: number; epoch: number } | null,
-  shared: SharedOutlineFaces,
 ): ResidentProgressiveFonts | null {
   const owner = session;
   const slots = commandFontSlots;
   if (!owner || !slots || !specs?.length) {
-    shared.clear();
+    sharedOutlineFaces.clear();
     return null;
   }
   const fonts = new ResidentProgressiveFonts(
@@ -3392,10 +3388,9 @@ function openProgressiveFonts(
         throw error;
       }
     },
-    undefined, undefined, shared,
+    undefined, undefined, sharedOutlineFaces,
   );
   if (fonts.size === 0) return null;
-  sharedOutlineFaces = shared;
   fonts.onFilled((owners) => {
     if (session !== owner || progressiveFonts !== fonts) return;
     glyphCache?.invalidateFonts(fonts.fontIdsOf(new Set(owners)));
@@ -3902,13 +3897,12 @@ async function replySourcePreview(
     displayWindow: preview.displayWindow ?? [0, pages],
   };
   setFrameDisplayWindow(opening, init.displayWindow, false);
-  const previousFaces = sharedOutlineFaces;
   const layout = hydrate({
     workerAuthoritative: true, clientId: 0, state: new Uint8Array(0), selection: null,
     fonts: init.fonts, fontsRevision: 0, renderInputs: [], measureInputs: [],
     layoutInput: init.layoutInput, layoutWithRegions: true, layoutRevision: 1, partialDocument: cutPartial,
   }, pages, true, false, undefined, undefined, init.fontRegistrationSlots ? init : undefined);
-  setProgressiveFonts(openProgressiveFonts(preview.progressiveFonts, null, previousFaces));
+  setProgressiveFonts(openProgressiveFonts(preview.progressiveFonts, null));
   if (layout.provisional) incompleteLayout = {
     layoutInput: init.layoutInput, workerAuthoritative: true, extras: init.extras,
   };

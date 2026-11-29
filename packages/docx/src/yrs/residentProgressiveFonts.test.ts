@@ -666,7 +666,7 @@ test('default document fonts register and request only what the document draws',
     const chain = measurement.measurementConfigForRequirements(requirements)?.fontChains['calibri|0|0'];
     expect(registered).toHaveLength(2);
     expect(chain?.map(slot => registered[slot])).toEqual([regular, coreFace]);
-    expect(specs).toEqual([{ slot: chain?.[1], source }]);
+    expect(specs).toEqual([{ slot: chain![1], source }]);
     const opening = [source.ref.index, 'skeleton.bin', 'core.bin'];
     expect(requested.sort()).toEqual(urls(opening));
     requested.length = 0;
