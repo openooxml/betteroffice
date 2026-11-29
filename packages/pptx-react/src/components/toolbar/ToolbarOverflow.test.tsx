@@ -780,6 +780,30 @@ describe('PPTX toolbar overflow', () => {
     }
   });
 
+  test('keeps More open after clicking a different submenu', () => {
+    railWidth = 40;
+    const harness = testBinding();
+    const controller = createPptxCommandController();
+    controller.attach(harness.binding);
+    render(<DefaultToolbar controller={controller} />);
+    const menu = openMenu();
+    const size = within(menu).getByRole('menuitem', { name: 'Font size' });
+    act(() => size.focus());
+    key(size, 'ArrowRight');
+    const submenu = screen().getByRole('menu', { name: 'Font size' });
+    expect(submenu.contains(document.activeElement)).toBe(true);
+
+    const color = within(menu).getByRole('menuitem', { name: 'Text color' });
+    fireEvent.click(color);
+    expect(submenu.isConnected).toBe(false);
+
+    harness.update({ canUndo: false });
+    act(() => controller.refresh());
+    expect(screen().getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(screen().getByRole('menu', { name: 'Text color' })).toBeDefined();
+    expect(document.activeElement).toBe(color);
+  });
+
   test('stops observing each removed toolbar group before unmount', async () => {
     railWidth = 2000;
     const originalObserver = globalThis.ResizeObserver;

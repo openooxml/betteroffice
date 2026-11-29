@@ -3,6 +3,7 @@ import { expect, mock, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { isMacPlatform, PPTX_COMMAND_IDS } from '../commands/descriptors';
 import type { PptxCommandId } from '../commands/types';
+import { EditorToolbar, PptxCommandProvider } from '../index';
 import { PptxEditor } from '../PptxEditor';
 import type { PptxAsyncEditorApi } from './createPeerlessEditorApi';
 
@@ -78,6 +79,35 @@ test('the in-thread read-only toolbar shell disappears when Present is hidden', 
   expect(editor.firstElementChild).toBe(imageInput);
 });
 
+test.each(['worker', 'in-thread'] as const)('an external toolbar follows hidden commands from the %s editor', async (engine) => {
+  const [file, font] = await Promise.all([
+    deck(),
+    readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)),
+  ]);
+  const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={engine === 'worker'}
+      onReady={ready} toolbar={null} hiddenToolbarCommands={hiddenToolbarCommands} />
+  );
+  const view = render(ui(['bold']));
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const api = ready.mock.calls[0]![0];
+  const outside = render(
+    <PptxCommandProvider commands={api.commands}>
+      <EditorToolbar mode="commands" />
+    </PptxCommandProvider>
+  );
+  const toolbar = within(outside.getByTestId('pptx-editor-toolbar'));
+  expect(toolbar.queryByTestId('pptx-bold')).toBeNull();
+  expect(toolbar.getByTestId('pptx-italic')).toBeDefined();
+
+  view.rerender(ui(['italic']));
+  expect(toolbar.getByTestId('pptx-bold')).toBeDefined();
+  expect(toolbar.queryByTestId('pptx-italic')).toBeNull();
+  expect(ready).toHaveBeenCalledTimes(1);
+});
+
 test.each([
   ['worker', 'slideshow', 'pptx-present'],
   ['worker', 'proposalsPanel', 'pptx-proposals-button'],
@@ -132,6 +162,33 @@ test('closing the in-thread Proposals panel focuses the stage when its button is
   expect(document.activeElement).toBe(close);
   await act(async () => { fireEvent.click(close); });
   await waitFor(() => expect(view.queryByTestId('pptx-proposals-panel')).toBeNull());
+  expect(document.activeElement).toBe(view.getByRole('application'));
+});
+
+test('exiting the in-thread slideshow focuses the stage when Present is hidden', async () => {
+  const [file, font] = await Promise.all([
+    deck(),
+    readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)),
+  ]);
+  const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
+  const ready = mock(() => {});
+  const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
+    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={false}
+      onReady={ready} hiddenToolbarCommands={hiddenToolbarCommands} />
+  );
+  const view = render(ui());
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const present = view.getByTestId('pptx-present');
+  act(() => present.focus());
+  expect(document.activeElement).toBe(present);
+  fireEvent.click(present);
+  const dialog = await view.findByRole('dialog', { name: 'Slide presentation' });
+
+  view.rerender(ui(['slideshow']));
+  expect(present.isConnected).toBe(false);
+  expect(view.getByRole('dialog', { name: 'Slide presentation' })).toBe(dialog);
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(view.queryByRole('dialog', { name: 'Slide presentation' })).toBeNull();
   expect(document.activeElement).toBe(view.getByRole('application'));
 });
 
