@@ -1,9 +1,11 @@
 import { afterAll, beforeEach, expect, spyOn, test } from 'bun:test';
 import { configureFontCdn } from '@betteroffice/fonts';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { decodeFontFace } from '../../../fonts/src/decode';
+import { parseSkeleton } from '../../../fonts/src/slices';
 import {
   NATIVE_ENGINE_OBJECT_FAILED,
   NATIVE_MEMORY_BUDGET_EXCEEDED,
@@ -78,6 +80,58 @@ function fonts(engine: (fontId: number, bytes: Uint8Array) => void = () => {},
 const filling: ProgressiveFontSpec = { ...spec, fill: true };
 const chunkHits = () => index.chunks.filter((chunk) => hits.has(chunk.file)).length;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function syntheticSlices(name: string) {
+  const glyphCount = 3;
+  const prefixOffset = 32 + glyphCount * 2;
+  const prefixLength = 56;
+  const skeleton = new DataView(new ArrayBuffer(prefixOffset + prefixLength));
+  skeleton.setUint32(0, 0x424f534b);
+  skeleton.setUint16(4, 1);
+  skeleton.setUint32(8, glyphCount);
+  skeleton.setUint32(12, 12);
+  skeleton.setUint32(16, prefixLength);
+  skeleton.setUint32(20, 44);
+  skeleton.setUint32(24, prefixLength);
+  skeleton.setUint16(34, 1);
+  skeleton.setUint16(36, 2);
+  skeleton.setUint32(prefixOffset, 0x4f54544f);
+  skeleton.setUint16(prefixOffset + 4, 2);
+  skeleton.setUint32(prefixOffset + 12, 0x43464620);
+  skeleton.setUint32(prefixOffset + 20, prefixLength);
+  skeleton.setUint32(prefixOffset + 28, 0x68656164);
+  skeleton.setUint32(prefixOffset + 36, 44);
+  skeleton.setUint32(prefixOffset + 40, 12);
+
+  const chunk = (glyph: number) => {
+    const bytes = new Uint8Array(15);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, 1);
+    view.setUint32(4, glyph);
+    view.setUint32(8, 3);
+    bytes.set([0x8b, 0x16, 0x0e], 12);
+    return bytes.buffer;
+  };
+  const assets = new Map([
+    ['skeleton.bin', skeleton.buffer], ['core.bin', new ArrayBuffer(4)], ['one.bin', chunk(1)], ['two.bin', chunk(2)],
+  ]);
+  const sha256 = (bytes: ArrayBuffer) => createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+  const entry = (file: string) => {
+    const bytes = assets.get(file)!;
+    return { file, encodedLength: bytes.byteLength, byteLength: bytes.byteLength, sha256: sha256(bytes) };
+  };
+  const indexFile = `${name}.json`;
+  const index = new TextEncoder().encode(JSON.stringify({ format: 1, skeleton: entry('skeleton.bin'), core: entry('core.bin'),
+    chunks: [{ id: 1, ...entry('one.bin') }, { id: 2, ...entry('two.bin') }] }));
+  assets.set(indexFile, index.buffer);
+  const source: ProgressiveFontSpec['source'] = {
+    ref: { format: 1, index: indexFile, indexSha256: sha256(index.buffer) },
+    urls: Object.fromEntries([...assets.keys()].map(file => [file, `https://${name}.example/${file}`])),
+  };
+  return { assets, source, coreFace: new Uint8Array(parseSkeleton(new Uint8Array(skeleton.buffer)).reassemble(new Map())) };
+}
+
+const decodeSynthetic = async (bytes: ArrayBuffer) => bytes;
 
 test('a page walk collects the glyph ids of every run, including nested regions', () => {
   const page = {
@@ -412,6 +466,93 @@ test('a face filled under one font environment draws under the next without fetc
   expect(await next.resident.ensure(new Map([[21, new Set([glyphIn(41)])]]))).toEqual(new Set([21]));
   expect(hits.size).toBe(0);
   expect(next.updates.map((update) => update.fontId)).toEqual([21]);
+});
+
+test.each(['chunk URL', 'timeout'] as const)('a replacement uses the new outline source when its %s changes', async (changed) => {
+  const { assets, source } = syntheticSlices('worker-source');
+  const replacement = changed === 'chunk URL'
+    ? { ...source, urls: { ...source.urls, 'two.bin': 'https://replacement.example/two.bin' } }
+    : { ...source, timeoutMs: 1_000 };
+  const { openProgressiveFace } = await import('@betteroffice/fonts/progressive');
+  const reads: Array<{ file: string; url: string; timeoutMs?: number }> = [];
+  const load = async () => ({ openProgressiveFace,
+    async readFontAsset(file: string, url: URL, timeoutMs?: number) {
+      reads.push({ file, url: url.href, timeoutMs });
+      return assets.get(file)!.slice(0);
+    },
+  });
+  const shared: SharedOutlineFaces = new Map();
+  const open = (source: ProgressiveFontSpec['source']) => new ResidentProgressiveFonts([{ slot: 0, source }], [10], [],
+    { updateFontOutlines() {} }, decodeSynthetic, () => {}, load, shared);
+  const first = open(source);
+  try {
+    await first.ensure(new Map([[10, new Set([1])]]));
+    await first.whenInstalled();
+    expect(reads.map(read => read.file).sort()).toEqual([source.ref.index, 'skeleton.bin', 'core.bin', 'one.bin'].sort());
+  } finally { first.dispose(); }
+  const next = open(replacement);
+  try {
+    await next.ensure(new Map([[10, new Set([2])]]));
+    await next.whenInstalled();
+    expect(reads.filter(read => read.file === 'two.bin')).toEqual([
+      { file: 'two.bin', url: replacement.urls['two.bin'], timeoutMs: replacement.timeoutMs },
+    ]);
+    expect(shared.size).toBe(1);
+  } finally { next.dispose(); }
+});
+
+test('default document fonts register and request only what the document draws', async () => {
+  const { assets, source, coreFace } = syntheticSlices('ordinary-document');
+  const regular = Uint8Array.of(1, 2);
+  const loadRegular = async () => regular.buffer;
+  const sliced = (face: ProgressiveFontSpec['source']) => Object.assign(
+    async () => { throw new Error('the whole face was requested'); },
+    { slices: { ref: face.ref, base: new URL('.', face.urls[face.ref.index]!).href,
+      url: async (file: string) => new URL(face.urls[file]!), decode: decodeSynthetic, retain: false } },
+  );
+  const japanese = sliced(source);
+  const korean = sliced(syntheticSlices('unused-korean').source);
+  const registered: Uint8Array[] = [];
+  const measurement = createRustMeasureSource({ progressive: true, standIns: false,
+    bundled: { resolve: () => loadRegular,
+      resolveScriptFallback: script => script === 'cjk-jp' ? japanese : script === 'cjk-kr' ? korean : undefined },
+    engine: { registerFont: bytes => registered.push(bytes) - 1, clearFonts() {} },
+  });
+  const requested: string[] = [];
+  const fetch = spyOnFontFetch(async (input) => {
+    const url = new URL(String(input));
+    requested.push(url.href);
+    return new Response(assets.get(url.pathname.slice(1)) ?? null);
+  });
+  const requirements: ResidentFontRequirement[] = [{ key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false, scripts: ['cjk-jp'] }];
+  const urls = (files: string[]) => files.map(file => source.urls[file]).sort();
+  try {
+    await measurement.prepareFontRequirements(requirements);
+    const specs = await measurement.progressiveFonts!();
+    const chain = measurement.measurementConfigForRequirements(requirements)?.fontChains['calibri|0|0'];
+    expect(registered).toHaveLength(2);
+    expect(chain?.map(slot => registered[slot])).toEqual([regular, coreFace]);
+    expect(specs).toEqual([{ slot: chain?.[1], source }]);
+    const opening = [source.ref.index, 'skeleton.bin', 'core.bin'];
+    expect(requested.sort()).toEqual(urls(opening));
+    requested.length = 0;
+
+    const resident = new ResidentProgressiveFonts(specs, registered.map((_, id) => id), [],
+      { updateFontOutlines() {} }, decodeSynthetic, () => {});
+    try {
+      resident.scheduleFill();
+      await resident.ensure(glyphsByFont({ primitives: [
+        { kind: 'glyphRun', fontId: chain![0], glyphs: [{ id: 1 }] },
+        { kind: 'glyphRun', fontId: chain![1], glyphs: [{ id: 0 }, { id: 1 }] },
+      ] }));
+      await resident.whenInstalled();
+      await resident.whenFilled();
+      expect(requested.sort()).toEqual(urls([...opening, 'one.bin']));
+    } finally { resident.dispose(); }
+  } finally {
+    measurement.clear();
+    fetch.mockRestore();
+  }
 });
 
 test('a tracked paragraph mark in Japanese text with no default face fetches no outline chunk and draws as text', async () => {
