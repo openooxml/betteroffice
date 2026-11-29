@@ -147,7 +147,7 @@ async function readChecked<T>(
   checkCooldown?: (url: URL) => void,
 ): Promise<T> {
   if (!transport.url?.implicitCdn?.(file)) return validate(await transport.read(file));
-  const url = await transport.url(file);
+  const url = new URL((await transport.url(file)).href);
   return loadImplicitFontAsset(file, url, 'cjk', (bytes, check) => check(() => validate(bytes)),
     checkCooldown && (() => checkCooldown(url)));
 }

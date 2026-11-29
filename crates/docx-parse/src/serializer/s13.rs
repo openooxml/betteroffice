@@ -178,12 +178,53 @@ pub fn write_docx_s13_parts(
 
 /// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
 pub fn write_docx_s13_parts_with_report(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(original_parts, true);
+    crate::nesting::with_nesting_stack(depth, move || {
+        write_parts(request, original_parts, source, limits, depth)
+    })
+}
+
+fn save_limits() -> crate::ParseLimits {
+    crate::ParseLimits {
+        max_nesting_depth: crate::nesting::MAX_NESTING_CEILING,
+        ..crate::ParseLimits::default()
+    }
+}
+
+pub(crate) fn write_json_with_report(
+    request_json: &str,
+    original_docx: &[u8],
+) -> Result<(Vec<u8>, S13SaveReport), String> {
+    let original_parts = ooxml_opc::unzip_parts(original_docx)
+        .map_err(|error| ParseError::Container(error).to_string())?;
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(&original_parts, true);
+    crate::nesting::with_nesting_stack(depth, || {
+        let request =
+            crate::json::reparse_scanned_model(request_json, depth).map_err(
+                |error| match error {
+                    ParseError::Canonical(message) => message,
+                    error => error.to_string(),
+                },
+            )?;
+        write_parts(request, &original_parts, Some(original_docx), limits, depth)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn write_parts(
+    mut request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    limits: crate::ParseLimits,
+    depth: usize,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
-    let limits = crate::xml::ParseLimits::default();
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
     let mut package = Package::new(original_parts, document_path);
@@ -472,6 +513,7 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     let mut context = SerializerContext::new(&request.determinism)?;
+    context.package_depth = depth;
     context.set_document_source(
         package
             .original_bytes(&package.document_path)
@@ -650,25 +692,42 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     if request.selective.is_none() {
-        let mut footnotes = request.footnote_separators;
-        footnotes.extend(request.footnotes);
-        if let Some(bytes) = patched_parts.remove("word/footnotes.xml") {
-            package.set("word/footnotes.xml", bytes);
-        } else if !footnotes.is_empty() {
-            let xml = stories.write(&package, "word/footnotes.xml", &mut context, |context| {
-                serialize_footnotes_part(&footnotes, context)
-            })?;
-            package.set_text("word/footnotes.xml", xml);
-        }
-        let mut endnotes = request.endnote_separators;
-        endnotes.extend(request.endnotes);
-        if let Some(bytes) = patched_parts.remove("word/endnotes.xml") {
-            package.set("word/endnotes.xml", bytes);
-        } else if !endnotes.is_empty() {
-            let xml = stories.write(&package, "word/endnotes.xml", &mut context, |context| {
-                serialize_endnotes_part(&endnotes, context)
-            })?;
-            package.set_text("word/endnotes.xml", xml);
+        for (path, mut notes, content, serialize) in [
+            (
+                "word/footnotes.xml",
+                request.footnote_separators,
+                request.footnotes,
+                serialize_footnotes_part
+                    as fn(&[Note], &mut SerializerContext) -> Result<String, ParseError>,
+            ),
+            (
+                "word/endnotes.xml",
+                request.endnote_separators,
+                request.endnotes,
+                serialize_endnotes_part,
+            ),
+        ] {
+            notes.extend(content);
+            if let Some(bytes) = patched_parts.remove(path) {
+                package.set(path, bytes);
+            } else if !notes.is_empty() {
+                if let Some(source) = package
+                    .original_bytes(path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                {
+                    context.field_spans = FieldSpans::from_notes(
+                        source,
+                        path,
+                        &notes,
+                        stories.spliced.get(path).copied(),
+                    );
+                }
+                let xml = stories.write(&package, path, &mut context, |context| {
+                    serialize(&notes, context)
+                });
+                context.field_spans = FieldSpans::default();
+                package.set_text(path, xml?);
+            }
         }
     }
 
@@ -1421,7 +1480,8 @@ fn patched_paragraphs(
                     "source paragraph is missing",
                 )
             })?;
-        let patch_context = scopes.context(&part.part, span.start);
+        let mut patch_context = scopes.context(&part.part, span.start);
+        patch_context.package_depth = context.package_depth;
         match patch_paragraph_v1(&source[span], patch, &patch_context) {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
@@ -2076,10 +2136,24 @@ fn serialize_header_footer_parts(
                 continue;
             };
             let path = resolve_relative_path(&package.document_path, &relationship.target)?;
+            let source_path = package.resolve_path(&path);
+            if let Some(source) = package
+                .original_bytes(source_path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                context.field_spans = FieldSpans::from_part(
+                    source,
+                    source_path,
+                    &story.content,
+                    stories.spliced.get(source_path).copied(),
+                    |_, _| true,
+                );
+            }
             let xml = stories.write(package, &path, context, |context| {
                 serialize_header_footer_part(story, context)
-            })?;
-            package.set_text(path, xml);
+            });
+            context.field_spans = FieldSpans::default();
+            package.set_text(path, xml?);
         }
     }
     Ok(())
@@ -3822,9 +3896,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                     }
                     if let Some(text_body) = shape.text_body.as_ref() {
                         for value in &text_body.content {
-                            let block: BlockContent = serde_json::to_string(&(value.clone()))
-                                .and_then(|s| serde_json::from_str(&s))
-                                .ok()?;
+                            let block: BlockContent = BlockContent::deserialize(value).ok()?;
                             self.story(std::slice::from_ref(&block))?;
                         }
                     }
