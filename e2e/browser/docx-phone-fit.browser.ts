@@ -67,9 +67,18 @@ test.describe('docx editor on a phone', () => {
   test('a pinch changes the zoom', async ({ page }) => {
     const canvas = firstPageCanvas(page);
     const before = await readZoom(canvas);
+    const box = await renderedBox(canvas);
+    const x = box.x + box.width / 2;
+    const y = box.y + Math.min(box.height / 2, 300);
+    const points = (spread: number) => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
     const cdp = await page.context().newCDPSession(page);
     try {
-      await cdp.send('Input.synthesizePinchGesture', { x: 195, y: 400, scaleFactor: 2, relativeSpeed: 800, gestureSourceType: 'touch' });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(30) });
+      for (let step = 1; step <= 15; step++) {
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(30 + step * 8) });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     } finally {
       await cdp.detach();
     }
