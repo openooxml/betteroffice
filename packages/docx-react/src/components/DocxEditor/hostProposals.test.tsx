@@ -343,7 +343,7 @@ test('native revisions still open the sidebar with host proposals enabled', asyn
 });
 
 test('Accept All resolves the body once with the same story work at both document sizes', async () => {
-  const storyDiffs: number[] = [];
+  const storyReads: number[] = [];
   for (const paragraphCount of [3, 8]) {
     const ref = createRef<DocxEditorRef>();
     const view = render(
@@ -368,13 +368,21 @@ test('Accept All resolves the body once with the same story work at both documen
       return acceptChange(target);
     });
     const refreshSidebar = spyOn(sidebarProjection, 'extractTrackedChangesFromYrs');
+    const wholeStoryReads = [
+      listRevisions,
+      spyOn(session, 'storySegments'),
+      spyOn(session, 'paragraphSpans'),
+      spyOn(session, 'storySegmentUnitDigests'),
+      spyOn(session, 'selectionContext'),
+    ];
+    const reads = () => wholeStoryReads.reduce((total, read) => total + read.mock.calls.length, 0);
     try {
       await act(async () => {
-        const before = session.workCounts().storyDiffs;
+        const before = reads() + accept.mock.calls.length;
         acceptAll()!.click();
         expect(accept).not.toHaveBeenCalled();
         await editor.flushPendingInput();
-        storyDiffs.push(session.workCounts().storyDiffs - before);
+        storyReads.push(reads() + accept.mock.calls.length - before);
       });
       await until(() => cards().length === 0 && acceptAll() === null);
       expect(accept.mock.calls).toEqual([[expect.objectContaining({ story: 'body' })]]);
@@ -387,11 +395,11 @@ test('Accept All resolves the body once with the same story work at both documen
     } finally {
       refreshSidebar.mockRestore();
       accept.mockRestore();
-      listRevisions.mockRestore();
+      for (const read of wholeStoryReads) read.mockRestore();
       view.unmount();
     }
   }
-  expect(storyDiffs[1]).toBe(storyDiffs[0]);
+  expect(storyReads[1]).toBe(storyReads[0]);
 });
 
 test('Accept All uses the revision ID when a story also has a hidden proposal', async () => {
