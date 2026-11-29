@@ -132,6 +132,7 @@ import {
 import { useFloatingCommentBtn } from './DocxEditor/hooks/useFloatingCommentBtn';
 import { useActiveEditor } from './DocxEditor/hooks/useActiveEditor';
 import { useScrollPageInfo } from './DocxEditor/hooks/useScrollPageInfo';
+import useInitialPageFit from './DocxEditor/hooks/useInitialPageFit';
 import { DocxEditorOverlays } from './DocxEditor/DocxEditorOverlays';
 import { DocxEditorDialogs } from './DocxEditor/DocxEditorDialogs';
 import { DocxEditorToolbar } from './DocxEditor/DocxEditorToolbar';
@@ -320,7 +321,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   showRuler?: boolean;
   /** Unit for ruler display (default: 'inch') */
   rulerUnit?: 'inch' | 'cm';
-  /** Initial zoom level, clamped to 0.1 (10%) through 5 (500%) (default: 1.0) */
+  /** Initial zoom, clamped to 0.1–5. Defaults to 100% or fits wide pages to the container. */
   initialZoom?: number;
   /** Whether to show hidden (vanished) text in the layout (default: false) */
   showHiddenText?: boolean;
@@ -976,7 +977,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     marginGuideColor: _marginGuideColor,
     showRuler = false,
     rulerUnit = 'inch',
-    initialZoom = 1.0,
+    initialZoom,
     showHiddenText = false,
     readOnly: readOnlyProp = false,
     previewFirstPage = false,
@@ -1050,7 +1051,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const [state, setState] = useState<EditorState>({
     isLoading: !!documentBuffer,
     parseError: null,
-    zoom: clampZoom(initialZoom),
+    zoom: clampZoom(initialZoom ?? 1),
     paragraphIndentLeft: 0,
     paragraphIndentRight: 0,
     paragraphFirstLineIndent: 0,
@@ -2497,8 +2498,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     ? Math.round(Math.max(...sectionPageWidths) / 15)
     : DEFAULT_PAGE_WIDTH;
 
+  const fitted = useInitialPageFit(scrollContainerRef, initialZoom,
+    docBody ? maxPageWidthPx + 2 * outlineLeftAllowance : 0, state.zoom, handleZoomChange);
   const layoutMinWidth = minLayoutWidth({
-    outlineLeftAllowance,
+    outlineLeftAllowance: fitted ? outlineLeftAllowance * Math.min(state.zoom, 1) : outlineLeftAllowance,
     maxPageWidthPx,
     zoom: state.zoom,
     sidebarOpen,

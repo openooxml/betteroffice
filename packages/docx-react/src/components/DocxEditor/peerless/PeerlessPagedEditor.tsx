@@ -114,7 +114,7 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
     data-page-id={geometry.page.pageId}
     data-page-index={geometry.page.pageIndex}
     className="paged-editor__page canvas-page"
-    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: 'white', touchAction: 'pan-x pan-y', cursor: 'text',
+    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: 'white', touchAction: 'pan-x pan-y pinch-zoom', cursor: 'text',
       contentVisibility: 'auto', containIntrinsicSize: `${geometry.bounds.width}px ${geometry.bounds.height}px` }}
   >{geometry.displayPage && <CanvasPageMirror page={geometry.displayPage} active={visible && fullMirror} visible={visible}
     noteAnchorRevision={noteAnchorRevision} hold={hold} />}
@@ -829,7 +829,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, autoFocus, inputRef, onRe
     dragPointer.current = null;
     endDrag();
     if (touchSelection.current) {
-      touchSelection.current.style.touchAction = 'pan-x pan-y';
+      touchSelection.current.style.touchAction = 'pan-x pan-y pinch-zoom';
       touchSelection.current = null;
     }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -842,7 +842,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, autoFocus, inputRef, onRe
         pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder}
         onPasteOptionsLiveChange={binding.setPasteOptionsLive}
         caretHostRef={column} zoom={zoom} onNavigateCell={onNavigateCell} />
-      <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} style={{ position: 'relative', width, height, transform: `scale(${zoom})`, transformOrigin: 'top left', touchAction: 'pan-x pan-y' }}
+      <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} style={{ position: 'relative', width, height, transform: `scale(${zoom})`, transformOrigin: 'top left', touchAction: 'pan-x pan-y pinch-zoom' }}
         onMouseDown={(event) => {
           if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, [data-docx-escape-layer]')) event.preventDefault();
         }}
