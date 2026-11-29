@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::block::{BlockContent, is_bookmark_block, story_block_elements, table_part_elements};
 use crate::inline::{ComplexField, InlineNode, RunContent, parse_run};
+use crate::notes::{Note, parse_note_type};
 use crate::paragraph::{Paragraph, ParagraphContent, TrackedInline, parse_tracked_change_info};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::paragraph_patch::{DonorV1, ParagraphPatchV1};
@@ -29,6 +30,19 @@ pub(super) struct FieldParagraph {
 struct SourceEdits<'a> {
     removed: HashSet<u32>,
     patches: HashMap<u32, &'a ParagraphPatchV1>,
+}
+
+impl<'a> SourceEdits<'a> {
+    fn new(part: Option<&'a S13SplicedPart>) -> Self {
+        part.map_or_else(Self::default, |part| Self {
+            removed: part.removed.iter().copied().collect(),
+            patches: part
+                .paragraph_patches
+                .iter()
+                .map(|patch| (patch.ordinal, patch))
+                .collect(),
+        })
+    }
 }
 
 pub(super) fn paragraph_key(paragraph: &Paragraph) -> usize {
@@ -66,6 +80,14 @@ struct Opening {
     instruction: String,
     direct: bool,
     separated: bool,
+}
+
+type ProjectedOpening<'a> = (&'a XmlElement, &'a Paragraph, usize);
+
+#[derive(Clone, Copy)]
+enum StoryBoundary {
+    Body,
+    Independent,
 }
 
 struct Closing<'a> {
@@ -329,35 +351,17 @@ fn live_anchor(paragraph: &Paragraph) -> Option<&str> {
     }))
 }
 
-fn project_paragraphs(
-    source: &[(Vec<u32>, &XmlElement)],
-    model: &[BlockContent],
-    paragraphs: &[Option<SourceParagraph<'_>>],
+fn project_paragraph_identities<'a>(
+    source: impl Iterator<Item = &'a XmlElement> + Clone,
+    model: impl Iterator<Item = Option<&'a Paragraph>> + Clone,
     removed: &HashSet<u32>,
 ) -> Vec<Option<usize>> {
-    let ordinals = unique(model.iter().map(|block| paragraph(block)?.source_ordinal));
-    let ids = unique(
-        model
-            .iter()
-            .map(|block| parse_paragraph_id(paragraph(block)?.para_id.as_deref()?)),
-    );
-    let source_ids = unique(source.iter().map(|(_, element)| source_id(element)));
-    let controls = unique(model.iter().map(|block| match block {
-        BlockContent::BlockSdt(sdt) => sdt.properties.id.map(f64::to_bits),
-        _ => None,
-    }));
-    let source_controls = unique(source.iter().map(|(_, element)| control_id(element)));
-    let mut matches: Vec<_> = source
-        .iter()
+    let ordinals = unique(model.clone().map(|paragraph| paragraph?.source_ordinal));
+    let ids = unique(model.map(|paragraph| parse_paragraph_id(paragraph?.para_id.as_deref()?)));
+    let source_ids = unique(source.clone().map(source_id));
+    source
         .enumerate()
-        .map(|(index, (_, element))| {
-            if let Some(id) = control_id(element) {
-                return if source_controls.get(&id) == Some(&Some(index)) {
-                    controls.get(&id).copied().flatten()
-                } else {
-                    None
-                };
-            }
+        .map(|(index, element)| {
             let ordinal = element.paragraph_ordinal?;
             if removed.contains(&ordinal) {
                 return None;
@@ -371,7 +375,30 @@ fn project_paragraphs(
                 }
             })
         })
-        .collect();
+        .collect()
+}
+
+fn project_paragraphs(
+    source: &[(Vec<u32>, &XmlElement)],
+    model: &[BlockContent],
+    paragraphs: &[Option<SourceParagraph<'_>>],
+    removed: &HashSet<u32>,
+) -> Vec<Option<usize>> {
+    let mut matches = project_paragraph_identities(
+        source.iter().map(|(_, element)| *element),
+        model.iter().map(paragraph),
+        removed,
+    );
+    let controls = unique(model.iter().map(|block| match block {
+        BlockContent::BlockSdt(sdt) => sdt.properties.id.map(f64::to_bits),
+        _ => None,
+    }));
+    let source_controls = unique(source.iter().map(|(_, element)| control_id(element)));
+    for (id, index) in source_controls {
+        if let Some(index) = index {
+            matches[index] = controls.get(&id).copied().flatten();
+        }
+    }
     let is_removed = |index: usize| {
         source[index]
             .1
@@ -482,10 +509,108 @@ fn control_id(element: &XmlElement) -> Option<u64> {
     crate::xml::parse_javascript_integer_prefix(value).map(f64::to_bits)
 }
 
+fn note_id(id: f64) -> u64 {
+    (id + 0.0).to_bits()
+}
+
 fn paragraph(block: &BlockContent) -> Option<&Paragraph> {
     match block {
         BlockContent::Paragraph(paragraph) => Some(paragraph),
         _ => None,
+    }
+}
+
+fn opening_field<'a>(
+    paragraph: &'a Paragraph,
+    instruction: &str,
+) -> Option<(usize, &'a ComplexField)> {
+    paragraph
+        .content
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, child)| match child {
+            ParagraphContent::Inline(InlineNode::ComplexField(field))
+                if field.instruction.trim() == instruction.trim() && spans_paragraphs(field) =>
+            {
+                Some((index, field.as_ref()))
+            }
+            _ => None,
+        })
+}
+
+fn table_closing_run(table: &XmlElement) -> Option<(&XmlElement, &XmlElement)> {
+    let mut stack = vec![(table, None, None)];
+    let mut depth = 0;
+    let mut closing = None;
+    while let Some((element, paragraph, parent)) = stack.pop() {
+        let paragraph = if element.name == "w:p" {
+            Some(element)
+        } else {
+            paragraph
+        };
+        if element.local_name() == "fldChar" {
+            match element.attribute(Some("w"), "fldCharType") {
+                Some("begin") => depth += 1,
+                Some("end") if depth > 0 => depth -= 1,
+                Some("end") if closing.is_none() => closing = Some((paragraph?, parent?)),
+                Some("end" | "separate") if depth == 0 => return None,
+                _ => {}
+            }
+        }
+        let children: Vec<_> = element.child_elements().collect();
+        stack.extend(
+            children
+                .into_iter()
+                .rev()
+                .map(|child| (child, paragraph, Some(element))),
+        );
+    }
+    closing.filter(|_| depth == 0)
+}
+
+fn source_table_paragraphs<'a>(
+    table: &'a XmlElement,
+    target: &XmlElement,
+    paragraphs: &mut Vec<&'a XmlElement>,
+) -> Option<usize> {
+    let mut closer = None;
+    for (_, row) in table_part_elements(table, "tr") {
+        for (_, cell) in table_part_elements(row, "tc") {
+            let blocks = story_block_elements(cell);
+            for (index, &(_, element)) in blocks.iter().enumerate() {
+                match element.name.as_str() {
+                    "w:p" => {
+                        if std::ptr::eq(element, target)
+                            && !crosses_inline_bookmark(&blocks[..=index])
+                        {
+                            closer = Some(paragraphs.len());
+                        }
+                        paragraphs.push(element);
+                    }
+                    "w:tbl" => {
+                        closer = source_table_paragraphs(element, target, paragraphs).or(closer);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    closer
+}
+
+fn model_table_paragraphs<'a>(table: &'a Table, paragraphs: &mut Vec<&'a Paragraph>) {
+    for block in table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .flat_map(|cell| &cell.content)
+    {
+        match block {
+            BlockContent::Paragraph(paragraph) => paragraphs.push(paragraph),
+            BlockContent::Table(table) => model_table_paragraphs(table, paragraphs),
+            _ => {}
+        }
     }
 }
 
@@ -866,28 +991,103 @@ impl FieldSpans {
         part: Option<&S13SplicedPart>,
         selected: impl Fn(&XmlElement, &Paragraph) -> bool,
     ) -> Self {
+        Self::from_part(source, "word/document.xml", model, part, selected)
+    }
+
+    pub(super) fn from_part(
+        source: &str,
+        path: &str,
+        model: &[BlockContent],
+        part: Option<&S13SplicedPart>,
+        selected: impl Fn(&XmlElement, &Paragraph) -> bool,
+    ) -> Self {
         if !source.contains("fldChar") || !story_has_span(model) {
             return Self::default();
         }
         let limits = ParseLimits::default();
-        let Ok(xml) = parse_xml(
-            source.as_bytes(),
-            "word/document.xml",
-            &mut ParseBudget::new(&limits),
-        ) else {
+        let Ok(xml) = parse_xml(source.as_bytes(), path, &mut ParseBudget::new(&limits)) else {
             return Self::default();
         };
         let mut plan = Self::default();
-        if let Some(body) = xml.root().and_then(|root| root.child("w", "body")) {
-            let edits = part.map_or_else(SourceEdits::default, |part| SourceEdits {
-                removed: part.removed.iter().copied().collect(),
-                patches: part
-                    .paragraph_patches
-                    .iter()
-                    .map(|patch| (patch.ordinal, patch))
-                    .collect(),
-            });
-            plan.plan_story(&story_block_elements(body), model, &edits, &selected);
+        let story = xml.root().and_then(|root| match root.local_name() {
+            "document" => root.child("w", "body"),
+            "hdr" | "ftr" => Some(root),
+            _ => None,
+        });
+        if let Some(story) = story {
+            plan.plan_story(
+                &story_block_elements(story),
+                model,
+                &SourceEdits::new(part),
+                &selected,
+                if story.local_name() == "body" {
+                    StoryBoundary::Body
+                } else {
+                    StoryBoundary::Independent
+                },
+            );
+        }
+        plan
+    }
+
+    pub(super) fn from_notes(
+        source: &str,
+        path: &str,
+        notes: &[Note],
+        part: Option<&S13SplicedPart>,
+    ) -> Self {
+        let mut plan = Self::default();
+        if !source.contains("fldChar") {
+            return plan;
+        }
+        let model_ids = unique(
+            notes
+                .iter()
+                .map(|note| (!note.is_separator()).then_some(note_id(note.id))),
+        );
+        let mut notes = notes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, note)| {
+                let id = note_id(note.id);
+                (model_ids.get(&id) == Some(&Some(index))
+                    && note.verbatim_xml.is_none()
+                    && story_has_span(&note.content))
+                .then_some((id, note))
+            })
+            .peekable();
+        if notes.peek().is_none() {
+            return plan;
+        }
+        let limits = ParseLimits::default();
+        let Ok(xml) = parse_xml(source.as_bytes(), path, &mut ParseBudget::new(&limits)) else {
+            return plan;
+        };
+        let Some(root) = xml.root() else { return plan };
+        let note_name = match root.local_name() {
+            "footnotes" => "footnote",
+            "endnotes" => "endnote",
+            _ => return plan,
+        };
+        let source_notes: Vec<_> = root
+            .children_named("w", note_name)
+            .filter(|note| parse_note_type(note.attribute(Some("w"), "type")) == "normal")
+            .collect();
+        let source_ids = unique(source_notes.iter().map(|note| {
+            note.parse_numeric_attribute(Some("w"), "id", 1.0)
+                .map(note_id)
+        }));
+        let edits = SourceEdits::new(part);
+        for (id, note) in notes {
+            if let Some(index) = source_ids.get(&id).copied().flatten() {
+                plan.plan_story(
+                    &story_block_elements(source_notes[index]),
+                    &note.content,
+                    &edits,
+                    &|_, _| true,
+                    StoryBoundary::Independent,
+                );
+            }
         }
         plan
     }
@@ -899,7 +1099,13 @@ impl FieldSpans {
     ) -> Self {
         let mut plan = Self::default();
         if story_has_span(model) {
-            plan.plan_story(source, model, &SourceEdits::default(), &selected);
+            plan.plan_story(
+                source,
+                model,
+                &SourceEdits::default(),
+                &selected,
+                StoryBoundary::Body,
+            );
         }
         plan
     }
@@ -927,9 +1133,59 @@ impl FieldSpans {
                         &cell.content,
                         edits,
                         selected,
+                        StoryBoundary::Independent,
                     );
                 }
             }
+        }
+    }
+
+    fn plan_table_closing(
+        &mut self,
+        source: &XmlElement,
+        table: &Table,
+        opener: ProjectedOpening<'_>,
+        edits: &SourceEdits<'_>,
+        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+    ) {
+        let Some((target, run)) = table_closing_run(source) else {
+            return;
+        };
+        let mut source_paragraphs = Vec::new();
+        let Some(index) = source_table_paragraphs(source, target, &mut source_paragraphs) else {
+            return;
+        };
+        let entry = SourceParagraph::read(index, target);
+        let [Some(closing)] = entry.closings.as_slice() else {
+            return;
+        };
+        if !std::ptr::eq(closing.run, run) {
+            return;
+        }
+        let mut model_paragraphs = Vec::new();
+        model_table_paragraphs(table, &mut model_paragraphs);
+        let matches = project_paragraph_identities(
+            source_paragraphs.iter().copied(),
+            model_paragraphs.iter().copied().map(Some),
+            &edits.removed,
+        );
+        if let Some(closer) = matches[index].map(|index| model_paragraphs[index])
+            && closer
+                .source_ordinal
+                .is_none_or(|ordinal| Some(ordinal) == target.paragraph_ordinal)
+        {
+            let patch = target
+                .paragraph_ordinal
+                .and_then(|id| edits.patches.get(&id).copied());
+            self.plan_pair(
+                opener,
+                (target, closer),
+                closing,
+                &entry.text,
+                None,
+                patch,
+                selected,
+            );
         }
     }
 
@@ -939,6 +1195,7 @@ impl FieldSpans {
         model: &[BlockContent],
         edits: &SourceEdits<'_>,
         selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        boundary: StoryBoundary,
     ) {
         let mut paragraphs: Vec<_> = source
             .iter()
@@ -961,14 +1218,14 @@ impl FieldSpans {
                 Some(*group)
             })
             .collect();
-        let mut pending = None;
+        let mut pending: Option<Opening> = None;
         for (end, entry) in paragraphs.iter_mut().enumerate() {
             let Some(entry) = entry else {
                 let element = source[end].1;
                 if matches!(element.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
                     continue;
                 }
-                pending = None;
+                let opening = pending.take();
                 if let Some(index) = matches[end] {
                     match &model[index] {
                         BlockContent::BlockSdt(sdt) if story_has_span(&sdt.content) => {
@@ -978,11 +1235,32 @@ impl FieldSpans {
                                     &sdt.content,
                                     edits,
                                     selected,
+                                    StoryBoundary::Independent,
                                 );
                             }
                         }
                         BlockContent::Table(table) => {
+                            let opener = opening
+                                .filter(|_| matches!(boundary, StoryBoundary::Body))
+                                .and_then(|opening| {
+                                    let owner = matches[opening.block]?;
+                                    let opener = paragraph(&model[owner])?;
+                                    let (field_index, field) =
+                                        opening_field(opener, &opening.instruction)?;
+                                    let result = field.structured_result.as_ref()?;
+                                    let count = result
+                                        .block_count
+                                        .or_else(|| result.blocks.as_ref().map(Vec::len))?;
+                                    (owner < index
+                                        && count == index - owner
+                                        && model_groups[owner] + 1 == model_groups[index]
+                                        && !crosses_inline_bookmark(&source[opening.block..end]))
+                                    .then_some((source[opening.block].1, opener, field_index))
+                                });
                             self.plan_table(element, table, edits, selected);
+                            if let Some(opener) = opener {
+                                self.plan_table_closing(element, table, opener, edits, selected);
+                            }
                         }
                         _ => {}
                     }
@@ -990,9 +1268,8 @@ impl FieldSpans {
                 continue;
             };
             if !entry.closings.is_empty() {
-                if let (Some(opening), [Some(closing)]) =
-                    (pending.take(), entry.closings.as_slice())
-                {
+                let opening = pending.take();
+                if let (Some(opening), [Some(closing)]) = (opening, entry.closings.as_slice()) {
                     let ordinal = source[end].1.paragraph_ordinal;
                     let deleted = ordinal.is_some_and(|id| edits.removed.contains(&id));
                     let patch = ordinal.and_then(|id| edits.patches.get(&id).copied());
@@ -1059,14 +1336,7 @@ impl FieldSpans {
         let Some(opener) = paragraph(&model[owner]) else {
             return;
         };
-        let Some(field) = opener.content.iter().rposition(|child| {
-            matches!(
-                child,
-                ParagraphContent::Inline(InlineNode::ComplexField(field))
-                    if field.instruction.trim() == opening.instruction.trim()
-                        && spans_paragraphs(field)
-            )
-        }) else {
+        let Some((field, _)) = opening_field(opener, &opening.instruction) else {
             return;
         };
         let (target_source, target, removed) = match matches[end] {
@@ -1103,13 +1373,36 @@ impl FieldSpans {
         let Some(closer) = paragraph(&model[target]) else {
             return;
         };
-        let writes_opener = selected(source[opening.block].1, opener);
-        let writes_closer = selected(source[end].1, closer);
+        self.plan_pair(
+            (source[opening.block].1, opener, field),
+            (source[end].1, closer),
+            closing,
+            text,
+            removed.then_some(source[target_source].1),
+            patch,
+            selected,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_pair(
+        &mut self,
+        (source_opener, opener, field): ProjectedOpening<'_>,
+        (source_closer, closer): (&XmlElement, &Paragraph),
+        closing: &Closing<'_>,
+        text: &str,
+        removed_to: Option<&XmlElement>,
+        patch: Option<&ParagraphPatchV1>,
+        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+    ) {
+        let removed = removed_to.is_some();
+        let writes_opener = selected(source_opener, opener);
+        let writes_closer = selected(source_closer, closer);
         if !removed && !writes_opener && !writes_closer {
             return;
         }
         if removed || (writes_closer && !has_end(closer)) {
-            let Some(content) = place_closing(source[end].1, closer, closing, text, removed, patch)
+            let Some(content) = place_closing(source_closer, closer, closing, text, removed, patch)
             else {
                 return;
             };
@@ -1118,23 +1411,21 @@ impl FieldSpans {
                 return;
             }
             entry.closing = Some(content);
-            if removed
-                && let Some(ordinal) = closer
-                    .source_ordinal
-                    .or(source[target_source].1.paragraph_ordinal)
+            if let Some(target_source) = removed_to
+                && let Some(ordinal) = closer.source_ordinal.or(target_source.paragraph_ordinal)
             {
                 self.carried.insert(ordinal);
             }
         }
         self.paired.extend(
             [
-                source[opening.block].1.paragraph_ordinal,
-                source[end].1.paragraph_ordinal,
+                source_opener.paragraph_ordinal,
+                source_closer.paragraph_ordinal,
             ]
             .into_iter()
             .flatten(),
         );
-        if removed && let Some(ordinal) = source[end].1.paragraph_ordinal {
+        if removed && let Some(ordinal) = source_closer.paragraph_ordinal {
             self.moved.insert(ordinal);
         }
         if writes_opener {

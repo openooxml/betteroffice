@@ -56,15 +56,83 @@ impl<'de> Deserialize<'de> for BlockContent {
         D: serde::Deserializer<'de>,
     {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let decoded = match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("paragraph") => Deserialize::deserialize(&value).map(Self::Paragraph),
-            Some("table") => Deserialize::deserialize(&value).map(Self::Table),
-            Some("blockSdt") => Deserialize::deserialize(&value).map(Self::BlockSdt),
-            Some("rawXml") => Deserialize::deserialize(&value).map(Self::RawXml),
-            _ => return Err(serde::de::Error::custom("invalid block type")),
-        };
-        decoded.map_err(serde::de::Error::custom)
+        decode_block(value).map_err(serde::de::Error::custom)
     }
+}
+
+fn decode_block(value: serde_json::Value) -> serde_json::Result<BlockContent> {
+    use serde_json::Value;
+
+    enum Pending {
+        Block(Value),
+        Control(Arc<BlockSdt>, usize),
+        Table(Arc<Table>, Vec<usize>),
+    }
+
+    let mut pending = vec![Pending::Block(value)];
+    let mut blocks = Vec::new();
+    while let Some(task) = pending.pop() {
+        let block = match task {
+            Pending::Block(mut value) => match value.get("type").and_then(Value::as_str) {
+                Some("paragraph") => BlockContent::Paragraph(serde_json::from_value(value)?),
+                Some("rawXml") => BlockContent::RawXml(serde_json::from_value(value)?),
+                Some("blockSdt") => {
+                    let children = value
+                        .get_mut("content")
+                        .and_then(Value::as_array_mut)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
+                    pending.push(Pending::Control(
+                        serde_json::from_value(value)?,
+                        children.len(),
+                    ));
+                    pending.extend(children.into_iter().rev().map(Pending::Block));
+                    continue;
+                }
+                Some("table") => {
+                    let cells = value
+                        .get_mut("rows")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row.get_mut("cells").and_then(Value::as_array_mut))
+                        .flatten();
+                    let mut lengths = Vec::new();
+                    let mut children = Vec::new();
+                    for cell in cells {
+                        if let Some(content) = cell.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            lengths.push(content.len());
+                            children.append(content);
+                        }
+                    }
+                    pending.push(Pending::Table(serde_json::from_value(value)?, lengths));
+                    pending.extend(children.into_iter().rev().map(Pending::Block));
+                    continue;
+                }
+                _ => return Err(serde::de::Error::custom("invalid block type")),
+            },
+            Pending::Control(mut control, length) => {
+                Arc::make_mut(&mut control).content = blocks.split_off(blocks.len() - length);
+                BlockContent::BlockSdt(control)
+            }
+            Pending::Table(mut table, lengths) => {
+                let start = blocks.len() - lengths.iter().sum::<usize>();
+                let mut children = blocks.drain(start..);
+                for (cell, length) in Arc::make_mut(&mut table)
+                    .rows
+                    .iter_mut()
+                    .flat_map(|row| &mut row.cells)
+                    .zip(lengths)
+                {
+                    cell.content = children.by_ref().take(length).collect();
+                }
+                BlockContent::Table(table)
+            }
+        };
+        blocks.push(block);
+    }
+    Ok(blocks.pop().unwrap())
 }
 
 impl BlockContent {
@@ -346,29 +414,7 @@ impl StoryParser<'_, '_> {
             }
             self.budget.charge_block(self.part)?;
             let mut parsed = match child.local_name() {
-                "p" => {
-                    let mut drawing = DrawingContext {
-                        media: self.media,
-                        charts: self.charts,
-                        smart_art: &mut *self.smart_art,
-                    };
-                    let mut paragraph = parse_paragraph_with_story_context(
-                        child,
-                        self.relationships,
-                        self.theme,
-                        self.styles,
-                        self.doc_defaults,
-                        self.numbering,
-                        self.part,
-                        self.budget,
-                        self.ids,
-                        Some(&mut drawing),
-                        context,
-                        depth,
-                    )?;
-                    self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
-                    BlockContent::Paragraph(Arc::new(paragraph))
-                }
+                "p" => self.parse_story_paragraph(child, depth, context)?,
                 "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
                 "sdt" => {
                     BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?))
@@ -420,6 +466,36 @@ impl StoryParser<'_, '_> {
 
         attach_recorded_field_blocks(&mut content, records);
         Ok((content, read, budget_stopped))
+    }
+
+    #[inline(never)]
+    fn parse_story_paragraph(
+        &mut self,
+        child: &XmlElement,
+        depth: usize,
+        context: StoryContext,
+    ) -> Result<BlockContent, ParseError> {
+        let mut drawing = DrawingContext {
+            media: self.media,
+            charts: self.charts,
+            smart_art: &mut *self.smart_art,
+        };
+        let mut paragraph = parse_paragraph_with_story_context(
+            child,
+            self.relationships,
+            self.theme,
+            self.styles,
+            self.doc_defaults,
+            self.numbering,
+            self.part,
+            self.budget,
+            self.ids,
+            Some(&mut drawing),
+            context,
+            depth,
+        )?;
+        self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
+        Ok(BlockContent::Paragraph(Arc::new(paragraph)))
     }
 
     fn parse_block_sdt(
