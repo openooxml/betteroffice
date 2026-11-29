@@ -310,7 +310,7 @@ test('every public ref API is classified for replica access', async () => {
   ].sort());
 });
 
-test('readRevisions groups tracked changes at the flushed version and keeps ids across untracked edits', async () => {
+test('readRevisions groups tracked changes by revision id and keeps ids across untracked edits', async () => {
   const { api, session, replica, release, pagedEditorRef } = await pendingReplica('editing');
   const ready = api.readParagraphs({ view: 'accepted' });
   replica.start();
@@ -347,20 +347,35 @@ test('readRevisions groups tracked changes at the flushed version and keeps ids 
   expect(session.resolveComment(String(commentId))).toContainEqual(expect.objectContaining({ story: 'body' }));
 
   const first = await api.readRevisions();
-  expect(first.version).toBe(session.version());
-  const byKind = new Map(first.revisions.map((revision) => [revision.kind, revision]));
-  expect(byKind.get('deletion')).toMatchObject({ author: 'Ann', date: suggest.date, preview: 'beta' });
-  expect(byKind.get('insertion')!.preview).toContain('BETA');
+  expect(new Set(first.revisions.map(({ id }) => id))).toEqual(
+    new Set(session.listRevisions().map((site) => site.revisionId))
+  );
+  expect(first.revisions.reduce((count, revision) => count + revision.sites.length, 0))
+    .toBe(session.listRevisions().length);
+  const replaced = first.revisions.find((revision) =>
+    revision.sites.some((site) => site.preview === 'beta'))!;
+  expect(replaced).toMatchObject({ author: 'Ann', date: suggest.date });
+  expect(replaced.sites).toHaveLength(2);
+  expect(replaced.kind).toBe(replaced.sites[0]!.kind);
+  expect(replaced.sites.map((site) => site.kind).sort()).toEqual(['deletion', 'insertion']);
+  expect(replaced.sites.map((site) => site.preview).sort()).toEqual(['BETA', 'beta']);
+  expect(replaced.preview).toBe(replaced.sites.map((site) => site.preview).join(' '));
+  const inserted = first.revisions.find((revision) => revision.preview === '!')!;
+  expect(inserted).toMatchObject({ kind: 'insertion' });
+  expect(inserted.sites).toHaveLength(1);
+  expect(first.revisions.some((revision) => revision.preview.includes('Check'))).toBe(false);
   for (const revision of first.revisions) {
-    expect(revision.ranges.length).toBeGreaterThan(0);
-    expect(revision.id).toBe(session.listRevisions().find((site) => site.revisionId === revision.id)?.revisionId);
+    for (const site of revision.sites) expect(site.range.story).toBe('body');
   }
-  expect(new Set(first.revisions.map(({ id }) => id)).size).toBe(first.revisions.length);
 
   const editor = pagedEditorRef.current!;
-  editor.scrollToChangeId = (revisionId) =>
-    session.listRevisions().some((site) => site.revisionId === String(revisionId));
-  expect(await api.scrollToChange(first.revisions[0]!.id)).toBe(true);
+  const scrolled: string[] = [];
+  editor.scrollToChangeId = (revisionId) => {
+    scrolled.push(String(revisionId));
+    return session.listRevisions().some((site) => site.revisionId === String(revisionId));
+  };
+  expect(await api.scrollToChange(replaced.id)).toBe(true);
+  expect(scrolled).toEqual([replaced.id]);
   expect(await api.scrollToChange('no-such-revision')).toBe(false);
 
   act(() => {
@@ -368,8 +383,6 @@ test('readRevisions groups tracked changes at the flushed version and keeps ids 
   });
   const second = await api.readRevisions();
   expect(second.revisions.map(({ id }) => id)).toEqual(first.revisions.map(({ id }) => id));
-  expect(second.version).toBe(session.version());
-  expect(second.version).not.toBe(first.version);
 });
 
 test('async reads, exports and write refusals wait for the main replica while save stays independent', async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { YrsRevisionInfo } from './index';
+import type { YrsRevisionInfo } from '@betteroffice/docx/yrs';
 import { groupRevisions } from './revisionGroups';
 
 const site = (
@@ -25,7 +25,7 @@ const site = (
 
 test('groups nonadjacent sites of one revision in first-site order', () => {
   const revisions = groupRevisions([
-    site('2', 'insertion', 'p1', 0, 'new '),
+    site('2', 'insertion', 'p1', 0, 'new'),
     site('5', 'deletion', 'p1', 9, 'old'),
     site('2', 'insertion', 'p2', 3, 'text'),
   ]);
@@ -36,10 +36,22 @@ test('groups nonadjacent sites of one revision in first-site order', () => {
     date: '2026-09-29T12:00:00Z',
     preview: 'new text',
   });
-  expect(revisions[0]!.ranges).toHaveLength(2);
-  expect(revisions[0]!.ranges[1]!.start).toEqual({ paraId: 'p2', offset: 3 });
+  expect(revisions[0]!.sites).toHaveLength(2);
+  expect(revisions[0]!.sites[0]).toMatchObject({ kind: 'insertion', preview: 'new' });
+  expect(revisions[0]!.sites[1]!.range.start).toEqual({ paraId: 'p2', offset: 3 });
   expect(revisions[1]).toMatchObject({ kind: 'deletion', preview: 'old' });
-  expect(revisions[1]!.ranges).toHaveLength(1);
+  expect(revisions[1]!.sites).toHaveLength(1);
+});
+
+test('keeps mixed site kinds under the first site kind', () => {
+  const [revision] = groupRevisions([
+    site('9', 'deletion', 'p1', 6, 'beta'),
+    site('9', 'insertion', 'p1', 6, 'BETA'),
+  ]);
+  expect(revision!.kind).toBe('deletion');
+  expect(revision!.sites.map(({ kind }) => kind)).toEqual(['deletion', 'insertion']);
+  expect(revision!.sites.map(({ preview }) => preview)).toEqual(['beta', 'BETA']);
+  expect(revision!.preview).toBe('beta BETA');
 });
 
 test('caps the joined preview at 80 code points and nulls an empty date', () => {
@@ -48,7 +60,7 @@ test('caps the joined preview at 80 code points and nulls an empty date', () => 
     site('1', 'insertion', 'p1', 50, 'x'.repeat(50), ''),
   ]);
   expect([...revision!.preview]).toHaveLength(80);
-  expect(revision!.preview.startsWith('😀'.repeat(50))).toBe(true);
+  expect(revision!.preview.startsWith(`${'😀'.repeat(50)} `)).toBe(true);
   expect(revision!.date).toBeNull();
 });
 

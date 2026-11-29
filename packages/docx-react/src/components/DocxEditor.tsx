@@ -34,7 +34,6 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
-  DocxRevision,
   DocxValidationResult,
   YrsLoc,
   YrsSession,
@@ -197,7 +196,8 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
-export type { DocxRevision } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from './DocxEditor/revisionGroups';
+import type { DocxRevision } from './DocxEditor/revisionGroups';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -585,10 +585,10 @@ export interface DocxEditorRef {
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
   /**
-   * Flushes pending input, then reads the pending tracked changes with the version they were
-   * read at, one entry per revision id. Revisions owned by host proposals are left out.
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
+   * Revisions owned by host proposals are left out.
    */
-  readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
+  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */

@@ -7,7 +7,7 @@ import type { ResidentPartGeometry, ResidentPartMetadata } from './residentParts
 import type { ResidentControlSnapshot } from './residentControls';
 import type { ResidentPropertyTarget, ResidentPropertySnapshot } from './residentProperties';
 import type { ResidentSectionSnapshot } from './residentSections';
-import type { YrsStoryRange, YrsTableRange } from './index';
+import type { YrsRevisionInfo, YrsStoryRange, YrsTableRange } from './index';
 import type { DocxReviewSnapshot, DocxReviewTarget, DocxReviewTargetRanges } from './residentReview';
 import type { ResidentCommentInsertionRange } from './residentCommentProjection';
 import type { DocxToolbarMetadata } from './residentToolbarMetadata';
@@ -41,7 +41,6 @@ import type { DocxPageExportOptions } from './pagedExport';
 import type { DocxContentControlQuery, DocxContentControlsOptions, DocxContentControlsResult } from './contentControls';
 import type { DocxSourceOpenRequest, DocxSourcePreviewOptions } from './residentSource';
 import type { DocxFontEnvironmentEvent, DocxFontEnvironmentSnapshot } from './residentFontEnvironment';
-import type { DocxRevision } from './revisionGroups';
 /** @internal */
 export interface ResidentEngineWorkerFontSync {
     fontsBaseRevision?: number;
@@ -300,10 +299,7 @@ export interface DocxDocumentReadValues {
         results: DocxParagraphAnchorResult[];
     };
     readParagraphs: DocxReadParagraphsResult;
-    readRevisions: {
-        version: string;
-        revisions: DocxRevision[];
-    };
+    readRevisions: YrsRevisionInfo[];
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;

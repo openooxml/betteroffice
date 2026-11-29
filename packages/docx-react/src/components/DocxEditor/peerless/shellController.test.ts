@@ -489,26 +489,32 @@ test('sync model APIs fail loudly and async reads flush worker input', async () 
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-test('readRevisions flushes worker input and returns the worker revisions', async () => {
+test('readRevisions flushes worker input and groups the worker revision sites', async () => {
   const { controller, binding, flush, read } = fixture();
-  const revisions = [{ id: '7', kind: 'insertion', author: 'Ann', date: '2026-09-29T12:00:00Z',
-    preview: 'new', ranges: [{ story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } }] }];
+  const range = { story: 'body', start: { paraId: 'p', offset: 6 }, end: { paraId: 'p', offset: 10 } };
+  const sites = [
+    { revisionId: '123:4', kind: 'deletion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'beta', range },
+    { revisionId: '123:4', kind: 'insertion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'BETA', range },
+  ];
   read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: '0',
-    value: request.kind === 'readRevisions' ? { version: '0', revisions } : { version: '0', paragraphs: [] } })) as never);
+    value: request.kind === 'readRevisions' ? sites : { version: '0', paragraphs: [] } })) as never);
   controller.attach(binding);
-  expect(await controller.ref.readRevisions()).toEqual({ version: '0', revisions });
+  expect(await controller.ref.readRevisions()).toEqual({ revisions: [{ id: '123:4', kind: 'deletion', author: 'Ann',
+    date: '2026-09-29T12:00:00Z', preview: 'beta BETA',
+    sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }] });
   expect(flush).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
 });
 
 test('scrollToChange matches a string revision id exactly and reports unknown ids', async () => {
   const { controller, binding } = fixture();
+  const known = new Set(['123:4', '7']);
   const scrollToReviewTarget = mock(async (target: { kind: string; revisionId?: string }) =>
-    target.kind === 'revision' && target.revisionId === '7');
+    target.kind === 'revision' && known.has(target.revisionId ?? ''));
   controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, scrollToReviewTarget: scrollToReviewTarget as never });
   controller.attach(binding);
-  expect(await controller.ref.scrollToChange('7')).toBe(true);
-  expect(scrollToReviewTarget).toHaveBeenCalledWith({ kind: 'revision', revisionId: '7' });
+  expect(await controller.ref.scrollToChange('123:4')).toBe(true);
+  expect(scrollToReviewTarget).toHaveBeenCalledWith({ kind: 'revision', revisionId: '123:4' });
   expect(await controller.ref.scrollToChange('unknown')).toBe(false);
   expect(await controller.ref.scrollToChange(7)).toBe(true);
 });
@@ -516,7 +522,7 @@ test('scrollToChange matches a string revision id exactly and reports unknown id
 test('document change listeners fire once per applied version, not per frame', () => {
   const { controller, binding, viewStore } = fixture();
   controller.attach(binding);
-  const listener = mock(() => {});
+  const listener = mock((_change: { version: string }) => {});
   controller.ref.onDocumentChange(listener);
   const identity = viewStore.getSnapshot().identity;
   for (const version of [1, 2]) {
@@ -524,6 +530,30 @@ test('document change listeners fire once per applied version, not per frame', (
     viewStore.installFrameGeometry({ identity, coversThroughSeq: version, frameEpoch: version, layoutRevision: version, pages: [], caret: null, selectionRects: [] });
   }
   expect(listener.mock.calls).toEqual([[{ version: '1' }], [{ version: '2' }]]);
+});
+
+test('a multi-edit applyEdits batch fires one document change', async () => {
+  const { controller, binding, viewStore } = fixture();
+  let submitted!: () => void;
+  let ackBatch!: (outcome: { seq: number }) => void;
+  const started = new Promise<void>(resolve => { submitted = resolve; });
+  const ack = new Promise<{ seq: number }>(resolve => { ackBatch = resolve; });
+  binding.commands = { submit: () => { submitted(); return { status: 'submitted', ticket: { seq: 1, ack } }; } } as never;
+  controller.attach(binding);
+  const listener = mock((_change: { version: string }) => {});
+  controller.ref.onDocumentChange(listener);
+  const steps = [
+    { op: 'insertText', target: { kind: 'search', text: 'a' }, at: 'end', text: 'x' },
+    { op: 'insertText', target: { kind: 'search', text: 'b' }, at: 'end', text: 'y' },
+  ];
+  const pending = controller.ref.applyEdits({ expectVersion: '0', steps } as never);
+  await started;
+  const identity = viewStore.getSnapshot().identity;
+  viewStore.acceptWorkerState(identity, { ...viewStore.getSnapshot(), epoch: 1, version: 1, throughSeq: 1, selection: null,
+    editState: { ...viewStore.getSnapshot().editState!, batch: { seq: 1, result: { ok: true } as never } } });
+  ackBatch({ seq: 1 });
+  expect(await pending).toMatchObject({ ok: true });
+  expect(listener.mock.calls).toEqual([[{ version: '1' }]]);
 });
 
 test('replacement during a worker read rejects instead of returning the prior document', async () => {

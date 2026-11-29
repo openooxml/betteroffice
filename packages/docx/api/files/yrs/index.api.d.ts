@@ -71,7 +71,6 @@ export type { DocxDocumentRead, DocxDocumentReadValues } from './residentEngineW
 export type { DocxCommentPatch, DocxReviewSnapshot, DocxReviewTarget, DocxReviewTargetRanges } from './residentReview';
 export type { DocxToolbarMetadata } from './residentToolbarMetadata';
 export type { DocxDisplayRange, DocxDisplaySelectionInfo, DocxDisplaySelectionText, DocxSelectionUnit, } from './viewerSelection';
-export type { DocxRevision } from './revisionGroups';
 export { readSidebar, readOutlineHeadings } from './sidebarReads';
 export type { DocxSidebarReader, DocxSidebarAnchorPoints, DocxSidebarRead, DocxOutlineHeading, } from './sidebarReads';
 export { ResidentEngineWorkerClient, ResidentWorkerFailureError, DocxWorkerSaveUnavailableError, ResidentWorkerOutOfMemoryError, canUseResidentEngineWorker, preloadResidentEngineWorker, retainPreloadedResidentEngineWorker, takePreloadedResidentEngineWorker, type ResidentEngineWorkerApplyResult, type ResidentEngineWorkerFrame, type ResidentEngineWorkerOpened, type ResidentProposalReply, type ResidentEngineOffscreenPage, } from './residentEngineWorkerClient';

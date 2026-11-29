@@ -1,4 +1,4 @@
-import type { YrsRevisionInfo } from './index';
+import type { YrsRevisionInfo } from '@betteroffice/docx/yrs';
 
 /**
  * One tracked change, grouped across every site that shares its revision id.
@@ -7,12 +7,13 @@ import type { YrsRevisionInfo } from './index';
  */
 export interface DocxRevision {
   id: string;
+  /** The first site's kind; sites of one revision can have different kinds. */
   kind: YrsRevisionInfo['kind'];
   author: string;
   date: string | null;
-  /** The sites' previews joined, capped at 80 Unicode code points. */
+  /** The sites' previews joined with a single space, capped at 80 Unicode code points. */
   preview: string;
-  ranges: YrsRevisionInfo['range'][];
+  sites: { kind: YrsRevisionInfo['kind']; range: YrsRevisionInfo['range']; preview: string }[];
 }
 
 export function groupRevisions(
@@ -22,10 +23,10 @@ export function groupRevisions(
   const grouped = new Map<string, DocxRevision>();
   for (const revision of revisions) {
     if (excluded.has(revision.revisionId)) continue;
+    const site = { kind: revision.kind, range: revision.range, preview: revision.preview };
     const existing = grouped.get(revision.revisionId);
     if (existing) {
-      existing.preview += revision.preview;
-      existing.ranges.push(revision.range);
+      existing.sites.push(site);
     } else {
       grouped.set(revision.revisionId, {
         id: revision.revisionId,
@@ -33,12 +34,12 @@ export function groupRevisions(
         author: revision.author,
         date: revision.date || null,
         preview: revision.preview,
-        ranges: [revision.range],
+        sites: [site],
       });
     }
   }
   for (const revision of grouped.values()) {
-    revision.preview = [...revision.preview].slice(0, 80).join('');
+    revision.preview = [...revision.sites.map((site) => site.preview).join(' ')].slice(0, 80).join('');
   }
   return [...grouped.values()];
 }
