@@ -1404,28 +1404,30 @@ fn hyperlink_style_delta(
     run_style: &Any,
     attrs: &BTreeMap<String, Any>,
 ) -> OpResult<Attrs> {
-    let has_custom_style = matches!(
-        attrs.get("runStyle"),
-        Some(Any::Map(style))
-            if matches!(style.get("styleId"), Some(Any::String(id))
-                if !id.eq_ignore_ascii_case("DefaultParagraphFont"))
-    );
-    if has_custom_style
-        || attrs
-            .get(HYPERLINK)
-            .is_some_and(|value| *value != Any::Null)
+    if attrs
+        .get(HYPERLINK)
+        .is_some_and(|value| *value != Any::Null)
     {
         return Ok(Attrs::new());
     }
-    let base = styled_run_base(source, story, paragraph_style, None)?;
+    let base_run_style = match attrs.get("runStyle") {
+        Some(run_style @ Any::Map(style)) => match style.get("styleId") {
+            Some(Any::String(id)) if id.eq_ignore_ascii_case("DefaultParagraphFont") => {
+                Some(run_style)
+            }
+            Some(Any::String(_)) => return Ok(Attrs::new()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let base = styled_run_base(source, story, paragraph_style, base_run_style)?;
     let styled = styled_run_base(source, story, paragraph_style, Some(run_style))?;
     let mut delta = Attrs::from([(Arc::from("runStyle"), run_style.clone())]);
-    for key in ["textColor", "underline"] {
-        if attrs.get(key) == base.get(key)
-            && let Some(value) = styled.get(key)
-            && Some(value) != base.get(key)
-        {
-            delta.insert(Arc::from(key), value.clone());
+    for &key in FORMATTING_ATTRS {
+        let inherited = base.get(key);
+        let value = styled.get(key);
+        if key != "runStyle" && attrs.get(key) == inherited && value != inherited {
+            delta.insert(Arc::from(key), value.cloned().unwrap_or(Any::Null));
         }
     }
     Ok(delta)
@@ -1852,11 +1854,13 @@ impl EditingDoc {
                 );
                 let mut attrs = chunk.attrs.clone();
                 changed |= attrs.get(HYPERLINK) != hyperlink.as_ref();
-                attrs.extend(
-                    style_delta(start, &chunk.attrs)?
-                        .into_iter()
-                        .map(|(key, value)| (key.to_string(), value)),
-                );
+                for (key, value) in style_delta(start, &chunk.attrs)? {
+                    if value == Any::Null {
+                        attrs.remove(key.as_ref());
+                    } else {
+                        attrs.insert(key.to_string(), value);
+                    }
+                }
                 attrs.remove(HYPERLINK);
                 if let Some(value) = &hyperlink {
                     attrs.insert(HYPERLINK.to_owned(), value.clone());
