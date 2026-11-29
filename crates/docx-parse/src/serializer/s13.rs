@@ -142,6 +142,14 @@ pub struct S13SaveRequest {
     pub paragraph_ids: Option<S13ParagraphIds>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BodySourceOrdinals {
+    part: String,
+    package_sha256: String,
+    ordinals: Vec<Option<u32>>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -185,7 +193,7 @@ pub fn write_docx_s13_parts_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(request, original_parts, source, limits, depth)
+        write_parts(request, original_parts, source, limits, depth, None)
     })
 }
 
@@ -205,15 +213,24 @@ pub(crate) fn write_json_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(&original_parts, true);
     crate::nesting::with_nesting_stack(depth, || {
-        let request =
-            crate::json::reparse_scanned_model(request_json, depth).map_err(
-                |error| match error {
-                    ParseError::Canonical(message) => message,
-                    error => error.to_string(),
-                },
-            )?;
-        write_parts(request, &original_parts, Some(original_docx), limits, depth)
-            .map_err(|error| error.to_string())
+        let (request, body_source_ordinals) = if request_json.trim_start().starts_with('[') {
+            crate::json::reparse_scanned_model(request_json, depth)
+        } else {
+            crate::json::reparse_scanned_model(request_json, depth).map(|request| (request, None))
+        }
+        .map_err(|error| match error {
+            ParseError::Canonical(message) => message,
+            error => error.to_string(),
+        })?;
+        write_parts(
+            request,
+            &original_parts,
+            Some(original_docx),
+            limits,
+            depth,
+            body_source_ordinals.as_ref(),
+        )
+        .map_err(|error| error.to_string())
     })
 }
 
@@ -223,6 +240,7 @@ fn write_parts(
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
     depth: usize,
+    body_source_ordinals: Option<&BodySourceOrdinals>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
@@ -575,11 +593,21 @@ fn write_parts(
                 |_, _| true,
             );
             if splice.is_none() {
+                let ordinals = body_source_ordinals
+                    .filter(|ordinals| {
+                        ordinals.part == path
+                            && xml.contains("fldChar")
+                            && source.is_some_and(|bytes| {
+                                format!("{:x}", Sha256::digest(bytes)) == ordinals.package_sha256
+                            })
+                    })
+                    .map(|ordinals| ordinals.ordinals.as_slice());
                 context.field_spans.replay = super::code_spans::plan(
                     xml,
                     &request.document.content,
                     &context.field_spans.paragraphs,
                     reports_dropped,
+                    ordinals,
                     || crate::s9::source_body_blocks(original_parts, source, &limits),
                 );
             }

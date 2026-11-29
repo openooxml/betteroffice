@@ -210,6 +210,7 @@ pub(super) fn plan(
     model: &[BlockContent],
     legacy: &HashMap<usize, FieldParagraph>,
     projected: bool,
+    projected_ordinals: Option<&[Option<u32>]>,
     load_source: impl FnOnce() -> Option<Vec<BlockContent>>,
 ) -> HashMap<usize, String> {
     let mut replay = HashMap::new();
@@ -228,17 +229,33 @@ pub(super) fn plan(
             insert_unique(&mut ids, id, ordinal);
         }
     }
+    let projected_ordinals = projected_ordinals.filter(|ordinals| {
+        let mut count = 0;
+        positions(model, &mut |_, _| count += 1);
+        ordinals.len() == count
+    });
     let mut live = HashMap::new();
+    let mut index = 0;
     positions(model, &mut |position, paragraph| {
+        let projected_ordinal = projected_ordinals
+            .and_then(|ordinals| ordinals[index])
+            .map(|ordinal| ordinal as usize);
+        index += 1;
         let ordinal = paragraph.source_ordinal.map(|ordinal| ordinal as usize);
         let id = paragraph.para_id.as_deref().and_then(parse_paragraph_id);
         let by_id = id.and_then(|id| ids.get(&id).copied().flatten());
-        if let (Some(ordinal), Some(by_id)) = (ordinal, by_id)
-            && ordinal != by_id
+        let by_identity = by_id.or_else(|| {
+            projected_ordinal.filter(|&ordinal| {
+                paragraph.para_id.is_none()
+                    && occurrences.get(ordinal).is_some_and(|source| source.para_id.is_none())
+            })
+        });
+        if let (Some(ordinal), Some(by_identity)) = (ordinal, by_identity)
+            && ordinal != by_identity
         {
             live.insert(ordinal, None);
-            live.insert(by_id, None);
-        } else if let Some(ordinal) = ordinal.or(by_id) {
+            live.insert(by_identity, None);
+        } else if let Some(ordinal) = by_identity.or(ordinal) {
             insert_unique(&mut live, ordinal, position);
         }
     });

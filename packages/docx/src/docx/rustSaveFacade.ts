@@ -105,7 +105,8 @@ export async function writeDocumentWithRust(
   determinism?: RustSaveDeterminism,
   paragraphIds?: RustParagraphIds,
   skipMutations = false,
-  yieldSave?: () => Promise<void>
+  yieldSave?: () => Promise<void>,
+  bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> }
 ): Promise<RustSaveResult> {
   await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
   if (yieldSave) await yieldSave();
@@ -157,7 +158,9 @@ export async function writeDocumentWithRust(
   engineProgress();
   assertSafeSaveTree(request, 'save');
   engineProgress();
-  const wire = withSessionRevisionIds(request, () => JSON.stringify(request));
+  const wire = withSessionRevisionIds(request, () =>
+    JSON.stringify(bodySourceOrdinals ? [request, bodySourceOrdinals] : request)
+  );
   engineProgress();
   if (yieldSave) await yieldSave();
   const { bytes, warnings } = writeDocxS13WithWarningsWire(wire, new Uint8Array(originalBuffer));

@@ -263,10 +263,12 @@ const spanningCode = spanningCodeParagraphs.map((content, index) =>
   `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
 const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
 
-for (const location of ['body', 'table cell'] as const) {
-  test(`whole-body save preserves field code spanning paragraphs in the ${location}`, async () => {
-    const sourceBody = (location === 'body' ? spanningCode :
-      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${spanningCode}</w:tc></w:tr></w:tbl>`) + afterSpanningCode;
+for (const [location, withParagraphIds] of [['body', true], ['table cell', true], ['body', false], ['table cell', false]] as const) {
+  const name = `whole-body save preserves field code spanning paragraphs in the ${location}`;
+  test(withParagraphIds ? name : `${name} without paragraph ids`, async () => {
+    const code = withParagraphIds ? spanningCode : spanningCodeParagraphs.map(paragraph).join('');
+    const sourceBody = (location === 'body' ? code :
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${code}</w:tc></w:tr></w:tbl>`) + afterSpanningCode;
     const source = await packageBytes(sourceBody);
     const session = await createYrsSession();
     try {
@@ -285,7 +287,7 @@ for (const location of ['body', 'table cell'] as const) {
         expect(table?.type === 'table' && table.rows[0]?.cells[0]?.content.length).toBe(4);
       }
       const xml = await readDocument(bytes);
-      expect(xml).toContain(spanningCode);
+      expect(xml).toContain(code);
       const saved = inspect(xml);
       const expected = inspect(sourceBody);
       expect(saved.paragraphs).toHaveLength(expected.paragraphs.length);
@@ -296,6 +298,46 @@ for (const location of ['body', 'table cell'] as const) {
       expect(savedField!.result).toBe('yes');
       expect(savedField!.separates).toEqual(expected.fields[0]!.separates);
       expect(savedField!.end).toBe(expected.fields[0]!.end);
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
+}
+
+const instructionRun = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const label = '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>';
+const spanningStart = (code: string) => fieldChar('begin') + instructionRun(code);
+const spanningResult = (result: string) => fieldChar('separate') + textRun(result) + fieldChar('end');
+
+for (const [name, source, texts, fields] of [
+  ['chained fields sharing a paragraph', [
+    label + spanningStart(' IF 1 = 1 '),
+    instructionRun('"yes" "no" '),
+    spanningResult('yes') + '<w:r><w:t xml:space="preserve"> and </w:t></w:r>' + spanningStart(' IF 1 = 1 '),
+    instructionRun('"again" "no" '),
+    spanningResult('again'),
+  ], ['Line 041 ', '', 'yes and ', '', 'again'], [[0, 'IF', ''], [2, 'IF', '']]],
+  ['a nested field inside spanning code', [
+    label + spanningStart(' IF '),
+    fieldStart('PAGE') + textRun('1') + fieldChar('end') + instructionRun(' = 1 "yes" "no" '),
+    spanningResult('yes'),
+  ], ['Line 041 ', '1', 'yes'], [[0, 'IF', ''], [1, 'PAGE', '1']]],
+] as const) {
+  test(`whole-body save of ${name} without paragraph ids keeps the earlier write`, async () => {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await packageBytes(source.map(paragraph).join('') + afterSpanningCode), true);
+      const { story, paraId, start, end } = session.searchText(BODY_NEXT, { caseSensitive: true })[0]!;
+      session.replaceRange({ story, start: { paraId, offset: start }, end: { paraId, offset: end } }, INSERTED);
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const saved = inspect(await readDocument(bytes));
+      expect(saved.paragraphs).toEqual([...texts, 'After the field', INSERTED]);
+      expect(saved.fields.map(({ begin, separates, end, parent, instructions, result }) => [
+        begin, separates, end, parent, instructions.join('').trim().split(/\s+/, 1)[0], result,
+      ])).toEqual(fields.map(([at, code, result]) => [at, [at], at, null, code, result]));
     } finally {
       session.destroy();
     }
