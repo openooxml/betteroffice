@@ -144,6 +144,7 @@ export class ResidentProgressiveFonts {
       return current;
     };
     const byFace = new Map<string, number>();
+    const liveSources = new Set<string>();
     for (const spec of specs) {
       const id = ids[spec.slot];
       if (id === null || id === undefined) continue;
@@ -163,28 +164,31 @@ export class ResidentProgressiveFonts {
       if (known !== undefined) continue;
       const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
       const implicitCdnFiles = new Set(source.implicitCdnFiles);
+      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
+        Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
+      liveSources.add(key);
       const url = Object.assign(async (file: string) => {
-        const href = spec.source.urls[file];
+        const href = source.urls[file];
         if (href === undefined) throw new Error(`Font slice ${file} has no URL`);
         return new URL(href);
       }, { implicitCdn: (file: string) => implicitCdnFiles.has(file) });
       let opening: Promise<OutlineFace> | undefined;
       const open = ({ openProgressiveFace, readFontAsset }: ProgressiveModule): Promise<OutlineFace> => {
         if (opening) return opening;
-        let created = shared.get(face);
+        let created = shared.get(key);
         if (created === undefined) {
           const transport = {
-            read: async (file: string) => readFontAsset(file, await url(file), spec.source.timeoutMs),
+            read: async (file: string) => readFontAsset(file, await url(file), source.timeoutMs),
             url,
             decode,
           };
-          created = openProgressiveFace(spec.source.ref, transport);
-          shared.set(face, created);
+          created = openProgressiveFace(source.ref, transport);
+          shared.set(key, created);
         }
         const attempt = created;
         opening = attempt.catch((error: unknown) => {
           opening = undefined;
-          if (shared.get(face) === attempt) shared.delete(face);
+          if (shared.get(key) === attempt) shared.delete(key);
           throw error;
         });
         return opening;
@@ -193,6 +197,7 @@ export class ResidentProgressiveFonts {
         ids: [id], open, installed: 1, installedChunks: new Set([0]), complete: false, refused: false, fill: spec.fill === true,
       });
     }
+    for (const key of shared.keys()) if (!liveSources.has(key)) shared.delete(key);
   }
 
   /** Stops installing outlines, for fonts that were cleared or replaced; pending loads finish unused. */
@@ -361,6 +366,7 @@ export class ResidentProgressiveFonts {
             this.refuse(owner, `the progressive font module is unavailable here: ${error instanceof Error ? error.message : String(error)}`);
             continue;
           }
+          if (this.disposed || state.refused) return;
           state.face ??= await state.open(module);
         }
         const face = state.face;
@@ -416,10 +422,11 @@ export class ResidentProgressiveFonts {
    */
   private async load(owner: number, ids: Set<number>, module: ProgressiveModule | undefined): Promise<void> {
     const state = this.owners.get(owner)!;
-    if (state.complete || this.disposed) return;
-    for (let attempt = 0; ; attempt += 1) {
+    if (state.complete) return;
+    for (let attempt = 0; !this.disposed; attempt += 1) {
       try {
         if (!state.face && module) state.face = await state.open(module);
+        if (this.disposed) return;
         await state.face?.ensureGlyphs(ids);
         return;
       } catch (error) {
