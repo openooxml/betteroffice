@@ -1133,6 +1133,7 @@ pub(crate) fn note_item(content: &NoteContent) -> NoteLayoutItemContract {
 }
 
 /// The blocks and measures a note's item carries, as JSON.
+#[doc(hidden)]
 pub fn note_item_content(
     content: &NoteContent,
 ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
@@ -1151,6 +1152,7 @@ pub fn note_item_content(
 }
 
 /// A note's item without the blocks and measures [`note_item_content`] gives.
+#[doc(hidden)]
 pub fn note_item_outline(content: &NoteContent) -> NoteLayoutItemContract {
     NoteLayoutItemContract {
         kind: Some(content.note_kind.as_str().to_owned()),
@@ -1217,6 +1219,7 @@ pub fn attach_note_areas(
 }
 
 /// [`attach_note_areas`], each note's item made by `item`.
+#[doc(hidden)]
 pub fn attach_note_areas_with(
     layout: &mut Layout,
     page_note_map: &OrderedMap<u32, Vec<i64>>,
