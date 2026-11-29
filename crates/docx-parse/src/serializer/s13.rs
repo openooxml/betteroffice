@@ -521,16 +521,26 @@ pub fn write_docx_s13_parts_with_report(
         }
     } else {
         let path = package.document_path.clone();
-        if let Some(source) = package
+        if let Some(xml) = package
             .original_bytes(&path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
         {
+            let splice = stories.spliced.get(&path).copied();
             context.field_spans = FieldSpans::from_document(
-                source,
+                xml,
                 &request.document.content,
-                stories.spliced.get(&path).copied(),
+                splice,
                 |_, _| true,
             );
+            if splice.is_none() {
+                context.field_spans.replay = super::code_spans::plan(
+                    xml,
+                    &request.document.content,
+                    &context.field_spans.paragraphs,
+                    reports_dropped,
+                    || crate::s9::source_body_blocks(original_parts, source, &limits),
+                );
+            }
         }
         stories.write(&package, &path, &mut context, |context| {
             serialize_document_part(&request.document, context)
@@ -4057,7 +4067,7 @@ fn build_source_patched_document_xml(
 
 /// Where a `w:p` element's content starts, after its start tag and any leading `w:pPr`, and
 /// where it ends; `None` unless `xml` is exactly one `w:p` element.
-fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
+pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
     let bytes = xml.as_bytes();
     let start = next_markup(bytes, 0)?;
     let open = &bytes[start.start..start.end];
@@ -4717,66 +4727,150 @@ mod tests {
         assert_eq!(parts["custom/opaque.dat"], b"opaque\0bytes");
     }
 
+    fn save_spanning_code(
+        body: &str,
+        source_ordinals: bool,
+        projected: bool,
+        edit: impl FnOnce(&mut Vec<BlockContent>),
+    ) -> Vec<Vec<String>> {
+        let document = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#,
+        );
+        let original = base_package(&document);
+        let options = crate::S9ParseOptions {
+            source_ordinals,
+            ..Default::default()
+        };
+        let parsed = crate::parse_docx_s9_wire(&original, options).unwrap();
+        let mut content = parsed.document.package.document.content;
+        if projected {
+            for block in &mut content {
+                let BlockContent::Paragraph(paragraph) = block else {
+                    panic!("expected a paragraph");
+                };
+                Arc::make_mut(paragraph).content.retain(|child| {
+                    !matches!(child, ParagraphContent::Inline(InlineNode::Run(run))
+                        if run.content.iter().all(|item| matches!(item, RunContent::InstrText { .. } | RunContent::FieldChar { .. })))
+                });
+            }
+        }
+        edit(&mut content);
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": content },
+            "paragraphIds": projected.then(|| json!({})),
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap();
+        let parts = part_map(&write_docx_s13(request, &original).unwrap());
+        let limits = crate::xml::ParseLimits::default();
+        let xml = crate::xml::parse_xml(
+            &parts["word/document.xml"],
+            "word/document.xml",
+            &mut crate::xml::ParseBudget::new(&limits),
+        )
+        .unwrap();
+        xml.root()
+            .unwrap()
+            .child("w", "body")
+            .unwrap()
+            .children_named("w", "p")
+            .map(|paragraph| {
+                paragraph
+                    .children_named("w", "r")
+                    .flat_map(|run| run.child_elements())
+                    .filter_map(|item| match item.local_name() {
+                        "fldChar" => item.attribute(Some("w"), "fldCharType").map(str::to_owned),
+                        "instrText" | "t" => Some(item.text_content()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
-    fn whole_save_keeps_nested_and_chained_fields_with_spanning_code() {
-        let document = concat!(
-            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    fn whole_save_keeps_previous_output_for_nested_and_chained_spanning_code() {
+        let body = concat!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r></w:p>"#,
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
             r#"<w:r><w:instrText xml:space="preserve"> = 1 "yes" "no" </w:instrText></w:r></w:p>"#,
             r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r>"#,
             r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF 1 = 1 "again" "no"</w:instrText></w:r></w:p>"#,
             r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>again</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
-            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p></w:body></w:document>"#
+            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p>"#,
         );
-        let original = base_package(document);
-        let parsed = crate::parse_docx_s9_wire(&original, Default::default()).unwrap();
-        let mut content = parsed.document.package.document.content;
-        for block in &mut content[1..4] {
-            let BlockContent::Paragraph(paragraph) = block else {
-                panic!("expected a paragraph");
-            };
-            Arc::make_mut(paragraph).content.retain(|child| {
-                !matches!(child, ParagraphContent::Inline(InlineNode::Run(run))
-                    if run.content.iter().all(|item| matches!(item, RunContent::InstrText { .. } | RunContent::FieldChar { .. })))
-            });
+        let saved = save_spanning_code(body, true, true, |content| {
+            content[4] = serde_json::from_value(text_paragraph("edited", None)).unwrap();
+        });
+        assert_eq!(saved, [
+            vec!["begin", " IF ", "separate", "end"],
+            vec!["begin", "PAGE", "separate", "1", "end"],
+            vec!["yes", " and ", "begin", "IF 1 = 1 \"again\" \"no\"", "separate", "end"],
+            vec!["again"],
+            vec!["edited"],
+        ]);
+    }
+
+    #[test]
+    fn whole_save_balances_nested_spanning_code_ending_in_one_paragraph() {
+        let body = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>inner</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>outer</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        assert_eq!(save_spanning_code(body, true, true, |_| {}), [
+            vec!["begin", "IF", "separate", "end"],
+            vec!["begin", "QUOTE", "separate", "end"],
+            vec!["inner", "outer"],
+        ]);
+    }
+
+    const SPANNING_CODE: &str = concat!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+        r#"<w:p><w:r><w:instrText>continued code</w:instrText></w:r></w:p>"#,
+        r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+    );
+
+    #[test]
+    fn whole_save_replays_source_ordinals_only_with_equal_run_properties() {
+        for projected in [false, true] {
+            assert_eq!(save_spanning_code(SPANNING_CODE, true, projected, |_| {}), [
+                vec!["begin", "IF"],
+                vec!["continued code"],
+                vec!["separate", "yes", "end"],
+            ]);
         }
-        content[4] = serde_json::from_value(text_paragraph("edited", None)).unwrap();
-        let request = serde_json::from_value(json!({
-            "determinism": determinism(),
-            "document": { "content": content },
-            "options": { "updateModifiedDate": false }
-        }))
-        .unwrap();
-        let parts = part_map(&write_docx_s13(request, &original).unwrap());
-        let read = |bytes: &[u8]| {
-            let limits = crate::xml::ParseLimits::default();
-            let xml = crate::xml::parse_xml(
-                bytes,
-                "word/document.xml",
-                &mut crate::xml::ParseBudget::new(&limits),
-            )
-            .unwrap();
-            xml.root()
-                .unwrap()
-                .child("w", "body")
-                .unwrap()
-                .children_named("w", "p")
-                .map(|paragraph| {
-                    paragraph
-                        .children_named("w", "r")
-                        .flat_map(|run| run.child_elements())
-                        .filter_map(|item| match item.local_name() {
-                            "fldChar" => item.attribute(Some("w"), "fldCharType").map(str::to_owned),
-                            "instrText" | "t" => Some(item.text_content()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
+        let saved = save_spanning_code(SPANNING_CODE, true, true, |content| {
+            let BlockContent::Paragraph(paragraph) = &mut content[2] else {
+                panic!("expected the result paragraph");
+            };
+            let [ParagraphContent::Inline(InlineNode::Run(run))] =
+                Arc::make_mut(paragraph).content.as_mut_slice()
+            else {
+                panic!("expected the result run");
+            };
+            run.formatting.get_or_insert_with(Default::default).bold = Some(true);
+        });
+        assert_eq!(saved, [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"]]);
+    }
+
+    #[test]
+    fn whole_save_does_not_replay_deleted_code_by_position_without_ids() {
+        let replace_deleted = |content: &mut Vec<BlockContent>| {
+            content.remove(1);
+            content.insert(
+                1,
+                serde_json::from_value(json!({"type": "paragraph", "content": []})).unwrap(),
+            );
         };
-        let expected = document.replace(">old<", ">edited<");
-        assert_eq!(read(&parts["word/document.xml"]), read(expected.as_bytes()));
+        assert_eq!(save_spanning_code(SPANNING_CODE, false, false, replace_deleted), [
+            vec!["begin", "IF", "separate", "end"], vec![], vec!["separate", "yes"],
+        ]);
+        assert_eq!(save_spanning_code(SPANNING_CODE, false, true, replace_deleted), [
+            vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"],
+        ]);
     }
 
     #[test]

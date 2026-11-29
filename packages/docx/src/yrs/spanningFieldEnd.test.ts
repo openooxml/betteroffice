@@ -8,6 +8,7 @@ import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsRawOp, type YrsS
 import { yrsToDocument } from './yrsToDocument';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const DOCUMENT_PART = 'word/document.xml';
 const BODY_NEXT = 'BODYNEXT';
 const INSERTED = 'INSERTED';
@@ -72,7 +73,8 @@ function packageBytes(body: string): Promise<Uint8Array> {
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
     '</Relationships>');
-  zip.file(DOCUMENT_PART, `<w:document xmlns:w="${W}" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>${body}<w:sectPr/></w:body></w:document>`);
+  const word14 = body.includes('w14:') ? ` xmlns:w14="${W14}"` : '';
+  zip.file(DOCUMENT_PART, `<w:document xmlns:w="${W}"${word14} xmlns:v="urn:schemas-microsoft-com:vml"><w:body>${body}<w:sectPr/></w:body></w:document>`);
   return zip.generateAsync({ type: 'uint8array' });
 }
 
@@ -235,16 +237,21 @@ function inspect(xml: string) {
   return saved.story;
 }
 
+const spanningCodeParagraphs = [
+  '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>' + fieldChar('begin') +
+    '<w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r>',
+  '<w:r w:rsidR="10000000"><w:rPr><w:b/></w:rPr><w:instrText xml:space="preserve">"yes" </w:instrText></w:r>',
+  '<w:r><w:instrText xml:space="preserve">"no" </w:instrText></w:r>',
+  fieldChar('separate') + textRun('yes') + fieldChar('end'),
+];
+const spanningCode = spanningCodeParagraphs.map((content, index) =>
+  `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
+const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
+
 for (const location of ['body', 'table cell'] as const) {
   test(`whole-body save preserves field code spanning paragraphs in the ${location}`, async () => {
-    const instruction = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
-    const field = paragraph('<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>' +
-      fieldChar('begin') + instruction(' IF 1 = 1 ')) +
-      paragraph(instruction('"yes" ')) + paragraph(instruction('"no" ')) +
-      paragraph(fieldChar('separate') + textRun('yes') + fieldChar('end'));
-    const sourceBody = (location === 'body' ? field :
-      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${field}</w:tc></w:tr></w:tbl>`) +
-      paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
+    const sourceBody = (location === 'body' ? spanningCode :
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${spanningCode}</w:tc></w:tr></w:tbl>`) + afterSpanningCode;
     const source = await packageBytes(sourceBody);
     const session = await createYrsSession();
     try {
@@ -262,7 +269,9 @@ for (const location of ['body', 'table cell'] as const) {
         const [table] = reopened.package.document.content;
         expect(table?.type === 'table' && table.rows[0]?.cells[0]?.content.length).toBe(4);
       }
-      const saved = inspect(await readDocument(bytes));
+      const xml = await readDocument(bytes);
+      expect(xml).toContain(spanningCode);
+      const saved = inspect(xml);
       const expected = inspect(sourceBody);
       expect(saved.paragraphs).toHaveLength(expected.paragraphs.length);
       expect(saved.paragraphs.at(-1)).toBe(INSERTED);
@@ -272,6 +281,40 @@ for (const location of ['body', 'table cell'] as const) {
       expect(savedField!.result).toBe('yes');
       expect(savedField!.separates).toEqual(expected.fields[0]!.separates);
       expect(savedField!.end).toBe(expected.fields[0]!.end);
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
+}
+
+for (const edit of ['result text', 'code text', 'code paragraph deletion'] as const) {
+  test(`whole-body save keeps the previous field output after ${edit}`, async () => {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await packageBytes(spanningCode + afterSpanningCode), true);
+      const story = 'body';
+      const { paraId } = session.paragraphs(story)[1]!;
+      if (edit === 'result text') {
+        insertInText(session, 'yes', 1, INSERTED);
+      } else if (edit === 'code text') {
+        expect(session.insertText({ story, paraId, offset: 0 }, INSERTED).range).toBeDefined();
+      } else {
+        const result = session.applyEdits({
+          expectVersion: session.version(),
+          steps: [{ op: 'deleteParagraphs', story, firstParaId: paraId, lastParaId: paraId }],
+        });
+        expect(result.ok).toBe(true);
+      }
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const xml = await readDocument(bytes);
+      const expected = paragraph(spanningCodeParagraphs[0]! + fieldChar('separate') + fieldChar('end')) +
+        (edit === 'code paragraph deletion' ? '' : paragraph(edit === 'code text' ? textRun(INSERTED) : '')) +
+        paragraph('') + paragraph(textRun(edit === 'result text' ? `y${INSERTED}es` : 'yes')) + afterSpanningCode;
+      expect(inspect(xml)).toEqual(inspect(expected));
+      if (edit === 'code paragraph deletion') expect(xml).not.toContain('w14:paraId="10000001"');
     } finally {
       session.destroy();
     }

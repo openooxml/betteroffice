@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::block::{BlockContent, is_bookmark_block, story_block_elements, table_part_elements};
-use crate::inline::{ComplexField, InlineNode, RunContent, StructuredFieldContent, parse_run};
+use crate::inline::{ComplexField, InlineNode, RunContent, parse_run};
 use crate::paragraph::{Paragraph, ParagraphContent, TrackedInline, parse_tracked_change_info};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::paragraph_patch::{DonorV1, ParagraphPatchV1};
@@ -13,6 +13,7 @@ use super::paragraph_ids::S13SplicedPart;
 #[derive(Clone, Debug, Default)]
 pub(super) struct FieldSpans {
     pub(super) paragraphs: HashMap<usize, FieldParagraph>,
+    pub(super) replay: HashMap<usize, String>,
     pub(super) carried: BTreeSet<u32>,
     pub(super) paired: BTreeSet<u32>,
     pub(super) moved: BTreeSet<u32>,
@@ -21,8 +22,7 @@ pub(super) struct FieldSpans {
 #[derive(Clone, Debug, Default)]
 pub(super) struct FieldParagraph {
     pub(super) opening: Option<usize>,
-    pub(super) code_openings: Vec<usize>,
-    pub(super) content: Option<Vec<ParagraphContent>>,
+    pub(super) closing: Option<Vec<ParagraphContent>>,
 }
 
 #[derive(Default)]
@@ -72,19 +72,6 @@ struct Closing<'a> {
     run: &'a XmlElement,
     revision: Option<&'a XmlElement>,
     revision_offset: usize,
-    offset: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ContinuationKind {
-    Code,
-    Separate,
-    End,
-}
-
-struct Continuation<'a> {
-    kind: ContinuationKind,
-    run: &'a XmlElement,
     offset: usize,
 }
 
@@ -156,7 +143,6 @@ struct SourceParagraph<'a> {
     text: String,
     openings: Vec<Opening>,
     closings: Vec<Option<Closing<'a>>>,
-    continuations: Vec<Continuation<'a>>,
 }
 
 impl<'a> SourceParagraph<'a> {
@@ -218,9 +204,6 @@ impl<'a> SourceParagraph<'a> {
                             opening.separated = revision.is_none() && own_run;
                         } else {
                             self.closings.push(None);
-                            if revision.is_none() && own_run {
-                                self.continuation(ContinuationKind::Separate, run);
-                            }
                         }
                     }
                     Some("end") if self.openings.pop().is_none() => {
@@ -230,30 +213,17 @@ impl<'a> SourceParagraph<'a> {
                             revision_offset,
                             offset: self.text.len(),
                         }));
-                        if revision.is_none() && own_run {
-                            self.continuation(ContinuationKind::End, run);
-                        }
                     }
                     _ => {}
                 },
                 "w:instrText" => {
                     if let Some(opening) = self.openings.last_mut() {
                         opening.instruction.push_str(&item.text_content());
-                    } else if revision.is_none() && own_run {
-                        self.continuation(ContinuationKind::Code, run);
                     }
                 }
                 _ => self.nested(item),
             }
         }
-    }
-
-    fn continuation(&mut self, kind: ContinuationKind, run: &'a XmlElement) {
-        self.continuations.push(Continuation {
-            kind,
-            run,
-            offset: self.text.len(),
-        });
     }
 
     fn nested(&mut self, node: &XmlElement) {
@@ -1065,145 +1035,6 @@ impl FieldSpans {
                 };
             }
         }
-        self.plan_code_spans(source, model, &paragraphs, &matches, selected);
-    }
-
-    fn plan_code_spans(
-        &mut self,
-        source: &[(Vec<u32>, &XmlElement)],
-        model: &[BlockContent],
-        paragraphs: &[Option<SourceParagraph<'_>>],
-        matches: &[Option<usize>],
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
-    ) {
-        let mut open = Vec::<(&Opening, Vec<(usize, &Continuation<'_>)>)>::new();
-        for (index, entry) in paragraphs.iter().enumerate() {
-            let Some(entry) = entry else {
-                open.clear();
-                continue;
-            };
-            for marker in &entry.continuations {
-                match marker.kind {
-                    ContinuationKind::End => {
-                        if let Some((opening, mut markers)) = open.pop()
-                            && opening.direct
-                            && markers.last().is_some_and(|(_, last)| {
-                                last.kind == ContinuationKind::Separate
-                            })
-                        {
-                            markers.push((index, marker));
-                            let _ = self.replay_code_span(
-                                opening, &markers, source, model, paragraphs, matches, selected,
-                            );
-                        }
-                    }
-                    _ => {
-                        if let Some((opening, markers)) = open.last_mut()
-                            && !opening.separated
-                            && markers.last().is_none_or(|(_, last)| {
-                                last.kind != ContinuationKind::Separate
-                            })
-                        {
-                            markers.push((index, marker));
-                        }
-                    }
-                }
-            }
-            open.extend(entry.openings.iter().map(|opening| (opening, Vec::new())));
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn replay_code_span(
-        &mut self,
-        opening: &Opening,
-        markers: &[(usize, &Continuation<'_>)],
-        source: &[(Vec<u32>, &XmlElement)],
-        model: &[BlockContent],
-        paragraphs: &[Option<SourceParagraph<'_>>],
-        matches: &[Option<usize>],
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
-    ) -> Option<()> {
-        let [.., (separate, _), (end, _)] = markers else {
-            return None;
-        };
-        let (separate, end) = (*separate, *end);
-        let owner = matches[opening.block]?;
-        let opener = paragraph(model.get(owner)?)?;
-        if !matches[opening.block..=end]
-            .iter()
-            .enumerate()
-            .all(|(offset, matched)| *matched == Some(owner + offset))
-        {
-            return None;
-        }
-        let blocks = |part: Option<&StructuredFieldContent>| {
-            part.map_or(0, |part| {
-                part.block_count
-                    .or_else(|| part.blocks.as_ref().map(Vec::len))
-                    .unwrap_or(0)
-            })
-        };
-        let field = opener
-            .content
-            .iter()
-            .filter_map(|child| match child {
-                ParagraphContent::Inline(InlineNode::ComplexField(field)) => Some(field),
-                _ => None,
-            })
-            .position(|field| {
-                field.instruction.trim() == opening.instruction.trim()
-                    && blocks(field.structured_code.as_ref()) == separate - opening.block - 1
-                    && blocks(field.structured_result.as_ref()) == end - separate + 1
-            })?;
-        let mut restored = Vec::new();
-        for group in markers.chunk_by(|a, b| a.0 == b.0) {
-            let index = group[0].0;
-            let target = paragraph(&model[matches[index]?])?;
-            if !selected(source[index].1, target) {
-                continue;
-            }
-            let key = paragraph_key(target);
-            let mut content = self
-                .paragraphs
-                .get(&key)
-                .and_then(|plan| plan.content.as_ref())
-                .unwrap_or(&target.content)
-                .clone();
-            let live = visible_text(target);
-            let text = &paragraphs[index].as_ref()?.text;
-            let mut runs = Vec::new();
-            for (_, marker) in group {
-                let run = parse_run(marker.run, None, None, None).run;
-                if let Some(index) = content.iter().position(|child| {
-                    matches!(child, ParagraphContent::Inline(InlineNode::Run(existing)) if existing.content == run.content)
-                }) {
-                    content.remove(index);
-                }
-                let (before, after) = text.split_at(marker.offset);
-                runs.push((anchored_offset(before, after, &live)?, run));
-            }
-            for (offset, run) in runs.into_iter().rev() {
-                content = place(
-                    content,
-                    offset,
-                    ParagraphContent::Inline(InlineNode::Run(run)),
-                    None,
-                )?;
-            }
-            restored.push((key, content));
-        }
-        for (key, content) in restored {
-            self.paragraphs.entry(key).or_default().content = Some(content);
-        }
-        if selected(source[opening.block].1, opener) {
-            self.paragraphs
-                .entry(paragraph_key(opener))
-                .or_default()
-                .code_openings
-                .push(field);
-        }
-        Some(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1283,10 +1114,10 @@ impl FieldSpans {
                 return;
             };
             let entry = self.paragraphs.entry(paragraph_key(closer)).or_default();
-            if entry.content.is_some() {
+            if entry.closing.is_some() {
                 return;
             }
-            entry.content = Some(content);
+            entry.closing = Some(content);
             if removed
                 && let Some(ordinal) = closer
                     .source_ordinal
