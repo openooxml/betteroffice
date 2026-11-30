@@ -688,9 +688,7 @@ impl EditingDoc {
             let attrs = stamped_attrs(overlaid(&formatting, *run), ins.clone());
             if let Some(observe) = observe.take() {
                 match &marked {
-                    Some((_, ends)) => {
-                        observe(&stamped_attrs(overlaid(ends, *run), ins.clone()))
-                    }
+                    Some((_, ends)) => observe(&stamped_attrs(overlaid(ends, *run), ins.clone())),
                     None => observe(&attrs),
                 }
             }

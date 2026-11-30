@@ -5818,8 +5818,8 @@ impl EngineSession {
                     .doc
                     .segment_index(&range.story)?
                     .is_text_range(range.start, range.end));
-        let index_epoch = (self.local_lowering.get() && !replace)
-            .then(|| self.doc.committed_epoch());
+        let index_epoch =
+            (self.local_lowering.get() && !replace).then(|| self.doc.committed_epoch());
         let plain_text_delete = if index_epoch.is_some() && text.is_none() {
             let segments = self.doc.segment_index(&range.story)?;
             segments.is_text_range(range.start, range.end)
