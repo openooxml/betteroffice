@@ -384,7 +384,7 @@ function formattingAttrs(attributes: Attrs): Attrs {
 }
 
 /** Converts attributes without manufacturing mark objects. */
-function attrsToTextFormatting(attributes: Attrs): TextFormatting {
+function attrsToTextFormatting(attributes: Attrs, includeStyleUnderline = false): TextFormatting {
   const formatting: TextFormatting = {};
 
   if (attributes.bold) formatting.bold = true;
@@ -393,7 +393,8 @@ function attrsToTextFormatting(attributes: Attrs): TextFormatting {
   if (attributes.italicCs) formatting.italicCs = true;
 
   const underline = asObject(attributes.underline);
-  if (underline && underline.inheritedHyperlink !== true) {
+  if (underline && (underline.inheritedHyperlink !== true ||
+      (includeStyleUnderline && underline.style !== 'none'))) {
     formatting.underline = {
       style: (asString(underline.style) || 'single') as NonNullable<
         TextFormatting['underline']
@@ -4816,17 +4817,28 @@ class SaveContext {
     return (attributes) =>
       relativeFormatting(
         attributes,
-        this.inheritedRun(paragraphStyle, asString(asObject(attributes.runStyle)?.styleId) || null, this.cellRuns.get(story)),
+        this.inheritedRun(
+          paragraphStyle,
+          asString(asObject(attributes.runStyle)?.styleId) || null,
+          this.cellRuns.get(story),
+          attributes.underline == null
+        ),
         this.fontScheme
       );
   }
 
-  private inheritedRun(paragraphStyle: string | null, runStyle: string | null, tableRun: TextFormatting | undefined): TextFormatting {
-    const key = JSON.stringify([paragraphStyle, runStyle, tableRun]);
+  private inheritedRun(
+    paragraphStyle: string | null,
+    runStyle: string | null,
+    tableRun: TextFormatting | undefined,
+    includeStyleUnderline = false
+  ): TextFormatting {
+    const keepStyleUnderline = runStyle !== null && includeStyleUnderline;
+    const key = JSON.stringify([paragraphStyle, runStyle, tableRun, keepStyleUnderline]);
     let inherited = this.inheritedRuns.get(key);
     if (inherited === undefined) {
       const inheritance = this.inheritance();
-      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun));
+      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun), keepStyleUnderline);
       this.inheritedRuns.set(key, inherited);
     }
     return inherited;
