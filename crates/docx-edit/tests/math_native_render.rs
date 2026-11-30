@@ -47,7 +47,9 @@ fn native_display_list_paints_inline_fraction() {
     let layout = engine
         .layout_document_with_regions_json(&request.to_string())
         .expect("lay out fraction with bundled font");
-    let display = engine.build_display_list_json(&layout).expect("paint fraction");
+    let display = engine
+        .build_display_list_json(&layout)
+        .expect("paint fraction");
     let display: DisplayList = serde_json::from_str(&display).unwrap();
     for glyph in ["x", "2"] {
         assert!(

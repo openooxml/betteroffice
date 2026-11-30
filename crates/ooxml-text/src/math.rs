@@ -238,7 +238,9 @@ fn namespace(prefix: &str, attrs: &[(&str, String)], stack: &[Xml<'_>]) -> Names
             "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             | "http://purl.oclc.org/ooxml/wordprocessingml/main",
         ) => Namespace::Word,
-        Some("http://schemas.openxmlformats.org/markup-compatibility/2006") => Namespace::Compatibility,
+        Some("http://schemas.openxmlformats.org/markup-compatibility/2006") => {
+            Namespace::Compatibility
+        }
         Some(_) => Namespace::Other,
         None => match prefix {
             "m" => Namespace::Math,
@@ -767,8 +769,9 @@ impl Layouter {
 
     fn delimited(&self, node: &Xml<'_>, ctx: Ctx) -> Option<Bx> {
         let size = self.size(ctx.style);
-        let chr =
-            |name, default: &'static str| first_char(node.props_attr("dPr", name).unwrap_or(default));
+        let chr = |name, default: &'static str| {
+            first_char(node.props_attr("dPr", name).unwrap_or(default))
+        };
         let (open, close, sep) = (chr("begChr", "("), chr("endChr", ")"), chr("sepChr", "|"));
         let mut parts = Vec::new();
         let mut first = true;
