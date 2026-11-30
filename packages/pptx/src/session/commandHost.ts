@@ -1024,18 +1024,19 @@ export function registerPresentationCommandHandlers(
       if (command.kind === 'insertTextBox') {
         const textDraft = command.payload.draft;
         if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
-        if (textDraft.autofit !== undefined && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
+        if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
           return 'invalid-payload';
         }
-        if (textDraft.textInsets !== undefined) {
-          if (!textDraft.textInsets || typeof textDraft.textInsets !== 'object' || Array.isArray(textDraft.textInsets)) {
-            return 'invalid-payload';
-          }
-          for (const [side, value] of Object.entries(textDraft.textInsets)) {
+        const insets = textDraft.textInsets;
+        if (insets != null) {
+          if (typeof insets !== 'object' || Array.isArray(insets)) return 'invalid-payload';
+          const prototype = Object.getPrototypeOf(insets);
+          if (prototype !== Object.prototype && prototype !== null) return 'invalid-payload';
+          for (const [side, value] of Object.entries(insets)) {
             if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') {
               return 'invalid-payload';
             }
-            if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
+            if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
               return 'invalid-payload';
             }
           }

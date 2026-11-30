@@ -4,13 +4,6 @@ from typing import TypedDict, Any, Callable, Literal, final, overload
 class PngTarget(TypedDict):
     slide: int | str
 
-class TextInsets(TypedDict, total=False):
-    left: int | None
-    top: int | None
-    right: int | None
-    bottom: int | None
-
-
 from .render import HitTestResult, PresentationInspection, ProposalDiffSlide
 
 __version__: str
@@ -496,7 +489,7 @@ class Presentation:
         kern_pt: float | None = ...,
         caps: Literal['none', 'small', 'all'] | None = ...,
         autofit: Literal['normal', 'none'] | None = ...,
-        text_insets: TextInsets | dict[str, int | None] | None = ...,
+        text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
     def add_shape(
         self,

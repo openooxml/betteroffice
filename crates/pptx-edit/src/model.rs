@@ -398,7 +398,7 @@ impl TextAutofitMode {
 
 /// Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextInsets {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<i64>,

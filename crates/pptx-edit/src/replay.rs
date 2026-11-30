@@ -276,6 +276,7 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                         )?,
                         "rect" => fields(value, &["x", "y", "width", "height"])?,
                         "stroke" => fields(value, &["color", "widthPt"])?,
+                        "textInsets" => fields(value, &["left", "top", "right", "bottom"])?,
                         _ => {}
                     }
                 }
@@ -321,17 +322,10 @@ impl WireOp {
                     "baselinePct",
                 ],
             )?,
-            "addTextBox" if self.args.len() >= 2 => {
-                fields(
-                    &self.args[1],
-                    &["name", "rect", "text", "style", "autofit", "textInsets"],
-                )?;
-                if let Some(insets) = self.args[1].get("textInsets")
-                    && !insets.is_null()
-                {
-                    fields(insets, &["left", "top", "right", "bottom"])?;
-                }
-            }
+            "addTextBox" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &["name", "rect", "text", "style", "autofit", "textInsets"],
+            )?,
             "addShape" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
             }

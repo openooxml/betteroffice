@@ -798,7 +798,7 @@ impl DeckSession {
         validate_rect(draft.rect)?;
         crate::model::validate_xml_text(&draft.name)?;
         crate::model::validate_xml_text(&draft.text)?;
-        validate_text_insets(draft.text_insets.as_ref())?;
+        validate_text_insets(draft.text_insets.as_ref()).map_err(EditError::InvalidGeometry)?;
         crate::story::validate_style_values(
             draft.style.font_family.as_deref(),
             draft.style.underline.as_deref(),
@@ -2541,6 +2541,7 @@ fn snapshot_slide<T: ReadTxn>(
         snapshot.source_part_path.as_deref(),
         snapshot.layout_part_path.as_deref(),
     );
+    let source_nodes = context.source_nodes_by_id();
     for shape_id in shape_ids {
         snapshot.shapes.push(snapshot_shape(
             shapes,
@@ -2549,7 +2550,7 @@ fn snapshot_slide<T: ReadTxn>(
             &shape_id,
             &mut HashSet::new(),
             Some(&theme),
-            context.source_shapes,
+            &source_nodes,
         )?);
     }
     record_inherited(&mut snapshot.shapes, &context);
@@ -2902,7 +2903,7 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
     shape_id: &str,
     visiting: &mut HashSet<String>,
     theme: Option<&Theme>,
-    source_shapes: &[ShapeNode],
+    source_nodes: &HashMap<u32, &ShapeNode>,
 ) -> EditResult<ShapeSnapshot> {
     if visiting.len() >= MAX_SHAPE_DEPTH {
         return Err(EditError::InvalidState(format!(
@@ -2919,7 +2920,8 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         story_ids,
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
-    let (autofit, text_insets) = shape_body_properties(source_shape(source_shapes, &snapshot));
+    let (autofit, text_insets) =
+        shape_body_properties(source_nodes.get(&snapshot.source_id).copied());
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -2940,7 +2942,7 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
             &child_id,
             visiting,
             theme,
-            source_shapes,
+            source_nodes,
         )?);
     }
     visiting.remove(shape_id);
@@ -2957,19 +2959,6 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         _ => None,
     };
     Ok(snapshot)
-}
-
-fn source_shape<'a>(nodes: &'a [ShapeNode], shape: &ShapeSnapshot) -> Option<&'a ShapeNode> {
-    let (_, path) = shape.id.rsplit_once(":shape:")?;
-    let mut segments = path.split('.');
-    let mut node = nodes.get(segments.next()?.parse::<usize>().ok()?)?;
-    for segment in segments {
-        let ShapeNode::Group(group) = node else {
-            return None;
-        };
-        node = group.children.get(segment.parse::<usize>().ok()?)?;
-    }
-    (node.id() == shape.source_id).then_some(node)
 }
 
 fn shape_body_properties(node: Option<&ShapeNode>) -> (Option<TextAutofitMode>, Option<TextInsets>) {
@@ -3025,7 +3014,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         .transpose()?;
     let text_insets: Option<TextInsets> = optional_json(&shape, txn, "textInsetsJson")?
         .filter(|insets: &TextInsets| !insets.is_empty());
-    validate_text_insets(text_insets.as_ref())?;
+    validate_text_insets(text_insets.as_ref()).map_err(EditError::InvalidState)?;
     let snapshot = ShapeSnapshot {
         id: shape_id.to_owned(),
         source_id: required_u32(&shape, txn, "sourceId")?,
@@ -3126,6 +3115,12 @@ fn baseline_slide(
     if !color_map {
         theme.color_map = ColorMap::default();
     }
+    let context = SlideContext::new(
+        package,
+        Some(&slide.part_path),
+        slide.layout_part_path.as_deref(),
+    );
+    let source_nodes = context.source_nodes_by_id();
     let mut shapes = Vec::with_capacity(slide.shapes.len());
     for (shape_index, shape) in slide.shapes.iter().enumerate() {
         shapes.push(baseline_shape(
@@ -3133,16 +3128,10 @@ fn baseline_slide(
             &shape_index.to_string(),
             shape,
             Some(&theme),
+            &source_nodes,
         )?);
     }
-    record_inherited(
-        &mut shapes,
-        &SlideContext::new(
-            package,
-            Some(&slide.part_path),
-            slide.layout_part_path.as_deref(),
-        ),
-    );
+    record_inherited(&mut shapes, &context);
     Ok(SlideSnapshot {
         header_footer: None,
         title: None,
@@ -3164,10 +3153,11 @@ fn baseline_shape(
     path: &str,
     shape: &ShapeNode,
     theme: Option<&Theme>,
+    source_nodes: &HashMap<u32, &ShapeNode>,
 ) -> EditResult<ShapeSnapshot> {
     let shape_id = seeded_shape_id(slide_id, path);
     let base = shape_base(shape);
-    let (autofit, text_insets) = shape_body_properties(Some(shape));
+    let (autofit, text_insets) = shape_body_properties(source_nodes.get(&base.id).copied());
     let transform = &base.transform;
     let kind;
     let geometry;
@@ -3229,6 +3219,7 @@ fn baseline_shape(
                     &seeded_child_path(path, child_index),
                     child,
                     theme,
+                    source_nodes,
                 )?);
             }
         }
@@ -3326,7 +3317,7 @@ fn parse_autofit_mode(value: &str) -> EditResult<TextAutofitMode> {
     }
 }
 
-fn validate_text_insets(insets: Option<&TextInsets>) -> EditResult<()> {
+fn validate_text_insets(insets: Option<&TextInsets>) -> Result<(), String> {
     let Some(insets) = insets else {
         return Ok(());
     };
@@ -3340,9 +3331,9 @@ fn validate_text_insets(insets: Option<&TextInsets>) -> EditResult<()> {
         if let Some(emu) = value
             && !(0..=max).contains(&emu)
         {
-            return Err(EditError::InvalidGeometry(format!(
+            return Err(format!(
                 "textInsets.{side} ({emu}) must be between 0 and {max}"
-            )));
+            ));
         }
     }
     Ok(())

@@ -448,7 +448,7 @@ fn scoped_capture<T: ReadTxn>(
                 shape_id,
                 &mut HashSet::new(),
                 Some(&theme),
-                context.source_shapes,
+                &context.source_nodes_by_id(),
             )?;
             record_inherited(std::slice::from_mut(&mut shape), &context);
             let text = shape_text(&shape);

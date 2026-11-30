@@ -2327,9 +2327,10 @@ impl<'a> LayoutBuilder<'a> {
                     );
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
-                            && body_cascade.primary.is_none_or(|body| {
-                                self.renderer.story_edited(story, body, self.theme)
-                            });
+                            && body_cascade.primary.map_or(
+                                shape.autofit == Some(pptx_edit::TextAutofitMode::Normal),
+                                |body| self.renderer.story_edited(story, body, self.theme),
+                            );
                     content
                 })
             }

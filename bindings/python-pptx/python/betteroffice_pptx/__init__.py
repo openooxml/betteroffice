@@ -443,7 +443,7 @@ class Presentation:
         kern_pt: "float | None" = None,
         caps: "Literal['none', 'small', 'all'] | None" = None,
         autofit: "Literal['normal', 'none'] | None" = None,
-        text_insets: "Mapping[str, int | None] | None" = None,
+        text_insets: "Mapping[str, object] | None" = None,
     ) -> ShapeEdit:
         """Add a text box. Geometry and ``text_insets`` are in EMU."""
         return self._inner.add_text_box(
