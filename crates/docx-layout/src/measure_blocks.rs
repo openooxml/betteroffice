@@ -1365,12 +1365,33 @@ pub fn floating_zone_kinds_with_width_policy(
     config: &MeasurementConfig,
     page_geometry: Option<&FloatPageGeometry>,
 ) -> Result<(bool, bool), String> {
+    floating_zone_kinds_with_column_frames(
+        blocks,
+        content_width,
+        widths,
+        width_policy,
+        &[],
+        config,
+        page_geometry,
+    )
+}
+
+#[doc(hidden)]
+pub fn floating_zone_kinds_with_column_frames(
+    blocks: &[LayoutBlock],
+    content_width: f64,
+    widths: &[f64],
+    width_policy: FloatWidthPolicy,
+    frames: &[TableMeasurementFrame],
+    config: &MeasurementConfig,
+    page_geometry: Option<&FloatPageGeometry>,
+) -> Result<(bool, bool), String> {
     let (zones, _) = extract_floating_zones_recorded(
         blocks,
         content_width,
         widths,
         width_policy,
-        &[] as &[bool],
+        frames,
         config,
         page_geometry,
         &BTreeMap::new(),
