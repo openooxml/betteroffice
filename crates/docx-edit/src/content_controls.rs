@@ -37,7 +37,7 @@ pub const DEFAULT_MAX_CONTROLS: u32 = 10_000;
 /// The largest control limit a read accepts.
 pub const MAX_CONTROLS_LIMIT: u32 = 1_000_000;
 /// Nesting levels of tables and controls a read descends.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
 /// Stream chunks one read visits.
 const MAX_VISITED: usize = 16_000_000;
 /// Diagnostics of one code a read returns before it summarizes the rest.
@@ -1576,9 +1576,9 @@ pub fn list_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts) =
-        crate::seed::parse_docx_with_parts(bytes).map_err(ExportError::Parse)?;
-    snapshot(envelope, &parts, options, None)
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
+    docx_parse::nesting::with_nesting_stack(depth, || snapshot(envelope, &parts, options, None))
 }
 
 /// The controls of DOCX bytes that match `query` exactly.
@@ -1588,9 +1588,11 @@ pub fn find_docx_content_controls(
     options: &ContentControlsOptions,
 ) -> Result<ContentControlsSnapshot, ExportError> {
     Resolved::new(options)?;
-    let (envelope, parts) =
-        crate::seed::parse_docx_with_parts(bytes).map_err(ExportError::Parse)?;
-    snapshot(envelope, &parts, options, Some(query))
+    let (envelope, parts, depth) =
+        crate::seed::parse_docx_with_parts_scanned(bytes).map_err(ExportError::parse)?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        snapshot(envelope, &parts, options, Some(query))
+    })
 }
 
 /// Lists the content controls of a parsed package, reading its current content. `parts` are the

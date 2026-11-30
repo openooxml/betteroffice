@@ -27,6 +27,11 @@
 
 //! Safe DOCX parsing and serialization.
 
+#[doc(hidden)]
+pub mod json;
+#[doc(hidden)]
+pub mod nesting;
+
 pub mod block;
 pub mod borders;
 pub mod canonical;
@@ -328,21 +333,34 @@ pub fn parse_docx_s8(data: &[u8]) -> Result<String, JsValue> {
     parse_docx_s8_json(data).map_err(js_error)
 }
 
-pub fn parse_docx_s9_json(data: &[u8], options_json: &str) -> Result<String, String> {
+fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
     let options = if options_json.is_empty() {
         S9ParseOptions::default()
     } else {
         serde_json::from_str(options_json).map_err(|error| error.to_string())?
     };
-    let envelope = parse_docx_s9_wire(data, options).map_err(|error| error.to_string())?;
-    serde_json::to_string(&envelope).map_err(|error| error.to_string())
+    Ok(options)
+}
+
+fn parse_s9_wire_json(data: &[u8], options: S9ParseOptions) -> Result<String, ParseError> {
+    let (envelope, _, depth) =
+        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default())?;
+    nesting::with_nesting_stack(depth, move || {
+        serde_json::to_string(&envelope).map_err(|error| ParseError::Canonical(error.to_string()))
+    })
+}
+
+pub fn parse_docx_s9_json(data: &[u8], options_json: &str) -> Result<String, String> {
+    let options = parse_s9_options(options_json)?;
+    parse_s9_wire_json(data, options).map_err(|error| error.to_string())
 }
 
 /// Parses the full document wire in one package pass.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn parse_docx_s9(data: &[u8], options_json: &str) -> Result<String, JsValue> {
-    parse_docx_s9_json(data, options_json).map_err(js_error)
+    let options = parse_s9_options(options_json).map_err(js_error)?;
+    parse_s9_wire_json(data, options).map_err(json::js_parse_error)
 }
 
 pub fn serialize_docx_s10_json(request_json: &str) -> Result<String, String> {
@@ -395,25 +413,22 @@ pub fn paragraph_patch_writer_version() -> u32 {
 }
 
 pub fn write_docx_s13_json(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
-    write_docx_s13(request, original_docx).map_err(|error| error.to_string())
+    serializer::s13::write_json_with_report(request_json, original_docx).map(|(bytes, _)| bytes)
 }
 
 /// Writes a DOCX from a typed model and original package.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn write_docx_s13_wasm(request_json: &str, original_docx: &[u8]) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_json(request_json, original_docx).map_err(js_error)
+    write_docx_s13_json(request_json, original_docx).map_err(s13_js_error)
 }
 
 pub fn write_docx_s13_with_warnings_json(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
-    let (bytes, warnings) =
-        write_docx_s13_with_warnings(request, original_docx).map_err(|error| error.to_string())?;
-    let warnings = serde_json::to_vec(&warnings).map_err(|error| error.to_string())?;
+    let (bytes, report) = serializer::s13::write_json_with_report(request_json, original_docx)?;
+    let warnings = serde_json::to_vec(&report.warnings).map_err(|error| error.to_string())?;
     let mut framed = (warnings.len() as u64).to_le_bytes().to_vec();
     framed.extend_from_slice(&warnings);
     framed.extend_from_slice(&bytes);
@@ -428,7 +443,16 @@ pub fn write_docx_s13_wasm_with_warnings(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
-    write_docx_s13_with_warnings_json(request_json, original_docx).map_err(js_error)
+    write_docx_s13_with_warnings_json(request_json, original_docx).map_err(s13_js_error)
+}
+
+#[cfg(feature = "wasm")]
+fn s13_js_error(message: String) -> JsValue {
+    if let Some(part) = nesting::nesting_depth_part(&message) {
+        json::js_parse_error(nesting::limit("nestingDepth", part))
+    } else {
+        js_error(message)
+    }
 }
 
 #[cfg(feature = "tiff")]

@@ -32,6 +32,7 @@ use crate::xml::ParseError;
 
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
+use super::field_spans::FieldSpans;
 use super::numbering::serialize_numbering_xml;
 use super::paragraph::serialize_paragraph;
 use super::paragraph_ids::{
@@ -141,6 +142,14 @@ pub struct S13SaveRequest {
     pub paragraph_ids: Option<S13ParagraphIds>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BodySourceOrdinals {
+    part: String,
+    package_sha256: String,
+    ordinals: Vec<Option<u32>>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -177,12 +186,63 @@ pub fn write_docx_s13_parts(
 
 /// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
 pub fn write_docx_s13_parts_with_report(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(original_parts, true);
+    crate::nesting::with_nesting_stack(depth, move || {
+        write_parts(request, original_parts, source, limits, depth, None)
+    })
+}
+
+fn save_limits() -> crate::ParseLimits {
+    crate::ParseLimits {
+        max_nesting_depth: crate::nesting::MAX_NESTING_CEILING,
+        ..crate::ParseLimits::default()
+    }
+}
+
+pub(crate) fn write_json_with_report(
+    request_json: &str,
+    original_docx: &[u8],
+) -> Result<(Vec<u8>, S13SaveReport), String> {
+    let original_parts = ooxml_opc::unzip_parts(original_docx)
+        .map_err(|error| ParseError::Container(error).to_string())?;
+    let limits = save_limits();
+    let depth = crate::nesting::scan_package(&original_parts, true);
+    crate::nesting::with_nesting_stack(depth, || {
+        let (request, body_source_ordinals) = if request_json.trim_start().starts_with('[') {
+            crate::json::reparse_scanned_model(request_json, depth)
+        } else {
+            crate::json::reparse_scanned_model(request_json, depth).map(|request| (request, None))
+        }
+        .map_err(|error| match error {
+            ParseError::Canonical(message) => message,
+            error => error.to_string(),
+        })?;
+        write_parts(
+            request,
+            &original_parts,
+            Some(original_docx),
+            limits,
+            depth,
+            body_source_ordinals.as_ref(),
+        )
+        .map_err(|error| error.to_string())
+    })
+}
+
+fn write_parts(
+    mut request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    limits: crate::ParseLimits,
+    depth: usize,
+    body_source_ordinals: Option<&BodySourceOrdinals>,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
-    let limits = crate::xml::ParseLimits::default();
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
     let mut package = Package::new(original_parts, document_path);
@@ -471,6 +531,7 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     let mut context = SerializerContext::new(&request.determinism)?;
+    context.package_depth = depth;
     context.set_document_source(
         package
             .original_bytes(&package.document_path)
@@ -496,6 +557,15 @@ pub fn write_docx_s13_parts_with_report(
         )? {
             Some(patched) => patched,
             None => {
+                context.field_spans = FieldSpans::from_document(
+                    &original,
+                    &request.document.content,
+                    None,
+                    |_, paragraph| {
+                        emitted_paragraph_id(paragraph)
+                            .is_some_and(|id| changed.as_ref().is_some_and(|ids| ids.contains(id)))
+                    },
+                );
                 context.begin_form_data_tokens(&original);
                 let serialized = serialize_document_part(&request.document, &mut context);
                 let deferred = context.end_form_data_tokens();
@@ -511,10 +581,38 @@ pub fn write_docx_s13_parts_with_report(
         }
     } else {
         let path = package.document_path.clone();
+        if let Some(xml) = package
+            .original_bytes(&path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        {
+            let splice = stories.spliced.get(&path).copied();
+            context.field_spans =
+                FieldSpans::from_document(xml, &request.document.content, splice, |_, _| true);
+            if splice.is_none() {
+                let ordinals = body_source_ordinals
+                    .filter(|ordinals| {
+                        ordinals.part == path
+                            && xml.contains("fldChar")
+                            && source.is_some_and(|bytes| {
+                                format!("{:x}", Sha256::digest(bytes)) == ordinals.package_sha256
+                            })
+                    })
+                    .map(|ordinals| ordinals.ordinals.as_slice());
+                context.field_spans.replay = super::code_spans::plan(
+                    xml,
+                    &request.document.content,
+                    &context.field_spans.paragraphs,
+                    reports_dropped,
+                    ordinals,
+                    || crate::s9::source_body_blocks(original_parts, source, &limits),
+                );
+            }
+        }
         stories.write(&package, &path, &mut context, |context| {
             serialize_document_part(&request.document, context)
         })?
     };
+    context.field_spans = FieldSpans::default();
     let document_xml = if let Some(sections) = &paragraph_ids.section_edits {
         let original = package
             .original_bytes(&package.document_path)
@@ -628,25 +726,42 @@ pub fn write_docx_s13_parts_with_report(
     }
 
     if request.selective.is_none() {
-        let mut footnotes = request.footnote_separators;
-        footnotes.extend(request.footnotes);
-        if let Some(bytes) = patched_parts.remove("word/footnotes.xml") {
-            package.set("word/footnotes.xml", bytes);
-        } else if !footnotes.is_empty() {
-            let xml = stories.write(&package, "word/footnotes.xml", &mut context, |context| {
-                serialize_footnotes_part(&footnotes, context)
-            })?;
-            package.set_text("word/footnotes.xml", xml);
-        }
-        let mut endnotes = request.endnote_separators;
-        endnotes.extend(request.endnotes);
-        if let Some(bytes) = patched_parts.remove("word/endnotes.xml") {
-            package.set("word/endnotes.xml", bytes);
-        } else if !endnotes.is_empty() {
-            let xml = stories.write(&package, "word/endnotes.xml", &mut context, |context| {
-                serialize_endnotes_part(&endnotes, context)
-            })?;
-            package.set_text("word/endnotes.xml", xml);
+        for (path, mut notes, content, serialize) in [
+            (
+                "word/footnotes.xml",
+                request.footnote_separators,
+                request.footnotes,
+                serialize_footnotes_part
+                    as fn(&[Note], &mut SerializerContext) -> Result<String, ParseError>,
+            ),
+            (
+                "word/endnotes.xml",
+                request.endnote_separators,
+                request.endnotes,
+                serialize_endnotes_part,
+            ),
+        ] {
+            notes.extend(content);
+            if let Some(bytes) = patched_parts.remove(path) {
+                package.set(path, bytes);
+            } else if !notes.is_empty() {
+                if let Some(source) = package
+                    .original_bytes(path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                {
+                    context.field_spans = FieldSpans::from_notes(
+                        source,
+                        path,
+                        &notes,
+                        stories.spliced.get(path).copied(),
+                    );
+                }
+                let xml = stories.write(&package, path, &mut context, |context| {
+                    serialize(&notes, context)
+                });
+                context.field_spans = FieldSpans::default();
+                package.set_text(path, xml?);
+            }
         }
     }
 
@@ -1399,7 +1514,8 @@ fn patched_paragraphs(
                     "source paragraph is missing",
                 )
             })?;
-        let patch_context = scopes.context(&part.part, span.start);
+        let mut patch_context = scopes.context(&part.part, span.start);
+        patch_context.package_depth = context.package_depth;
         match patch_paragraph_v1(&source[span], patch, &patch_context) {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
@@ -1730,7 +1846,21 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
-        let patched = patched_paragraphs(source, part, context)?;
+        let mut patched = patched_paragraphs(source, part, context)?;
+        let carried = &context.field_spans.carried;
+        let extended = (!carried.is_empty()).then(|| {
+            let mut part = part.clone();
+            part.changed.extend(carried.iter().copied());
+            part.changed.sort_unstable();
+            part.changed.dedup();
+            part.paragraph_patches
+                .retain(|patch| !carried.contains(&patch.ordinal));
+            part.format_only
+                .retain(|ordinal| !carried.contains(ordinal));
+            patched.retain(|ordinal, _| !carried.contains(ordinal));
+            part
+        });
+        let part = extended.as_ref().unwrap_or(part);
         let model_only = part.table_patches.is_empty()
             && part.legacy_paragraphs.iter().any(|legacy| {
                 legacy.detail.starts_with("marker:")
@@ -2040,10 +2170,24 @@ fn serialize_header_footer_parts(
                 continue;
             };
             let path = resolve_relative_path(&package.document_path, &relationship.target)?;
+            let source_path = package.resolve_path(&path);
+            if let Some(source) = package
+                .original_bytes(source_path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                context.field_spans = FieldSpans::from_part(
+                    source,
+                    source_path,
+                    &story.content,
+                    stories.spliced.get(source_path).copied(),
+                    |_, _| true,
+                );
+            }
             let xml = stories.write(package, &path, context, |context| {
                 serialize_header_footer_part(story, context)
-            })?;
-            package.set_text(path, xml);
+            });
+            context.field_spans = FieldSpans::default();
+            package.set_text(path, xml?);
         }
     }
     Ok(())
@@ -3598,7 +3742,7 @@ struct SelectiveParagraphIndex<'a> {
     count: usize,
     in_control: bool,
     in_revision: bool,
-    by_id: HashMap<String, Vec<Paragraph>>,
+    by_id: HashMap<String, Vec<Arc<Paragraph>>>,
     changed: HashSet<&'a str>,
     allocates_ids: bool,
 }
@@ -3645,7 +3789,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
         Some(())
     }
 
-    fn paragraph(&mut self, paragraph: &Paragraph) -> Option<()> {
+    fn paragraph(&mut self, paragraph: &Arc<Paragraph>) -> Option<()> {
         self.count += 1;
         if let Some(id) = emitted_paragraph_id(paragraph)
             && self.changed.contains(id)
@@ -3653,7 +3797,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
             self.by_id
                 .entry(id.to_owned())
                 .or_default()
-                .push(paragraph.clone());
+                .push(Arc::clone(paragraph));
         }
         for content in &paragraph.content {
             match content {
@@ -3786,9 +3930,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                     }
                     if let Some(text_body) = shape.text_body.as_ref() {
                         for value in &text_body.content {
-                            let block: BlockContent = serde_json::to_string(&(value.clone()))
-                                .and_then(|s| serde_json::from_str(&s))
-                                .ok()?;
+                            let block: BlockContent = BlockContent::deserialize(value).ok()?;
                             self.story(std::slice::from_ref(&block))?;
                         }
                     }
@@ -3888,7 +4030,7 @@ fn build_selective_document_xml(
         return Ok(None);
     }
 
-    let mut replacements = Vec::with_capacity(changed_ids.len());
+    let mut targets = Vec::with_capacity(changed_ids.len());
     for id in changed_ids {
         let Some(&span) = original
             .by_id
@@ -3901,8 +4043,21 @@ fn build_selective_document_xml(
         let Some([paragraph]) = index.by_id.get(id).map(Vec::as_slice) else {
             return Ok(None);
         };
-        replacements.push((span, serialize_paragraph(paragraph, context)?));
+        targets.push((span, paragraph.as_ref()));
     }
+    if targets
+        .iter()
+        .any(|(span, _)| original_xml[span.start..span.end].contains("fldChar"))
+    {
+        context.field_spans =
+            FieldSpans::from_document(original_xml, &document.content, None, |_, paragraph| {
+                emitted_paragraph_id(paragraph).is_some_and(|id| index.changed.contains(id))
+            });
+    }
+    let mut replacements = targets
+        .into_iter()
+        .map(|(span, paragraph)| Ok((span, serialize_paragraph(paragraph, context)?)))
+        .collect::<Result<Vec<_>, ParseError>>()?;
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
 
     let mut patched = original_xml.to_owned();
@@ -3950,6 +4105,18 @@ fn build_source_patched_document_xml(
         .find(|(_, element)| element.matches_name("w", "body"))
         .ok_or_else(|| save_error("the main document part has no body"))?;
     let blocks = crate::block::story_block_elements(body);
+    if original_xml.contains("fldChar") {
+        let selected: HashSet<_> = sources
+            .paragraphs
+            .iter()
+            .filter_map(|target| blocks.get(target.block)?.1.paragraph_ordinal)
+            .collect();
+        context.field_spans = FieldSpans::from_blocks(&blocks, &document.content, |element, _| {
+            element
+                .paragraph_ordinal
+                .is_some_and(|ordinal| selected.contains(&ordinal))
+        });
+    }
     let mut replacements = Vec::with_capacity(sources.paragraphs.len());
     for target in &sources.paragraphs {
         let Some((relative, element)) = blocks.get(target.block) else {
@@ -3996,7 +4163,7 @@ fn build_source_patched_document_xml(
 
 /// Where a `w:p` element's content starts, after its start tag and any leading `w:pPr`, and
 /// where it ends; `None` unless `xml` is exactly one `w:p` element.
-fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
+pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
     let bytes = xml.as_bytes();
     let start = next_markup(bytes, 0)?;
     let open = &bytes[start.start..start.end];
@@ -4654,6 +4821,237 @@ mod tests {
         assert!(document.contains("<w:t>edited</w:t>"));
         assert!(!document.contains("model copy"));
         assert_eq!(parts["custom/opaque.dat"], b"opaque\0bytes");
+    }
+
+    fn save_spanning_code(
+        body: &str,
+        source_ordinals: bool,
+        projected: bool,
+        edit: impl FnOnce(&mut Vec<BlockContent>),
+    ) -> Vec<Vec<String>> {
+        let document = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#,
+        );
+        let original = base_package(&document);
+        let options = crate::S9ParseOptions {
+            source_ordinals,
+            ..Default::default()
+        };
+        let parsed = crate::parse_docx_s9_wire(&original, options).unwrap();
+        let mut content = parsed.document.package.document.content;
+        if projected {
+            for block in &mut content {
+                let BlockContent::Paragraph(paragraph) = block else {
+                    panic!("expected a paragraph");
+                };
+                Arc::make_mut(paragraph).content.retain(|child| {
+                    !matches!(child, ParagraphContent::Inline(InlineNode::Run(run))
+                        if run.content.iter().all(|item| matches!(item, RunContent::InstrText { .. } | RunContent::FieldChar { .. })))
+                });
+            }
+        }
+        edit(&mut content);
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": content },
+            "paragraphIds": projected.then(|| json!({})),
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap();
+        let parts = part_map(&write_docx_s13(request, &original).unwrap());
+        let limits = crate::xml::ParseLimits::default();
+        let xml = crate::xml::parse_xml(
+            &parts["word/document.xml"],
+            "word/document.xml",
+            &mut crate::xml::ParseBudget::new(&limits),
+        )
+        .unwrap();
+        xml.root()
+            .unwrap()
+            .child("w", "body")
+            .unwrap()
+            .children_named("w", "p")
+            .map(|paragraph| {
+                paragraph
+                    .children_named("w", "r")
+                    .flat_map(|run| run.child_elements())
+                    .filter_map(|item| match item.local_name() {
+                        "fldChar" => item.attribute(Some("w"), "fldCharType").map(str::to_owned),
+                        "instrText" | "t" => Some(item.text_content()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whole_save_keeps_previous_output_for_nested_and_chained_spanning_code() {
+        let body = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> = 1 "yes" "no" </w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF 1 = 1 "again" "no"</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>again</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p>"#,
+        );
+        let saved = save_spanning_code(body, true, true, |content| {
+            content[4] = serde_json::from_value(text_paragraph("edited", None)).unwrap();
+        });
+        assert_eq!(
+            saved,
+            [
+                vec!["begin", " IF ", "separate", "end"],
+                vec!["begin", "PAGE", "separate", "1", "end"],
+                vec![
+                    "yes",
+                    " and ",
+                    "begin",
+                    "IF 1 = 1 \"again\" \"no\"",
+                    "separate",
+                    "end"
+                ],
+                vec!["again"],
+                vec!["edited"],
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_save_balances_nested_spanning_code_ending_in_one_paragraph() {
+        let body = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>inner</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>outer</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        assert_eq!(
+            save_spanning_code(body, true, true, |_| {}),
+            [
+                vec!["begin", "IF", "separate", "end"],
+                vec!["begin", "QUOTE", "separate", "end"],
+                vec!["inner", "outer"],
+            ]
+        );
+    }
+
+    const SPANNING_CODE: &str = concat!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+        r#"<w:p><w:r><w:instrText>continued code</w:instrText></w:r></w:p>"#,
+        r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+    );
+
+    #[test]
+    fn whole_save_replays_source_ordinals_only_with_equal_run_properties() {
+        for projected in [false, true] {
+            assert_eq!(
+                save_spanning_code(SPANNING_CODE, true, projected, |_| {}),
+                [
+                    vec!["begin", "IF"],
+                    vec!["continued code"],
+                    vec!["separate", "yes", "end"],
+                ]
+            );
+        }
+        let saved = save_spanning_code(SPANNING_CODE, true, true, |content| {
+            let BlockContent::Paragraph(paragraph) = &mut content[2] else {
+                panic!("expected the result paragraph");
+            };
+            let [ParagraphContent::Inline(InlineNode::Run(run))] =
+                Arc::make_mut(paragraph).content.as_mut_slice()
+            else {
+                panic!("expected the result run");
+            };
+            run.formatting.get_or_insert_with(Default::default).bold = Some(true);
+        });
+        assert_eq!(
+            saved,
+            [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"]]
+        );
+    }
+
+    #[test]
+    fn whole_save_replays_spanning_code_with_projected_empty_runs() {
+        let body = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:instrText>continued code</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:instrText>more code</w:instrText></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        for result in ["yes", "edited"] {
+            let saved = save_spanning_code(body, true, true, |content| {
+                let BlockContent::Paragraph(paragraph) = &mut content[3] else {
+                    panic!("expected the result paragraph");
+                };
+                let [ParagraphContent::Inline(InlineNode::Run(run))] =
+                    Arc::make_mut(paragraph).content.as_mut_slice()
+                else {
+                    panic!("expected the result run");
+                };
+                let [RunContent::Text { text, .. }] = run.content.as_mut_slice() else {
+                    panic!("expected the result text");
+                };
+                *text = result.into();
+                let mut empty_bold = run.clone();
+                empty_bold.content.clear();
+                empty_bold
+                    .formatting
+                    .get_or_insert_with(Default::default)
+                    .bold = Some(true);
+
+                let BlockContent::Paragraph(paragraph) = &mut content[1] else {
+                    panic!("expected the code paragraph");
+                };
+                Arc::make_mut(paragraph)
+                    .content
+                    .push(ParagraphContent::Inline(InlineNode::Run(empty_bold)));
+            });
+            if result == "yes" {
+                assert_eq!(
+                    saved,
+                    [
+                        vec!["begin", "IF"],
+                        vec!["continued code"],
+                        vec!["more code"],
+                        vec!["separate", "yes", "end"],
+                    ]
+                );
+            } else {
+                assert_eq!(
+                    saved,
+                    [
+                        vec!["begin", "IF", "separate", "end"],
+                        vec![],
+                        vec![],
+                        vec!["edited"],
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_save_does_not_replay_deleted_code_by_position_without_ids() {
+        let replace_deleted = |content: &mut Vec<BlockContent>| {
+            content.remove(1);
+            content.insert(
+                1,
+                serde_json::from_value(json!({"type": "paragraph", "content": []})).unwrap(),
+            );
+        };
+        assert_eq!(
+            save_spanning_code(SPANNING_CODE, false, false, replace_deleted),
+            [
+                vec!["begin", "IF", "separate", "end"],
+                vec![],
+                vec!["separate", "yes"],
+            ]
+        );
+        assert_eq!(
+            save_spanning_code(SPANNING_CODE, false, true, replace_deleted),
+            [vec!["begin", "IF", "separate", "end"], vec![], vec!["yes"],]
+        );
     }
 
     #[test]
