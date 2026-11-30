@@ -22,6 +22,7 @@ const BUILT_IN_FONTS: [&str; 2] = ["calibri", "cambria math"];
 /// any short string in a payload may name the font something is drawn with.
 #[derive(Default)]
 pub(crate) struct ScriptFontUse {
+    package_depth: usize,
     /// Trimmed names some text may be measured or drawn with whatever its script.
     latin: HashSet<String>,
     east_asian: HashSet<String>,
@@ -74,6 +75,13 @@ fn complex_script_flag(value: &Value) -> Option<bool> {
 }
 
 impl ScriptFontUse {
+    pub(crate) fn new(package_depth: usize) -> Self {
+        Self {
+            package_depth,
+            ..Self::default()
+        }
+    }
+
     /// A seeded text unit and its attributes.
     pub(crate) fn text(&mut self, text: &str, attrs: &BTreeMap<String, Value>) {
         self.run_fonts(attrs);
@@ -206,7 +214,10 @@ impl ScriptFontUse {
             match (key.as_str(), value) {
                 ("text" | "plainText", Value::String(text)) => embedded.texts.push(text.clone()),
                 (key, Value::String(encoded)) if key.ends_with("Json") => {
-                    if let Ok(decoded) = serde_json::from_str::<Value>(encoded) {
+                    if let Ok(decoded) = docx_parse::json::reparse_scanned_model::<Value>(
+                        encoded,
+                        self.package_depth,
+                    ) {
                         self.walk(&decoded, embedded);
                     }
                 }

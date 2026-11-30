@@ -390,7 +390,24 @@ impl JsClock {
     }
 }
 
+fn throw_nesting_depth(env: &Env, message: String) -> Error {
+    let result = (|| -> Result<()> {
+        let mut exception = env.create_error(Error::from_reason(message.clone()))?;
+        exception.set_named_property("code", "nestingDepth")?;
+        env.throw(exception)
+    })();
+    match result {
+        Ok(()) => Error::new(Status::PendingException, message),
+        Err(error) => error,
+    }
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
+    if error.kind == EngineErrorKind::Message
+        && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
+    {
+        return throw_nesting_depth(&env, error.message);
+    }
     let result = (|| -> Result<()> {
         match error.kind {
             EngineErrorKind::Message => env.throw(&error.message),
@@ -1437,6 +1454,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "apply_local_update_with_provenance")]
+    pub fn apply_local_update_with_provenance(
+        &self,
+        env: Env,
+        update: Uint8Array,
+        sidecar: Uint8Array,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let update = update.to_vec();
+        let sidecar = sidecar.to_vec();
+        self.document(env)?
+            .apply_local_update_with_provenance(&update, &sidecar)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_paragraph_style")]
     pub fn apply_paragraph_style(
         &self,
@@ -1552,6 +1585,27 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document_unclocked(env)?
             .bootstrap_peer(&state, &metadata, source.map(|bytes| bytes.to_vec()))
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "bootstrap_peer_with_provenance")]
+    pub fn bootstrap_peer_with_provenance(
+        &self,
+        env: Env,
+        state: Uint8Array,
+        metadata: Uint8Array,
+        source: Option<Uint8Array>,
+        sidecar: Uint8Array,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document_unclocked(env)?
+            .bootstrap_peer_with_provenance(
+                &state,
+                &metadata,
+                source.map(|bytes| bytes.to_vec()),
+                &sidecar,
+            )
             .map_err(|error| map_error(env, error))
     }
 
@@ -1816,6 +1870,22 @@ impl EditSession {
             .encode_diff(&remote_state_vector)
             .map_err(|error| map_error(env, error))
             .and_then(|bytes| byte_result(env, bytes))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "encode_edit_provenance_for_transfer")]
+    pub fn encode_edit_provenance_for_transfer(
+        &self,
+        env: Env,
+        bytes: Uint8Array,
+        base: Option<Uint8Array>,
+    ) -> Result<Uint8Array> {
+        let _call = EngineCall::new(env);
+        let core = self.document_unclocked(env)?;
+        byte_result(
+            env,
+            core.encode_edit_provenance_for_transfer(&bytes, base.as_deref()),
+        )
     }
 
     #[napi(catch_unwind, js_name = "encode_peer_metadata")]
@@ -2509,7 +2579,16 @@ impl EditSession {
     pub fn paragraph_save_plan(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .paragraph_save_plan()
+            .paragraph_save_plan_with_local_provenance(false)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_save_plan_with_local_provenance")]
+    pub fn paragraph_save_plan_with_local_provenance(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_save_plan_with_local_provenance(true)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3414,6 +3493,22 @@ impl EditSession {
         self.document(env)?
             .story_segments(&story)
             .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_segments")]
+    pub fn paragraph_segments(&self, env: Env, story: String, para_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_segments(&story, &para_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "work_counts")]
+    pub fn work_counts(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document_unclocked(env)?.work_counts())
     }
 
     #[napi(catch_unwind, js_name = "table_payload")]
