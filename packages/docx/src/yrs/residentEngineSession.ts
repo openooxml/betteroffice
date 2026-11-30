@@ -197,7 +197,8 @@ export type ResidentEngineSession = Pick<
   clearCellSelection(): YrsLoc | null;
   /**
    * @internal A key that changes whenever an embed, a table's rows, cells or cell stories, or
-   * the set of stories changes, and with every document instance, seed or loaded state.
+   * the set of stories changes, and with every document instance, seed or loaded state. Text
+   * deleted inside one paragraph leaves it as it was.
    */
   cellStructureKey?(): string;
   controlTargets(): ResidentControlTarget[];
@@ -219,6 +220,10 @@ export type ResidentEngineSession = Pick<
   /** Seeds the opened package's comment metadata, unless the session joined from a peer's state. */
   initializeComments(recovery?: ResidentCommentRecoveryState): void;
   commentRecoveryState?(): ResidentCommentRecoveryState;
+  /** The list a paragraph goes on for Bullets or Numbering; an engine without it refuses the list toggle. */
+  ensureListDefinition?: YrsSession['ensureListDefinition'];
+  /** Whether the style a paragraph has now numbers it; without it the flag stored at load decides. */
+  paragraphStyleNumbers?: YrsSession['paragraphStyleNumbers'];
   mediaDataUrl(token: string): string | null;
   /** The pictures whose display copy is SVG, which a worker cannot decode. */
   svgMedia?(): DocxSvgMedia[];
@@ -850,7 +855,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const payload = session.table_payload(story, index);
       return payload === undefined ? null : JSON.parse(payload);
     },
-    cellStructureKey: () => `${session.version().split('-')[0]}:${session.resident_section_revision().split(':')[0]}`,
+    cellStructureKey: () => {
+      // `structure:sections:tables`; an engine without the table revision keys by structure.
+      const [structure, , tables] = session.resident_section_revision().split(':');
+      return `${session.version().split('-')[0]}:${tables === undefined ? `s${structure}` : `t${tables}`}`;
+    },
     setHyperlink: (range, hyperlink, suggesting) => applyCommandMutation(range.story, () =>
       session.set_hyperlink(...rangeArgs(range), JSON.stringify(hyperlink), suggesting?.name, suggesting?.date)),
     setImageGeometryAt: (at, geometry) => applyCommandMutation(at.story, () =>
@@ -898,6 +907,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.clear_formatting(...rangeArgs(range), suggesting?.name, suggesting?.date))),
     setParagraphAttrs: (range, attrs, author) => applyCommandMutation(range.story, () =>
       session.set_paragraph_attrs(...rangeArgs(range), JSON.stringify(attrs), author?.name, author?.date)),
+    ensureListDefinition: (story, paraId, kind, lead) => applyCommandMutation(story, () =>
+      JSON.parse(lead === undefined ? session.ensure_list_definition(story, paraId, kind)
+        : session.ensure_list_definition_after(story, paraId, kind, lead))),
+    paragraphStyleNumbers: (story, paraId) => session.paragraph_style_numbers?.(story, paraId),
     applyParagraphStyle: (range, styleId, author) => applyCommandMutation(range.story, () =>
       session.apply_paragraph_style(...rangeArgs(range), styleId, author?.name, author?.date)),
     addComment: (ranges, author, date, body) => {

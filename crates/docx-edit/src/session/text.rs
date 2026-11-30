@@ -30,49 +30,51 @@ impl EditSessionCore {
         author_name: Option<String>,
         author_date: Option<String>,
     ) -> EngineResult<String> {
-        writable_story(self.engine.doc(), story)?;
-        let at = loc_index(self.engine.doc(), story, para_id, offset)?;
-        let ctx = edit_ctx(author_name, author_date)?;
-        let doc = self.engine.doc();
-        let before = doc.committed_epoch();
-        let indexed = doc
-            .paragraph_index(story)
-            .map_err(EngineError::message)?
-            .para_at(at)
-            .is_some_and(|paragraph| paragraph.node_start <= at && at <= paragraph.pilcrow);
-        let mut attrs = None;
-        let receipt = self
-            .engine
-            .doc()
-            .insert_text_observed(
-                &ctx,
-                Position::new(story, at),
-                text,
-                FormatPolicy::Inherit,
-                |effective| attrs = Some(effective.clone()),
-            )
-            .map_err(EngineError::message)?;
-        if indexed {
-            if let Some(attrs) = attrs.as_ref() {
-                doc.advance_indexes_after_formatted_text_insert(
-                    story,
-                    before,
-                    doc.committed_epoch(),
-                    at,
+        self.on_stack(|| {
+            writable_story(self.engine.doc(), story)?;
+            let at = loc_index(self.engine.doc(), story, para_id, offset)?;
+            let ctx = edit_ctx(author_name, author_date)?;
+            let doc = self.engine.doc();
+            let before = doc.committed_epoch();
+            let indexed = doc
+                .paragraph_index(story)
+                .map_err(EngineError::message)?
+                .para_at(at)
+                .is_some_and(|paragraph| paragraph.node_start <= at && at <= paragraph.pilcrow);
+            let mut attrs = None;
+            let receipt = self
+                .engine
+                .doc()
+                .insert_text_observed(
+                    &ctx,
+                    Position::new(story, at),
                     text,
-                    Some(attrs),
-                );
-            } else {
-                doc.advance_indexes_after_text_insert(
-                    story,
-                    before,
-                    doc.committed_epoch(),
-                    at,
-                    text,
-                );
+                    FormatPolicy::Inherit,
+                    |effective| attrs = Some(effective.clone()),
+                )
+                .map_err(EngineError::message)?;
+            if indexed {
+                if let Some(attrs) = attrs.as_ref() {
+                    doc.advance_indexes_after_formatted_text_insert(
+                        story,
+                        before,
+                        doc.committed_epoch(),
+                        at,
+                        text,
+                        Some(attrs),
+                    );
+                } else {
+                    doc.advance_indexes_after_text_insert(
+                        story,
+                        before,
+                        doc.committed_epoch(),
+                        at,
+                        text,
+                    );
+                }
             }
-        }
-        Ok(text_receipt_json(receipt))
+            Ok(text_receipt_json(receipt))
+        })
     }
 
     pub fn edit_text_resident(
@@ -84,39 +86,43 @@ impl EditSessionCore {
         end_offset: u32,
         text: Option<String>,
     ) -> EngineResult<String> {
-        writable_story(self.engine.doc(), story)?;
-        let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
-        let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
-        if text.is_some() && start != end {
-            return Err(EngineError::message(
-                "resident text insertion needs a collapsed range",
-            ));
-        }
-        if !self
-            .engine
-            .takes_resident_text_edit(story, start_para, end_para, text.as_deref())
-        {
-            self.resident_text_edit.replace(None);
-            return match text {
-                Some(text) => self.insert_text(story, start_para, start_offset, &text, None, None),
-                None => self.delete_range(
-                    story,
-                    start_para,
-                    start_offset,
-                    end_para,
-                    end_offset,
-                    None,
-                    None,
-                ),
-            };
-        }
-        let receipt = self
-            .engine
-            .edit_resident_text(StoryRange::new(story, start, end), text.as_deref(), true)
-            .map_err(EngineError::message)?;
-        self.resident_text_edit
-            .replace(Some((story.to_owned(), self.engine.doc_epoch())));
-        Ok(text_receipt_json(receipt))
+        self.on_stack(|| {
+            writable_story(self.engine.doc(), story)?;
+            let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
+            let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+            if text.is_some() && start != end {
+                return Err(EngineError::message(
+                    "resident text insertion needs a collapsed range",
+                ));
+            }
+            if !self
+                .engine
+                .takes_resident_text_edit(story, start_para, end_para, text.as_deref())
+            {
+                self.resident_text_edit.replace(None);
+                return match text {
+                    Some(text) => {
+                        self.insert_text(story, start_para, start_offset, &text, None, None)
+                    }
+                    None => self.delete_range(
+                        story,
+                        start_para,
+                        start_offset,
+                        end_para,
+                        end_offset,
+                        None,
+                        None,
+                    ),
+                };
+            }
+            let receipt = self
+                .engine
+                .edit_resident_text(StoryRange::new(story, start, end), text.as_deref(), true)
+                .map_err(EngineError::message)?;
+            self.resident_text_edit
+                .replace(Some((story.to_owned(), self.engine.doc_epoch())));
+            Ok(text_receipt_json(receipt))
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -173,11 +179,19 @@ impl EditSessionCore {
         let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
         let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
         let ctx = edit_ctx(author_name, author_date)?;
-        let receipt = self
-            .engine
-            .doc()
+        let doc = self.engine.doc();
+        let before = doc.committed_epoch();
+        // Typing over text in a cell (an IME composition step) leaves the tables as they were.
+        // Only nested stories hold cells, so a root story skips the read.
+        let in_paragraph = !ctx.is_suggesting()
+            && crate::structured::source::story_root(story) != story
+            && doc.holds_only_text(story, start, end);
+        let receipt = doc
             .replace_range(&ctx, StoryRange::new(story, start, end), text)
             .map_err(EngineError::message)?;
+        if in_paragraph {
+            doc.keep_table_structure(story, before, doc.committed_epoch(), end - start);
+        }
         Ok(text_receipt_json(receipt))
     }
 
@@ -328,7 +342,7 @@ impl EditSessionCore {
             .doc()
             .set_hyperlink(&ctx, StoryRange::new(story, start, end), hyperlink)
             .map(|_| ())
-            .map_err(EngineError::message)
+            .map_err(EngineError::from)
     }
 
     pub fn clear_formatting(
@@ -373,6 +387,27 @@ impl EditSessionCore {
             .map_err(EngineError::message)?
             .style_id;
         Ok(styles.next_paragraph_style(current.as_deref()))
+    }
+
+    /// Whether the style the paragraph has now, or the default paragraph style when it names none,
+    /// numbers it. `None` for a session without a source package, which holds no styles.
+    pub fn paragraph_style_numbers(
+        &self,
+        story: &str,
+        para_id: &str,
+    ) -> EngineResult<Option<bool>> {
+        let span = find_para_span(self.engine.doc(), story, para_id)?;
+        let styles = self.paragraph_style_resolver()?;
+        let Some(styles) = styles.as_ref() else {
+            return Ok(None);
+        };
+        let current = self
+            .engine
+            .doc()
+            .selection_context(&StoryRange::new(story, span.pilcrow, span.pilcrow))
+            .map_err(EngineError::message)?
+            .style_id;
+        Ok(Some(styles.paragraph_style_numbers(current.as_deref())))
     }
 
     #[allow(clippy::too_many_arguments)]

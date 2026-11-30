@@ -941,10 +941,7 @@ pub(crate) fn replay(
         } else {
             env.media.clone()
         },
-        group_pictures: doc
-            .source_index()
-            .map(|index| index.group_picture_sources())
-            .unwrap_or_else(|| env.group_pictures.clone()),
+        group_pictures: super::group_picture_sources(doc, env),
         shape_styles: super::shapes::ShapeStyles::new(doc),
         ..env.clone()
     };
@@ -1085,16 +1082,13 @@ pub(crate) fn relower_body_table(
         } else {
             env.media.clone()
         },
-        group_pictures: doc
-            .source_index()
-            .map(|index| index.group_picture_sources())
-            .unwrap_or_else(|| env.group_pictures.clone()),
+        group_pictures: super::group_picture_sources(doc, env),
         shape_styles: super::shapes::ShapeStyles::new(doc),
         ..env.clone()
     };
     let env = &with_sources;
     let comments = resolve_comment_intervals(&txn, "body", env).ok()?;
-    let fresh = ListState::new(doc.source_metadata().map(|source| source.numbering()));
+    let fresh = effective_list_state(doc.source_metadata().as_deref(), &txn);
     let mut list_state = fresh.clone();
     let mut opaque_sequences = initial_sequences.clone();
     let position = WalkPosition {

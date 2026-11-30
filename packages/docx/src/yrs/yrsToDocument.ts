@@ -7,12 +7,22 @@ import { resolveThemeFont } from '../utils/fontResolver';
 import { mergeFontFamily } from '../utils/fontFamilyMerge';
 import { engineProgressTick } from '../utils/engineProgress';
 import { serializeRun } from '../docx/serializer';
+import { headerFooterFilename } from '../docx/rezip/parts';
+import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markRevisionInfo } from '../docx/sessionRevisionIds';
-import { headerFooterStory, sessionSourcePackage } from './sessionInternals';
+import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
+import {
+  crossingFallback,
+  crossStoryComments,
+  holdsCommentMark,
+  noteWrittenWhole,
+  type CommentMarkKind,
+  type CrossingComment,
+} from './crossStoryComments';
 import { createStyleResolver, type StyleResolver } from '../styles';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
-import { isRawXml } from '../types/content/rawXml';
+import { isRawXml, type RawXml } from '../types/content/rawXml';
 import { seededCellIndices } from './tableRowSpans';
 import { pixelsToEmu } from '../utils/units';
 import {
@@ -21,6 +31,7 @@ import {
 } from './contentControlValues';
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
+import { markCreatedListParagraph } from './listDefinitionSave';
 import {
   paragraphAttrsToFormatting,
   tableAttrsToFormatting,
@@ -51,6 +62,7 @@ import type {
   TableBorders,
   SimpleField,
   ComplexField,
+  StructuredFieldContent,
   FieldType,
   FieldInlineContent,
   MathEquation,
@@ -66,7 +78,7 @@ import type {
   HeaderFooter,
   SectionProperties,
 } from '../types/document';
-import type { YrsRunInheritance, YrsSession, YrsTableInheritance } from './index';
+import type { YrsRawMark, YrsRunInheritance, YrsSession, YrsStorySegment, YrsTableInheritance } from './index';
 import { isUnavailableTablePayload, markGated, refuseUnavailableTables, tableUnavailableError } from './tableUnavailable';
 
 type Attrs = Record<string, unknown>;
@@ -123,9 +135,17 @@ interface EmbedItem {
   embedKind: string;
   payload: Attrs;
   attributes: Attrs;
+  projectedFieldLengths?: ProjectedFieldLengths;
 }
 
 type InlineItem = TextItem | EmbedItem;
+
+interface ProjectedFieldLengths {
+  live: number;
+  seeded: number;
+}
+
+const projectedFieldLengths = new WeakMap<ComplexField, ProjectedFieldLengths>();
 
 const PARAGRAPH_ATTR_DEFAULTS: Attrs = {
   paraId: null,
@@ -229,6 +249,10 @@ interface CommentBoundary {
   offset: number;
 }
 
+interface RawMarkBoundary extends CommentBoundary {
+  xml: string;
+}
+
 interface BookmarkBoundary extends CommentBoundary {
   name?: string;
   colFirst?: number;
@@ -243,6 +267,9 @@ interface OriginalRunBoundary {
   marksKey?: string;
   formatting?: TextFormatting;
   propertyChanges?: Run['propertyChanges'];
+  inline?: boolean;
+  /** False for the unit of a kept inline element seeded as an embed, which is no run. */
+  formatsRun?: boolean;
 }
 
 interface LiveParagraphBreaks {
@@ -631,7 +658,15 @@ function createTextRun(text: string, attributes: Attrs, format: RunFormatter): R
     ...runPropertyChanges(attributes, format),
     formatting: Object.keys(formatting).length > 0 ? formatting : undefined,
     content: runContentForText(text, () => directFormatting(attributes)),
+    ...directionScopes(attributes),
   };
+}
+
+function directionScopes(attributes: Attrs): Pick<Run, 'directionScopes'> {
+  const scopes = attributes.directionScopes;
+  return Array.isArray(scopes) && scopes.length > 0
+    ? { directionScopes: scopes as NonNullable<Run['directionScopes']> }
+    : {};
 }
 
 function runPropertyChanges(attributes: Attrs, format: RunFormatter): Pick<Run, 'propertyChanges'> {
@@ -749,11 +784,8 @@ function hyperlinkKey(attributes: Attrs): string | null {
   return link ? asString(link.href) || '' : null;
 }
 
-function fieldFromPayload(
-  payload: Attrs,
-  attributes: Attrs,
-  format: RunFormatter
-): SimpleField | ComplexField {
+function fieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleField | ComplexField {
+  const { payload, attributes } = item;
   const fieldData = asString(payload.fieldData);
   if (fieldData && fieldData.length <= 2_000_000) {
     try {
@@ -767,6 +799,9 @@ function fieldFromPayload(
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
+        if (stored.type === 'complexField' && payload.spanningFieldProjection !== undefined) {
+          projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
+        }
         return stored;
       }
     } catch {
@@ -806,6 +841,20 @@ function fieldFromPayload(
     dirty,
     fieldTree: { version: 1, displayMode },
   };
+}
+
+/** `_kind` of the embed a kept inline element holding content seeds as. @internal */
+export const RAW_INLINE_KIND = 'rawInline';
+
+/** Kept inline elements written back from their embed, one story unit each. */
+const rawInlineEmbeds = new WeakSet<RawXml>();
+
+function rawInlineFromPayload(payload: Attrs): RawXml | null {
+  const xml = asString(payload.xml);
+  if (xml === undefined) return null;
+  const raw: RawXml = { type: 'rawXml', xml };
+  rawInlineEmbeds.add(raw);
+  return raw;
 }
 
 function mathFromPayload(payload: Attrs): MathEquation {
@@ -1248,7 +1297,9 @@ function ordinaryContentForItem(
   format: RunFormatter
 ): ParagraphContent | null {
   const content = inlineContentForItem(item, recovery, format);
-  return content?.type === 'run' ? { ...content, ...runPropertyChanges(item.attributes, format) } : content;
+  return content?.type === 'run'
+    ? { ...content, ...runPropertyChanges(item.attributes, format), ...directionScopes(item.attributes) }
+    : content;
 }
 
 function inlineContentForItem(
@@ -1275,10 +1326,12 @@ function inlineContentForItem(
     case 'field':
       return (
         commentReferenceFromPayload(item.payload) ??
-        fieldFromPayload(item.payload, item.attributes, format)
+        fieldFromPayload(item, format)
       );
     case 'math':
       return mathFromPayload(item.payload);
+    case RAW_INLINE_KIND:
+      return rawInlineFromPayload(item.payload);
     case 'sdt':
       return inlineSdtFromPayload(item.payload, recovery, format);
     case 'noteRef': {
@@ -1305,6 +1358,7 @@ function tabRun(attributes: Attrs, format: RunFormatter): Run {
     ...runPropertyChanges(attributes, format),
     content: [{ type: 'tab' }],
     ...(Object.keys(formatting).length > 0 ? { formatting } : {}),
+    ...directionScopes(attributes),
   };
 }
 
@@ -1378,7 +1432,7 @@ function addToHyperlink(
   else if (item.embedKind === 'field') {
     child =
       commentReferenceFromPayload(item.payload) ??
-      fieldFromPayload(item.payload, item.attributes, format);
+      fieldFromPayload(item, format);
   } else if (item.embedKind === 'math') child = mathFromPayload(item.payload);
   else if (item.embedKind === 'sdt') {
     const control = inlineSdtFromPayload(item.payload, recovery, format);
@@ -1431,31 +1485,50 @@ function restoreProjectedFieldResults(
     const group = children.get(index) ?? [];
     const attributes = { ...item.attributes };
     delete attributes.fieldResult;
+    if (item.kind === 'embed' && item.embedKind === 'noteRef') {
+      delete attributes.ins;
+      delete attributes.del;
+    }
     group.push({ ...item, attributes });
     children.set(index, group);
     groups.set(owner, children);
     return false;
   });
   for (const { owner } of owners) {
-    const stored = fieldFromPayload(owner.payload, owner.attributes, format);
+    const stored = fieldFromPayload(owner, format);
     if (stored.type !== 'complexField') continue;
+    const marked = owner.payload.spanningFieldProjection !== undefined;
     const projection = asObject(owner.payload.resultProjection);
     const originals = Array.isArray(projection?.children) ? projection.children : [];
     const replacements = new Map<number, FieldInlineContent[]>();
+    const currentGroups = groups.get(owner);
+    const units = (length: number, item: InlineItem) => length + (item.kind === 'text' ? item.text.length : 1);
+    if (marked) {
+      const lengths = { live: 1, seeded: 1 };
+      for (const group of currentGroups?.values() ?? []) {
+        lengths.live = group.reduce(units, lengths.live);
+      }
+      owner.projectedFieldLengths = lengths;
+    }
     for (const raw of originals) {
       const child = asObject(raw);
       const index = asFiniteNumber(child?.index);
       if (index === undefined || !Array.isArray(child?.items)) continue;
-      const current = groups.get(owner)?.get(index) ?? [];
+      const lengths = owner.projectedFieldLengths;
+      if (lengths) lengths.seeded = (child.items as InlineItem[]).reduce(units, lengths.seeded);
+      const current = currentGroups?.get(index) ?? [];
       if (projectionSignature(current) === projectionSignature(child.items as InlineItem[])) continue;
       const rebuilt = fieldInlineContent(buildParagraphContent(current, recovery, format));
       const original = index < 0 ? stored.structuredCode?.inline?.[-index - 1] : stored.structuredResult?.inline?.[index];
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
-        rebuilt[0] = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
+        const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
+        rebuilt[0] = marked ? restorePageReference(link, original) : link;
       }
       replacements.set(index, rebuilt);
     }
     if (replacements.size === 0) continue;
+    delete stored.sourceRunXml;
+    delete stored.sourceRunDigest;
     const inline = (stored.structuredResult?.inline ?? []).flatMap((child, index) => replacements.get(index) ?? [child]);
     const code = stored.structuredCode?.inline?.flatMap((child, index) => replacements.get(-index - 1) ?? [child]);
     stored.structuredResult = { ...stored.structuredResult, inline };
@@ -1512,12 +1585,19 @@ function buildParagraphContent(
   };
 
   for (const item of items) {
-    // A note reference is handled before tracked/link marks.
-    if (item.kind === 'embed' && item.embedKind === 'noteRef') {
+    // An untracked note reference is handled before link marks.
+    if (item.kind === 'embed' && item.embedKind === 'noteRef' && !item.attributes.ins && !item.attributes.del) {
       flushRun();
       flushHyperlink();
       const note = ordinaryContentForItem(item, recovery, format);
       if (note) content.push(note);
+      continue;
+    }
+    if (item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) {
+      flushRun();
+      flushHyperlink();
+      const kept = rawInlineFromPayload(item.payload);
+      if (kept) content.push(kept);
       continue;
     }
 
@@ -1575,7 +1655,7 @@ function buildParagraphContent(
           written = serializeRun({ ...nextRun, content: [] });
           formattingKeys.set(formatting, written);
         }
-        key = written;
+        key = nextRun.directionScopes ? written + stableStringify(nextRun.directionScopes) : written;
       }
       const source = item.sourceRun;
       const sameSource = source?.index === currentSource?.index;
@@ -1625,6 +1705,7 @@ function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
     else if (name === 'boldCs' || name === 'italicCs') attrs[name] = value.value;
     else if (name === 'highlight') attrs.highlight = value.color;
     else if (name === 'rPrChange') attrs.rPrChange = value.changes;
+    else if (name === 'directionScopes') attrs.directionScopes = value.scopes;
     else if (name === 'insertion' || name === 'deletion') {
       attrs[name === 'insertion' ? 'ins' : 'del'] = dropNulls({
         id: value.revisionId,
@@ -1675,11 +1756,20 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   const boundaries: OriginalRunBoundary[] = [];
   for (const child of paragraph?.content ?? []) {
     if (child.type !== 'run') {
+      if (child.type === 'rawXml') {
+        if (baseRawInlineUnits(child) > 0) boundaries.push({ text: '\uFFFC', formatsRun: false });
+        continue;
+      }
       if (
         child.type === 'commentRangeStart' || child.type === 'commentRangeEnd' ||
-        child.type === 'bookmarkStart' || child.type === 'bookmarkEnd' || child.type === 'rawXml'
+        child.type === 'bookmarkStart' || child.type === 'bookmarkEnd' ||
+        child.type === 'moveFromRangeStart' || child.type === 'moveFromRangeEnd' ||
+        child.type === 'moveToRangeStart' || child.type === 'moveToRangeEnd'
       ) continue;
-      return [];
+      const span = inlineSpanText(child);
+      if (span === null) return [];
+      boundaries.push({ text: span, inline: true });
+      continue;
     }
     let text = '';
     const breaks: NonNullable<OriginalRunBoundary['breaks']> = [];
@@ -1695,6 +1785,54 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   return boundaries;
 }
 
+function inlineSpanText(child: ParagraphContent): string | null {
+  switch (child.type) {
+    case 'simpleField':
+    case 'inlineSdt':
+    case 'mathEquation':
+      return '￼';
+    case 'complexField': {
+      const lengths = projectedFieldLengths.get(child);
+      if (lengths && lengths.live > 1) return null;
+      return [...(child.structuredCode?.inline ?? []), ...(child.structuredResult?.inline ?? [])]
+        .some((nested) => nested.type === 'hyperlink' || nested.type === 'simpleField')
+        ? null
+        : '￼';
+    }
+    case 'hyperlink':
+      return plainRunsText(child.structuredChildren ?? child.children);
+    case 'insertion':
+    case 'deletion':
+    case 'moveFrom':
+    case 'moveTo':
+      return plainRunsText(child.content);
+    default:
+      return null;
+  }
+}
+
+function plainRunsText(children: readonly unknown[]): string | null {
+  let text = '';
+  for (const child of children as ParagraphContent[]) {
+    if (child.type !== 'run') return null;
+    for (const entry of child.content) {
+      if (entry.type !== 'text') return null;
+      text += entry.text;
+    }
+  }
+  return text;
+}
+
+/**
+ * The content a recorded boundary stands for when its breaks are classified. A kept inline
+ * element's unit takes no flow token, as its live embed takes none.
+ */
+function boundarySource(boundary: OriginalRunBoundary): ParagraphContent {
+  return boundary.formatsRun === false
+    ? { type: 'rawXml', xml: '' }
+    : { type: 'run', content: boundaryContent(boundary, {}) };
+}
+
 function liveRunBoundaries(
   boundaries: OriginalRunBoundary[],
   live: LiveParagraphBreaks
@@ -1702,9 +1840,7 @@ function liveRunBoundaries(
   const count = boundaries.reduce((sum, boundary) =>
     sum + (noteMarkContent(boundary) ? 0 : (boundary.breaks?.length ?? 0)), 0);
   if (count === 0) return boundaries;
-  const source = boundaries.map((boundary): ParagraphContent => ({
-    type: 'run', content: boundaryContent(boundary, {}),
-  }));
+  const source = boundaries.map(boundarySource);
   const hoisted = count - trailingBlockBreaks({ type: 'paragraph', content: source }).length;
   const visible = flowTokens(source).includes('visible');
   let index = 0;
@@ -1736,6 +1872,24 @@ function paragraphBreaksAreLive(content: ParagraphContent[], live: LiveParagraph
     trailingBlockBreaks(paragraph).every((kind, index) => kind === live.trailing[index]);
 }
 
+/**
+ * Writes the leading page break the live paragraph holds first wherever its recorded place was
+ * not kept. The story's own break embeds around the paragraph reach the save without it.
+ */
+function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBreaks): ParagraphContent[] {
+  return live.leadingPage && flowTokens(content)[0] !== 'page'
+    ? [{ type: 'run', content: [{ type: 'break', breakType: 'page' }] }, ...content]
+    : content;
+}
+
+function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
+  return content.some(child =>
+    child.type === 'rawXml' ? KEPT_WORD_INLINE.test(child.xml)
+      : child.type === 'hyperlink' ? holdsKeptWordInline(child.children as ParagraphContent[])
+        : false
+  );
+}
+
 function restoreRecordedBreaks(
   content: ParagraphContent[],
   items: InlineItem[],
@@ -1753,39 +1907,29 @@ function restoreRecordedBreaks(
     start += boundary.text.length;
   }
   if (breaks.length === 0) return content;
-  const source = boundaries.map((boundary): ParagraphContent => ({
-    type: 'run',
-    content: boundaryContent(boundary, {}),
-  }));
+  const source = boundaries.map(boundarySource);
   const trailing = trailingBlockBreaks({ type: 'paragraph', content: source });
   const hoisted = breaks.length - trailing.length;
   const visible = flowTokens(source).includes('visible');
   const kept = breaks.filter(
-    (entry, index) => index >= hoisted || (visible && entry.type === 'page')
+    (entry, index) => index >= hoisted || (visible && entry.type === 'page') || entry.offset > 0
   );
   const recorded = boundaries.map((boundary) => boundary.text).join('');
   const live = items
     .map((item) => (item.kind === 'text' ? item.text : isBlockBreak(item) ? '' : '\uFFFC'))
     .join('');
-  let prefix = 0;
-  const shared = Math.min(recorded.length, live.length);
-  while (prefix < shared && recorded[prefix] === live[prefix]) prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < shared - prefix &&
-    recorded[recorded.length - 1 - suffix] === live[live.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
+  const alignment = textAlignment(recorded, live, true);
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+  if (
+    boundaries.some((boundary) => boundary.inline) &&
+    !breakPlacesAreCertain(kept.map(({ offset }) => offset), recorded, live, content, alignment, length)
+  ) {
+    return content;
+  }
   const placed = insertBoundaries(
     content,
     kept.map(({ offset }, id) => {
-      const mapped = offset <= prefix
-        ? offset
-        : offset >= recorded.length - suffix
-          ? offset + live.length - recorded.length
-          : Math.min(offset, live.length - suffix);
+      const mapped = mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
     (boundary) => ({ type: 'run', content: [{ type: 'break', breakType: kept[boundary.id]!.type }] })
@@ -1796,6 +1940,85 @@ function restoreRecordedBreaks(
     paragraphBreaksAreLive(placed, liveBreaks)
     ? placed
     : content;
+}
+
+interface TextAlignment {
+  prefix: number;
+  suffix: number;
+}
+
+function textAlignment(recorded: string, live: string, prefixFirst: boolean): TextAlignment {
+  const shared = Math.min(recorded.length, live.length);
+  const same = (index: number, fromEnd: boolean): boolean =>
+    fromEnd
+      ? recorded[recorded.length - 1 - index] === live[live.length - 1 - index]
+      : recorded[index] === live[index];
+  let prefix = 0;
+  let suffix = 0;
+  if (prefixFirst) {
+    while (prefix < shared && same(prefix, false)) prefix += 1;
+    while (suffix < shared - prefix && same(suffix, true)) suffix += 1;
+  } else {
+    while (suffix < shared && same(suffix, true)) suffix += 1;
+    while (prefix < shared - suffix && same(prefix, false)) prefix += 1;
+  }
+  return { prefix, suffix };
+}
+
+function mapRecordedOffset(
+  offset: number,
+  recorded: string,
+  live: string,
+  { prefix, suffix }: TextAlignment
+): number {
+  return offset <= prefix
+    ? offset
+    : offset >= recorded.length - suffix
+      ? offset + live.length - recorded.length
+      : Math.min(offset, live.length - suffix);
+}
+
+function atChildBoundaries(content: ParagraphContent[], offsets: number[]): boolean {
+  let index = 0;
+  let start = 0;
+  for (const child of content) {
+    const end = start + paragraphContentLength(child);
+    while (index < offsets.length && offsets[index]! <= start) index += 1;
+    if (index < offsets.length && offsets[index]! < end) {
+      if (child.type !== 'run') return false;
+      let at = start;
+      for (const entry of child.content) {
+        const next = at + runContentLength(entry);
+        while (index < offsets.length && offsets[index]! <= at) index += 1;
+        if (entry.type !== 'text' && index < offsets.length && offsets[index]! < next) return false;
+        at = next;
+      }
+    }
+    start = end;
+  }
+  return true;
+}
+
+function breakPlacesAreCertain(
+  offsets: number[],
+  recorded: string,
+  live: string,
+  content: ParagraphContent[],
+  first: TextAlignment,
+  length: number
+): boolean {
+  if (length !== live.length) return false;
+  const last = textAlignment(recorded, live, false);
+  const inside = (offset: number, { prefix, suffix }: TextAlignment): boolean =>
+    prefix < offset && offset < recorded.length - suffix;
+  const mapped: number[] = [];
+  for (const offset of offsets) {
+    if (inside(offset, first) || inside(offset, last)) return false;
+    const place = mapRecordedOffset(offset, recorded, live, first);
+    if (place !== mapRecordedOffset(offset, recorded, live, last)) return false;
+    mapped.push(place);
+  }
+  return atChildBoundaries(content, mapped.sort((left, right) => left - right));
 }
 
 function restoreOriginalRuns(
@@ -1856,6 +2079,7 @@ function restoreOriginalRuns(
     const run: Run = {
       type: 'run',
       content: boundaryContent(boundary, attrsToTextFormatting(restoredAttrs[index])),
+      ...directionScopes(restoredAttrs[index]),
     };
     const formatting = sourceMatches ? {
       ...boundary.formatting,
@@ -1910,8 +2134,7 @@ function linkChildLength(child: HyperlinkContent): number {
 
 /**
  * The story units projected content spans. Fields, controls and equations
- * are one embed each; a complex field's hyperlinks and simple fields are
- * seeded ahead of it.
+ * are one embed each, with projected complex field children seeded ahead of it.
  */
 function paragraphContentLength(content: ParagraphContent): number {
   switch (content.type) {
@@ -1922,13 +2145,16 @@ function paragraphContentLength(content: ParagraphContent): number {
         (sum, child) => sum + linkChildLength(child),
         0
       );
-    case 'complexField':
+    case 'complexField': {
+      const lengths = projectedFieldLengths.get(content);
+      if (lengths) return lengths.live;
       return [
         ...(content.structuredCode?.inline ?? []),
         ...(content.structuredResult?.inline ?? []),
       ]
         .filter((child) => child.type === 'hyperlink' || child.type === 'simpleField')
         .reduce((sum, child) => sum + paragraphContentLength(child), 1);
+    }
     case 'simpleField':
     case 'inlineSdt':
     case 'mathEquation':
@@ -1938,6 +2164,8 @@ function paragraphContentLength(content: ParagraphContent): number {
     case 'moveFrom':
     case 'moveTo':
       return content.content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+    case 'rawXml':
+      return rawInlineEmbeds.has(content) ? 1 : 0;
     default:
       return 0;
   }
@@ -2149,16 +2377,53 @@ function restoreNestedOrdinals(content: ParagraphContent[], base: readonly Parag
   });
 }
 
-function restoreRawInlines(content: ParagraphContent[], base: Paragraph | undefined): ParagraphContent[] {
+const KEPT_WORD_INLINE = /^\s*<w:/;
+
+const EMPTY_INLINE = /^\s*<[^\s/>]+(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
+
+/** The story units a base paragraph's raw inline seeded as: one for a kept `w:` element holding content. */
+function baseRawInlineUnits(raw: RawXml): number {
+  return KEPT_WORD_INLINE.test(raw.xml) && !EMPTY_INLINE.test(raw.xml) ? 1 : 0;
+}
+
+/** Puts each foreign inline element of the base paragraph back at its offset: foreign markup seeds as nothing. */
+function restoreForeignInlines(content: ParagraphContent[], base: Paragraph | undefined): ParagraphContent[] {
   if (!base) return content;
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+  const fields = content.filter((child): child is ComplexField => child.type === 'complexField');
+  const hasProjectedFields = fields.some(field => projectedFieldLengths.has(field));
   const boundaries: CommentBoundary[] = [];
   let offset = 0;
   for (const [index, child] of base.content.entries()) {
-    if (child.type === 'rawXml') boundaries.push({ id: index, kind: 'start', offset: Math.min(offset, length) });
-    offset += paragraphContentLength(child);
+    if (hasProjectedFields && child.type === 'complexField') {
+      const match = fields.findIndex(field => field.instruction === child.instruction);
+      const field = match < 0 ? undefined : fields.splice(match, 1)[0];
+      offset += (field && projectedFieldLengths.get(field)?.seeded) ?? paragraphContentLength(child);
+    } else if (child.type !== 'rawXml') {
+      offset += paragraphContentLength(child);
+    } else if (KEPT_WORD_INLINE.test(child.xml)) {
+      offset += baseRawInlineUnits(child);
+    } else {
+      boundaries.push({ id: index, kind: 'start', offset: Math.min(offset, length) });
+    }
   }
   return insertBoundaries(content, boundaries, (boundary) => base.content[boundary.id]!);
+}
+
+/** Gives each kept inline element written back from its embed the source occurrence its base counterpart carries. */
+function restoreRawInlineOrdinals(content: ParagraphContent[], base: readonly ParagraphContent[]): void {
+  const ordinals = new Map<string, number>();
+  for (const child of base) {
+    if (child.type === 'rawXml' && child.sourceOrdinal !== undefined && !ordinals.has(child.xml)) {
+      ordinals.set(child.xml, child.sourceOrdinal);
+    }
+  }
+  if (ordinals.size === 0) return;
+  for (const child of content) {
+    if (child.type !== 'rawXml') continue;
+    const ordinal = ordinals.get(child.xml);
+    if (ordinal !== undefined) child.sourceOrdinal = ordinal;
+  }
 }
 
 function paragraphAttrs(properties: Attrs): ParagraphSaveAttrs {
@@ -2170,7 +2435,11 @@ function paragraphAttrs(properties: Attrs): ParagraphSaveAttrs {
   return attrs as ParagraphSaveAttrs;
 }
 
-function sourceRuns(content: readonly ParagraphContent[], intoFields = false): OriginalRunBoundary[] {
+/**
+ * The runs of `content` with the story units each seeds as, and one boundary per other node: a
+ * kept `w:` element holding content seeds one unit outside a hyperlink, as the seeds count it.
+ */
+function sourceRuns(content: readonly ParagraphContent[], intoFields = false, linked = false): OriginalRunBoundary[] {
   return content.flatMap((child): OriginalRunBoundary[] => {
     if (child.type === 'run') {
       return [{
@@ -2185,11 +2454,12 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false): O
         formatting: child.formatting,
       }];
     }
-    if (child.type === 'hyperlink') return sourceRuns(child.children as ParagraphContent[], intoFields);
+    if (child.type === 'hyperlink') return sourceRuns(child.children as ParagraphContent[], intoFields, true);
     if (isTrackedWrapper(child) || child.type === 'inlineSdt' || (intoFields && child.type === 'simpleField')) {
-      return sourceRuns(child.content as ParagraphContent[], intoFields);
+      return sourceRuns(child.content as ParagraphContent[], intoFields, linked);
     }
-    return [{ text: '\ufffc'.repeat(paragraphContentLength(child)) }];
+    const units = child.type === 'rawXml' && !linked ? baseRawInlineUnits(child) : paragraphContentLength(child);
+    return [{ text: '\ufffc'.repeat(units) }];
   });
 }
 
@@ -2381,6 +2651,7 @@ function paragraphFromStory(
   properties: Attrs,
   items: InlineItem[],
   commentBoundaries: CommentBoundary[],
+  rawMarks: RawMarkBoundary[],
   baseParagraph: Paragraph | undefined,
   liveBreaks: LiveParagraphBreaks,
   recovery: ChartRecovery,
@@ -2431,9 +2702,18 @@ function paragraphFromStory(
     baseParagraph,
     liveBreaks
   );
+  const holdsKeptElement = rawMarks.length > 0 ||
+    items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
+    (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
+  if (holdsKeptElement) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
-  content = restoreRawInlines(content, baseParagraph);
+  content = restoreForeignInlines(content, baseParagraph);
+  content = insertBoundaries(content, rawMarks, (boundary) => ({
+    type: 'rawXml',
+    xml: (boundary as RawMarkBoundary).xml,
+  }));
   if (baseParagraph) {
+    restoreRawInlineOrdinals(content, baseParagraph.content);
     restoreNestedOrdinals(content, baseParagraph.content);
     restoreTextBoxBookmarks(content, baseParagraph.content);
   }
@@ -3084,6 +3364,26 @@ function commentRanges(
   return byStory;
 }
 
+const openedCrossings = new WeakMap<object, ReadonlyMap<number, CrossingComment>>();
+
+/**
+ * The comments crossing stories in the document `session` was opened from, scanned once per
+ * opened document; for a session seeded without one, in `base`, scanned once per base document.
+ */
+function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMap<number, CrossingComment> {
+  const opened = sessionMaterializedSource(session);
+  const key: object = opened ?? base;
+  let crossing = openedCrossings.get(key);
+  if (!crossing) {
+    crossing = crossStoryComments(session, opened ?? base);
+    openedCrossings.set(key, crossing);
+  }
+  return crossing;
+}
+
+/** Whether `story` is `root` or one of the stories nested in it. */
+const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
+
 /** Chart placements recoverable from the base document, keyed per story. */
 interface ChartRecovery {
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
@@ -3389,6 +3689,278 @@ function restoreRawBlocks(projected: BlockContent[], base: readonly BlockContent
   return projected;
 }
 
+/** Story blocks a complex field's code and result span after its paragraph. */
+interface FieldBlockSpan {
+  code: number;
+  result: number;
+}
+
+function spansParagraphs(field: ComplexField): boolean {
+  return [field.structuredCode, field.structuredResult].some(
+    (part) => part?.blockCount != null || part?.blocks != null
+  );
+}
+
+/** Editable runs preceding the page reference of an unlinked spanning TOC. @internal */
+export function unlinkedTocEntryRuns(field: ComplexField): Run[] | undefined {
+  const code = field.structuredCode;
+  const result = field.structuredResult;
+  if (field.fieldType !== 'TOC' || code?.blockCount != null || code?.blocks != null ||
+      (result?.blockCount == null && result?.blocks == null)) return undefined;
+  const inline = result?.inline;
+  if (!Array.isArray(inline)) return undefined;
+  const page = inline.at(-1);
+  if (page?.type !== 'complexField' || page.fieldType !== 'PAGEREF' || spansParagraphs(page)) return undefined;
+  const label = inline.slice(0, -1);
+  if (label.every((child): child is Run => child?.type === 'run' &&
+      child.content.every(item => item.type === 'text' || item.type === 'tab')) &&
+      label.at(-1)?.content.at(-1)?.type === 'tab') return label;
+  return undefined;
+}
+
+/** Whether a field embed's payload holds a complex field spanning paragraphs. */
+function payloadSpansParagraphs(payload: Attrs): boolean {
+  const data = payload.fieldData;
+  if (typeof data !== 'string' || !data.includes('"block')) return false;
+  try {
+    const field = JSON.parse(data) as ComplexField | null;
+    return field?.type === 'complexField' && spansParagraphs(field);
+  } catch {
+    return false;
+  }
+}
+
+/** How many story blocks a structured code or result spans: its count, or its copies. */
+function parsedBlockCount(content: StructuredFieldContent | undefined): number {
+  return content?.blockCount ?? content?.blocks?.length ?? 0;
+}
+
+/**
+ * The story blocks a spanning field's code and result span in `blocks`, the projected story its
+ * paragraph sits at `owner` in, with `keys` its block ids. While the blocks its embed recorded
+ * at seed time (`fieldSpanBlocks`) still follow its paragraph in order with nothing between
+ * them, or it recorded none, this is the parsed span. Otherwise it is the blocks up to the last
+ * of the leading recorded blocks that still do. Raw blocks count as they did when parsed.
+ */
+function keptSpan(
+  field: ComplexField,
+  payload: Attrs | undefined,
+  owner: number,
+  blocks: readonly BlockContent[],
+  keys: ReadonlyArray<string | undefined>
+): FieldBlockSpan {
+  const code = parsedBlockCount(field.structuredCode);
+  const result = parsedBlockCount(field.structuredResult);
+  const recorded = payload?.fieldSpanBlocks;
+  if (!Array.isArray(recorded)) return { code, result };
+  let index = owner + 1;
+  let end = owner;
+  for (const id of recorded) {
+    while (index < blocks.length && isRawXml(blocks[index]!)) index += 1;
+    if (index >= blocks.length || keys[index] !== id) {
+      const kept = end - owner;
+      return { code: Math.min(code, kept), result: Math.max(0, kept - code) };
+    }
+    end = index;
+    index += 1;
+  }
+  return { code, result };
+}
+
+/**
+ * Structured code or result counting `count` story blocks, its copies of them dropped. A part
+ * that spans paragraphs keeps a count, zero included, so it is written as a spanning part.
+ */
+function countedPart(content: StructuredFieldContent | undefined, count: number): StructuredFieldContent | undefined {
+  if (content?.blockCount == null && content?.blocks == null && count === 0) return content;
+  const next: StructuredFieldContent = { ...content };
+  delete next.blocks;
+  next.blockCount = count;
+  return next;
+}
+
+/** `field` counting the story blocks of `span`. */
+function withBlockCounts(field: ComplexField, span: FieldBlockSpan): ComplexField {
+  const { code, result } = span;
+  const counts = (content: StructuredFieldContent | undefined, count: number): boolean =>
+    content?.blocks === undefined && (content?.blockCount ?? 0) === count;
+  if (counts(field.structuredCode, code) && counts(field.structuredResult, result)) return field;
+  const next: ComplexField = { ...field };
+  const structuredCode = countedPart(field.structuredCode, code);
+  const structuredResult = countedPart(field.structuredResult, result);
+  if (structuredCode === undefined) delete next.structuredCode;
+  else next.structuredCode = structuredCode;
+  if (structuredResult === undefined) delete next.structuredResult;
+  else next.structuredResult = structuredResult;
+  if (field.fieldTree) {
+    next.fieldTree = { ...field.fieldTree };
+    if (field.fieldTree.code) next.fieldTree.code = structuredCode;
+    if (field.fieldTree.result) next.fieldTree.result = structuredResult;
+  }
+  const lengths = projectedFieldLengths.get(field);
+  if (lengths) projectedFieldLengths.set(next, lengths);
+  return next;
+}
+
+/** The complex fields spanning paragraphs in `content`, tracked ones included, in order. */
+function spanningFields(content: readonly ParagraphContent[]): ComplexField[] {
+  return content.flatMap((item) =>
+    item.type === 'complexField' && spansParagraphs(item)
+      ? [item]
+      : isTrackedWrapper(item)
+        ? spanningFields(item.content as ParagraphContent[])
+        : []
+  );
+}
+
+/** `content` with each field `replacements` names replaced, or `content` when none is. */
+function replaceFields(
+  content: ParagraphContent[],
+  replacements: ReadonlyMap<ComplexField, ComplexField>
+): ParagraphContent[] {
+  let changed = false;
+  const next = content.map((item): ParagraphContent => {
+    let replaced: ParagraphContent = item;
+    if (item.type === 'complexField') replaced = replacements.get(item) ?? item;
+    else if (isTrackedWrapper(item)) {
+      const inner = replaceFields(item.content as ParagraphContent[], replacements);
+      if (inner !== item.content) replaced = { ...item, content: inner } as ParagraphContent;
+    }
+    if (replaced !== item) changed = true;
+    return replaced;
+  });
+  return changed ? next : content;
+}
+
+function pageReferenceTabs(children: readonly HyperlinkContent[]): number[] | undefined {
+  let offset = 0;
+  const tabs: number[] = [];
+  for (const child of children) {
+    if (child.type !== 'run') return undefined;
+    for (const item of child.content) {
+      if (item.type === 'fieldChar' || item.type === 'instrText') return undefined;
+      offset += runContentLength(item);
+      if (item.type === 'tab') tabs.push(offset);
+    }
+  }
+  return tabs;
+}
+
+function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
+  const live = (link.structuredChildren ?? link.children).map((child): HyperlinkContent => {
+    if (child.type !== 'run' || !child.content.some(item => item.type === 'text' && item.text.includes('\t'))) return child;
+    return { ...child, content: child.content.flatMap((item): RunContent[] => {
+      if (item.type !== 'text' || !item.text.includes('\t')) return [item];
+      return item.text.split(/(\t)/).filter(Boolean).map(text =>
+        text === '\t' ? { type: 'tab' } : { ...item, text }
+      );
+    }) };
+  });
+  const children = source.structuredChildren ?? source.children;
+  const start = children.findIndex(child => child.type === 'run' &&
+    child.content.some(item => item.type === 'fieldChar'));
+  if (start < 1) return link;
+  const markers = children.slice(start).flatMap((child): Run[] => {
+    if (child.type !== 'run') return [];
+    const [first, ...rest] = child.content;
+    if (first?.type === 'fieldChar' && first.charType === 'separate' &&
+      rest.length > 0 && rest.every(item => item.type === 'text')) {
+      return [{ ...child, content: [first] }];
+    }
+    return child.content.length > 0 &&
+      child.content.every(item => item.type === 'fieldChar' || item.type === 'instrText') ? [child] : [];
+  });
+  const types = markers.flatMap(run => run.content.flatMap(item => item.type === 'fieldChar' ? [item.charType] : []));
+  const instruction = markers.flatMap(run => run.content.flatMap(item => item.type === 'instrText' ? [item.text] : [])).join('');
+  const label = children.slice(0, start);
+  const labelTabs = pageReferenceTabs(label);
+  const tabs = pageReferenceTabs(live);
+  const separator = tabs?.at(-1);
+  const length = live.reduce((sum, child) => sum + linkChildLength(child), 0);
+  if (
+    separator === undefined || tabs?.length !== labelTabs?.length ||
+    labelTabs?.at(-1) !== label.reduce((sum, child) => sum + linkChildLength(child), 0) ||
+    types.join(',') !== 'begin,separate,end' || !/^\s*PAGEREF\b/i.test(instruction) ||
+    children[start] !== markers[0] || children.at(-1) !== markers.at(-1) ||
+    !markers.at(-1)!.content.every(item => item.type === 'fieldChar' && item.charType === 'end')
+  ) return link;
+  const restored = insertBoundaries(live, markers.map((_, id) => ({
+    id, kind: 'start', offset: id === markers.length - 1 ? length : separator,
+  })), boundary => markers[boundary.id]!);
+  return linkPart(link, restored as HyperlinkContent[])!;
+}
+
+function restoreSpanningPageReferences(
+  blocks: BlockContent[], base: readonly BlockContent[], storyId: string,
+): BlockContent[] {
+  const liveKeys = storyBlockKeys(blocks, storyId);
+  const live = new Map(liveKeys.map((key, index) => [key, blocks[index]!]));
+  const keys = storyBlockKeys(base, storyId);
+  const sources = new Map<string, Paragraph>();
+  let end = -1;
+  for (const [index, block] of base.entries()) {
+    const key = keys[index];
+    if (key === undefined || block.type !== 'paragraph') continue;
+    const current = live.get(key);
+    if (current?.type !== 'paragraph') continue;
+    for (const field of spanningFields(block.content)) {
+      if (current.content.some(child => child.type === 'complexField' &&
+        projectedFieldLengths.has(child) && child.instruction === field.instruction)) {
+        end = Math.max(end, index + parsedBlockCount(field.structuredCode) + parsedBlockCount(field.structuredResult));
+      }
+    }
+    if (index <= end && current !== block) sources.set(key, block);
+  }
+  if (sources.size === 0) return blocks;
+  return blocks.map((block, index) => {
+    const source = sources.get(liveKeys[index] ?? '');
+    if (!source || block.type !== 'paragraph') return block;
+    const links = source.content.filter((child): child is Hyperlink => child.type === 'hyperlink');
+    const content = block.content.map(child => {
+      if (child.type !== 'hyperlink') return child;
+      const index = links.findIndex(link => link.anchor
+        ? link.anchor === child.anchor
+        : link.href === child.href && link.rId === child.rId);
+      const source = index < 0 ? undefined : links.splice(index, 1)[0];
+      return source ? restorePageReference(child, source) : child;
+    });
+    return content.some((child, index) => child !== block.content[index])
+      ? cloneProjectedParagraph(block, { content }) : block;
+  });
+}
+
+/**
+ * `blocks` with each complex field spanning paragraphs counting the story blocks it still spans
+ * in this projection, read from `payloads`, each paragraph's spanning field embeds by session
+ * key.
+ */
+function withKeptBlockCounts(
+  blocks: BlockContent[],
+  storyId: string,
+  payloads: ReadonlyMap<string, Attrs[]>
+): BlockContent[] {
+  if (payloads.size === 0) return blocks;
+  const keys = storyBlockKeys(blocks, storyId).map((key) => key?.slice(1));
+  let changed = false;
+  const next = blocks.map((block, owner) => {
+    const key = keys[owner];
+    const embeds = key === undefined ? undefined : payloads.get(key);
+    if (embeds === undefined || block.type !== 'paragraph') return block;
+    const fields = spanningFields(block.content);
+    const replacements = new Map(
+      fields.map((field, index) => {
+        const payload = fields.length === embeds.length ? embeds[index] : undefined;
+        return [field, withBlockCounts(field, keptSpan(field, payload, owner, blocks, keys))] as const;
+      })
+    );
+    const content = replaceFields(block.content, replacements);
+    if (content === block.content) return block;
+    changed = true;
+    return cloneProjectedParagraph(block, { content });
+  });
+  return changed ? next : blocks;
+}
+
 /** A projected block plus a fingerprint of the story inputs it was built from. */
 interface ProjectedBlockMemo {
   tableBaseline?: YrsTableInheritance;
@@ -3523,6 +4095,80 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 const NESTED_STORY_ID = /^(.*?)(?::t\d+:r\d+c\d+(?:~\d+)?|:sdt\d+)$/;
 
+interface SourceIndentScan {
+  styles: Set<string>;
+  parts: Set<string>;
+}
+
+const sourceIndentScans = new WeakMap<ArrayBuffer, SourceIndentScan | null>();
+const legacyZeroIndentBaseline: ParagraphFormatting = { indentLeft: 0, indentRight: 0 };
+
+function readSourceIndentScan(buffer: ArrayBuffer | undefined): SourceIndentScan | null {
+  if (!buffer) return null;
+  const cached = sourceIndentScans.get(buffer);
+  if (cached !== undefined) return cached;
+  const parts = new Set<string>();
+  let xml: string | null;
+  try {
+    const container = readDocxContainer(buffer);
+    const hasUnparsedDirectIndents = container.paths().some((part) => {
+      if (!part.endsWith('.xml') || part === 'word/styles.xml' || part === 'word/numbering.xml') {
+        return false;
+      }
+      const text = container.text(part);
+      if (text === null || /<(?:[\w.-]+:)?ind(?=\s)[^<>]*\s(?:[\w.-]+:)?(?:startChars|endChars)\s*=/.test(text)) {
+        return true;
+      }
+      parts.add(part);
+      return false;
+    });
+    xml = hasUnparsedDirectIndents ? null : container.text('word/styles.xml');
+  } catch {
+    xml = null;
+  }
+  if (!xml) {
+    sourceIndentScans.set(buffer, null);
+    return null;
+  }
+
+  const styles = new Set<string>();
+  const parents: string[] = [];
+  let styleId = '';
+  for (const [, close, name, attributes, empty] of xml.matchAll(
+    /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)(?:[\w.-]+:)?([\w.-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g
+  )) {
+    if (!name) continue;
+    if (close) {
+      parents.pop();
+      continue;
+    }
+    if (name === 'style' && parents.length === 1 && parents[0] === 'styles') {
+      styleId = styleIndentAttribute(attributes ?? '', 'styleId') ?? '';
+    }
+    if (name === 'bidi' || (name === 'ind' && /\s+(?:[\w.-]+:)?(?:start|end|[\w.-]+Chars)\s*=/.test(attributes ?? ''))) {
+      const path = parents.join('/');
+      if (path === 'styles/style/pPr' && styleId) styles.add(styleId);
+      if (path === 'styles/docDefaults/pPrDefault/pPr') styles.add('');
+    }
+    if (!empty) parents.push(name);
+  }
+  const scan = { styles, parts };
+  sourceIndentScans.set(buffer, scan);
+  return scan;
+}
+
+function styleIndentAttribute(attributes: string, name: string): string | undefined {
+  const match = [...attributes.matchAll(/\s+(?:[\w.-]+:)?([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
+    .find(([, local]) => local === name);
+  return (match?.[2] ?? match?.[3])?.replace(/&(amp|apos|gt|lt|quot|#\d+|#x[\da-fA-F]+);/g, (entity, value: string) => {
+    if (!value.startsWith('#')) {
+      return ({ amp: '&', apos: "'", gt: '>', lt: '<', quot: '"' } as Record<string, string>)[value] ?? entity;
+    }
+    const code = value.startsWith('#x') ? Number.parseInt(value.slice(2), 16) : Number(value.slice(1));
+    return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
+}
+
 /** Page and column breaks the layout gives a block of their own, ahead of a paragraph. */
 const isBlockBreak = (item: InlineItem): boolean =>
   item.kind === 'embed' && blockBreakKind(item.embedKind) !== null;
@@ -3622,12 +4268,22 @@ class SaveContext {
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
+  private readonly base: Document;
+  private crossing: ReadonlyMap<number, CrossingComment> | undefined;
+  /** Per comment, whether this save writes its source range across stories whole. */
+  private readonly whole = new Map<number, boolean>();
+  private readonly liveSegments = new Map<string, YrsStorySegment[]>();
+  private readonly savedComments: Set<number>;
+  /** The comments with a listed reply whose range marks are taken from the comment's own. */
+  private readonly repliedWithoutRange: Set<number>;
   /** Per story, the comment ranges of it and of the stories nested in it, which key its blocks. */
   private readonly subtreeComments = new Map<string, Map<string, unknown>>();
+  private rawMarks: Map<string, YrsRawMark[]> | null = null;
   private readonly memo: SessionProjectionMemo;
   private readonly styles: StyleResolver;
   private readonly syntheticDefaults: boolean;
   private readonly inherited = new Map<string, ParagraphFormatting | undefined>();
+  private readonly complexStyleIndents = new Map<string, boolean>();
   private readonly styleDefinitions: Document['package']['styles'];
   private runInheritance: YrsRunInheritance | null = null;
   private readonly inheritedRuns = new Map<string, TextFormatting>();
@@ -3646,7 +4302,8 @@ class SaveContext {
     private readonly session: YrsSession,
     base: Document,
     commentIds?: ReadonlyMap<number, string>,
-    private readonly revisionIds?: RevisionIds
+    private readonly revisionIds?: RevisionIds,
+    private readonly fallback: ReadonlySet<number> = new Set()
   ) {
     this.storyIds = new Set(session.storyIds());
     this.baseStories = collectBaseStories(session, base);
@@ -3678,6 +4335,14 @@ class SaveContext {
     this.hasCommentReferenceStyle = (base.package.styles?.styles ?? [])
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
+    this.base = base;
+    this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
+    const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
+    this.repliedWithoutRange = new Set(
+      (base.package.document.comments ?? []).flatMap((comment) =>
+        comment.parentId != null && !ranged.has(comment.id) ? [comment.parentId] : []
+      )
+    );
     this.memo = sessionProjectionMemo(session);
     this.styleDefinitions = base.package.styles;
     this.fontScheme = base.package.theme?.fontScheme;
@@ -3700,10 +4365,124 @@ class SaveContext {
     }
   }
 
+  /** The kept empty inline elements of `storyId`, by offset and source order. */
+  private storyRawMarks(storyId: string): readonly YrsRawMark[] {
+    if (!this.rawMarks) {
+      this.rawMarks = new Map();
+      for (const mark of this.session.resolveRawMarks()) {
+        const marks = this.rawMarks.get(mark.story) ?? [];
+        marks.push(mark);
+        this.rawMarks.set(mark.story, marks);
+      }
+    }
+    return this.rawMarks.get(storyId) ?? [];
+  }
+
   private storyIsClean(storyId: string): boolean {
     return this.memo.wholesale
       ? this.memo.clean.has(storyId)
       : !this.memo.dirty.has(storyId);
+  }
+
+  /** The source comments crossing stories; no scan when the document lists no comment. */
+  private crossingComments(): ReadonlyMap<number, CrossingComment> {
+    return (this.crossing ??=
+      this.savedComments.size > 0 ? openedCrossingComments(this.session, this.base) : new Map());
+  }
+
+  private segmentsOf(story: string): YrsStorySegment[] {
+    let segments = this.liveSegments.get(story);
+    if (!segments) {
+      segments = this.session.storySegments(story);
+      this.liveSegments.set(story, segments);
+    }
+    return segments;
+  }
+
+  /**
+   * Whether this save writes the source range of `id` across stories whole: its start, its end
+   * before its reference in the far story, and the reference. Otherwise the range is written as
+   * the session holds it, cut at the end of the paragraph it starts in. Decided once per projection.
+   */
+  private writesWhole(id: number): boolean {
+    let whole = this.whole.get(id);
+    if (whole === undefined) {
+      const source = this.crossingComments().get(id);
+      whole =
+        source !== undefined &&
+        !this.fallback.has(id) &&
+        this.startLive(id, source) &&
+        this.farStoryLive(source) &&
+        this.referenceLive(id, source) &&
+        this.savedComments.has(id) &&
+        !this.repliedWithoutRange.has(id);
+      this.whole.set(id, whole);
+    }
+    return whole;
+  }
+
+  /** The comments this projection writes across stories, each with the root story it starts in. */
+  writtenWhole(): Map<number, string> {
+    const written = new Map<number, string>();
+    for (const [id, whole] of this.whole) {
+      const source = this.crossing?.get(id);
+      if (whole && source) written.set(id, source.start.part);
+    }
+    return written;
+  }
+
+  /** The start is live: ranged by the session in its source story alone, or in a live drawing. */
+  private startLive(id: number, { start }: CrossingComment): boolean {
+    const stories = [...this.comments].flatMap(([story, ranges]) =>
+      ranges.some((range) => range.id === id) ? [story] : []
+    );
+    if (start.carried) return stories.length === 0 && this.carriedLive(start.story, id, ['start']);
+    return stories.length === 1 && stories[0] === start.story;
+  }
+
+  /** The story the source end was found in is live. */
+  private farStoryLive({ end }: CrossingComment): boolean {
+    return this.storyIds.has(end.story);
+  }
+
+  /**
+   * The reference is live where the end goes: exactly one reference run of the comment in the far
+   * story and none in the story it starts in, or the live drawing carrying both end and reference.
+   */
+  private referenceLive(id: number, { start, end }: CrossingComment): boolean {
+    if (end.carried) return this.carriedLive(end.story, id, ['end', 'reference']);
+    const references = (story: string): number =>
+      this.segmentsOf(story).filter((segment) =>
+        segment.kind === 'embed' &&
+        segment.payload.modelKind === 'commentReference' &&
+        Number(segment.payload.commentId) === id
+      ).length;
+    return references(end.story) === 1 && (start.story === end.story || references(start.story) === 0);
+  }
+
+  private carriedLive(story: string, id: number, kinds: CommentMarkKind[]): boolean {
+    return this.storyIds.has(story) && this.segmentsOf(story).some((segment) =>
+      segment.kind === 'embed' && kinds.every((kind) => holdsCommentMark(segment.payload, kind, id))
+    );
+  }
+
+  /**
+   * Of the comments crossing into or out of `storyId` or a story nested in it, the ones written
+   * whole: those whose session end in this story is not written, and those whose end goes before
+   * their reference here.
+   */
+  private crossingIn(storyId: string): { key: string; heldOpen: Set<number>; endsHere: Set<number> } {
+    const heldOpen = new Set<number>();
+    const endsHere = new Set<number>();
+    const whole: number[] = [];
+    for (const [id, { start, end }] of this.crossingComments()) {
+      if (!withinStory(start.story, storyId) && !withinStory(end.story, storyId)) continue;
+      if (!this.writesWhole(id)) continue;
+      whole.push(id);
+      if (!start.carried && start.story === storyId) heldOpen.add(id);
+      if (!end.carried && end.story === storyId) endsHere.add(id);
+    }
+    return { key: whole.length > 0 ? `|whole:${whole.join(',')}` : '', heldOpen, endsHere };
   }
 
   sectionChanged(paraId: string, properties: Paragraph['sectionProperties']): boolean {
@@ -3845,15 +4624,54 @@ class SaveContext {
     });
   }
 
-  private inheritedFormatting(storyId: string, properties: Attrs): ParagraphFormatting | undefined {
-    const cell = this.cellParagraphs.has(storyId);
-    const nested = !cell && NESTED_STORY_ID.test(storyId);
-    if (this.syntheticDefaults && !cell && !nested) {
-      return undefined;
+  private sourceParagraphPart(storyId: string): string | undefined {
+    if (storyId === 'body') return 'word/document.xml';
+    if (storyId.startsWith('fn:')) return 'word/footnotes.xml';
+    if (storyId.startsWith('en:')) return 'word/endnotes.xml';
+    if (storyId.startsWith('hf:')) {
+      const relationship = this.base.package.relationships?.get(storyId.slice(3));
+      if (relationship?.target && relationship.targetMode !== 'External') {
+        return headerFooterFilename(relationship.target);
+      }
     }
+    return undefined;
+  }
+
+  private hasComplexStyleIndent(styleId: string, source: Set<string>): boolean {
+    const cached = this.complexStyleIndents.get(styleId);
+    if (cached !== undefined) return cached;
+
+    let complex = source.has('');
+    const visited = new Set<string>();
+    let style = (styleId ? this.styles.getStyle(styleId) : undefined)
+      ?? this.styles.getDefaultParagraphStyle();
+    while (style && !complex && !visited.has(style.styleId)) {
+      visited.add(style.styleId);
+      complex = source.has(style.styleId);
+      style = style.basedOn ? this.styles.getStyle(style.basedOn) : undefined;
+    }
+    this.complexStyleIndents.set(styleId, complex);
+    return complex;
+  }
+
+  private inheritedFormatting(
+    storyId: string,
+    properties: Attrs,
+    baseParagraph: Paragraph | undefined
+  ): ParagraphFormatting | undefined {
+    const container = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
+    const baselineStoryId = this.cellParagraphs.has(container) || !NESTED_STORY_ID.test(container)
+      ? container
+      : storyId;
+    const cell = this.cellParagraphs.has(baselineStoryId);
+    const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     const numbered = properties.numPr != null;
+    const legacyIndent = cell || numbered || properties.listNumFmt != null;
+    if (this.syntheticDefaults && !cell && !nested) {
+      return legacyIndent ? legacyZeroIndentBaseline : undefined;
+    }
     const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
-    const tableFormatting = this.cellParagraphs.get(storyId);
+    const tableFormatting = this.cellParagraphs.get(baselineStoryId);
     const key = cell
       ? JSON.stringify([style, tableFormatting, numbered])
       : JSON.stringify([style, numbered, nested]);
@@ -3861,8 +4679,10 @@ class SaveContext {
       const resolved = cell
         ? this.inheritance().paragraphFormatting(style || null, tableFormatting)
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
-      if (resolved === undefined || (!numbered && resolved.numPr != null)) {
+      if (resolved === undefined) {
         this.inherited.set(key, undefined);
+      } else if (!numbered && resolved.numPr != null) {
+        this.inherited.set(key, legacyZeroIndentBaseline);
       } else if (numbered || nested) {
         const formatting: ParagraphFormatting = {};
         if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
@@ -3872,13 +4692,31 @@ class SaveContext {
         }
         this.inherited.set(key, formatting);
       } else {
-        const formatting = { ...resolved };
-        delete formatting.indentLeft;
-        delete formatting.indentRight;
-        this.inherited.set(key, formatting);
+        this.inherited.set(key, resolved);
       }
     }
-    return this.inherited.get(key);
+    const formatting = this.inherited.get(key);
+    if (properties.indentLeft == null && properties.indentRight == null) return formatting;
+    if (legacyIndent) {
+      return { ...formatting, ...legacyZeroIndentBaseline };
+    }
+    const part = baseParagraph && this.sourceParagraphPart(container);
+    const source = part ? readSourceIndentScan(this.base.originalBuffer) : null;
+    if (!part || !source || !source.parts.has(part)) {
+      return { ...formatting, ...legacyZeroIndentBaseline };
+    }
+    if (
+      formatting &&
+      (formatting.indentLeft !== undefined || formatting.indentRight !== undefined) &&
+      (properties.bidi != null || this.hasComplexStyleIndent(style, source.styles))
+    ) {
+      return {
+        ...formatting,
+        indentLeft: formatting.indentLeft === 0 ? 0 : undefined,
+        indentRight: formatting.indentRight === 0 ? 0 : undefined,
+      };
+    }
+    return formatting;
   }
 
   private copiedParagraphProperties(story: string, properties: Attrs, items: InlineItem[], preceding: readonly Paragraph[]): Attrs {
@@ -4020,14 +4858,21 @@ class SaveContext {
   storyToBlocks(storyId: string): BlockContent[] {
     const baseBlocks = this.baseStories.get(storyId);
     const storyComments = this.comments.get(storyId) ?? [];
+    const crossing = this.crossingIn(storyId);
+    const farEnds: Array<{ id: number; offset: number }> = [];
     const nestedComments = this.subtreeComments.get(storyId);
-    const commentsKey = nestedComments ? stableStringify(Object.fromEntries(nestedComments)) : '';
+    const cut = this.fallback.size > 0;
+    const commentsKey =
+      (nestedComments ? stableStringify(Object.fromEntries(nestedComments)) : '') +
+      crossing.key +
+      (cut ? `|cut:${[...this.fallback].sort((a, b) => a - b).join(',')}` : '');
     const priorStory = this.memo.stories.get(storyId);
     // Nested stories are mapped positionally, so a different array means
     // drift, not divergence — mutation paths mark them dirty anyway. A root
     // story on a different array is genuine divergence and forces a fresh
-    // projection.
+    // projection. A projection that cuts comments reuses no story.
     if (
+      !cut &&
       priorStory !== undefined &&
       priorStory.commentsKey === commentsKey &&
       this.storyIsClean(storyId) &&
@@ -4041,12 +4886,21 @@ class SaveContext {
     const paragraphIds = this.session.storyParagraphIds(storyId);
     const segments = this.session.storySegments(storyId);
     const trailingByParagraph = new Map<string, BlockBreakKind[]>();
+    const spanningEmbeds = new Map<string, Attrs[]>();
+    let hasSpanningFieldProjection = false;
+    let paragraphSpanning: Attrs[] = [];
     let closing: string | undefined;
     for (const segment of segments) {
       if (segment.kind === 'pilcrow') {
         closing = segment.paraId;
         trailingByParagraph.set(closing, []);
+        if (paragraphSpanning.length > 0) spanningEmbeds.set(segment.paraId, paragraphSpanning);
+        paragraphSpanning = [];
       } else {
+        if (segment.kind === 'embed' && segment.embedKind === 'field' && payloadSpansParagraphs(segment.payload)) {
+          paragraphSpanning.push(segment.payload);
+          if (segment.payload.spanningFieldProjection !== undefined) hasSpanningFieldProjection = true;
+        }
         const kind = segment.kind === 'embed' ? blockBreakKind(segment.embedKind) : null;
         if (kind && closing !== undefined) trailingByParagraph.get(closing)!.push(kind);
         else closing = undefined;
@@ -4097,11 +4951,42 @@ class SaveContext {
           const offset = Math.max(0, range.start - inlineStart);
           boundaries.push({ id: range.id, kind: 'start', offset });
         }
-        if (range.end >= paragraphStart && range.end <= end) {
+        if (range.end >= paragraphStart && range.end <= end && !crossing.heldOpen.has(range.id)) {
           boundaries.push({ id: range.id, kind: 'end', offset: Math.max(0, range.end - inlineStart) });
         }
       }
+      for (const far of farEnds) {
+        if (far.offset >= paragraphStart && far.offset <= end) {
+          boundaries.push({ id: far.id, kind: 'end', offset: Math.max(0, far.offset - inlineStart) });
+        }
+      }
       return boundaries;
+    };
+
+    const storyRawMarks = this.storyRawMarks(storyId);
+    const rawMarksInOrder = storyRawMarks.every(
+      (mark, index) => index === 0 || storyRawMarks[index - 1]!.offset <= mark.offset
+    );
+    let rawMarkCursor = 0;
+    const paragraphRawMarks = (end: number): RawMarkBoundary[] => {
+      let selected: readonly YrsRawMark[];
+      if (rawMarksInOrder) {
+        if (rawMarkCursor > 0 && storyRawMarks[rawMarkCursor - 1]!.offset >= paragraphStart) rawMarkCursor = 0;
+        while (rawMarkCursor < storyRawMarks.length && storyRawMarks[rawMarkCursor]!.offset < paragraphStart) {
+          rawMarkCursor += 1;
+        }
+        let last = rawMarkCursor;
+        while (last < storyRawMarks.length && storyRawMarks[last]!.offset <= end) last += 1;
+        selected = storyRawMarks.slice(rawMarkCursor, last);
+      } else {
+        selected = storyRawMarks.filter((mark) => mark.offset >= paragraphStart && mark.offset <= end);
+      }
+      return selected.map((mark) => ({
+        id: mark.ordinal,
+        kind: 'start' as const,
+        offset: Math.max(0, mark.offset - inlineStart),
+        xml: mark.xml,
+      }));
     };
 
     const pushText = (text: string, attributes: Attrs): void => {
@@ -4133,6 +5018,7 @@ class SaveContext {
         const baseParagraph = this.baseParagraphs.get(segment.paraId);
         if (baseParagraph) precedingBaseParagraphs.push(baseParagraph);
         const boundaries = paragraphCommentBoundaries(storyOffset);
+        const rawMarks = paragraphRawMarks(storyOffset);
         const source = sourceBreakBoundaries(baseParagraph);
         const sourceRuns = source.some(boundary => boundary.breaks?.length) ? source : undefined;
         const inputs = [
@@ -4145,6 +5031,7 @@ class SaveContext {
           breaks,
           liveTrailing,
           sourceRuns,
+          rawMarks,
         ] as const;
         const priorMemo =
           baseParagraph !== undefined ? projectedBlocks.get(baseParagraph) : undefined;
@@ -4161,18 +5048,19 @@ class SaveContext {
           const snapshot = inputs.map((input, index) =>
             index === 4 ? (input as InlineItem[]).map((item) => ({ ...item })) : input
           );
-          paragraph = paragraphFromStory(
+          paragraph = markCreatedListParagraph(paragraphFromStory(
             savedParaId,
             baseParagraph ? segment.properties : this.copiedParagraphProperties(storyId, segment.properties, items, precedingBaseParagraphs),
             items,
             boundaries,
+            rawMarks,
             baseParagraph,
             { leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true },
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
-            this.inheritedFormatting(storyId, segment.properties)
-          );
+            this.inheritedFormatting(storyId, segment.properties, baseParagraph)
+          ), segment.properties);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
           const leading = leadingBlockBreaks(paragraph);
@@ -4283,6 +5171,8 @@ class SaveContext {
           // documented opaque carry gap.
         }
       } else {
+        const referenced = segment.payload.modelKind === 'commentReference' ? Number(segment.payload.commentId) : NaN;
+        if (crossing.endsHere.has(referenced)) farEnds.push({ id: referenced, offset: storyOffset });
         items.push(segment as EmbedItem);
       }
       const kind = blockBreakKind(segment.embedKind);
@@ -4321,7 +5211,12 @@ class SaveContext {
         blocks.push({ type: 'paragraph', content: pendingBreaks });
       }
     }
-    const projected = restoreRawBlocks(blocks, baseBlocks ?? [], storyId);
+    const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId);
+    const projected = withKeptBlockCounts(
+      baseBlocks && hasSpanningFieldProjection ? restoreSpanningPageReferences(restored, baseBlocks, storyId) : restored,
+      storyId,
+      spanningEmbeds
+    );
     this.memo.stories.set(storyId, { commentsKey, blocks: projected });
     this.memo.dirty.delete(storyId);
     this.memo.clean.add(storyId);
@@ -4377,9 +5272,10 @@ function projectDocument(
   projectedMedia = (token) => session.mediaDataUrl?.(token) ?? null;
   let context: SaveContext | undefined;
   try {
-    context = new SaveContext(session, base, options.commentIds, revisionIds);
+    context = new SaveContext(session, base, options.commentIds, revisionIds, crossingFallback(session));
     const projected = projectStories(context, session, base, options);
     markGated(session, projected, scanned);
+    noteWrittenWhole(projected, context.writtenWhole());
     return projected;
   } finally {
     context?.dispose();

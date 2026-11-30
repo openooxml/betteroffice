@@ -39,6 +39,8 @@ import { createFramePresentation } from './framePresentation';
 import { inputs, proposalHost } from './workerProposalHost.testing';
 import { peerlessPreviewPaint } from './WorkerDocumentPreview';
 import * as clipboard from './clipboard';
+import * as clipboardHtml from '../internals/clipboardHtml';
+import * as pasteText from '../pasteOptions/pasteText';
 import * as reviewLayer from '../../sidebar/TrackedChangesReview';
 import * as sidebarView from '../../UnifiedSidebar';
 import type { ReactSidebarItem } from '../../../plugin-api/types';
@@ -48,6 +50,7 @@ import { ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
 import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
+import * as focusTracker from '../../../../../../shared/plugin-host/focusTracker';
 
 await loadMenuList();
 
@@ -112,9 +115,29 @@ class FakeWorker {
   pendingReplies: DocxEngineWorkerResponse[] = [];
   outOfMemory = false;
   checkpoints: { state: Uint8Array; epoch: number; version: number; throughSeq: number }[] = [];
+  lastPaste: { version: number; length: number } | null = null;
+  selection: yrs.DocxCommandSelection | null = null;
 
   constructor() {
     workers.push(this);
+  }
+
+  paste(command: { kind: string; payload: unknown }, version: number): 'applied' | 'refused' | null {
+    if (command.kind !== 'pasteFragment' && command.kind !== 'replacePasteFragment') return null;
+    const payload = command.payload as { fragment: yrs.DocxClipboardFragment; merge?: boolean; plain?: boolean };
+    const text = payload.fragment.paragraphs.map(paragraph => paragraph.text).join('\n');
+    const last = this.lastPaste;
+    this.lastPaste = null;
+    if (command.kind === 'pasteFragment') {
+      this.text += text;
+      this.lastPaste = { version: version + 1, length: text.length };
+      return 'applied';
+    }
+    if (!last || last.version !== version) return 'refused';
+    const chosen = `${payload.merge ? '<merge>' : payload.plain ? '<plain>' : '<source>'}${text}`;
+    this.text = this.text.slice(0, this.text.length - last.length) + chosen;
+    this.lastPaste = { version: version + 1, length: chosen.length };
+    return 'applied';
   }
 
   documentVersion() {
@@ -131,7 +154,7 @@ class FakeWorker {
     } else if (message.type === 'checkpoint' && this.initial) {
       const { epoch, version, throughSeq } = this.initial;
       const checkpoint = { state: new TextEncoder().encode(this.text), epoch, version, throughSeq,
-        recoveryState: { selection: null, storedMarks: null, stickyPositions: [], cellSelection: null,
+        recoveryState: { selection: this.selection, storedMarks: null, stickyPositions: [], cellSelection: null,
           proposals: { previewVersion: 0, entries: [] }, selections: [] } };
       this.checkpoints.push(checkpoint);
       response = { id: message.id, ok: true, checkpoint: { ...checkpoint, state: checkpoint.state.slice() } };
@@ -168,9 +191,10 @@ class FakeWorker {
     } else if (message.type === 'requestFullFrame' && this.initial) {
       response = { id: message.id, ok: true, commandAck: { ...this.initial, frame: { ...commandFrame(this.initial.throughSeq + 1), coversThroughSeq: this.initial.throughSeq } } };
     } else if (message.type === 'commandInit') {
-      const { session, incarnation, epoch, version = 0, throughSeq = 0, readOnly, layoutRevision } = message.request;
+      const { session, incarnation, epoch, version = 0, throughSeq = 0, readOnly, layoutRevision, recoveryState } = message.request;
+      this.selection = recoveryState?.selection ?? null;
       const initial: DocxCommandInitReply = {
-        session, incarnation, epoch, version, throughSeq, outcomes: [], selection: null,
+        session, incarnation, epoch, version, throughSeq, outcomes: [], selection: this.selection,
         editState: {
           readOnly, toolbar: null, effectiveFormatting: null, storedMarks: null, ...this.documentVersion(),
           canUndo: false, canRedo: false, hyperlink: null, tableContext: null,
@@ -193,21 +217,28 @@ class FakeWorker {
       this.refuseNextEdit = false;
       const cancelled = command.afterSeq !== undefined && this.refused.has(command.afterSeq);
       if (refused || cancelled) this.refused.add(command.seq);
+      const pasted = refused || cancelled ? null : this.paste(command, state.version);
+      if (pasted === 'refused') this.refused.add(command.seq);
       const readOnly = !refused && !cancelled && command.kind === 'setReadOnly'
         ? (command.payload as { readOnly: boolean }).readOnly : state.editState.readOnly;
       if (!refused && !cancelled && command.kind === 'insertText') this.text += (command.payload as { text: string }).text;
+      if (pasted === 'applied') {
+        const caret = { story: 'body', paraId: 'a', offset: this.text.length };
+        this.selection = { anchor: caret, focus: caret };
+      }
       const ack = {
         session: state.session, incarnation: state.incarnation, epoch: state.epoch,
-        version: state.version + (!refused && !cancelled && command.kind === 'insertText' ? 1 : 0), throughSeq: command.seq,
+        version: state.version + ((!refused && !cancelled && command.kind === 'insertText') || pasted === 'applied' ? 1 : 0), throughSeq: command.seq,
         outcomes: [{
           seq: command.seq,
-          status: refused ? 'refused' as const : cancelled ? 'cancelled' as const :
-            command.kind === 'insertText' ? 'applied' as const : 'noop' as const,
+          status: refused ? 'refused' as const : cancelled ? 'cancelled' as const : pasted === 'refused' ? 'refused' as const :
+            command.kind === 'insertText' || pasted === 'applied' ? 'applied' as const : 'noop' as const,
           ...(refused ? { reason: readOnlyRefusal ? 'read-only' : 'stale-version' } :
-            cancelled ? { reason: 'dependency-refused' } : {}),
+            cancelled ? { reason: 'dependency-refused' } : pasted === 'refused' ? { reason: 'paste-changed' } : {}),
         }],
         editState: { ...state.editState, readOnly, ...this.documentVersion() },
         ...((command.kind === 'select' || (command.kind === 'navigate' && (command.payload as yrs.DocxCommandPayloads['navigate']).extend)) ? { selection: { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 13 } } } : {}),
+        ...(pasted === 'applied' ? { selection: this.selection } : {}),
         ...(realSurface ? { frame: { ...commandFrame(command.seq + 1), coversThroughSeq: command.seq } } : {}),
       };
       this.initial = { ...state, ...ack };
@@ -1338,6 +1369,77 @@ test('previewFirstPage previews a cut of the source before the whole source open
   expect(Buffer.from(cut.source.bytes!)).toEqual(Buffer.from(whole.source.bytes!));
 });
 
+test('a cut preview leaves the tracked paragraph mark a text item while the whole source names its face', async () => {
+  fontRequirements = [{ key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false }];
+  const bundled = Uint8Array.of(21, 22).buffer;
+  render(<DocxEditor {...peerlessProps} previewFirstPage showToolbar={false} measurementFontProvider={{ resolve: () => async () => bundled }} />);
+  await waitFor(() => expect(requests.some(request => request.type === 'commandInit')).toBe(true));
+  const preview = requests.find(request => request.type === 'previewSource');
+  const init = requests.find(request => request.type === 'commandInit');
+  if (preview?.type !== 'previewSource' || init?.type !== 'commandInit') throw new Error('Worker did not preview');
+  const mark = '@betteroffice/fonts/paragraph-mark';
+  const chains = (extras: string) => JSON.parse(extras).fontChains as Record<string, number[]>;
+  const whole = chains(init.request.extras);
+  expect(Object.keys(chains(preview.preview.extras!))).toEqual(['calibri|0|0']);
+  expect(JSON.parse(preview.preview.layoutInput).measurement.fontChains).not.toHaveProperty(mark);
+  expect(whole[mark]).toEqual(whole['calibri|0|0']!.slice(0, 1));
+});
+
+const PARAGRAPH_MARK = '@betteroffice/fonts/paragraph-mark';
+const calibriRequirement = { key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false };
+const arialRequirement = { key: 'arial|0|0', family: 'Arial', bold: false, italic: false };
+
+function fontEnvironmentChains() {
+  return requests.flatMap(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment'
+    ? [(request.command.payload as yrs.DocxCommandPayloads['setFontEnvironment']).chains] : []);
+}
+
+const fontRequirementQueries = () => requests.filter(request => request.type === 'fontRequirements').length;
+
+async function hintFontRequirements(next: measurement.ResidentFontRequirement[]) {
+  fontRequirements = next;
+  const worker = workers[0]!;
+  const { session, incarnation, epoch } = worker.initial!;
+  const hint = () => act(async () => {
+    worker.onmessage?.({ data: { id: 0, ok: true, fontRequirementsHint: { session, incarnation, epoch } } } as MessageEvent<DocxEngineWorkerResponse>);
+  });
+  const asked = fontRequirementQueries();
+  await hint();
+  await waitFor(() => expect(fontRequirementQueries()).toBe(asked + 1), { timeout: 3000 });
+  await hint();
+  await waitFor(() => expect(fontRequirementQueries()).toBe(asked + 2), { timeout: 3000 });
+}
+
+test('an edit that drops the default family from the requirements sends no font environment and keeps the paragraph mark face', async () => {
+  fontRequirements = [calibriRequirement, arialRequirement];
+  const bundled = Uint8Array.of(21, 22).buffer;
+  render(<DocxEditor {...peerlessProps} measurementFontProvider={{ resolve: () => async () => bundled }} />);
+  await waitFor(() => expect(binding).toBeDefined());
+  const init = requests.find(request => request.type === 'commandInit');
+  if (init?.type !== 'commandInit') throw new Error('command initialization missing');
+  expect(JSON.parse(init.request.extras).fontChains).toHaveProperty(PARAGRAPH_MARK);
+  await hintFontRequirements([arialRequirement]);
+  expect(fontEnvironmentChains()).toHaveLength(0);
+});
+
+test('an edit that brings a picked default family into the requirements sends no font environment beyond the pick', async () => {
+  fontRequirements = [arialRequirement];
+  const bundled = Uint8Array.of(21, 22).buffer;
+  const ref = createRef<DocxEditorRef>();
+  render(<DocxEditor {...peerlessProps} ref={ref} measurementFontProvider={{ resolve: () => async () => bundled }} />);
+  await waitFor(() => expect(binding).toBeDefined());
+  const init = requests.find(request => request.type === 'commandInit');
+  if (init?.type !== 'commandInit') throw new Error('command initialization missing');
+  expect(JSON.parse(init.request.extras).fontChains).not.toHaveProperty(PARAGRAPH_MARK);
+  selectWorkerText();
+  await act(async () => { await ref.current!.commands.execute('fontFamily', { family: 'Calibri' }); });
+  await waitFor(() => expect(fontEnvironmentChains()).toHaveLength(1));
+  expect(fontEnvironmentChains()[0]).toHaveProperty('calibri|0|0');
+  await hintFontRequirements([arialRequirement, calibriRequirement]);
+  expect(fontEnvironmentChains()).toHaveLength(1);
+  expect(fontEnvironmentChains()[0]).not.toHaveProperty(PARAGRAPH_MARK);
+});
+
 test('a declined source cut previews the whole source before the command session', async () => {
   refuseCut = true;
   render(<DocxEditor {...peerlessProps} previewFirstPage showToolbar={false} />);
@@ -2427,6 +2529,18 @@ test('a recoverable presentation failure reaches the host without closing the do
   expect(view.queryByText(stall.message)).toBeNull();
 });
 
+test('a collaboration worker crash after open shows the recovery explanation', async () => {
+  surface.mockRestore();
+  realSurface = true;
+  const view = render(<DocxEditor {...peerlessProps} collaboration={{ onReplica() {} }} />);
+  await waitFor(() => expect(view.container.querySelector('.paged-editor__input')).toBeTruthy());
+  act(() => workers[0]!.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
+  const failure = await view.findByRole('alert');
+  expect(failure.textContent).toContain('The editor stopped and could not restore your recent changes. The file itself is not damaged.');
+  expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
+  expect(workers).toHaveLength(1);
+});
+
 for (const [name, update, message] of [
   ['read-only', { readOnly: true }, 'DOCX read-only transition was rejected'],
   ['render', { showHiddenText: true }, 'DOCX render environment was rejected: stale-version'],
@@ -2445,14 +2559,16 @@ for (const [name, update, message] of [
 }
 
 test('a failed open reaches the host without recoverable metadata', async () => {
+  failWholeOpen = true;
+  surface.mockRestore();
+  realSurface = true;
   const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
   const view = render(<DocxEditor {...peerlessProps} onError={onError} />);
-  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
-  const failure = new Error('worker failed to open');
-  act(() => { surface.mock.calls.at(-1)![0].sessionOptions.onError!(failure); });
-  expect(onError.mock.calls).toEqual([[failure]]);
-  await waitFor(() => expect(view.getByText(failure.message)).toBeTruthy());
-  expect(view.queryByTestId('docx-worker-paged-editor')).toBeNull();
+  const failure = await view.findByRole('alert');
+  expect(failure.textContent).toContain("Couldn't open this document");
+  expect(failure.textContent).toContain('The file may be damaged');
+  expect(failure.textContent).not.toContain('could not restore your recent changes');
+  expect(onError.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('Whole source failed to open') })]]);
 });
 
 test('a failed Blob read ends opening and reaches the shell error banner', async () => {
@@ -2797,6 +2913,70 @@ test('context paste refuses a target changed while clipboard permission is pendi
   expect(requests.filter((request) => request.type === 'edit')).toHaveLength(0);
   expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Context menu target changed' }), { recoverable: true });
   expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true');
+});
+
+test('a keyboard paste hands its submission to the paste recorder', async () => {
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => true);
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const recorded = mock((_fragment: yrs.DocxClipboardFragment, _submission?: unknown) => {});
+  const props = surface.mock.calls.at(-1)![0] as { pasteRecorder?: { current: unknown }; onPasteFragment?: (...args: unknown[]) => boolean };
+  if (props.pasteRecorder) props.pasteRecorder.current = recorded;
+  const bold: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Bold', runs: [{ text: 'Bold', format: { other: { bold: true } } }] }] };
+  let accepted: boolean | undefined;
+  act(() => { accepted = props.onPasteFragment?.(bold, 0); });
+  expect(accepted).toBe(true);
+  await waitFor(() => expect(requests.some(request => request.type === 'edit' && request.command.kind === 'pasteFragment')).toBe(true));
+  expect(recorded).toHaveBeenCalledTimes(1);
+  const [fragment, submission] = recorded.mock.calls[0]!;
+  expect(fragment).toEqual(bold);
+  expect((submission as { status?: unknown } | undefined)?.status).toBe('submitted');
+});
+
+test('replacing a paste checks the replacement fragment and submits only an allowed one', async () => {
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed')
+    .mockImplementation((_commands, fragment) => fragment !== undefined && fragment.paragraphs[0]?.text !== 'Refused');
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const replace = surface.mock.calls.at(-1)![0].onReplacePasteFragment!;
+  const at = { story: 'body', paraId: 'a', offset: 4 };
+  const refused: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Refused', runs: [{ text: 'Refused', format: { other: { bold: true } } }] }] };
+  const kept: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Kept', runs: [{ text: 'Kept', format: { other: { bold: true } } }] }] };
+  const replacements = () => requests.filter(request => request.type === 'edit' && request.command.kind === 'replacePasteFragment');
+  expect(replace(refused, { anchor: at, focus: at })).toBe(false);
+  expect(allowed).toHaveBeenLastCalledWith(expect.anything(), refused);
+  let outcome: unknown = false;
+  await act(async () => { outcome = replace(kept, { anchor: at, focus: at }); });
+  expect(outcome).not.toBe(false);
+  expect(allowed).toHaveBeenLastCalledWith(expect.anything(), kept);
+  await waitFor(() => expect(replacements()).toHaveLength(1));
+  expect(replacements()[0]).toMatchObject({ command: { payload: { fragment: kept, selection: { anchor: at, focus: at } } } });
+});
+
+test('with paste options off a context menu paste of a fragment derives no plain text from it', async () => {
+  const bold: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Bold', runs: [{ text: 'Bold', format: { other: { bold: true } } }] }] };
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => true);
+  const read = spyOn(clipboardHtml, 'readClipboardFragment').mockImplementation(async () => structuredClone(bold));
+  const readText = spyOn(navigator.clipboard, 'readText').mockImplementation(async () => 'Bold');
+  const derived = spyOn(pasteText, 'clipboardFragmentPlainText');
+  restorers.push(() => allowed.mockRestore(), () => read.mockRestore(), () => readText.mockRestore(), () => derived.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} pasteOptions={false} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+  fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+  await waitFor(() => expect(requests.some(request => request.type === 'edit' && request.command.kind === 'pasteFragment')).toBe(true));
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(derived).not.toHaveBeenCalled();
+});
+
+test('suggesting mode offers no paste options and editing mode offers them', async () => {
+  const view = render(<DocxEditor {...peerlessProps} mode="suggesting" author="Writer" showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  expect(surface.mock.calls.at(-1)![0].pasteOptions).toBe(false);
+  view.rerender(<DocxEditor {...peerlessProps} mode="editing" author="Writer" showToolbar={false} />);
+  await waitFor(() => expect(surface.mock.calls.at(-1)![0].pasteOptions).not.toBe(false));
 });
 
 test('worker shell reserves the widest scaled page and retains host styling', async () => {
@@ -3298,6 +3478,175 @@ test('the real paged editor recovers the full checkpoint document and fails on a
   expect(view.getByRole('alert')).toBeDefined();
 });
 
+const PASTE_PREFIX = 'kept' + '.'.repeat(126);
+
+async function pasteOptionsSession() {
+  surface.mockRestore();
+  realSurface = true;
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => true);
+  restorers.push(() => allowed.mockRestore());
+  const original = sessionHook.usePeerlessEditSession;
+  const hook = spyOn(sessionHook, 'usePeerlessEditSession').mockImplementation(options => {
+    const result = original(options);
+    if (result.binding) binding = result.binding;
+    return result;
+  });
+  restorers.push(() => hook.mockRestore());
+  await import('../pasteOptions/PasteOptionsControl');
+  const onError = mock((_error: Error) => {});
+  const view = render(<DocxEditor {...peerlessProps} onError={onError} showToolbar={false} />);
+  await waitFor(() => expect(binding).toBeDefined());
+  const first = workers[0]!;
+  for (let index = 0; index < 127; index++) {
+    await act(async () => {
+      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
+      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
+      expect((await submitted.ticket.ack).status).toBe('applied');
+    });
+  }
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  expect(first.text).toBe(PASTE_PREFIX);
+  expect(first.checkpoints).toHaveLength(0);
+  const textarea = view.container.querySelector<HTMLTextAreaElement>('textarea.paged-editor__input');
+  if (!textarea) throw new Error('worker editor input is missing');
+  const control = () => view.container.querySelector<HTMLElement>('[data-paste-options]');
+  const bold: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Bold', runs: [{ text: 'Bold', format: { other: { bold: true } } }] }] };
+  const html = clipboardHtml.clipboardFragmentHtml(bold);
+  return {
+    first, onError, textarea, control,
+    async paste() {
+      act(() => { fireEvent.paste(textarea, { clipboardData: { getData: (type: string) => type === 'text/html' ? html : 'Bold' } }); });
+      await waitFor(() => expect(first.text).toBe(`${PASTE_PREFIX}Bold`));
+      await waitFor(() => {
+        const snapshot = binding!.viewStore.getSnapshot();
+        expect(snapshot.workerSelection?.focus.offset).toBe(PASTE_PREFIX.length + 4);
+        expect((snapshot.geometry?.coversThroughSeq ?? -1) >= snapshot.throughSeq).toBe(true);
+      });
+      await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+    },
+    showCaret() {
+      act(() => {
+        const snapshot = binding!.viewStore.getSnapshot();
+        const geometry = snapshot.geometry!;
+        binding!.viewStore.installFrameGeometry({ ...geometry, frameEpoch: geometry.frameEpoch + 0.5,
+          coversThroughSeq: snapshot.throughSeq, caret: { x: 10, y: 10, width: 1, height: 12 } });
+      });
+    },
+    async offer() {
+      this.showCaret();
+      await waitFor(() => expect(control() !== null).toBe(true));
+    },
+  };
+}
+
+test('a worker restart while Paste Options are offered removes the control without an error, and typing afterwards is applied', async () => {
+  const editor = await pasteOptionsSession();
+  await editor.paste();
+  await editor.offer();
+  expect(requests.filter(request => request.type === 'checkpoint')).toHaveLength(0);
+  const incarnation = binding!.viewStore.getSnapshot().identity.incarnation;
+  editor.first.outOfMemory = true;
+  await act(async () => { await binding!.session.submit('setReadOnly', { readOnly: false }).ack.catch(() => {}); });
+  expect(workers).toHaveLength(2);
+  await waitFor(() => {
+    const snapshot = binding!.viewStore.getSnapshot();
+    expect(snapshot.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.geometry?.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.version).toBe(128);
+    expect(snapshot.workerSelection?.focus.offset).toBe(PASTE_PREFIX.length + 4);
+  });
+  editor.showCaret();
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  expect(editor.control() !== null).toBe(false);
+  act(() => {
+    editor.textarea.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' }));
+  });
+  await waitFor(() => expect(workers[1]!.text).toBe(`${PASTE_PREFIX}Boldx`));
+  expect(editor.onError).not.toHaveBeenCalled();
+});
+
+test('while a restarted worker is still opening the Paste Options control is gone and no choice reaches the new worker', async () => {
+  const editor = await pasteOptionsSession();
+  await editor.paste();
+  await editor.offer();
+  expect(requests.filter(request => request.type === 'checkpoint')).toHaveLength(0);
+  const incarnation = binding!.viewStore.getSnapshot().identity.incarnation;
+  holdInitial = true;
+  editor.first.outOfMemory = true;
+  let failed: Promise<unknown> = Promise.resolve();
+  act(() => { failed = binding!.session.submit('setReadOnly', { readOnly: false }).ack.catch(() => {}); });
+  await waitFor(() => expect(workers[1]?.pendingReplies.length ?? 0).toBeGreaterThan(0));
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  expect(editor.control() !== null).toBe(false);
+  const reopened = workers[1]!;
+  await act(async () => {
+    for (const response of reopened.pendingReplies.splice(0)) reopened.onmessage?.({ data: response } as MessageEvent<DocxEngineWorkerResponse>);
+    await failed;
+  });
+  await waitFor(() => {
+    const snapshot = binding!.viewStore.getSnapshot();
+    expect(snapshot.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.geometry?.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.version).toBe(128);
+    expect(snapshot.workerSelection?.focus.offset).toBe(PASTE_PREFIX.length + 4);
+  });
+  expect(requests.filter(request => request.type === 'edit' && request.command.kind === 'replacePasteFragment')).toHaveLength(0);
+  expect(reopened.text).toBe(`${PASTE_PREFIX}Bold`);
+  expect(editor.onError).not.toHaveBeenCalled();
+});
+
+test('after a worker restart a new paste offers Paste Options again and the choice is applied by the replacement worker', async () => {
+  const editor = await pasteOptionsSession();
+  await editor.paste();
+  await editor.offer();
+  expect(requests.filter(request => request.type === 'checkpoint')).toHaveLength(0);
+  const incarnation = binding!.viewStore.getSnapshot().identity.incarnation;
+  act(() => { editor.first.onerror?.({ message: 'Worker crashed' } as ErrorEvent); });
+  await waitFor(() => expect(workers).toHaveLength(2));
+  const reopened = workers[1]!;
+  await waitFor(() => {
+    const snapshot = binding!.viewStore.getSnapshot();
+    expect(snapshot.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.geometry?.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.version).toBe(128);
+    expect(snapshot.workerSelection?.focus.offset).toBe(PASTE_PREFIX.length + 4);
+  });
+  expect(editor.first.terminate).toHaveBeenCalled();
+  expect(binding!.viewStore.getRecovering?.()).toBe(false);
+  editor.showCaret();
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  expect(editor.control() !== null).toBe(false);
+  expect(reopened.text).toBe(`${PASTE_PREFIX}Bold`);
+  const bold: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Bold', runs: [{ text: 'Bold', format: { other: { bold: true } } }] }] };
+  const html = clipboardHtml.clipboardFragmentHtml(bold);
+  act(() => { fireEvent.paste(editor.textarea, { clipboardData: { getData: (type: string) => type === 'text/html' ? html : 'Bold' } }); });
+  await waitFor(() => expect(reopened.text).toBe(`${PASTE_PREFIX}BoldBold`));
+  await waitFor(() => {
+    const snapshot = binding!.viewStore.getSnapshot();
+    expect(snapshot.identity.incarnation).toBe(incarnation + 1);
+    expect(snapshot.workerSelection?.focus.offset).toBe(PASTE_PREFIX.length + 8);
+    expect((snapshot.geometry?.coversThroughSeq ?? -1) >= snapshot.throughSeq).toBe(true);
+  });
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  await editor.offer();
+  const replacements = () => requests.filter(request => request.type === 'edit' && request.command.kind === 'replacePasteFragment');
+  expect(replacements()).toHaveLength(0);
+  act(() => { fireEvent.click(editor.control()!.querySelector('button')!); });
+  const textOnly = () => Array.from(editor.control()?.querySelectorAll('[role="menuitemradio"]') ?? [])
+    .find((item) => item.textContent?.includes('Keep Text Only'));
+  await waitFor(() => expect(textOnly() !== undefined).toBe(true));
+  act(() => { fireEvent.click(textOnly()!); });
+  await waitFor(() => expect(reopened.text).toBe(`${PASTE_PREFIX}Bold<plain>Bold`));
+  const sent = replacements();
+  expect(sent).toHaveLength(1);
+  const command = sent[0]!.type === 'edit' ? sent[0]!.command : null;
+  expect(command?.incarnation).toBe(incarnation + 1);
+  expect((command?.payload as { plain?: boolean }).plain).toBe(true);
+  expect(editor.first.text).toBe(`${PASTE_PREFIX}Bold`);
+  expect(binding!.viewStore.getRecovering?.()).toBe(false);
+  expect(editor.onError).not.toHaveBeenCalled();
+});
+
 test('a recovered worker receives plugin reservations versioned to its own document', async () => {
   surface.mockRestore();
   realSurface = true;
@@ -3552,4 +3901,88 @@ test('a plain mount opens the document once', async () => {
   expect(workers).toHaveLength(1);
   expect(requests.filter(({ type }) => type === 'openSource')).toHaveLength(1);
   expect(requests.filter(({ type }) => type === 'commandInit')).toHaveLength(1);
+});
+
+function focusPanelPlugin(id: string) {
+  const seen: { context?: DocxPluginContext<null> } = {};
+  const plugin = defineDocxPlugin<null>({ id, createState: () => null, panel: {
+    title: 'Focus', placement: 'right', render: (props) => { seen.context = props.context; return <button data-testid={`${id}-button`} />; },
+  } });
+  return { plugin, seen };
+}
+
+function attachDocumentInput(root: HTMLElement) {
+  const input = document.createElement('textarea');
+  input.className = 'paged-editor__input';
+  root.append(input);
+  surface.mock.calls.at(-1)![0].inputRef!.current = input;
+  return input;
+}
+
+test('worker plugins see the document input focus apart from focus in other editor UI', async () => {
+  const { plugin, seen } = focusPanelPlugin('input-focus');
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} plugins={[plugin]} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const editorSurface = view.getByTestId('docx-worker-paged-editor');
+  editorSurface.setAttribute('data-docx-worker-editor', 'true');
+  const input = attachDocumentInput(editorSurface);
+  const control = document.createElement('button');
+  editorSurface.append(control);
+  await waitFor(() => expect(seen.context).toBeDefined());
+  expect(seen.context!.snapshot.inputFocused).toBe(false);
+  await act(async () => { input.focus(); });
+  await waitFor(() => expect(seen.context!.snapshot).toMatchObject({ focused: true, inputFocused: true }));
+  await act(async () => { control.focus(); });
+  await waitFor(() => expect(seen.context!.snapshot).toMatchObject({ focused: true, inputFocused: false }));
+  await act(async () => { input.focus(); });
+  await waitFor(() => expect(seen.context!.snapshot.inputFocused).toBe(true));
+  await act(async () => { view.getByTestId('input-focus-button').focus(); });
+  await waitFor(() => expect(seen.context!.snapshot).toMatchObject({ focused: false, inputFocused: false }));
+});
+
+test('focusDocument from a worker plugin focuses its editor’s own input and refuses while an editor dialog is open', async () => {
+  const { plugin, seen } = focusPanelPlugin('focus-probe');
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} plugins={[plugin]} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const editorSurface = view.getByTestId('docx-worker-paged-editor');
+  const decoy = document.createElement('textarea');
+  decoy.className = 'paged-editor__input';
+  editorSurface.append(decoy);
+  const input = attachDocumentInput(editorSurface);
+  const button = await waitFor(() => view.getByTestId('focus-probe-button'));
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  editorSurface.append(dialog);
+  button.focus();
+  expect(seen.context!.focusDocument()).toMatchObject({ ok: false, failure: { code: 'unsupported-policy' } });
+  expect(document.activeElement).toBe(button);
+  dialog.remove();
+  expect(seen.context!.focusDocument()).toEqual({ ok: true });
+  expect(document.activeElement).toBe(input);
+});
+
+test('a worker editor without plugins tracks no focus and commits nothing when its input takes focus', async () => {
+  const track = spyOn(focusTracker, 'trackFocus');
+  restorers.push(() => track.mockRestore());
+  for (const plugins of [undefined, []]) {
+    let commits = 0;
+    const view = render(<Profiler id="editor" onRender={() => { commits += 1; }}>
+      <DocxEditor {...peerlessProps} showToolbar={false} plugins={plugins} />
+    </Profiler>);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    const input = attachDocumentInput(view.getByTestId('docx-worker-paged-editor'));
+    await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+    const settled = commits;
+    await act(async () => { input.focus(); });
+    await act(async () => { input.blur(); });
+    await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+    expect(commits).toBe(settled);
+    expect(track).not.toHaveBeenCalled();
+    view.unmount();
+  }
+  const { plugin } = focusPanelPlugin('tracked');
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} plugins={[plugin]} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const input = attachDocumentInput(view.getByTestId('docx-worker-paged-editor'));
+  expect(track.mock.calls.some(([roots]) => roots().includes(input))).toBe(true);
 });

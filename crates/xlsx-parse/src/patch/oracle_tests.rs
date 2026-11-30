@@ -101,6 +101,7 @@ impl Case {
         run(&SheetPatch {
             sheet: &self.workbook.sheets[0],
             original: &self.original.sheets[0],
+            cell_facts: &crate::read::WorksheetCellFacts::default(),
             axes: &self.axes,
             workbook: &self.workbook,
             sst_index: &sst_index,
@@ -625,6 +626,7 @@ fn source_row(cells: &[(&str, Option<u32>)]) -> (Vec<u8>, SourceRow) {
         empty: false,
         index: 0,
         cells: source_cells,
+        alternates: Vec::new(),
     };
     (data, row)
 }

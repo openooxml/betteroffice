@@ -134,6 +134,8 @@ class Workbook:
     @property
     def sheet_count(self) -> int: ...
     @property
+    def sheet_ids(self) -> list[str]: ...
+    @property
     def sheet_names(self) -> list[str]: ...
     def sheet_index(self, sheet: int | str) -> int: ...
     def value(
@@ -247,6 +249,7 @@ class Workbook:
         *,
         bold: bool | None = ...,
         italic: bool | None = ...,
+        underline: bool | None = ...,
         strikethrough: bool | None = ...,
         font_family: str | None = ...,
         font_size: float | None = ...,

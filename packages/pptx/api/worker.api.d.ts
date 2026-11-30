@@ -725,6 +725,7 @@ type HitPrimitive = GeometryBounds & {
     kind: SlidePrimitive['kind'];
     shapeId?: string;
     storyId?: string;
+    placeholderType?: string;
     lines?: CaretLine[];
 };
 interface NavigationLine {
@@ -785,8 +786,8 @@ import type { SessionFailure } from '../../../../shared/office-session/types';
 import type { PresentationHandle } from '../wasm/loader';
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import type { PptxEditRequest, PptxEditResult, PptxReadRequest, PptxReadResult, PptxStoryTarget } from '../edits';
-import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetShapeDraft, ShapeReceipt, TextStyle, TextStyleSnapshot } from '../types';
-import type { PresentationSessionOpenOptions, PresentationSlideSummary, PresentationWireFrame } from './methods';
+import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetShapeDraft, ShapeReceipt, SlideDisplayList, TextStyle, TextStyleSnapshot } from '../types';
+import type { PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame } from './methods';
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
 export type PresentationCommandAccessMethods = Pick<PresentationHandle, 'snapshot' | 'story' | 'findText' | 'validateEdits' | 'exportStructured' | 'exportMarkdown' | 'searchText' | 'listProposals' | 'comments' | 'previewProposal' | 'layoutProposalSlide' | 'layoutProposalDiffSlide' | 'layoutProposalDiffSlideById' | 'proposalSlideStrip' | 'layoutSlide' | 'encodeStateVector' | 'encodeStateAsUpdate'>;
@@ -814,6 +815,8 @@ export interface PresentationCommandSelection extends PptxStoryTarget {
     focus: number;
     affinity: 'upstream' | 'downstream';
     goalX?: number;
+    /** Whether the selected story's owning shape is an eligible top-level resize target. */
+    canResize?: boolean;
 }
 export interface PresentationCommandObjectSelection extends Omit<PresentationCommandSelection, 'kind'> {
     kind: 'object';
@@ -842,6 +845,7 @@ export type PresentationCommandSelectionReference = {
     seq: number;
 };
 export type PresentationCommandMotion = 'left' | 'right' | 'wordLeft' | 'wordRight' | 'lineStart' | 'lineEnd' | 'storyStart' | 'storyEnd' | 'up' | 'down' | 'nextCell' | 'previousCell';
+export type PresentationCommandResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 export type PresentationCommandFrameTag = Pick<PresentationCommandFrame, 'slideId' | 'slideRevision' | 'coversThroughSeq' | 'documentEpoch' | 'incarnation'>;
 export interface PresentationCommandInput {
     inputTime: number;
@@ -871,6 +875,10 @@ export type PresentationCommandPayloads = {
             italic?: boolean;
         };
         fallback?: boolean;
+    };
+    insertSlide: PresentationCommandInput & {
+        index: number;
+        layoutPartPath?: string;
     };
     insertTextBox: PresentationCommandInput & {
         slideId: string;
@@ -912,9 +920,18 @@ export type PresentationCommandPayloads = {
     });
     setShapeRect: PresentationCommandInput & {
         frame: PresentationCommandFrameTag;
+    } & ({
         target: PresentationCommandObjectTarget;
         rect: ShapeRect;
-    };
+    } | {
+        at: PresentationCommandSelectionReference;
+        shapeId: string;
+        handle: PresentationCommandResizeHandle;
+        delta: {
+            x: number;
+            y: number;
+        };
+    });
     undo: PresentationCommandInput;
     redo: PresentationCommandInput;
     activateSlide: Partial<PresentationCommandInput> & {
@@ -996,6 +1013,7 @@ export declare const PRESENTATION_COMMAND_ADMISSION: Readonly<{
     readonly collabPipe: "remote-update";
     readonly applyEdits: "local-write";
     readonly registerFont: "local-write";
+    readonly insertSlide: "local-write";
     readonly insertTextBox: "local-write";
     readonly insertShape: "local-write";
     readonly insertPicture: "local-write";
@@ -1146,6 +1164,7 @@ export interface PresentationCommandOpenResult extends PresentationCommandAck {
     recoveryEngine?: string;
     recoveryUpdate?: ArrayBuffer;
     slides: PresentationSlideSummary[];
+    layouts?: PresentationSlideLayoutSummary[];
     size: {
         width: number;
         height: number;
@@ -1159,6 +1178,12 @@ export interface PresentationCommandFence extends PresentationCommandIdentity {
 export interface PresentationCommandThumbnailRequest extends PresentationCommandIdentity {
     slideId: string;
     knownRevision?: number;
+}
+export interface PresentationShapeRectPreviewRequest extends PresentationCommandIdentity {
+    basis: PresentationCommandBasis;
+    frame: PresentationCommandFrameTag;
+    target: PresentationCommandObjectTarget;
+    rect: ShapeRect;
 }
 export type PresentationCommandThumbnailResult = PresentationCommandIdentity & {
     epoch: number;
@@ -1192,6 +1217,7 @@ export type PresentationCommandMethods = FontDecoderMethods & {
     wholeCoverageFonts(have: string[]): DefaultFontFace[];
     openCommandEditor(bytes: ArrayBuffer, options: PresentationCommandOpenOptions): PresentationCommandOpenResult;
     command(envelope: PresentationCommandEnvelope): PresentationCommandAck;
+    previewShapeRect(request: PresentationShapeRectPreviewRequest): ArrayBuffer;
     thumbnailFrame(request: PresentationCommandThumbnailRequest): PresentationCommandThumbnailResult;
     flushCommandEditor(fence: PresentationCommandFence): PresentationCommandAck;
     saveCommandEditor(fence: PresentationCommandFence): PresentationCommandSaveResult;
@@ -1232,6 +1258,7 @@ export interface PresentationCommandClient {
     }): Promise<PresentationCommandSaveResult>;
     preparePicture?(bytes: ArrayBuffer): Promise<ArrayBuffer>;
     read(request?: PptxReadRequest): Promise<PresentationCommandReadResult>;
+    previewShapeRect(frame: PresentationCommandFrameTag, target: PresentationCommandObjectTarget, rect: ShapeRect): Promise<SlideDisplayList>;
     thumbnail(slideId: string, knownRevision?: number): Promise<PresentationCommandThumbnailResult>;
     subscribe(listener: (ack: PresentationCommandAck) => void): () => void;
     subscribeFrame(listener: (frame: PresentationCommandFrame) => void): () => void;
@@ -1247,6 +1274,7 @@ export declare const PRESENTATION_COMMAND_METHODS: {
     wholeCoverageFonts: true;
     openCommandEditor: true;
     command: true;
+    previewShapeRect: true;
     thumbnailFrame: true;
     flushCommandEditor: true;
     saveCommandEditor: true;
@@ -1291,6 +1319,8 @@ export declare class PptxWorkerUnsupportedError extends Error {
     readonly code = "sync-api-unavailable";
     constructor(operation: string, alternative?: string | undefined);
 }
+/** The engine URL against this page: Turbopack asset hrefs are bare paths. @internal */
+export declare function engineFetchUrl(href: string): URL;
 /** @internal */
 export declare function createPptxWorkerSession(bytes: Uint8Array | ArrayBuffer, options?: PptxWorkerSessionOptions): PptxWorkerSession;
 
@@ -1299,7 +1329,8 @@ import type { CommandTicket } from '../../../../shared/office-session/commands/t
 import type { PresentationCommandAck, PresentationCommandBasis, PresentationCommandClient, PresentationCommandIntent } from './commandProtocol';
 export interface PresentationSharedInput {
     subscribeSent(listener: () => void): () => void;
-    submit(intent: PresentationCommandIntent, basis: PresentationCommandBasis, after?: CommandTicket): {
+    cancel?(ticket: CommandTicket): boolean;
+    submit(intent: PresentationCommandIntent, basis: PresentationCommandBasis, after?: CommandTicket, waitForAfter?: boolean): {
         ticket: CommandTicket;
         operation: Promise<PresentationCommandAck>;
     };
@@ -1563,6 +1594,12 @@ export interface PresentationSlideSummary {
     index: number;
     name: string | null;
     layoutPartPath: string | null;
+}
+export interface PresentationSlideLayoutSummary {
+    partPath: string;
+    name: string | null;
+    layoutType: string | null;
+    masterPartPath?: string | null;
 }
 /**
  * Presentation projection; version counts applied batches and size is in EMU.
@@ -2369,6 +2406,8 @@ export type CommandLane = 'input' | 'collab' | 'background';
 export type SubmitOptions<X> = {
     lane?: CommandLane;
     after?: CommandTicket;
+    /** Keep this command unsent until its dependency settles. */
+    waitForAfter?: boolean;
     expectVersion?: boolean;
     inputTime?: number;
     lastInputTime?: number;
@@ -3870,6 +3909,7 @@ export interface PositionedTextLine {
 export interface TextBoxPrimitive extends PrimitiveBase {
     kind: 'textBox';
     storyId?: string;
+    placeholderType?: string;
     anchor: 'top' | 'center' | 'bottom';
     paragraphs: Array<{
         align?: 'left' | 'center' | 'right' | 'justify';
@@ -4028,6 +4068,15 @@ export {};
 /* tslint:disable */
 /* eslint-disable */
 export interface DecodedFontFace { font: Uint8Array; payload?: Uint8Array; }
+
+export interface ShapeRectPreviewRequest {
+    slideId: string;
+    shapeId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
 
 
 export class PptxDocument {
@@ -4201,6 +4250,7 @@ export class PptxRenderer {
      */
     layoutSlideProfiledJson(document: PptxDocument, slide_index: number): string;
     constructor();
+    previewShapeRectJson(document: PptxDocument, request: ShapeRectPreviewRequest): string;
     registerFallbackFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     registerFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     /**
@@ -4377,6 +4427,7 @@ export interface InitOutput {
     readonly pptxrenderer_layoutSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_layoutSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_new: () => number;
+    readonly pptxrenderer_previewShapeRectJson: (a: number, b: number, c: any) => [number, number, number, number];
     readonly pptxrenderer_registerFallbackFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_registerFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_requestedFontFacesJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -4581,8 +4632,12 @@ export interface PresentationHandle extends CollaborationReplica {
     deleteTableColumn(slideId: string, shapeId: string, index: number): TableReceipt;
     /** Throws the refusal the matching table edit would throw, without changing the deck. */
     checkTableEdit(method: 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn', slideId: string, shapeId: string, index: number, position?: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): void;
-    insertSlide(index: number, layoutPartPath?: string): SlideReceipt;
-    insertSlideProfiled(index: number, layoutPartPath?: string): Profiled<SlideReceipt>;
+    insertSlide(index: number, layoutPartPath?: string, options?: {
+        instantiatePlaceholders?: boolean;
+    }): SlideReceipt;
+    insertSlideProfiled(index: number, layoutPartPath?: string, options?: {
+        instantiatePlaceholders?: boolean;
+    }): Profiled<SlideReceipt>;
     duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
     deleteSlide(slideId: string): SlideReceipt;
     moveSlide(slideId: string, toIndex: number): SlideReceipt;
@@ -4714,6 +4769,12 @@ type PresentationMetadata = {
         name: string | null;
         layoutPartPath: string | null;
     }[];
+    layouts?: {
+        partPath: string;
+        name: string | null;
+        layoutType: string | null;
+        masterPartPath?: string | null;
+    }[];
     size: {
         width: number;
         height: number;
@@ -4729,6 +4790,8 @@ export declare function presentationDeleteTextJoiningParagraphs(handle: Presenta
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @experimental */
 export declare function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string;
+/** @internal Renders one tentative shape rectangle without changing the presentation. */
+export declare function presentationShapeRectPreview(handle: PresentationHandle, slideId: string, shapeId: string, rect: ShapeRect): SlideDisplayList;
 export declare function isProposalsAvailable(): boolean;
 export declare function initWasm(input?: WasmInitInput): Promise<void>;
 export declare function isWasmAvailable(): boolean;
@@ -4778,7 +4841,7 @@ export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, selectionFormat
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 export { decodeBrowserPresentationImage } from './render/browserImage';
@@ -4798,7 +4861,7 @@ export { openPresentationSession } from './session/client';
 /** @experimental */
 export type { OpenPresentationSessionOptions, PresentationSession } from './session/client';
 /** @experimental */
-export type { PresentationFrame, PresentationSessionEvents, PresentationSessionFont, PresentationSessionMethods, PresentationSessionOpenOptions, PresentationSessionState, PresentationSlideSummary, } from './session/methods';
+export type { PresentationFrame, PresentationSessionEvents, PresentationSessionFont, PresentationSessionMethods, PresentationSessionOpenOptions, PresentationSessionState, PresentationSlideLayoutSummary, PresentationSlideSummary, } from './session/methods';
 /** @internal */
 export { createPresentationCommandClient } from './session/commandClient';
 /** @internal */
@@ -4816,6 +4879,6 @@ export { decodeCommandDisplayList, indexGeometry, indexHitGeometry, findLine, tr
 /** @internal */
 export type { CommandRect, CommandGeometryLine, CommandGeometryIndex, CommandHitGeometryIndex } from './session/commandGeometry';
 /** @internal */
-export type { PresentationCommandMutationMethods, PresentationCommandMutation, PresentationCommandAccessMethods, PresentationCommandAccessMethod, PresentationCommandAccessResult, PresentationCommandAck, PresentationCommandBasis, PresentationCommandClient, PresentationCommandEditState, PresentationCommandEnvelope, PresentationCommandEvents, PresentationCommandFailure, PresentationCommandFence, PresentationCommandFrame, PresentationCommandFrameTag, PresentationCommandMotion, PresentationCommandIdentity, PresentationCommandInput, PresentationCommandIntent, PresentationCommandKind, PresentationCommandMethods, PresentationCommandOpenOptions, PresentationCommandOpenResult, PresentationCommandOutcome, PresentationCommandPayloads, PresentationCommandReadResult, PresentationCommandRefusalReason, PresentationCommandSaveResult, PresentationCommandSelection, PresentationCommandSelected, PresentationCommandObjectSelection, PresentationCommandObjectTarget, PresentationCommandSelectionReference, PresentationCommandTextInput, PresentationCommandThumbnailRequest, PresentationCommandThumbnailResult, PresentationCommandToolbarContext, } from './session/commandProtocol';
+export type { PresentationCommandMutationMethods, PresentationCommandMutation, PresentationCommandAccessMethods, PresentationCommandAccessMethod, PresentationCommandAccessResult, PresentationCommandAck, PresentationCommandBasis, PresentationCommandClient, PresentationCommandEditState, PresentationCommandEnvelope, PresentationCommandEvents, PresentationCommandFailure, PresentationCommandFence, PresentationCommandFrame, PresentationCommandFrameTag, PresentationCommandMotion, PresentationCommandIdentity, PresentationCommandInput, PresentationCommandIntent, PresentationCommandKind, PresentationCommandMethods, PresentationCommandOpenOptions, PresentationCommandOpenResult, PresentationCommandOutcome, PresentationCommandPayloads, PresentationCommandReadResult, PresentationCommandRefusalReason, PresentationCommandSaveResult, PresentationCommandSelection, PresentationCommandSelected, PresentationCommandObjectSelection, PresentationCommandObjectTarget, PresentationCommandResizeHandle, PresentationCommandSelectionReference, PresentationCommandTextInput, PresentationCommandThumbnailRequest, PresentationCommandThumbnailResult, PresentationCommandToolbarContext, } from './session/commandProtocol';
 /** @internal */
 export { presentationCollaborationPipes } from './session/commandCollaboration';

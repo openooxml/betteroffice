@@ -77,7 +77,7 @@ optional except `fonts`.
 `PptxFontFace` and `DeckSnapshot` are exported by `@betteroffice/pptx`; editor and plugin types are
 exported by `@betteroffice/pptx-react`. `ReactNode` is a React type.
 
-Deprecated: `legacySyncApi` keeps the synchronous API on the in-thread engine and is removed in 0.6.0;
+Deprecated: `legacySyncApi` keeps the synchronous API on the in-thread engine and is removed in 0.7.0;
 omit it to use the default async editor. Also omit the deprecated `experimentalWorkerOpen` prop.
 
 ## Editor API
@@ -103,7 +103,7 @@ The toolbar and Ctrl/Cmd+S invoke `onSaveRequest` before serialization. Its resu
 `onSave` receives the bytes, and the editor downloads the file using `fileName` when `downloadOnSave`
 is `true` (the default without `onSave`).
 
-Calling `save()` directly returns bytes without invoking those save callbacks.
+On the default async API, `api.save()` skips `onSaveRequest` and never downloads; it returns the bytes and hands them to `onSave`.
 
 ## Toolbar
 
