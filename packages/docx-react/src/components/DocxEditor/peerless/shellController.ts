@@ -26,6 +26,7 @@ import { flushAdmittedInput, type PeerlessAdmissionResult, type PeerlessFormatti
 import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
+import { groupRevisions } from '../revisionGroups';
 import { readPresentedReview, reviewDescribes, reviewMatches } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -946,6 +947,7 @@ export function createPeerlessShellController(initial: Options) {
     exportStructuredWithPages,
     flushPendingInput: async () => { await flushComments(); },
     readParagraphs: (request) => read({ kind: 'readParagraphs', request }),
+    readRevisions: async () => ({ revisions: groupRevisions(await read({ kind: 'readRevisions' })) }),
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {
       const current = await flush();
