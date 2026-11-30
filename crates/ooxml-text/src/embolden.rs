@@ -353,7 +353,10 @@ mod tests {
     #[test]
     fn rejects_a_line_contour_over_the_point_budget() {
         let mut cmds = vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }];
-        cmds.extend((1..=MAX_FLATTENED_POINTS).map(|x| PathCmd::LineTo { x: x as f32, y: 0.0 }));
+        cmds.extend((1..=MAX_FLATTENED_POINTS).map(|x| PathCmd::LineTo {
+            x: x as f32,
+            y: 0.0,
+        }));
         cmds.extend([
             PathCmd::LineTo {
                 x: MAX_FLATTENED_POINTS as f32,
