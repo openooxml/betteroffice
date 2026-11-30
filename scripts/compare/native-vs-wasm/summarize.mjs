@@ -43,7 +43,7 @@ function value(sample, metric) {
   const operation = operations.indexOf(metric);
   if (operation >= 0 && errors.some(({ phase, step }) => {
     const failed = operations.indexOf(step);
-    return phase === 'warmup' && failed >= 0 && failed <= operation;
+    return phase === 'warmup' && failed <= operation;
   })) return null;
   return measurement;
 }

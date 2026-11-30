@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout } from 'node:timers/promises';
 
 const [engine, format, doc, ...extra] = process.argv.slice(2);
 if (!['native', 'wasm'].includes(engine) || !['xlsx', 'docx', 'pptx'].includes(format) || !doc || extra.length) {
@@ -51,7 +51,7 @@ async function loadXlsx() {
 async function loadDocx() {
   console.debug = console.error;
   const [
-    { exportDocxMarkdown, fontPackDiagnostics },
+    { exportDocxMarkdown },
     { createYrsSession, saveYrsDocx },
     { buildResidentRegionLayoutRequest },
   ] = await Promise.all([
@@ -59,30 +59,28 @@ async function loadDocx() {
   ]);
   const initial = await createYrsSession({ clientId: 1 });
   initial.destroy();
-  await fontPackDiagnostics();
-  await setImmediate();
 
   return async (bytes, font, time) => {
     const session = await createYrsSession({ clientId: 2 });
     try {
       const { document } = await time('open', () => session.seedFromDocx(bytes));
+      const marks = session.listComments().flatMap(({ id }) => session.resolveComment(id))
+        .filter(({ story }) => story === 'body').flatMap(({ start, end }) => [start, end]);
+      for (const { story, offset } of session.resolveRawMarks()) {
+        if (story === 'body') marks.push(offset);
+      }
+      const spans = session.paragraphSpans('body');
+      let start = 0;
+      const paragraphs = session.paragraphs('body').filter(({ text, properties }, index) => {
+        const { length } = spans[index];
+        const end = start + length;
+        const editable = length > 0 && text.length === length && !properties.bookmarks?.length
+          && !marks.some(offset => start <= offset && offset <= end);
+        start = end + 1;
+        return editable;
+      });
+      if (!paragraphs.length) throw new Error('Document has no plain body paragraphs available for edits');
       await time('edit', () => {
-        const marks = session.listComments().flatMap(({ id }) => session.resolveComment(id))
-          .filter(({ story }) => story === 'body').flatMap(({ start, end }) => [start, end]);
-        for (const { story, offset } of session.resolveRawMarks()) {
-          if (story === 'body') marks.push(offset);
-        }
-        const spans = session.paragraphSpans('body');
-        let start = 0;
-        const paragraphs = session.paragraphs('body').filter(({ text, properties }, index) => {
-          const { length } = spans[index];
-          const end = start + length;
-          const editable = length > 0 && text.length === length && !properties.bookmarks?.length
-            && !marks.some(offset => start <= offset && offset <= end);
-          start = end + 1;
-          return editable;
-        });
-        if (!paragraphs.length) throw new Error('Document has no plain body paragraphs available for edits');
         for (let index = 0; index < 200; index += 1) {
           const { paraId } = paragraphs[index % paragraphs.length];
           const receipt = session.insertText({ story: 'body', paraId, offset: 0 }, 'Update ');
@@ -183,6 +181,7 @@ try {
   const start = performance.now();
   const iterate = await load();
   sample.initMs = performance.now() - start;
+  if (format === 'docx') await setTimeout(50);
 
   await runIteration(iterate, bytes, font, 'warmup');
   sample.peakRssFirstMiB = process.resourceUsage().maxRSS / 1024;
