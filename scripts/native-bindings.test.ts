@@ -837,7 +837,7 @@ describe('native package release wiring', () => {
     expect(denoCache.uses).toBe('actions/cache@v6.1.0');
     expect(denoCache.with).toEqual({
       path: '${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}',
-      key: 'deno-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
+      key: 'deno-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
     });
     expect(job.steps.indexOf(denoCache)).toBe(job.steps.indexOf(deno) - 1);
     expect(job.steps.some((step: any) => step.run === 'bun install --frozen-lockfile')).toBe(true);
