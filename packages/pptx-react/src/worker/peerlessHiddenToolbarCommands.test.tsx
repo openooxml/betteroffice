@@ -165,7 +165,7 @@ test('closing the in-thread Proposals panel focuses the stage when its button is
   expect(document.activeElement).toBe(view.getByRole('application'));
 });
 
-test('exiting the in-thread slideshow focuses the stage when Present is hidden', async () => {
+test.each(['worker', 'in-thread'] as const)('exiting the %s slideshow focuses the stage when Present is hidden', async (engine) => {
   const [file, font] = await Promise.all([
     deck(),
     readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)),
@@ -173,11 +173,12 @@ test('exiting the in-thread slideshow focuses the stage when Present is hidden',
   const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
   const ready = mock(() => {});
   const ui = (hiddenToolbarCommands?: readonly PptxCommandId[]) => (
-    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={false}
+    <PptxEditor file={file} fonts={fonts} defaultFonts={false} experimentalWorkerOpen={engine === 'in-thread' ? false : undefined}
       onReady={ready} hiddenToolbarCommands={hiddenToolbarCommands} />
   );
   const view = render(ui());
   await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  if (engine === 'worker') expect(view.getByTestId('pptx-worker-editor')).toBeDefined();
   const present = view.getByTestId('pptx-present');
   act(() => present.focus());
   expect(document.activeElement).toBe(present);
