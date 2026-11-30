@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test';
-import { docxTextMarkAttrKeys } from './edits';
 import { marksKeyToYrsAttrs, stableStringify, yrsAttrsToMarksKey } from './yrsToDocument';
 
 test('yrsAttrsToMarksKey round-trips through marksKeyToYrsAttrs across mark shapes', () => {
@@ -75,35 +74,4 @@ test('yrsAttrsToMarksKey uses the released tokens for representable marks', () =
   expect(yrsAttrsToMarksKey({ bold: true, italic: true, underline: { style: 'single' } }))
     .toBe('bold:{}|italic:{}|underline:{"style":"single","color":null}');
   expect(yrsAttrsToMarksKey({ snapToGrid: false })).toBe('snapToGrid:false');
-});
-
-test('docxTextMarkAttrKeys mirrors Rust mark_attr_keys across all marks', () => {
-  expect([...docxTextMarkAttrKeys(undefined)]).toEqual([]);
-  expect([...docxTextMarkAttrKeys({ bold: true })].sort()).toEqual(['bold']);
-  expect([...docxTextMarkAttrKeys({ bold: false, italic: false })].sort()).toEqual([
-    'bold',
-    'italic',
-  ]);
-  expect([...docxTextMarkAttrKeys({ underline: true, color: 'C00000' })].sort()).toEqual([
-    'color',
-    'textColor',
-    'underline',
-  ]);
-  expect([...docxTextMarkAttrKeys({ strike: true, highlight: 'yellow' })].sort()).toEqual([
-    'doubleStrike',
-    'highlight',
-    'strike',
-  ]);
-  expect([...docxTextMarkAttrKeys({ verticalAlign: 'superscript' })].sort()).toEqual([
-    'subscript',
-    'superscript',
-    'vertAlign',
-  ]);
-  expect([...docxTextMarkAttrKeys({ fontSizePt: 12, fontFamily: 'Georgia' })].sort()).toEqual([
-    'fontFamily',
-    'fontSize',
-    'fontSizeCs',
-    'rFonts',
-    'sz',
-  ]);
 });

@@ -1,6 +1,7 @@
 import { engines } from '#agents-engines';
 import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphInput, DocxParagraphTarget, DocxTextMarks, TableCellAnchor, TablePayload, YrsRawOp, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import type { BlockContent, ParagraphContent, Run, TextFormatting, ParagraphFormatting } from '@betteroffice/docx/types/document';
+import { docxTextMarkAttrKeys } from './docx-text-mark-attrs';
 import { plainText } from './prototype';
 import { DocumentToolError, type TableCellPosition } from './types';
 
@@ -514,7 +515,7 @@ function applyRunsBase(
   paragraphs: readonly DocxParagraphInput[],
   baseFor: (index: number) => RunsBase | undefined,
 ) {
-  const { docxTextMarkAttrKeys, yrsAttrsToMarksKey } = engines.get('docx').module.yrs;
+  const { yrsAttrsToMarksKey } = engines.get('docx').module.yrs;
   created.forEach(({ story, paraId }, index) => {
     const paragraph = paragraphs[index];
     const source = baseFor(index);
