@@ -1,6 +1,8 @@
 //! Placeholder geometry inheritance: the layout or master transform a slide
 //! shape draws at when its own `a:xfrm` is absent.
 
+use std::collections::HashMap;
+
 use pptx_parse::{Placeholder, PptxPackage, ShapeNode, ShapeTransform, SlideLayout, SlideMaster};
 
 use crate::paragraph::{SlideParents, find_placeholder};
@@ -28,6 +30,24 @@ impl<'a> SlideContext<'a> {
                 .map(|slide| slide.shapes.as_slice())
                 .unwrap_or_default(),
         }
+    }
+
+    pub(crate) fn source_nodes_by_id(&self) -> HashMap<u32, &'a ShapeNode> {
+        fn index<'a>(nodes: &'a [ShapeNode], by_id: &mut HashMap<u32, &'a ShapeNode>) {
+            for node in nodes {
+                let id = node.id();
+                if id != 0 {
+                    by_id.entry(id).or_insert(node);
+                }
+                if let ShapeNode::Group(group) = node {
+                    index(&group.children, by_id);
+                }
+            }
+        }
+
+        let mut by_id = HashMap::new();
+        index(self.source_shapes, &mut by_id);
+        by_id
     }
 
     fn placeholder_nodes(&self, placeholder: &Placeholder) -> impl Iterator<Item = &'a ShapeNode> {
