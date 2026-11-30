@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import { setImmediate } from 'node:timers/promises';
 
 const [engine, format, doc, ...extra] = process.argv.slice(2);
 if (!['native', 'wasm'].includes(engine) || !['xlsx', 'docx', 'pptx'].includes(format) || !doc || extra.length) {
@@ -18,7 +19,9 @@ async function loadXlsx() {
   const { initWasm, openWorkbook, exportXlsxMarkdown } = await import(packageName);
   await initWasm();
   return async (bytes, _font, time) => {
-    const workbook = await time('open', () => openWorkbook(bytes, { calculation: { nowSerial: 46023 } }));
+    const workbook = await time('open', () => openWorkbook(bytes, {
+      calculation: { nowSerial: 46023, randSeed: 2181 },
+    }));
     try {
       await time('edit', () => {
         const { activeSheet } = workbook.sheetInfo();
@@ -46,26 +49,53 @@ async function loadXlsx() {
 }
 
 async function loadDocx() {
-  const [{ exportDocxMarkdown }, { createYrsSession, saveYrsDocx }, { buildResidentRegionLayoutRequest }] = await Promise.all([
+  console.debug = console.error;
+  const [
+    { exportDocxMarkdown, fontPackDiagnostics },
+    { createYrsSession, saveYrsDocx },
+    { buildResidentRegionLayoutRequest },
+  ] = await Promise.all([
     import(packageName), import(`${packageName}/yrs`), import(`${packageName}/editor`),
   ]);
   const initial = await createYrsSession({ clientId: 1 });
   initial.destroy();
+  await fontPackDiagnostics();
+  await setImmediate();
 
   return async (bytes, font, time) => {
     const session = await createYrsSession({ clientId: 2 });
     try {
       const { document } = await time('open', () => session.seedFromDocx(bytes));
       await time('edit', () => {
-        const paragraphs = session.paragraphs('body');
-        if (!paragraphs.length) throw new Error('Document has no body paragraphs');
+        const marks = session.listComments().flatMap(({ id }) => session.resolveComment(id))
+          .filter(({ story }) => story === 'body').flatMap(({ start, end }) => [start, end]);
+        for (const { story, offset } of session.resolveRawMarks()) {
+          if (story === 'body') marks.push(offset);
+        }
+        const spans = session.paragraphSpans('body');
+        let start = 0;
+        const paragraphs = session.paragraphs('body').filter(({ text, properties }, index) => {
+          const { length } = spans[index];
+          const end = start + length;
+          const editable = length > 0 && text.length === length && !properties.bookmarks?.length
+            && !marks.some(offset => start <= offset && offset <= end);
+          start = end + 1;
+          return editable;
+        });
+        if (!paragraphs.length) throw new Error('Document has no plain body paragraphs available for edits');
         for (let index = 0; index < 200; index += 1) {
           const { paraId } = paragraphs[index % paragraphs.length];
           const receipt = session.insertText({ story: 'body', paraId, offset: 0 }, 'Update ');
           if (!receipt.range) throw new Error(`Text insert ${index + 1} returned no range`);
         }
       });
-      const { bytes: saved } = await time('save', () => saveYrsDocx(session, { updateModifiedDate: false }));
+      const saved = await time('save', async () => {
+        const result = await saveYrsDocx(session, { updateModifiedDate: false });
+        if (result.keptUnchanged || result.structureDropped) {
+          throw new Error('DOCX save did not preserve the edits and structure');
+        }
+        return result.bytes;
+      });
       await time('layout', () => {
         const fontId = session.registerFont(font);
         const request = buildResidentRegionLayoutRequest(document, 0, {});

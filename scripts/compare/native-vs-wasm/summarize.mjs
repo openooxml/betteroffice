@@ -7,6 +7,8 @@ const metrics = {
   initMs: 'Init', open: 'Open', edit: 'Edits', save: 'Save', layout: 'Layout', export: 'Export',
   peakRssFirstMiB: 'Peak RSS after warm-up', peakRssMiB: 'Peak RSS at end',
 };
+const operations = ['open', 'edit', 'save', 'layout', 'export'];
+const minimumPairs = 6;
 const resamples = 10_000;
 const seed = 2181;
 
@@ -38,6 +40,11 @@ function value(sample, metric) {
   const errors = sample.errors;
   if (metric === 'peakRssMiB' && errors.length) return null;
   if (metric === 'peakRssFirstMiB' && errors.some(({ phase }) => phase !== 'measurement')) return null;
+  const operation = operations.indexOf(metric);
+  if (operation >= 0 && errors.some(({ phase, step }) => {
+    const failed = operations.indexOf(step);
+    return phase === 'warmup' && failed >= 0 && failed <= operation;
+  })) return null;
   return measurement;
 }
 
@@ -45,19 +52,24 @@ function summarizeMetric(pairs, metric) {
   const native = [];
   const wasm = [];
   const ratios = [];
+  let nativeSamples = 0;
+  let wasmSamples = 0;
   for (const pair of pairs.values()) {
     const a = value(pair.native, metric);
     const b = value(pair.wasm, metric);
-    if (a !== null) native.push(a);
-    if (b !== null) wasm.push(b);
-    if (a !== null && b !== null) ratios.push(a / b);
+    if (a !== null) nativeSamples += 1;
+    if (b !== null) wasmSamples += 1;
+    if (a === null || b === null) continue;
+    native.push(a);
+    wasm.push(b);
+    ratios.push(a / b);
   }
-  const ci95 = ratios.length ? bootstrap(ratios) : null;
-  const verdict = ci95 === null ? 'insufficient data' : ci95[1] < 1 ? 'native lower'
+  const ci95 = ratios.length >= minimumPairs ? bootstrap(ratios) : null;
+  const verdict = ci95 === null ? 'insufficient pairs' : ci95[1] < 1 ? 'native lower'
     : ci95[0] > 1 ? 'wasm lower' : 'no clear difference';
   return {
     unit: metric.startsWith('peakRss') ? 'MiB' : 'ms',
-    medianNative: median(native), medianWasm: median(wasm), nativeSamples: native.length, wasmSamples: wasm.length,
+    medianNative: median(native), medianWasm: median(wasm), nativeSamples, wasmSamples,
     pairedRounds: ratios.length, ratioNativeWasm: median(ratios), ci95, verdict,
   };
 }
@@ -101,7 +113,7 @@ for (const format of new Set(results.map(result => result.format))) {
       const { unit, medianWasm, medianNative, pairedRounds, ratioNativeWasm, ci95, verdict } = summary;
       const wasm = medianWasm === null ? '—' : `${number(medianWasm)} ${unit}`;
       const native = medianNative === null ? '—' : `${number(medianNative)} ${unit}`;
-      const ratio = ci95 === null ? '—' : `${number(ratioNativeWasm)} (${ci95.map(number).join(' to ')})`;
+      const ratio = ci95 === null ? number(ratioNativeWasm) : `${number(ratioNativeWasm)} (${ci95.map(number).join(' to ')})`;
       console.log(`| ${doc} | ${metrics[metric]} | ${wasm} | ${native} | ${ratio} | ${pairedRounds} | ${verdict} |`);
     }
   }
