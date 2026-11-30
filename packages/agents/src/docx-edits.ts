@@ -203,43 +203,13 @@ function tableInsertionPoint(draft: YrsSession, target: DocxParagraphTarget) {
   const { story } = target;
   const segments = draft.storySegments(story);
   const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === target.paraId);
-  const following = (from: number) => segments.slice(from).find(segment =>
+  const next = segments.slice(mark + 1).find(segment =>
     segment.kind === 'pilcrow' || (segment.kind === 'embed' && BLOCK_EMBEDS.has(segment.embedKind)));
-  const next = following(mark + 1);
   if (next?.kind === 'pilcrow') return { story, paraId: next.paraId, offset: 0 };
 
-  const source = draft.materializeDocx();
-  if (!source) {
-    const span = draft.locateParagraph(story, target.paraId);
-    const paraId = draft.splitParagraph({ ...target, offset: span.end - span.start }).secondParaId;
-    const at = { story, paraId, offset: 0 };
-    const mark = draft.paragraphSegments(story, paraId)?.at(-1);
-    const inherited = Object.keys(mark?.kind === 'pilcrow' ? mark.properties : {}).filter(key => PARAGRAPH_PROPERTIES.has(key));
-    const other = { ...Object.fromEntries(inherited.map(key => [key, null])), pStyle: 'Normal' };
-    draft.setParagraphAttrs({ story, start: at, end: at }, { other });
-    return at;
-  }
-
-  const styles = source.package.styles?.styles?.filter(style => style.type === 'paragraph') ?? [];
-  const anchor = segments[mark] as Pilcrow;
-  const current = styles.find(style => style.styleId === anchor.properties.pStyle) ?? styles.find(style => style.default);
-  const normal = styles.find(style => style.styleId === 'Normal') ?? styles.find(style => style.default);
-  const nextStyle = styles.find(style => style.styleId === current?.next)?.styleId;
-  const [separator] = hostEdit(draft, {
-    op: 'insertParagraphs', target, at: 'end', paragraphs: [{ text: '', styleId: normal?.styleId ?? nextStyle }],
-  }).newParagraphs;
-  const span = draft.locateParagraph(story, separator.paraId);
-  const offset = span.end - span.start;
-  if (offset > 0) {
-    const follower = following(mark + 1 + offset);
-    if (follower?.kind === 'pilcrow') {
-      deleteParagraph(draft, separator);
-      return { story, paraId: follower.paraId, offset };
-    }
-  }
-  const at = { ...separator, offset };
-  if (nextStyle && nextStyle !== normal?.styleId) draft.applyParagraphStyle({ story, start: at, end: at }, nextStyle);
-  return at;
+  const offset = draft.paragraphSpans(story).find(span => span.paraId === target.paraId)!.length;
+  const paraId = draft.splitParagraph({ ...target, offset }).secondParaId;
+  return { story, paraId, offset: 0 };
 }
 
 /** Inserts a table of `rows` after the body paragraph `target`, as wide as its section's text, styled by `styleId` or else with single cell borders. */

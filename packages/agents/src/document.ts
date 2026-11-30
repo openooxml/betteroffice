@@ -1797,6 +1797,12 @@ export class DocxAgentDocument {
         if (p.story !== 'body') throw new DocumentToolError('UNSUPPORTED_TARGET', 'Tables are inserted after a main body paragraph, not inside tables, content controls, headers, footers, notes or text boxes.');
         edit.rows.forEach(row => row.forEach(text => lineText(text)));
         const styleId = edit.style ? resolveStyle(this.tableStyles(), edit.style, 'Table') : undefined;
+        const segments = this.session.storySegments(p.story);
+        const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === p.paraId);
+        const next = segments[mark + 1];
+        if (next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak')) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'Cannot insert a table at a page or column break. Choose another anchor paragraph.');
+        }
         return draft => {
           requireParagraph(draft, target);
           return { result: {}, created: insertTable(draft, target, edit.rows, styleId) };

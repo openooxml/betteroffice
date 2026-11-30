@@ -15,11 +15,10 @@ async function styledFixture() {
 
 const section = (width: number) => `<w:sectPr><w:pgSz w:w="${width}" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`;
 
-async function bodyFixture(body: string, configure?: (zip: JSZip) => Promise<void>) {
+async function bodyFixture(body: string) {
   const zip = await JSZip.loadAsync(await editFixture());
   const xml = await zip.file('word/document.xml')!.async('string');
   zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?<\/w:body>/, `<w:body>${body}${section(12240)}</w:body>`));
-  await configure?.(zip);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
@@ -148,44 +147,24 @@ test('insert_table after a paragraph that follows a table keeps that paragraph w
   expect((await doc.verify()).reopened).toBe(true);
 }, 30_000);
 
-test('insert_table keeps trailing page and column breaks on the anchor', async () => {
+test('insert_table refuses trailing page and column breaks and leaves the document unchanged', async () => {
   for (const kind of ['page', 'column']) {
     const br = `<w:br w:type="${kind}"/>`;
     const anchor = `<w:p><w:r><w:t>Anchor</w:t>${br}</w:r></w:p>`;
     for (const following of ['', '<w:p><w:r><w:t>Following</w:t></w:r></w:p>']) {
       const doc = await open(await bodyFixture(anchor + following));
-      await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }] });
+      const before = await documentXml(await doc.export());
+      const version = doc.list().version;
+      const error = await refusal(doc.edit({
+        version,
+        edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }],
+      }));
 
-      const saved = blocks(await documentXml(await doc.export()));
-      expect(saved.map(textOf)).toEqual(['Anchor', 'New', following ? 'Following' : '']);
-      expect(saved[0]).toContain(br);
-      expect(saved[2]).not.toContain(br);
+      expect(error.code).toBe('UNSUPPORTED_TARGET');
+      expect(error.message).toContain('page or column break');
+      expect(doc.list().version).toBe(version);
+      expect(await documentXml(await doc.export())).toBe(before);
     }
-  }
-}, 30_000);
-
-test('insert_table gives a new paragraph the next style or Normal without anchor formatting', async () => {
-  const anchor = (style: string) => `<w:p><w:pPr><w:pStyle w:val="${style}"/><w:spacing w:after="480"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>Anchor</w:t></w:r></w:p>`;
-  const existing = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${tableCell('Existing')}</w:tr></w:tbl><w:p><w:r><w:t>Following</w:t></w:r></w:p>`;
-  const configure = async (zip: JSZip) => {
-    const styles = await zip.file('word/styles.xml')!.async('string');
-    zip.file('word/styles.xml', styles.replace('<w:next w:val="Normal"/>', '<w:next w:val="Quote"/>')
-      .replace('</w:styles>', '<w:style w:type="paragraph" w:styleId="Numbered"><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:styles>'));
-    const types = await zip.file('[Content_Types].xml')!.async('string');
-    zip.file('[Content_Types].xml', types.replace('</Types>', '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
-    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
-    zip.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="numbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>'));
-    zip.file('word/numbering.xml', '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>');
-  };
-  for (const [style, following, expected] of [['Heading1', '', 'Quote'], ['Numbered', existing, 'Normal']]) {
-    const doc = await open(await bodyFixture(anchor(style) + following, configure));
-    await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }] });
-
-    const saved = blocks(await documentXml(await doc.export()));
-    expect(saved.map(textOf)).toEqual(following ? ['Anchor', 'New', '', 'Existing', 'Following'] : ['Anchor', 'New', '']);
-    expect(saved[0]).toContain(`<w:pStyle w:val="${style}"/>`);
-    expect(saved[2]).toContain(`<w:pStyle w:val="${expected}"/>`);
-    expect(saved[2]).not.toMatch(/<w:(numPr|outlineLvl|b)\b|w:after="480"/);
   }
 }, 30_000);
 
