@@ -2302,10 +2302,14 @@ impl<'a> LayoutBuilder<'a> {
             false,
         );
         body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
-            pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
-                font_scale: None,
-                line_space_reduction: None,
-            },
+            pptx_edit::TextAutofitMode::Normal => body_cascade
+                .primary
+                .and_then(|body| body.autofit)
+                .filter(|autofit| matches!(autofit, TextAutofit::Normal { .. }))
+                .unwrap_or(TextAutofit::Normal {
+                    font_scale: None,
+                    line_space_reduction: None,
+                }),
             pptx_edit::TextAutofitMode::None => TextAutofit::None,
         });
         body_cascade.insets_override = shape.text_insets;
