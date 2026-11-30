@@ -1023,9 +1023,25 @@ export function registerPresentationCommandHandlers(
       if (!draft || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
       if (command.kind === 'insertTextBox') {
         const textDraft = command.payload.draft;
-        return validText(textDraft.text) && validStyle(textDraft.style)
-          ? { kind: 'insertion', slideId, draft: textDraft }
-          : 'invalid-payload';
+        if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
+        if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
+          return 'invalid-payload';
+        }
+        const insets = textDraft.textInsets;
+        if (insets != null) {
+          if (typeof insets !== 'object' || Array.isArray(insets)) return 'invalid-payload';
+          const prototype = Object.getPrototypeOf(insets);
+          if (prototype !== Object.prototype && prototype !== null) return 'invalid-payload';
+          for (const [side, value] of Object.entries(insets)) {
+            if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') {
+              return 'invalid-payload';
+            }
+            if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
+              return 'invalid-payload';
+            }
+          }
+        }
+        return { kind: 'insertion', slideId, draft: textDraft };
       }
       if (command.kind === 'insertShape') {
         const draft = command.payload.draft;
