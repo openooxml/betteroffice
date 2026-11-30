@@ -289,6 +289,11 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                 fill: None,
                 outline: None,
                 placeholder: None,
+                autofit: None,
+                inset_left: None,
+                inset_top: None,
+                inset_right: None,
+                inset_bottom: None,
                 paragraphs: Some(vec![ParagraphWrite {
                     source_index: None,
                     source_paragraphs: Vec::new(),
