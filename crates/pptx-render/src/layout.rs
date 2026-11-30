@@ -67,7 +67,7 @@ const SCRIPT_SIZE_RATIO: f32 = 0.58;
 const BACKGROUND_FILL_BASE: u32 = 1_001;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
-const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
@@ -5159,11 +5159,7 @@ fn resolve_style(
         .as_deref()
         .filter(|color| valid_color(color))
         .map(str::to_owned)
-        .or_else(|| {
-            fallback.and_then(|value| {
-                resolve_color_value_to_hex_with_theme(value.color.as_ref(), Some(theme))
-            })
-        })
+        .or_else(|| fallback.and_then(|value| resolve_paint_color(value.color.as_ref(), theme)))
         .unwrap_or_else(|| "#000000".to_owned());
     let font_size_pt = direct
         .font_size_pt
@@ -6572,7 +6568,7 @@ fn wrap_clusters(
             if cluster.text != "\n"
                 && !cluster.tab
                 && !cluster.text.chars().all(char::is_whitespace)
-                && line_width + cluster.width - cluster.tracking > width
+                && line_width + cluster.width - cluster.tracking > width + FIT_EPSILON_PX
                 && cursor > start
             {
                 end = last_break
@@ -8236,7 +8232,7 @@ fn normalize_family(value: &str) -> String {
 
 fn valid_color(value: &str) -> bool {
     let value = value.strip_prefix('#').unwrap_or(value);
-    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    matches!(value.len(), 6 | 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn points_to_px(value: f32) -> f32 {
@@ -16052,6 +16048,98 @@ mod tests {
             ooxml_opc::unzip_parts(&saved).unwrap(),
             ooxml_opc::unzip_parts(&deck).unwrap()
         );
+    }
+
+    #[test]
+    fn resolve_style_preserves_alpha_in_text_color() {
+        assert!(valid_color("#112233"));
+        assert!(valid_color("#11223380"));
+        assert!(!valid_color("#11223"));
+        assert!(!valid_color("#1122334455"));
+
+        let renderer = renderer();
+        let theme = Theme::default();
+        let mut substitutions = SubstitutionLog::default();
+
+        let direct = TextStyle {
+            color: Some("#11223380".to_owned()),
+            ..TextStyle::default()
+        };
+        let resolved = resolve_style(&renderer, &theme, &direct, None, &mut substitutions).unwrap();
+        assert_eq!(resolved.color, "#11223380");
+
+        let fallback = RunProperties {
+            color: Some(ColorValue {
+                rgb: Some("112233".to_owned()),
+                transforms: vec![ooxml_drawingml::ColorTransform::Alpha(0.5)],
+                ..ColorValue::default()
+            }),
+            ..RunProperties::default()
+        };
+        let resolved_fallback = resolve_style(
+            &renderer,
+            &theme,
+            &TextStyle::default(),
+            Some(&fallback),
+            &mut substitutions,
+        )
+        .unwrap();
+        assert_eq!(resolved_fallback.color, "#11223380");
+    }
+
+    #[test]
+    fn wrap_clusters_tolerates_fit_epsilon_without_spurious_wrap() {
+        let renderer = renderer();
+        let mut substitutions = SubstitutionLog::default();
+        let style = resolve_style(
+            &renderer,
+            &Theme::default(),
+            &TextStyle::default(),
+            None,
+            &mut substitutions,
+        )
+        .unwrap();
+        let make_cluster = |text: &str, width: f32, break_after: bool| ShapedCluster {
+            text: text.to_owned(),
+            start: 0,
+            end: 1,
+            width,
+            tracking: 0.0,
+            run_index: 0,
+            style: style.clone(),
+            glyphs: Vec::new(),
+            break_after,
+            mandatory: false,
+            tab: false,
+        };
+
+        let mut within_epsilon = vec![
+            make_cluster("a", 50.0, true),
+            make_cluster("b", 50.0 + FIT_EPSILON_PX * 0.5, false),
+        ];
+        assert_eq!(
+            wrap_clusters(&mut within_epsilon, 100.0, 0.0, 0.0, &[], 48.0),
+            vec![(0, 2)]
+        );
+
+        let mut over_epsilon = vec![
+            make_cluster("a", 50.0, true),
+            make_cluster("b", 50.0 + FIT_EPSILON_PX * 2.0, false),
+        ];
+        assert_eq!(
+            wrap_clusters(&mut over_epsilon, 100.0, 0.0, 0.0, &[], 48.0),
+            vec![(0, 1), (1, 2)]
+        );
+    }
+
+    #[test]
+    fn font_limit_allows_up_to_64mb_and_rejects_above() {
+        assert_eq!(MAX_FONT_BYTES, 64 * 1024 * 1024);
+        let mut renderer = SlideRenderer::new();
+        let err = renderer
+            .register_font("Oversized", false, false, vec![0u8; MAX_FONT_BYTES + 1])
+            .unwrap_err();
+        assert!(err.to_string().contains(&MAX_FONT_BYTES.to_string()));
     }
 }
 
