@@ -8,6 +8,7 @@ import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsRawOp, type YrsS
 import { yrsToDocument } from './yrsToDocument';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const DOCUMENT_PART = 'word/document.xml';
 const BODY_NEXT = 'BODYNEXT';
 const INSERTED = 'INSERTED';
@@ -35,6 +36,8 @@ const fieldStart = (code: string) =>
   fieldChar('begin') + `<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>` + fieldChar('separate');
 const textRun = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
 const paragraph = (content: string) => `<w:p>${content}</w:p>`;
+const identifiedParagraph = (content: string) =>
+  `<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="1ABC2000">${content}</w:p>`;
 const blockSdt = (content: string) =>
   '<w:sdt><w:sdtPr><w:id w:val="42"/><w:docPartObj>' +
   '<w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/>' +
@@ -60,31 +63,45 @@ function body(scenario: 'S1' | 'TA' | 'TB'): string {
   return paragraphs.map(paragraph).join('');
 }
 
-function packageBytes(body: string): Promise<Uint8Array> {
+function packageBytes(body: string, part?: { kind: string; target: string; xml: string }): Promise<Uint8Array> {
   const zip = new JSZip();
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   zip.file('[Content_Types].xml',
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="xml" ContentType="application/xml"/>' +
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    (part ? `<Override PartName="/word/${part.target}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part.kind}+xml"/>` : '') +
     '</Types>');
   zip.file('_rels/.rels',
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    `<Relationship Id="rId1" Type="${rel}/officeDocument" Target="word/document.xml"/>` +
     '</Relationships>');
-  zip.file(DOCUMENT_PART, `<w:document xmlns:w="${W}" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>${body}<w:sectPr/></w:body></w:document>`);
+  const word14 = body.includes('w14:') ? ` xmlns:w14="${W14}"` : '';
+  let sectPr = '<w:sectPr/>';
+  if (part) {
+    zip.file(`word/${part.target}`, part.xml);
+    zip.file('word/_rels/document.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      `<Relationship Id="rIdStory" Type="${rel}/${part.kind}" Target="${part.target}"/>` +
+      '</Relationships>');
+    if (part.kind === 'header' || part.kind === 'footer') {
+      sectPr = `<w:sectPr><w:${part.kind}Reference xmlns:r="${rel}" w:type="default" r:id="rIdStory"/></w:sectPr>`;
+    }
+  }
+  zip.file(DOCUMENT_PART, `<w:document xmlns:w="${W}"${word14} xmlns:v="urn:schemas-microsoft-com:vml"><w:body>${body}${sectPr}</w:body></w:document>`);
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function documentPart(bytes: Uint8Array | ArrayBuffer) {
+async function packagePart(bytes: Uint8Array | ArrayBuffer, path = DOCUMENT_PART) {
   const zip = await JSZip.loadAsync(bytes);
-  const part = zip.file(DOCUMENT_PART);
-  if (!part) throw new Error('Missing word/document.xml');
+  const part = zip.file(path);
+  if (!part) throw new Error(`Missing ${path}`);
   return part;
 }
 
 async function readDocument(bytes: Uint8Array | ArrayBuffer): Promise<string> {
-  return (await documentPart(bytes)).async('string');
+  return (await packagePart(bytes)).async('string');
 }
 
 function decodeXmlText(text: string): string {
@@ -233,6 +250,132 @@ function inspect(xml: string) {
   const saved = scanStory(xml);
   expect(saved.unpaired).toBe(0);
   return saved.story;
+}
+
+const spanningCodeParagraphs = [
+  '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>' + fieldChar('begin') +
+    '<w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r>',
+  '<w:r w:rsidR="10000000"><w:rPr><w:b/></w:rPr><w:instrText xml:space="preserve">"yes" </w:instrText></w:r>',
+  '<w:r><w:instrText xml:space="preserve">"no" </w:instrText></w:r>',
+  fieldChar('separate') + textRun('yes') + fieldChar('end'),
+];
+const spanningCode = spanningCodeParagraphs.map((content, index) =>
+  `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
+const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
+
+for (const [location, withParagraphIds] of [['body', true], ['table cell', true], ['body', false], ['table cell', false]] as const) {
+  const name = `whole-body save preserves field code spanning paragraphs in the ${location}`;
+  test(withParagraphIds ? name : `${name} without paragraph ids`, async () => {
+    const code = withParagraphIds ? spanningCode : spanningCodeParagraphs.map(paragraph).join('');
+    const sourceBody = (location === 'body' ? code :
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${code}</w:tc></w:tr></w:tbl>`) + afterSpanningCode;
+    const source = await packageBytes(sourceBody);
+    const session = await createYrsSession();
+    try {
+      session.openDocx(source, true);
+      const target = session.searchText(BODY_NEXT, { caseSensitive: true })[0]!;
+      const { story, paraId } = target;
+      session.replaceRange({ story, start: { paraId, offset: target.start }, end: { paraId, offset: target.end } }, INSERTED);
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const reopened = await parseDocx(bytes, { preloadFonts: false });
+      expect(reopened.package.document.content).toHaveLength(location === 'body' ? 6 : 3);
+      if (location === 'table cell') {
+        const [table] = reopened.package.document.content;
+        expect(table?.type === 'table' && table.rows[0]?.cells[0]?.content.length).toBe(4);
+      }
+      const xml = await readDocument(bytes);
+      expect(xml).toContain(code);
+      const saved = inspect(xml);
+      const expected = inspect(sourceBody);
+      expect(saved.paragraphs).toHaveLength(expected.paragraphs.length);
+      expect(saved.paragraphs.at(-1)).toBe(INSERTED);
+      expect(saved.fields).toHaveLength(1);
+      const [savedField] = saved.fields;
+      expect(savedField!.instructions.join('').trim().replace(/\s+/g, ' ')).toBe('IF 1 = 1 "yes" "no"');
+      expect(savedField!.result).toBe('yes');
+      expect(savedField!.separates).toEqual(expected.fields[0]!.separates);
+      expect(savedField!.end).toBe(expected.fields[0]!.end);
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
+}
+
+const instructionRun = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+const label = '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>';
+const spanningStart = (code: string) => fieldChar('begin') + instructionRun(code);
+const spanningResult = (result: string) => fieldChar('separate') + textRun(result) + fieldChar('end');
+
+for (const [name, source, texts, fields] of [
+  ['chained fields sharing a paragraph', [
+    label + spanningStart(' IF 1 = 1 '),
+    instructionRun('"yes" "no" '),
+    spanningResult('yes') + '<w:r><w:t xml:space="preserve"> and </w:t></w:r>' + spanningStart(' IF 1 = 1 '),
+    instructionRun('"again" "no" '),
+    spanningResult('again'),
+  ], ['Line 041 ', '', 'yes and ', '', 'again'], [[0, 'IF', ''], [2, 'IF', '']]],
+  ['a nested field inside spanning code', [
+    label + spanningStart(' IF '),
+    fieldStart('PAGE') + textRun('1') + fieldChar('end') + instructionRun(' = 1 "yes" "no" '),
+    spanningResult('yes'),
+  ], ['Line 041 ', '1', 'yes'], [[0, 'IF', ''], [1, 'PAGE', '1']]],
+] as const) {
+  test(`whole-body save of ${name} without paragraph ids keeps the earlier write`, async () => {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await packageBytes(source.map(paragraph).join('') + afterSpanningCode), true);
+      const { story, paraId, start, end } = session.searchText(BODY_NEXT, { caseSensitive: true })[0]!;
+      session.replaceRange({ story, start: { paraId, offset: start }, end: { paraId, offset: end } }, INSERTED);
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const saved = inspect(await readDocument(bytes));
+      expect(saved.paragraphs).toEqual([...texts, 'After the field', INSERTED]);
+      expect(saved.fields.map(({ begin, separates, end, parent, instructions, result }) => [
+        begin, separates, end, parent, instructions.join('').trim().split(/\s+/, 1)[0], result,
+      ])).toEqual(fields.map(([at, code, result]) => [at, [at], at, null, code, result]));
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
+}
+
+for (const edit of ['result text', 'code text', 'code paragraph deletion'] as const) {
+  test(`whole-body save keeps the previous field output after ${edit}`, async () => {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await packageBytes(spanningCode + afterSpanningCode), true);
+      const story = 'body';
+      const { paraId } = session.paragraphs(story)[1]!;
+      if (edit === 'result text') {
+        insertInText(session, 'yes', 1, INSERTED);
+      } else if (edit === 'code text') {
+        expect(session.insertText({ story, paraId, offset: 0 }, INSERTED).range).toBeDefined();
+      } else {
+        const result = session.applyEdits({
+          expectVersion: session.version(),
+          steps: [{ op: 'deleteParagraphs', story, firstParaId: paraId, lastParaId: paraId }],
+        });
+        expect(result.ok).toBe(true);
+      }
+      const plan = session.paragraphSavePlan();
+      expect([...(plan.splicedParts ?? []), ...plan.patchedParts].map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const xml = await readDocument(bytes);
+      const expected = paragraph(spanningCodeParagraphs[0]! + fieldChar('separate') + fieldChar('end')) +
+        (edit === 'code paragraph deletion' ? '' : paragraph(edit === 'code text' ? textRun(INSERTED) : '')) +
+        paragraph('') + paragraph(textRun(edit === 'result text' ? `y${INSERTED}es` : 'yes')) + afterSpanningCode;
+      expect(inspect(xml)).toEqual(inspect(expected));
+      if (edit === 'code paragraph deletion') expect(xml).not.toContain('w14:paraId="10000001"');
+    } finally {
+      session.destroy();
+    }
+  }, 30_000);
 }
 
 function spanningSaveMetrics(xml: string, expectedXml: string) {
@@ -414,12 +557,13 @@ test('deleting the sole continuation puts the carried end after an empty field r
 }, 30_000);
 
 async function editAndSave(
-  source: string,
+  source: string | Uint8Array,
   edit: (session: YrsSession) => void,
   fullWrite = false,
   seeder: 'native' | 'projected' = 'native',
+  readSaved: (bytes: Uint8Array | ArrayBuffer) => Promise<string> = readDocument,
 ): Promise<string> {
-  const bytes = await packageBytes(source);
+  const bytes = typeof source === 'string' ? await packageBytes(source) : source;
   const session = await createYrsSession();
   try {
     if (seeder === 'native') {
@@ -432,12 +576,150 @@ async function editAndSave(
     if (fullWrite) {
       const base = session.materializeDocx();
       if (!base) throw new Error('Missing session source model');
-      return readDocument(await repackDocx(yrsToDocument(session, base), { updateModifiedDate: false }));
+      return readSaved(await repackDocx(yrsToDocument(session, base), { updateModifiedDate: false }));
     }
-    return readDocument((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+    return readSaved((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
   } finally {
     session.destroy();
   }
+}
+
+function fieldMarkerCounts(xml: string): number[][] {
+  return Array.from(storyParagraphs(xml), ([p]) => [
+    [...p.matchAll(/w:fldCharType="begin"/g)].length,
+    [...p.matchAll(/w:fldCharType="end"/g)].length,
+  ]);
+}
+
+for (const fullWrite of [false, true]) {
+  const route = fullWrite ? 'whole' : 'session';
+  test(`a body field closes in its table cell on ${route} saves`, async () => {
+    const first = paragraph(fieldStart('TOC \\o "1-3" \\h') + textRun('Chapter One entry\t4'));
+    const last = identifiedParagraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
+    const source = first + `<w:tbl><w:tr><w:tc>${last}</w:tc></w:tr></w:tbl>` + paragraph(textRun(BODY_NEXT));
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite);
+    expect(fieldMarkerCounts(xml)).toEqual([[1, 0], [0, 1], [0, 0]]);
+    const cell = xml.match(/<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/)?.[1] ?? '';
+    expect(fieldMarkerCounts(cell)).toEqual([[0, 1]]);
+    expect(inspect(xml).paragraphs[2]).toBe(`${BODY_NEXT} edited`);
+  }, 30_000);
+
+  test(`a header field keeps its closing paragraph on ${route} saves`, async () => {
+    const header = paragraph(fieldStart('QUOTE "x"') + textRun('Header one\t4')) +
+      paragraph(textRun('Header three\t14') + fieldChar('end'));
+    const source = await packageBytes(paragraph(textRun(BODY_NEXT)), {
+      kind: 'header', target: 'header1.xml', xml: `<w:hdr xmlns:w="${W}">${header}</w:hdr>`,
+    });
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite, 'native', async bytes => {
+      const part = await packagePart(bytes, 'word/header1.xml');
+      expect(fieldMarkerCounts(await part.async('string'))).toEqual([[1, 0], [0, 1]]);
+      return readDocument(bytes);
+    });
+    expect(fieldMarkerCounts(xml)).toEqual([[0, 0]]);
+    expect(inspect(xml).paragraphs).toEqual([`${BODY_NEXT} edited`]);
+  }, 30_000);
+
+  test(`a footer field keeps its closing paragraph on ${route} saves`, async () => {
+    const footer = paragraph(fieldStart('QUOTE "x"') + textRun('Footer one')) +
+      paragraph(textRun('Footer two') + fieldChar('end'));
+    const source = await packageBytes(paragraph(textRun(BODY_NEXT)), {
+      kind: 'footer', target: 'footer1.xml', xml: `<w:ftr xmlns:w="${W}">${footer}</w:ftr>`,
+    });
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite, 'native', async bytes => {
+      const part = await packagePart(bytes, 'word/footer1.xml');
+      expect(fieldMarkerCounts(await part.async('string'))).toEqual([[1, 0], [0, 1]]);
+      return readDocument(bytes);
+    });
+    expect(inspect(xml).paragraphs).toEqual([`${BODY_NEXT} edited`]);
+  }, 30_000);
+
+  test(`a footnote field keeps its closing paragraph on ${route} saves`, async () => {
+    const footnote = paragraph(fieldStart('QUOTE "x"') + textRun('Footnote one')) +
+      paragraph(textRun('Footnote two') + fieldChar('end'));
+    const footnotes = `<w:footnotes xmlns:w="${W}">` +
+      '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>' +
+      '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>' +
+      `<w:footnote w:id="1">${footnote}</w:footnote></w:footnotes>`;
+    const body = paragraph(textRun('Footnote anchor') + '<w:r><w:footnoteReference w:id="1"/></w:r>') +
+      paragraph(textRun(BODY_NEXT));
+    const source = await packageBytes(body, { kind: 'footnotes', target: 'footnotes.xml', xml: footnotes });
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite, 'native', async bytes => {
+      const part = await packagePart(bytes, 'word/footnotes.xml');
+      expect(fieldMarkerCounts(await part.async('string'))).toEqual([[0, 0], [0, 0], [1, 0], [0, 1]]);
+      return readDocument(bytes);
+    });
+    expect(inspect(xml).paragraphs).toEqual(['Footnote anchor', `${BODY_NEXT} edited`]);
+  }, 30_000);
+
+  test(`a comment field keeps its closing paragraph on ${route} saves`, async () => {
+    const comment = paragraph(fieldStart('QUOTE "x"') + textRun('Comment one')) +
+      paragraph(textRun('Comment two') + fieldChar('end'));
+    const comments = `<w:comments xmlns:w="${W}"><w:comment w:id="0" w:author="Author">${comment}</w:comment></w:comments>`;
+    const body = paragraph('<w:commentRangeStart w:id="0"/>' + textRun('Comment anchor') +
+      '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>') + paragraph(textRun(BODY_NEXT));
+    const source = await packageBytes(body, { kind: 'comments', target: 'comments.xml', xml: comments });
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite, 'native', async bytes => {
+      const part = await packagePart(bytes, 'word/comments.xml');
+      expect(fieldMarkerCounts(await part.async('string'))).toEqual([[1, 0], [0, 1]]);
+      return readDocument(bytes);
+    });
+    expect(inspect(xml).paragraphs).toEqual(['Comment anchor', `${BODY_NEXT} edited`]);
+  }, 30_000);
+
+  test(`a body field closes in its nested table cell on ${route} saves`, async () => {
+    const first = paragraph(fieldStart('TOC \\o "1-3" \\h') + textRun('Chapter One entry\t4'));
+    const last = identifiedParagraph(textRun('Chapter Three entry\t14') + fieldChar('end'));
+    const nested = `<w:tbl><w:tr><w:tc>${last}</w:tc></w:tr></w:tbl>`;
+    const table = `<w:tbl><w:tr><w:tc>${nested}${paragraph(textRun('Outer cell'))}</w:tc></w:tr></w:tbl>`;
+    const source = first + table + paragraph(textRun(BODY_NEXT));
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite);
+    expect(fieldMarkerCounts(xml)).toEqual([[1, 0], [0, 1], [0, 0], [0, 0]]);
+    const cells = xml.split('</w:tc>', 1)[0]!.split(/<w:tc(?:\s[^>]*)?>/);
+    expect(cells).toHaveLength(3);
+    expect(fieldMarkerCounts(cells[2]!)).toEqual([[0, 1]]);
+    expect(inspect(xml).paragraphs[3]).toBe(`${BODY_NEXT} edited`);
+  }, 30_000);
+
+  test(`an outer field closes in its table cell after a complete nested field on ${route} saves`, async () => {
+    const end = fieldChar('end');
+    const outer = fieldStart('QUOTE OUTER') + textRun('OUTER');
+    const nested = fieldStart('QUOTE LOCAL') + textRun('LOCAL') + end;
+    const table = `<w:tbl><w:tr><w:tc>${identifiedParagraph(end + textRun('CELL'))}</w:tc></w:tr></w:tbl>`;
+    const source = paragraph(outer + nested) + table + paragraph(textRun('AFTER')) + paragraph(textRun(BODY_NEXT));
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite);
+    expect(fieldMarkerCounts(xml)).toEqual([[2, 1], [0, 1], [0, 0], [0, 0]]);
+    const cell = xml.match(/<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/)?.[1] ?? '';
+    expect(fieldMarkerCounts(cell)).toEqual([[0, 1]]);
+    expect(inspect(xml).paragraphs.slice(1)).toEqual(['CELL', 'AFTER', `${BODY_NEXT} edited`]);
+  }, 30_000);
+
+  test(`visible text with literal tabs is unchanged outside the edit on ${route} saves`, async () => {
+    const source = paragraph(fieldStart('TOC \\o "1-3" \\h') + textRun('Chapter One entry\t4')) +
+      paragraph(textRun('middle paragraph inside open field')) +
+      paragraph(textRun('Chapter Three entry\t14') + fieldChar('end')) +
+      paragraph(textRun(BODY_NEXT));
+    const xml = await editAndSave(source, session => {
+      insertInText(session, BODY_NEXT, BODY_NEXT.length, ' edited');
+    }, fullWrite);
+    const saved = scanStory(xml);
+    expect(saved.visible).toBe(`${scanStory(source).visible} edited`);
+    expect(fieldMarkerCounts(xml)).toEqual([[1, 0], [0, 0], [0, 1], [0, 0]]);
+    expect(saved.story.paragraphs[3]).toBe(`${BODY_NEXT} edited`);
+  }, 30_000);
 }
 
 const WORD_TOC_CODE = 'TOC \\o "1-3" \\h \\z \\u';
@@ -662,7 +944,7 @@ test.each(MAIN_STATE_CASES)('mainstate %s %s saves a released session', async (s
     });
     const docHash = createHash('sha256').update(json).digest('hex');
     const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
-    const xml = await (await documentPart(bytes)).async('uint8array');
+    const xml = await (await packagePart(bytes)).async('uint8array');
     const xmlHash = createHash('sha256').update(xml).digest('hex');
     const sourceXml = await readDocument(source);
     const expected = edit ? editedWordTocXml(toc, edit, sourceXml) : sourceXml;
@@ -685,7 +967,7 @@ test.each(MAIN_STATE_CASES.filter(([shape]) => shape === 'W4').map(([shape, name
   await withMainState(shape, async (session, source) => {
     if (edit) expect(applyWordTocEdit(session, edit)).toBe(!refused);
     const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
-    const xml = await (await documentPart(bytes)).async('uint8array');
+    const xml = await (await packagePart(bytes)).async('uint8array');
     const sourceXml = await readDocument(source);
     const expected = edit ? editedWordTocXml(toc, edit, sourceXml) : sourceXml;
     const { actual, summary } = spanningSaveMetrics(new TextDecoder().decode(xml), expected);
@@ -857,16 +1139,15 @@ test('nested spanning opens keep the legacy full write', async () => {
   expect(inspect(xml)).toEqual(inspect(expected));
 }, 30_000);
 
-test('cross-container closes keep the legacy opening paragraph', async () => {
+test('text box and block SDT closes keep the legacy opening paragraph', async () => {
   const end = fieldChar('end');
   const outer = fieldStart('QUOTE OUTER') + textRun('OUTER');
   const nested = fieldStart('QUOTE LOCAL') + textRun('LOCAL') + end;
-  const cell = `<w:tbl><w:tr><w:tc>${paragraph(end + textRun('CELL'))}</w:tc></w:tr></w:tbl>`;
   const box = paragraph(`<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${
     paragraph(end + textRun('BOX'))
   }</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
   const control = blockSdt(paragraph(end + textRun('CONTROL')));
-  for (const [container, text] of [[cell, 'CELL'], [box, 'BOX'], [control, 'CONTROL']] as const) {
+  for (const [container, text] of [[box, 'BOX'], [control, 'CONTROL']] as const) {
     const source = paragraph(outer + nested) + container + paragraph(textRun('AFTER'));
     const xml = await editAndSave(source, session => insertInText(session, 'AFTER', 5, ' edited'), true);
     expect(inspect(xml.slice(0, xml.indexOf('</w:p>') + '</w:p>'.length))).toEqual(inspect(paragraph(outer + end)));
