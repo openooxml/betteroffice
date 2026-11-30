@@ -1750,6 +1750,26 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('patchRangeStyle refuses unknown style and border keys without failing the session', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const version = await session.call.version();
+      let seq = 0;
+      for (const patch of [
+        { bold: true, underlin: true },
+        { border: { preset: 'all', colour: '#000000' } },
+        { fontFamily: '\ud800' },
+      ]) {
+        expect(await session.submit(command(session, ++seq, 'patchRangeStyle', { args: [0, 'A1', patch] })))
+          .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+        expect(await session.call.version()).toBe(version);
+      }
+      expect(await session.submit(command(session, ++seq, 'editCell', { args: [0, 0, 0, '2'] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
   for (const refusal of [
     { method: 'setNumberFormat', message: 'number format table is full', reason: 'limit-exceeded' },
     { method: 'applyOps', message: 'formula at sheet 0, B1 cannot be safely rewritten', reason: 'unsupported' },

@@ -229,6 +229,23 @@ pub fn parse_docx_s9_wire_parts_with_depth(
     Ok((envelope, parts, depth))
 }
 
+pub(crate) fn source_body_blocks(
+    parts: &[(String, Vec<u8>)],
+    data: Option<&[u8]>,
+    limits: &ParseLimits,
+) -> Option<Vec<BlockContent>> {
+    let options = S9ParseOptions {
+        source_ordinals: true,
+        parse_headers_footers: false,
+        parse_notes: false,
+        detect_variables: false,
+        ..Default::default()
+    };
+    let (parsed, _) =
+        parse_s9_package(parts, data.unwrap_or_default(), options, limits, None, None).ok()?;
+    Some(parsed?.document.package.document.content)
+}
+
 /// [`parse_docx_s9_wire_parts_with_limits`] leaving the media in the package:
 /// an image names its part by a [`MediaTable`] token where it would carry a
 /// `data:` URL, and the envelope lists no media entries. Watermarks keep
