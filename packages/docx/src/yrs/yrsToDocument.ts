@@ -1762,7 +1762,9 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
       }
       if (
         child.type === 'commentRangeStart' || child.type === 'commentRangeEnd' ||
-        child.type === 'bookmarkStart' || child.type === 'bookmarkEnd'
+        child.type === 'bookmarkStart' || child.type === 'bookmarkEnd' ||
+        child.type === 'moveFromRangeStart' || child.type === 'moveFromRangeEnd' ||
+        child.type === 'moveToRangeStart' || child.type === 'moveToRangeEnd'
       ) continue;
       const span = inlineSpanText(child);
       if (span === null) return [];

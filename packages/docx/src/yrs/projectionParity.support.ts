@@ -553,14 +553,33 @@ const MARKER_KINDS: Readonly<Record<string, string>> = {
   bookmarkStart: 'bookmarks',
   bookmarkEnd: 'bookmarks',
   insertion: 'ins',
-  moveTo: 'ins',
   deletion: 'del',
-  moveFrom: 'del',
 };
+
+const trackedMoveAllowance = projectionAllowlist.find(({ family, kind, path }) =>
+  family === 'markers' && kind === 'trackedMoves' && path === 'deferred'
+);
+
+function trackedMoveNativeKind(value: unknown): string | undefined {
+  switch (typeOf(value)) {
+    case 'moveFrom': return 'del';
+    case 'moveTo': return 'ins';
+    case 'moveFromRangeStart':
+    case 'moveFromRangeEnd':
+    case 'moveToRangeStart':
+    case 'moveToRangeEnd': return 'revisions';
+    case 'rawXml': {
+      const xml = record(value)?.xml;
+      if (typeof xml === 'string' && /^<w:move(?:From|To)Range(?:Start|End)(?=[\s/>])/.test(xml)) return 'rawInline';
+    }
+  }
+  return undefined;
+}
 
 function deferredNode(value: unknown): Feature | undefined {
   const type = typeOf(value);
   if (type === undefined) return undefined;
+  if (trackedMoveNativeKind(value)) return { family: 'markers', kind: 'trackedMoves' };
   if (type === 'table') return { family: 'tables', kind: type };
   if (type === 'blockSdt') return { family: 'storiesAux', kind: type };
   const marker = MARKER_KINDS[type];
@@ -580,10 +599,6 @@ function projectionNodeFeature(node: ProjectionNode): Feature | undefined {
     case 'horizontalRule': return { family: 'fields', kind: 'horizontalRule' };
     case 'footnoteRefMark':
     case 'endnoteRefMark': return { family: 'fields', kind: 'noteMarks' };
-    case 'moveFromRangeStart':
-    case 'moveFromRangeEnd':
-    case 'moveToRangeStart':
-    case 'moveToRangeEnd': return { family: 'markers', kind: 'revisions' };
     default: return deferredNode(node);
   }
 }
@@ -656,7 +671,7 @@ function wrapperChildren(node: unknown, kind: string): unknown[] {
   const value = record(node);
   const children = kind === 'hyperlink'
     ? value?.structuredChildren ?? value?.children
-    : kind === 'ins' || kind === 'del' ? value?.content : undefined;
+    : kind === 'ins' || kind === 'del' || kind === 'trackedMoves' ? value?.content : undefined;
   return Array.isArray(children) ? children : [];
 }
 
@@ -700,13 +715,20 @@ class Comparison {
     private readonly used?: AllowanceUsage
   ) {}
 
-  checkDeferrals(): void {
+  checkDeferrals(stories: ReadonlyMap<string, Story>): void {
     for (const { family, kind, storyId, paragraph } of this.deferred) {
       const match = projectionAllowlist.find((entry) =>
         entry.family === family && entry.kind === kind && entry.path === 'deferred'
       );
+      const move = family === 'markers' && (kind === 'revisions' ||
+        (paragraph !== null && (kind === 'ins' || kind === 'del' || kind === 'rawInline') &&
+          stories.get(storyId)?.content.filter((block) => block.type === 'paragraph')[paragraph]?.content
+            .some((node) => trackedMoveNativeKind(node) === kind)));
+      if (move && trackedMoveAllowance) this.recordAllowance(trackedMoveAllowance);
       if (match) this.recordAllowance(match);
-      else this.differences.push(`story ${storyId}, paragraph ${paragraph ?? '-'}, deferred: ${family}/${kind}`);
+      else if (!move || !trackedMoveAllowance) {
+        this.differences.push(`story ${storyId}, paragraph ${paragraph ?? '-'}, deferred: ${family}/${kind}`);
+      }
     }
   }
 
@@ -721,14 +743,16 @@ class Comparison {
     if (this.used) this.used.set(allowance, (this.used.get(allowance) ?? 0) + count);
   }
 
-  private allowance({ family, kind }: Feature, path: string, site: Site): Allowance | undefined {
+  private allowance({ family, kind }: Feature, path: string, site: Site, nativeKind = kind): Allowance | undefined {
     if (this.strict) return undefined;
     const shape = path.replace(/\[\d+\]/g, '[]');
-    const paragraph = deferralParagraph({ family, kind }, site);
+    const paragraph = deferralParagraph({ family, kind: nativeKind }, site);
     const reported = this.deferred.some((deferral) =>
-      deferral.family === family && deferral.kind === kind &&
-      deferral.storyId === site.storyId && deferral.paragraph === paragraph
+      deferral.family === family && deferral.kind === nativeKind &&
+      deferral.storyId === site.storyId && (deferral.paragraph === paragraph ||
+        (nativeKind === 'revisions' && deferral.paragraph === site.paragraph))
     );
+    if (kind === 'trackedMoves') return reported && shape === 'blocks[].content[]' ? trackedMoveAllowance : undefined;
     return reported ? projectionAllowlist.find((entry) =>
       entry.family === family && entry.path === shape && entry.kind === kind
     ) : undefined;
@@ -833,7 +857,7 @@ class Comparison {
     const candidate = actual[0];
     const feature = deferredNode(value);
     if (feature && typeOf(value) !== typeOf(candidate)) {
-      const match = this.allowance(feature, path, site);
+      const match = this.allowance(feature, path, site, trackedMoveNativeKind(value));
       if (match && !actual.some((node) => equal(value, node))) {
         return { allowance: match, children: wrapperChildren(value, feature.kind) };
       }
@@ -1070,8 +1094,8 @@ export function check(
   used?: AllowanceUsage
 ): string[] {
   const comparison = new Comparison(native.deferred, false, used);
-  comparison.checkDeferrals();
   const expected = canonicalStories(session, ts);
+  comparison.checkDeferrals(expected);
   const actual = canonicalStories(session, native.document);
   compareStories(comparison, expected, actual, source);
   const roots = projectionRootOrder([...expected.keys()].filter((id) => dirtyProjectionStory(id) === id));
@@ -1109,7 +1133,7 @@ export function checkStory(
 ): string[] {
   const { storyId, blocks, deferred, paragraphSessionKeys } = native;
   const comparison = new Comparison(deferred, false, used);
-  comparison.checkDeferrals();
+  comparison.checkDeferrals(expected);
   const actual = new Map<string, Story>();
   collectStory(actual, storyId, blocks);
   compareStories(comparison, expected, actual, source, new Set([storyId]));
