@@ -85,6 +85,16 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
 fn map_error(error: CoreError) -> PyErr {
     let message = error.to_string();
     match error {
+        CoreError::Parse(docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            ..
+        }) => {
+            let error = ParseError::new_err(message);
+            Python::attach(|py| {
+                let _ = error.value(py).setattr("code", "nestingDepth");
+            });
+            error
+        }
         CoreError::Parse(_) => ParseError::new_err(message),
         CoreError::Edit(_) | CoreError::Operation(_) => EditError::new_err(message),
         CoreError::ParagraphNotFound(_) | CoreError::AmbiguousParagraph(_) => {
