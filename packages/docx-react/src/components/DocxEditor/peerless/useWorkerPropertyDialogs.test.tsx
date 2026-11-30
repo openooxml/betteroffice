@@ -202,6 +202,21 @@ test('bare caret link inserts display text and existing link removal uses its ex
     hyperlink: { href: 'https://example.com/new' }, displayText: 'New', expectVersion: 'captured-native' } });
 });
 
+test('bare caret link uses the URL as its text and places the caret after it', async () => {
+  const { hook, applyQuery, selection, controller, submit } = fixture();
+  const href = 'https://example.com/new';
+  selection.focus.offset = selection.anchor.offset;
+  controller.query = (async () => ({ version: 'captured-native', selection, value: { kind: 'hyperlink',
+    range: { story: 'body', start: selection.anchor, end: selection.focus }, hyperlink: null } })) as never;
+  controller.readAt = mock(async () => ({ selectedText: '' })) as never;
+  await act(async () => { await hook.result.current.openLink(); });
+  await act(async () => { await hook.result.current.element.props.children[2].props.onSubmit({ url: href, displayText: '' }); });
+  expect(applyQuery.mock.calls[0]![1]).toEqual({ kind: 'setHyperlink', payload: { selection,
+    hyperlink: { href }, displayText: href, expectVersion: 'captured-native' } });
+  const end = { ...selection.anchor, offset: selection.anchor.offset + href.length };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
+});
+
 test('popup link edits and removal query the expanded current caret through the barrier', async () => {
   const { hook, applyQuery, selection, range } = fixture();
   selection.focus.offset = selection.anchor.offset;
