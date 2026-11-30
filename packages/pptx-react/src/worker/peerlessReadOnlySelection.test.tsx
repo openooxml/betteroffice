@@ -1,10 +1,20 @@
 import { deck, open, replyControl } from './peerlessTestHarness';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { PptxAsyncEditorProps } from '../PptxEditor';
 import { definePptxPlugin } from '../plugins/definePptxPlugin';
 import type { PptxPluginContext } from '../plugins/types';
-const { act, fireEvent, waitFor } = await import('@testing-library/react');
+import { peerlessKnownState, peerlessSelectionInTableCell, type PeerlessViewStore } from './peerlessViewStore';
+import { peerlessViewStoreFactory } from './usePeerlessPresentation';
+const { act, createEvent, fireEvent, waitFor } = await import('@testing-library/react');
+
+async function openWithStore(options: Partial<PptxAsyncEditorProps>) {
+  const factory = spyOn(peerlessViewStoreFactory, 'create');
+  try {
+    const value = await open(options);
+    return { ...value, store: factory.mock.results.at(-1)!.value as PeerlessViewStore };
+  } finally { factory.mockRestore(); }
+}
 
 test('readOnlySelection={false} blocks selecting while slide navigation keeps working', async () => {
   const value = await open({ readOnly: true, readOnlySelection: false });
@@ -13,7 +23,10 @@ test('readOnlySelection={false} blocks selecting while slide navigation keeps wo
     fireEvent.pointerUp(value.stage, value.point());
     fireEvent.pointerDown(value.canvas, { ...value.point(), detail: 2 });
     fireEvent.pointerUp(value.stage, value.point());
-    fireEvent.contextMenu(value.canvas, value.point());
+    const rightClick = { ...value.point(), button: 2, buttons: 2 };
+    fireEvent.pointerDown(value.canvas, rightClick);
+    fireEvent.contextMenu(value.canvas, rightClick);
+    fireEvent.pointerUp(value.stage, { ...rightClick, buttons: 0 });
   });
   await act(async () => { await value.client.flush(); });
   expect(value.client.state.selection).toBeNull();
@@ -48,16 +61,45 @@ test('readOnlySelection={false} blocks API and plugin selection and leaves Shift
     </a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>`));
   let context: PptxPluginContext<null> | undefined;
   const plugin = definePptxPlugin({ id: 'selection', createState: () => null, onEvent(next) { context = next; } });
-  const value = await open({ file: await zip.generateAsync({ type: 'uint8array' }), readOnly: true, readOnlySelection: false, plugins: [plugin] });
+  const props: Partial<PptxAsyncEditorProps> = { file: await zip.generateAsync({ type: 'uint8array' }), readOnly: true, plugins: [plugin] };
+  const value = await openWithStore(props);
   const table = value.list.primitives.find((primitive) => primitive.kind === 'table')!;
   const cell = table.primitives.find((primitive) => primitive.kind === 'textBox')!;
   const target = { shapeId: cell.shapeId!, storyId: cell.storyId! };
   const input = value.view.getByRole('textbox', { name: 'Slide text' });
-  await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('slide'));
   const slideId = value.client.state.slides[0]!.id;
+  await act(async () => {
+    expect(await value.api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(true);
+  });
+  await waitFor(() => expect(peerlessKnownState(value.store)).toBe(true));
+  expect(value.store.getSnapshot().selection).toMatchObject(target);
+  expect(value.client.state.editState.toolbar.table).not.toBeNull();
+  expect(peerlessSelectionInTableCell(value.store)).toBe(true);
   const options = { expectVersion: await value.api.version() };
   const before = value.commands.length;
+  const keyResults: boolean[] = [];
+  let inTableCell: boolean | undefined;
+  const setSelection = value.store.setSelection;
+  const clear = spyOn(value.store, 'setSelection').mockImplementation((selection) => {
+    inTableCell = peerlessSelectionInTableCell(value.store);
+    for (const key of [{ key: 'ArrowRight', shiftKey: true }, { key: 'Tab' }, { key: 'End', ctrlKey: true }]) {
+      keyResults.push(input.dispatchEvent(createEvent.keyDown(input, key)));
+    }
+    setSelection(selection);
+  });
+  try {
+    props.readOnlySelection = false;
+    act(() => { value.view.rerender(value.ui()); });
+  } finally { clear.mockRestore(); }
+  expect(inTableCell).toBe(false);
+  expect(keyResults).toEqual([true, true, true]);
+  await act(async () => { await value.api.flushPendingInput(); });
+  await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('slide'));
+  expect(value.client.state.editState.toolbar.table).toBeNull();
+  expect(value.commands).toHaveLength(before + 1);
+  expect(value.commands[before]).toMatchObject({ kind: 'setSelection', payload: { selection: null } });
 
+  const afterClear = value.commands.length;
   await act(async () => {
     expect(await value.api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(false);
     expect(fireEvent.keyDown(input, { key: 'ArrowRight', shiftKey: true })).toBe(true);
@@ -68,7 +110,72 @@ test('readOnlySelection={false} blocks API and plugin selection and leaves Shift
       .toMatchObject({ ok: false, failure: { code: 'missing-target' } });
   });
   expect(value.client.state.selection).toBeNull();
-  expect(value.commands).toHaveLength(before);
+  expect(value.commands).toHaveLength(afterClear);
+});
+
+for (const toggle of ['readOnly', 'readOnlySelection'] as const) {
+  test(`quickly toggling ${toggle} still clears the worker's object selection`, async () => {
+    const startsReadOnly = toggle === 'readOnlySelection';
+    const props: Partial<PptxAsyncEditorProps> = { readOnly: startsReadOnly, readOnlySelection: startsReadOnly };
+    const value = await openWithStore(props);
+    act(() => {
+      fireEvent.pointerDown(value.canvas, value.point());
+      fireEvent.pointerUp(value.stage, value.point());
+    });
+    await waitFor(() => expect(value.store.getSnapshot().selection).toMatchObject({ kind: 'object' }));
+    expect(value.client.state.editState.object).not.toBeNull();
+    replyControl.hold();
+    if (startsReadOnly) {
+      const frame = value.store.getSnapshot().confirmed!.frame;
+      void value.store.dispatch({ kind: 'selectObject', payload: { frame, shapeId: 'missing',
+        inputTime: performance.now(), undoGroup: 'selection' } }, { reportRefusal: false }).catch(() => {});
+      await waitFor(() => expect(replyControl.count()).toBe(1));
+    }
+    props[toggle] = !props[toggle];
+    act(() => { value.view.rerender(value.ui()); });
+    expect(value.store.getSnapshot().selection).toBeNull();
+    if (toggle === 'readOnly') await waitFor(() => expect(replyControl.count()).toBeGreaterThan(0));
+    props[toggle] = !props[toggle];
+    act(() => { value.view.rerender(value.ui()); });
+    await act(async () => {
+      replyControl.release();
+      await value.api.flushPendingInput();
+    });
+    expect(value.client.state.selection).toBeNull();
+    expect(value.store.getSnapshot()).toMatchObject({ selection: null, editState: { object: null } });
+  });
+}
+
+test('turning readOnlySelection off releases a shape press before layout work can call the API', async () => {
+  const props: Partial<PptxAsyncEditorProps> = { readOnly: true };
+  const value = await openWithStore(props);
+  const point = value.point();
+  act(() => { value.stage.focus(); });
+  const currentVersion = await value.api.version();
+  replyControl.hold();
+  act(() => { fireEvent.pointerDown(value.canvas, point); });
+  await waitFor(() => expect(replyControl.count()).toBe(1));
+  expect(value.stage.hasPointerCapture(point.pointerId)).toBe(true);
+  await expect(value.api.version()).rejects.toMatchObject({ code: 'gesture-active' });
+
+  let capturedAtClear: boolean | undefined;
+  let versionAtClear: ReturnType<typeof value.api.version> | undefined;
+  const setSelection = value.store.setSelection;
+  const clear = spyOn(value.store, 'setSelection').mockImplementation((selection) => {
+    capturedAtClear = value.stage.hasPointerCapture(point.pointerId);
+    versionAtClear = value.api.version();
+    void versionAtClear.catch(() => {});
+    setSelection(selection);
+  });
+  try {
+    props.readOnlySelection = false;
+    act(() => { value.view.rerender(value.ui()); });
+  } finally { clear.mockRestore(); }
+  expect(capturedAtClear).toBe(false);
+  await act(async () => {
+    replyControl.release();
+    await expect(versionAtClear).resolves.toBe(currentVersion);
+  });
 });
 
 test('turning readOnlySelection off clears a held click reply', async () => {

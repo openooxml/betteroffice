@@ -1195,19 +1195,42 @@ describe('PptxEditor viewing transitions', () => {
     const plugin = definePptxPlugin({ id: 'selection', createState: () => null, onEvent(next) { context = next; } });
     const props = { file: fixture, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }], plugins: [plugin],
       onReady: (api: PptxEditorApi) => opened.push(api) };
-    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly />);
+    const ui = (readOnly = false) => <PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly={readOnly} readOnlySelection={false} />;
+    const view = render(ui());
     await waitFor(() => expect(opened).toHaveLength(1), { timeout: 15_000 });
     const api = opened[0]!;
     const slide = api.handle.snapshot().slides[0]!;
     const shape = slide.shapes.find((candidate) => candidate.textStories.length > 0)!;
     const target = { shapeId: shape.id, storyId: shape.textStories[0]!.id };
-    await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('slide'));
     const options = { expectVersion: await api.version() };
+    act(() => { expect(api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(true); });
+    await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('text'));
 
-    act(() => { view.rerender(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly readOnlySelection={false} />); });
+    let reader: FileReader | undefined;
+    const read = spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) { reader = this; });
+    try {
+      fireEvent.change(view.getByTestId('pptx-insert-image-input'), { target: { files: [new File(['png'], 'image.png', { type: 'image/png' })] } });
+      expect(reader).toBeDefined();
+      const stage = view.getByRole('application');
+      const extend = { key: 'ArrowRight', shiftKey: true };
+      expect(fireEvent.keyDown(stage, extend)).toBe(false);
+
+      act(() => { view.rerender(ui(true)); });
+      expect(fireEvent.keyDown(stage, extend)).toBe(true);
+      expect(fireEvent.keyDown(stage, { key: 'Tab' })).toBe(true);
+      act(() => { view.rerender(ui()); });
+      expect(fireEvent.keyDown(stage, { key: 'x' })).toBe(true);
+      act(() => { view.rerender(ui(true)); });
+      await act(async () => {
+        const flushed = api.flushPendingInput();
+        reader!.dispatchEvent(new Event('error'));
+        await expect(flushed).rejects.toThrow('failed to read the file');
+      });
+    } finally { read.mockRestore(); }
+    expect(context?.snapshot.selection?.target.kind).toBe('slide');
+
     await act(async () => {
       expect(api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(false);
-      expect(fireEvent.keyDown(view.getByRole('application'), { key: 'ArrowRight', shiftKey: true })).toBe(true);
       expect(await context!.navigation.selectText({ ...target, slideId: slide.id, anchor: 0, focus: 0 }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
       expect(await context!.navigation.selectShape({ slideId: slide.id, shapeId: shape.id }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
     });
@@ -1229,7 +1252,10 @@ describe('PptxEditor viewing transitions', () => {
     const canvas = view.getByTestId('pptx-slide-canvas');
     const frame = api.handle.layoutSlide(0);
     canvas.getBoundingClientRect = () => new DOMRect(0, 0, frame.width, frame.height);
-    canvas.setPointerCapture = () => {};
+    const captured = new Set<number>();
+    canvas.setPointerCapture = (pointerId) => { captured.add(pointerId); };
+    canvas.hasPointerCapture = (pointerId) => captured.has(pointerId);
+    canvas.releasePointerCapture = (pointerId) => { captured.delete(pointerId); };
     const textAt = (x: number, y: number) => {
       const hit = api.getPositionAtPoint(x, y);
       return hit?.kind === 'text' ? hit : null;
@@ -1253,11 +1279,13 @@ describe('PptxEditor viewing transitions', () => {
       expect(api.selectText({ slide: 1, shapeId: point!.shapeId, storyId: point!.storyId, start: 0, end: 0 })).toBe(true);
     });
     fireEvent.pointerDown(canvas, at(0));
+    expect(canvas.hasPointerCapture(at(0).pointerId)).toBe(true);
     fireEvent.pointerMove(canvas, at(60));
     await waitFor(() => expect(range()).toBe(true));
     await act(async () => {
       view.rerender(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly readOnlySelection={false} />);
     });
+    expect(canvas.hasPointerCapture(at(0).pointerId)).toBe(false);
     await waitFor(() => expect(range()).toBe(false));
     fireEvent.pointerUp(canvas, at(60));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
