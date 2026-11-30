@@ -199,7 +199,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const stage = useRef<HTMLDivElement>(null);
   const capturedPointer = useRef<PointerEvent<HTMLDivElement> | null>(null);
   const touches = useRef(new Map<number, PointerEvent<HTMLDivElement>>());
-  const pinch = useRef<{ previous: ReturnType<typeof measurePinch>; scale: number } | null>(null);
+  const pinch = useRef<{ previous: ReturnType<typeof measurePinch>; scale: number; start: { distance: number; scale: number } | null } | null>(null);
   const resetTouches = useCallback(() => {
     touches.current.clear();
     pinch.current = null;
@@ -292,7 +292,11 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const endTouch = (pointerId: number) => {
     if (!touches.current.delete(pointerId) || !pinch.current) return false;
     if (touches.current.size === 0) pinch.current = null;
-    else pinch.current.previous = measurePinch(touches.current);
+    else {
+      const previous = measurePinch(touches.current);
+      pinch.current.previous = previous;
+      pinch.current.start = previous ? { distance: previous.distance, scale: pinch.current.scale } : null;
+    }
     return true;
   };
   useEffect(() => {
@@ -417,7 +421,9 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
                 if (!shapes.onPointerCancel(press)) selection.onPointerCancel(press);
                 clearPressCursor(event.currentTarget, press.pointerId);
               }
-              pinch.current = { previous: measurePinch(touches.current), scale: pinch.current?.scale || fit?.scale || 0 };
+              const previous = measurePinch(touches.current);
+              const scale = pinch.current?.scale || fit?.scale || 0;
+              pinch.current = { previous, scale, start: previous ? { distance: previous.distance, scale } : null };
               for (const id of touches.current.keys()) event.currentTarget.setPointerCapture?.(id);
             } else if (pinch.current) {
               event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -442,8 +448,9 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
             const previous = gesture?.previous;
             const point = previous && measurePinch(touches.current);
             if (gesture && previous && point) {
-              if (point.distance > 0 && previous.distance > 0 && gesture.scale > 0)
-                gesture.scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, gesture.scale * point.distance / previous.distance));
+              const start = gesture.start;
+              if (start && point.distance > 0 && start.distance > 0 && start.scale > 0)
+                gesture.scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, start.scale * point.distance / start.distance));
               if (gesture.scale > 0) zoomAt.current?.(gesture.scale, point, event.timeStamp, previous);
               event.currentTarget.scrollLeft += previous.clientX - point.clientX;
               event.currentTarget.scrollTop += previous.clientY - point.clientY;
