@@ -1422,12 +1422,34 @@ fn hyperlink_style_delta(
     };
     let base = styled_run_base(source, story, paragraph_style, base_run_style)?;
     let styled = styled_run_base(source, story, paragraph_style, Some(run_style))?;
+    if ["superscript", "subscript"].into_iter().any(|key| {
+        let inherited = base.get(key);
+        styled.get(key) != inherited || attrs.get(key) != inherited
+    }) {
+        return Ok(Attrs::new());
+    }
     let mut delta = Attrs::from([(Arc::from("runStyle"), run_style.clone())]);
-    for &key in FORMATTING_ATTRS {
+    for key in styled
+        .keys()
+        .chain(base.keys().filter(|key| !styled.contains_key(*key)))
+    {
+        let key = key.as_str();
         let inherited = base.get(key);
         let value = styled.get(key);
-        if key != "runStyle" && attrs.get(key) == inherited && value != inherited {
+        if key == "runStyle" || value == inherited {
+            continue;
+        }
+        if !FORMATTING_ATTRS.contains(&key) {
+            return Ok(Attrs::new());
+        }
+        let current = attrs.get(key);
+        if current == inherited {
             delta.insert(Arc::from(key), value.cloned().unwrap_or(Any::Null));
+        } else if [current, inherited, value]
+            .into_iter()
+            .any(|value| matches!(value, Some(Any::Map(_))))
+        {
+            return Ok(Attrs::new());
         }
     }
     Ok(delta)
