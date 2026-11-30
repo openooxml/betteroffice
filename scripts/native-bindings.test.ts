@@ -811,7 +811,10 @@ describe('native package release wiring', () => {
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
     const job = ci.jobs.native;
     expect(job.name).toBe('Native gate');
-    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['runs-on']).toBe(
+      "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}"
+    );
+    expect(job.needs).toBeUndefined();
     expect(job['timeout-minutes']).toBe(90);
     expect(job.strategy).toBeUndefined();
     expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');

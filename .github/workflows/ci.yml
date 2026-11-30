@@ -24,10 +24,10 @@ defaults:
     shell: bash
 
 jobs:
-  # By default, routing uses self-hosted runners to avoid waiting in the GitHub-hosted queue.
-  # Fork pull requests bypass routing. Package tests and the Rust gate spill to GitHub-hosted
-  # runners only when self-hosted runners are saturated.
-  # Security audit, Native gate and Native panic hooks are never routed and stay GitHub-hosted.
+  # Routing defaults to self-hosted runners. Fork pull requests bypass routing.
+  # Package tests and the Rust gate spill to GitHub-hosted runners only when self-hosted runners are saturated.
+  # Native gate uses self-hosted 8x16 without routing or spill and stays GitHub-hosted for fork pull requests.
+  # Security audit and Native panic hooks bypass routing and stay GitHub-hosted.
   # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
   # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
   route:
@@ -596,7 +596,7 @@ jobs:
 
   native:
     name: Native gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 90
     env:
       DENO_VERSION: "2.9.0"
