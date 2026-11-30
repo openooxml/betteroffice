@@ -14,6 +14,7 @@ use super::paragraph_ids::S13SplicedPart;
 #[derive(Clone, Debug, Default)]
 pub(super) struct FieldSpans {
     pub(super) paragraphs: HashMap<usize, FieldParagraph>,
+    pub(super) replay: HashMap<usize, String>,
     pub(super) carried: BTreeSet<u32>,
     pub(super) paired: BTreeSet<u32>,
     pub(super) moved: BTreeSet<u32>,

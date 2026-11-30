@@ -50,17 +50,16 @@ pub fn serialize_paragraph(
     context.enter_paragraph(paragraph.rendered_page_break_before == Some(true));
     let enclosing = std::mem::take(&mut context.direction);
     let spanning = std::mem::take(&mut context.in_spanning_result);
-    let plan = context
-        .field_spans
-        .paragraphs
-        .get(&paragraph_key(paragraph))
-        .cloned();
+    let key = paragraph_key(paragraph);
+    let plan = context.field_spans.paragraphs.get(&key).cloned();
+    let replay = context.field_spans.replay.get(&key).cloned();
     let result = serialize_paragraph_inner(
         paragraph,
         plan.as_ref()
             .and_then(|plan| plan.closing.as_deref())
             .unwrap_or(&paragraph.content),
         plan.as_ref().and_then(|plan| plan.opening),
+        replay.as_deref(),
         context,
     );
     context.direction = enclosing;
@@ -109,6 +108,7 @@ fn serialize_paragraph_inner(
     paragraph: &Paragraph,
     contents: &[ParagraphContent],
     opening: Option<usize>,
+    replay: Option<&str>,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let mut writer = XmlWriter::with_capacity(512);
@@ -149,6 +149,11 @@ fn serialize_paragraph_inner(
         paragraph.section_properties.as_ref(),
     )?;
     append_generated(&mut writer, &properties);
+    if let Some(replay) = replay {
+        append_generated(&mut writer, replay);
+        writer.end_element();
+        return Ok(writer.finish());
+    }
     let mut generated_comment_references = Vec::new();
     let mut upcoming = None;
     let mut fields = 0;
@@ -1463,9 +1468,14 @@ fn serialize_range_start(marker: &RangeStart) -> Result<String, ParseError> {
     let mut writer = XmlWriter::with_capacity(80);
     writer
         .start_element(element)
-        .attribute("w:id", &js_number(marker.id))
-        .attribute("w:name", &marker.name)
-        .end_element();
+        .attribute("w:id", &js_number(marker.id));
+    if let Some(author) = &marker.author {
+        writer.attribute("w:author", author);
+    }
+    if let Some(date) = &marker.date {
+        writer.attribute("w:date", date);
+    }
+    writer.attribute("w:name", &marker.name).end_element();
     Ok(writer.finish())
 }
 

@@ -2505,6 +2505,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;
+      case 'readRevisions': {
+        const owned = new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
+        value = session.geometryReader.listRevisions()
+          .filter((revision) => !owned.has(revision.revisionId));
+        break;
+      }
       case 'listStories':
         value = session.listStories();
         break;
