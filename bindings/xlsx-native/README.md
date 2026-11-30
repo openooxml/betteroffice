@@ -72,7 +72,7 @@ Native is faster for every measured operation and uses less peak memory on all t
 | `column-style-undo.xlsx` (8.9 kB) | Peak RSS after warm-up | 120.91 MiB | 65.80 MiB | 0.55 (0.53 to 0.57) |
 | `column-style-undo.xlsx` (8.9 kB) | Peak RSS at end | 132.35 MiB | 66.79 MiB | 0.51 (0.49 to 0.52) |
 
-[^native-benchmark]: Measured in November 2026 at commit `14e28e28b` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
+[^native-benchmark]: Measured in November 2026 on `main` at `20d5f7959` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
 
 ## Memory and untrusted input
 

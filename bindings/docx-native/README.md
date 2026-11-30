@@ -71,7 +71,7 @@ Native initializes, edits and saves faster and uses less peak memory on all thre
 | `continuous-title-page-at-page-break.docx` (23.1 kB) | Peak RSS after warm-up | 293.05 MiB | 130.76 MiB | 0.45 (0.43 to 0.49) |
 | `continuous-title-page-at-page-break.docx` (23.1 kB) | Peak RSS at end | 333.75 MiB | 143.54 MiB | 0.43 (0.42 to 0.45) |
 
-[^native-benchmark]: Measured in November 2026 at commit `14e28e28b` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
+[^native-benchmark]: Measured in November 2026 on `main` at `20d5f7959` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
 
 ## Memory and untrusted input
 

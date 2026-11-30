@@ -75,7 +75,7 @@ Native uses less peak memory on all three decks and is faster for every measured
 | `chart-legend.pptx` (21.2 kB) | Peak RSS after warm-up | 111.03 MiB | 73.45 MiB | 0.66 (0.65 to 0.66) |
 | `chart-legend.pptx` (21.2 kB) | Peak RSS at end | 123.89 MiB | 74.13 MiB | 0.60 (0.60 to 0.61) |
 
-[^native-benchmark]: Measured in November 2026 at commit `14e28e28b` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
+[^native-benchmark]: Measured in November 2026 on `main` at `20d5f7959` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
 
 ## Memory and untrusted input
 
