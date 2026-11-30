@@ -28,6 +28,7 @@ const VARIABLES: Record<string, Record<string, string>> = {
   unset: {},
   'BO_CI_RUNNER=ubuntu-latest': { BO_CI_RUNNER: 'ubuntu-latest' },
   'BO_CI_RUNNER=kyora-8x8': { BO_CI_RUNNER: 'kyora-8x8' },
+  'BO_CI_ROUTER_RUNNER=ubuntu-latest': { BO_CI_ROUTER_RUNNER: 'ubuntu-latest' },
   'BO_CI_SPILL=off': { BO_CI_SPILL: 'off' },
 };
 
@@ -227,7 +228,7 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('each router skips fork pull requests and defaults to kyora-4x8 with a runner override', () => {
+  test('each router skips fork pull requests and defaults to kyora-4x8 with router and global overrides', () => {
     expect(routers.map(({ name }) => name).sort()).toEqual(['ci.yml route', 'e2e.yml route']);
     for (const router of routers) {
       const { name, job } = router;
@@ -236,8 +237,10 @@ describe('CI runner routing', () => {
         expect(evaluate(job.if.slice(3, -2), { github }), `${name}: ${event}`).toBe(TRUSTED.includes(event));
       }
       for (const event of TRUSTED) {
-        expect(router.runsOn(EVENTS[event], {}, everyGroup), name).toEqual(['kyora-4x8']);
-        expect(router.runsOn(EVENTS[event], { BO_CI_RUNNER: 'kyora-8x8' }, everyGroup), name).toEqual(['kyora-8x8']);
+        expect(router.runners[event].unset, name).toEqual(['kyora-4x8']);
+        expect(router.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], name).toEqual([LABEL]);
+        const overrides = { BO_CI_RUNNER: 'kyora-8x8', BO_CI_ROUTER_RUNNER: LABEL };
+        expect(router.runsOn(EVENTS[event], overrides), name).toEqual(['kyora-8x8']);
       }
     }
   });
@@ -289,16 +292,14 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('ROUTE_PEER_SLOTS counts only hosted-first groups and is zero on manual dispatch', () => {
+  test('ROUTE_PEER_GROUPS matches the other router groups and is empty on E2E dispatch', () => {
     for (const router of routers) {
-      const env = routingEnv(router);
-      const peerSlots = routers
-        .filter((other) => other !== router)
-        .flatMap((other) => groupsOf(other))
-        .filter((group) => !group.selfHostedFirst)
-        .reduce((sum, { slots }) => sum + slots, 0);
-      expect(resolve(String(env.ROUTE_PEER_SLOTS), { github: EVENTS['push to main'] }), router.name).toEqual([String(peerSlots)]);
-      expect(resolve(String(env.ROUTE_PEER_SLOTS), { github: EVENTS.dispatch }), router.name).toEqual(['0']);
+      const peer = routers.find((other) => other.file !== router.file)!;
+      for (const event of TRUSTED) {
+        const expected = router.file === 'e2e.yml' && event === 'dispatch' ? '' : routingEnv(peer).ROUTE_GROUPS;
+        const groups = resolve(routingEnv(router).ROUTE_PEER_GROUPS, { github: EVENTS[event] });
+        expect(groups, `${router.name}: ${event}`).toEqual([expected]);
+      }
     }
   });
 
@@ -306,6 +307,8 @@ describe('CI runner routing', () => {
     for (const entry of kyoraJobs.filter(({ id }) => id !== 'route')) {
       for (const event of TRUSTED) {
         expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual([LABEL]);
+        expect(entry.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], entry.name).toEqual(entry.runners[event].unset);
+        expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_ROUTER_RUNNER=ubuntu-latest'], everyGroup), entry.name).toEqual([LABEL]);
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_RUNNER=kyora-8x8'], everyGroup), entry.name).toEqual(['kyora-8x8']);
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_SPILL=off'], everyGroup), entry.name).toEqual(
           entry.runners['push to main'].unset

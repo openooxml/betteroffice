@@ -99,6 +99,7 @@ export async function route(env, fetchImpl = fetch, signal = AbortSignal.timeout
       selfHostedReason: env.BO_CI_RUNNER ? 'runner override is set' : 'routing is disabled'
     };
   }
+  const peerGroups = parseGroups(env.ROUTE_PEER_GROUPS ?? '');
   const capacity = Math.max(0, count(env.BO_CI_GH_LIMIT, 20) - count(env.BO_CI_GH_RESERVE, 2));
   const api = async (path) => {
     const response = await fetchImpl(`${env.GITHUB_API_URL ?? 'https://api.github.com'}${path}`, {
@@ -121,7 +122,10 @@ export async function route(env, fetchImpl = fetch, signal = AbortSignal.timeout
   });
   signal.throwIfAborted();
   const available = Math.max(0, capacity - load.busy);
-  return { ...load, routes: allocate(groups, available, load.selfHostedSaturated, count(env.ROUTE_PEER_SLOTS, 0)) };
+  const peerSlots = peerGroups
+    .filter((group) => !group.selfHostedFirst || load.selfHostedSaturated)
+    .reduce((sum, { slots }) => sum + slots, 0);
+  return { ...load, routes: allocate(groups, available, load.selfHostedSaturated, peerSlots) };
 }
 
 // Never fails the job: any error or the deadline leaves every output empty, which keeps the jobs on their self-hosted class.

@@ -8,6 +8,7 @@ import { BATCH_RUNS, LABEL, ROUTER, allocate, parseGroups, route, share } from '
 const script = fileURLToPath(new URL('./ci-route.mjs', import.meta.url));
 const REPOSITORY = 'openooxml/betteroffice';
 const CI_GROUPS = 'packages python native_viewer package_tests:2:self rust:self';
+const E2E_GROUPS = 'browser:4:self corpus:self';
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 
 const job = (status: string, label: string) => ({ status, labels: [label] });
@@ -92,7 +93,7 @@ describe('runner routing', () => {
     for (const [busy, saturated, routes] of cases) {
       const jobs = Array.from({ length: busy }, () => job('in_progress', LABEL));
       const { fetchImpl } = actions({ 1: saturated ? [...jobs, queuedFor(180)] : jobs });
-      const result = await route(env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_SLOTS: '0' }), fetchImpl, undefined, NOW);
+      const result = await route(env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_GROUPS: '' }), fetchImpl, undefined, NOW);
       expect(result.busy).toBe(busy);
       expect(result.selfHostedSaturated).toBe(saturated);
       expect(result.routes, `busy=${busy}, saturated=${saturated}`).toEqual(routes);
@@ -246,10 +247,10 @@ describe('runner routing', () => {
     }
   });
 
-  test('ROUTE_PEER_SLOTS scales free slots down to this workflow share', async () => {
+  test('ROUTE_PEER_GROUPS scales free slots down to this workflow share', async () => {
     const runs = { 1: Array(15).fill(job('in_progress', 'ubuntu-latest')) };
     const { fetchImpl } = actions(runs);
-    expect(await route(env({ ROUTE_PEER_SLOTS: '3' }), fetchImpl)).toMatchObject({
+    expect(await route(env({ ROUTE_PEER_GROUPS: 'browser:2 corpus' }), fetchImpl)).toMatchObject({
       busy: 15,
       routes: { packages: LABEL, python: '', package_tests: '', rust: '' },
     });
@@ -257,15 +258,35 @@ describe('runner routing', () => {
 
   test('the workflow share includes self-hosted-first demand only when saturated', async () => {
     const jobs = Array.from({ length: 13 }, () => job('in_progress', LABEL));
-    const settings = env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_SLOTS: '3' });
+    const settings = env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_GROUPS: E2E_GROUPS });
     const available = actions({ 1: jobs });
     const saturated = actions({ 1: [...jobs, queuedFor(180)] });
     expect((await route(settings, available.fetchImpl, undefined, NOW)).routes).toEqual({
-      packages: LABEL, python: LABEL, native_viewer: '', package_tests: '', rust: '',
-    });
-    expect((await route(settings, saturated.fetchImpl, undefined, NOW)).routes).toEqual({
       packages: LABEL, python: LABEL, native_viewer: LABEL, package_tests: '', rust: '',
     });
+    expect((await route(settings, saturated.fetchImpl, undefined, NOW)).routes).toEqual({
+      packages: LABEL, python: LABEL, native_viewer: '', package_tests: '', rust: '',
+    });
+  });
+
+  test('CI and E2E together stay within the free hosted slots on the same snapshot', async () => {
+    const groupSpecs = [[CI_GROUPS, E2E_GROUPS], [E2E_GROUPS, CI_GROUPS]] as const;
+    for (let busy = 0; busy <= 18; busy++) {
+      for (const saturated of [false, true]) {
+        const jobs = Array.from({ length: busy }, () => job('in_progress', LABEL));
+        const { fetchImpl } = actions({ 1: saturated ? [...jobs, queuedFor(180)] : jobs });
+        let claimed = 0;
+        for (const [spec, peerSpec] of groupSpecs) {
+          const settings = env({ ROUTE_GROUPS: spec, ROUTE_PEER_GROUPS: peerSpec });
+          const { routes, selfHostedSaturated } = await route(settings, fetchImpl, undefined, NOW);
+          expect(selfHostedSaturated).toBe(saturated);
+          for (const { name, slots } of parseGroups(spec)) {
+            if (routes[name] === LABEL) claimed += slots;
+          }
+        }
+        expect(claimed, `busy=${busy}, saturated=${saturated}`).toBeLessThanOrEqual(18 - busy);
+      }
+    }
   });
 
   test('free slots are the limit less the reserve less the busy jobs', async () => {
