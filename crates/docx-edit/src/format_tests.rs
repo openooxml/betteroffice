@@ -1198,16 +1198,13 @@ fn set_hyperlink_rebases_color_from_default_paragraph_font() {
     });
 }
 
-fn assert_hyperlink_add_changes_only_the_link(styles: &str) {
+const BOLD_RED_RUN_PROPERTIES: &str = r#"<w:b/><w:color w:val="FF0000"/>"#;
+const ARIAL_HYPERLINK_STYLE: &str = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr></w:style>"#;
+
+fn assert_hyperlink_add_changes_only_the_link(styles: &str, run_properties: &str) {
     let engine = EngineSession::new(9311);
-    seed_from_docx(
-        engine.doc(),
-        &document_with_styles(
-            r#"<w:p><w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>site</w:t></w:r></w:p>"#,
-            styles,
-        ),
-    )
-    .unwrap();
+    let body = format!("<w:p><w:r><w:rPr>{run_properties}</w:rPr><w:t>site</w:t></w:r></w:p>");
+    seed_from_docx(engine.doc(), &document_with_styles(&body, styles)).unwrap();
     let before = attrs(&engine);
     let ctx = EditCtx::local("", "");
     engine
@@ -1222,15 +1219,50 @@ fn assert_hyperlink_add_changes_only_the_link(styles: &str) {
 
 #[test]
 fn set_hyperlink_without_a_hyperlink_style_changes_only_the_link() {
-    assert_hyperlink_add_changes_only_the_link("");
+    assert_hyperlink_add_changes_only_the_link("", BOLD_RED_RUN_PROPERTIES);
 }
 
 #[test]
 fn set_hyperlink_with_a_hyperlink_paragraph_style_changes_only_the_link() {
-    assert_hyperlink_add_changes_only_the_link(PARAGRAPH_HYPERLINK_STYLE);
+    assert_hyperlink_add_changes_only_the_link(PARAGRAPH_HYPERLINK_STYLE, BOLD_RED_RUN_PROPERTIES);
     assert_hyperlink_add_changes_only_the_link(
         r#"<w:style w:type="paragraph" w:styleId="P"><w:name w:val="Hyperlink"/></w:style>"#,
+        BOLD_RED_RUN_PROPERTIES,
     );
+}
+
+#[test]
+fn set_hyperlink_with_rtl_style_changes_only_the_link() {
+    assert_hyperlink_add_changes_only_the_link(
+        r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:rtl/></w:rPr></w:style>"#,
+        "",
+    );
+}
+
+#[test]
+fn set_hyperlink_with_direct_font_override_changes_only_the_link() {
+    let styles = format!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="SimSun"/></w:rPr></w:style>{ARIAL_HYPERLINK_STYLE}"#,
+    );
+    assert_hyperlink_add_changes_only_the_link(&styles, r#"<w:rFonts w:eastAsia="MS Gothic"/>"#);
+}
+
+#[test]
+fn set_hyperlink_with_subscript_style_and_direct_superscript_changes_only_the_link() {
+    assert_hyperlink_add_changes_only_the_link(
+        r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:vertAlign w:val="subscript"/></w:rPr></w:style>"#,
+        r#"<w:vertAlign w:val="superscript"/>"#,
+    );
+}
+
+#[test]
+fn set_hyperlink_inherits_fonts_on_a_plain_run() {
+    let body = format!("<w:p><w:r><w:t>link</w:t></w:r></w:p>{WORD_LINK}");
+    assert_hyperlink_rebases_run_marks(&body, ARIAL_HYPERLINK_STYLE, |original, word, linked| {
+        assert!(original.get("fontFamily").is_none());
+        assert_eq!(word["fontFamily"]["ascii"], "Arial");
+        assert_eq!(linked["fontFamily"], word["fontFamily"]);
+    });
 }
 
 #[test]
@@ -1275,11 +1307,11 @@ fn set_hyperlink_matches_style_name_and_keeps_custom_run_formatting() {
         .unwrap();
     let second_para = attrs(&engine);
     assert_eq!(second_para[1].0, "Red");
-    assert_eq!(second_para[1].1["runStyle"]["styleId"], "af");
+    assert_eq!(second_para[1].1["hyperlink"]["href"], "https://example.org");
+    assert!(second_para[1].1["runStyle"].is_null());
     assert_eq!(second_para[1].1["textColor"]["rgb"], "FF0000");
     assert!(second_para[1].1["textColor"]["inheritedHyperlink"].is_null());
-    assert_eq!(second_para[1].1["underline"]["style"], "single");
-    assert_eq!(second_para[1].1["underline"]["inheritedHyperlink"], true);
+    assert!(second_para[1].1["underline"].is_null());
 
     assert_eq!(second_para[2].0, "Char");
     assert_eq!(second_para[2].1["runStyle"]["styleId"], "CustomChar");
