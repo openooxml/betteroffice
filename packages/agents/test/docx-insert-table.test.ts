@@ -15,10 +15,11 @@ async function styledFixture() {
 
 const section = (width: number) => `<w:sectPr><w:pgSz w:w="${width}" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`;
 
-async function bodyFixture(body: string) {
+async function bodyFixture(body: string, configure?: (zip: JSZip) => Promise<void>) {
   const zip = await JSZip.loadAsync(await editFixture());
   const xml = await zip.file('word/document.xml')!.async('string');
   zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?<\/w:body>/, `<w:body>${body}${section(12240)}</w:body>`));
+  await configure?.(zip);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
@@ -147,6 +148,59 @@ test('insert_table after a paragraph that follows a table keeps that paragraph w
   expect((await doc.verify()).reopened).toBe(true);
 }, 30_000);
 
+test('insert_table keeps trailing page and column breaks on the anchor', async () => {
+  for (const kind of ['page', 'column']) {
+    const br = `<w:br w:type="${kind}"/>`;
+    const anchor = `<w:p><w:r><w:t>Anchor</w:t>${br}</w:r></w:p>`;
+    for (const following of ['', '<w:p><w:r><w:t>Following</w:t></w:r></w:p>']) {
+      const doc = await open(await bodyFixture(anchor + following));
+      await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }] });
+
+      const saved = blocks(await documentXml(await doc.export()));
+      expect(saved.map(textOf)).toEqual(['Anchor', 'New', following ? 'Following' : '']);
+      expect(saved[0]).toContain(br);
+      expect(saved[2]).not.toContain(br);
+    }
+  }
+}, 30_000);
+
+test('insert_table gives a new paragraph the next style or Normal without anchor formatting', async () => {
+  const anchor = (style: string) => `<w:p><w:pPr><w:pStyle w:val="${style}"/><w:spacing w:after="480"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>Anchor</w:t></w:r></w:p>`;
+  const existing = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${tableCell('Existing')}</w:tr></w:tbl><w:p><w:r><w:t>Following</w:t></w:r></w:p>`;
+  const configure = async (zip: JSZip) => {
+    const styles = await zip.file('word/styles.xml')!.async('string');
+    zip.file('word/styles.xml', styles.replace('<w:next w:val="Normal"/>', '<w:next w:val="Quote"/>')
+      .replace('</w:styles>', '<w:style w:type="paragraph" w:styleId="Numbered"><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:styles>'));
+    const types = await zip.file('[Content_Types].xml')!.async('string');
+    zip.file('[Content_Types].xml', types.replace('</Types>', '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+    zip.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="numbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>'));
+    zip.file('word/numbering.xml', '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>');
+  };
+  for (const [style, following, expected] of [['Heading1', '', 'Quote'], ['Numbered', existing, 'Normal']]) {
+    const doc = await open(await bodyFixture(anchor(style) + following, configure));
+    await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }] });
+
+    const saved = blocks(await documentXml(await doc.export()));
+    expect(saved.map(textOf)).toEqual(following ? ['Anchor', 'New', '', 'Existing', 'Following'] : ['Anchor', 'New', '']);
+    expect(saved[0]).toContain(`<w:pStyle w:val="${style}"/>`);
+    expect(saved[2]).toContain(`<w:pStyle w:val="${expected}"/>`);
+    expect(saved[2]).not.toMatch(/<w:(numPr|outlineLvl|b)\b|w:after="480"/);
+  }
+}, 30_000);
+
+test('insert_table reuses a following paragraph that starts with an inline field', async () => {
+  const doc = await open(await bodyFixture(
+    '<w:p><w:r><w:t>Anchor</w:t></w:r></w:p>' +
+    '<w:p><w:fldSimple w:instr="DATE"><w:r><w:t>2026</w:t></w:r></w:fldSimple></w:p>',
+  ));
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Anchor').ref, rows: [['New']] }] });
+
+  const saved = blocks(await documentXml(await doc.export()));
+  expect(saved.map(textOf)).toEqual(['Anchor', 'New', '2026']);
+  expect(saved[2]).toContain('<w:fldSimple w:instr="DATE"');
+}, 30_000);
+
 test('insert_table takes the text width a set_section earlier in the batch leaves', async () => {
   const doc = await open(await editFixture());
   await doc.edit({
@@ -175,18 +229,42 @@ test('insert_table saves the table after an empty body anchor', async () => {
   }
 }, 30_000);
 
-test('insert_table saves the grid at the width of the section after the anchor', async () => {
+test('insert_table saves the middle section width at its start and within it', async () => {
   const doc = await open(await bodyFixture(
     `<w:p><w:pPr>${section(8640)}</w:pPr><w:r><w:t>Section end</w:t></w:r></w:p>` +
-    '<w:p><w:r><w:t>Next section</w:t></w:r></w:p>',
+    '<w:p><w:r><w:t>Middle anchor</w:t></w:r></w:p>' +
+    `<w:p><w:pPr>${section(13680)}</w:pPr><w:r><w:t>Middle end</w:t></w:r></w:p>` +
+    '<w:p><w:r><w:t>Final section</w:t></w:r></w:p>',
   ));
-  await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_table', after: item(doc, 'Section end').ref, rows: [['A', 'B']] }] });
+  await doc.edit({ version: doc.list().version, edits: [
+    { op: 'insert_table', after: item(doc, 'Section end').ref, rows: [['A', 'B']] },
+    { op: 'insert_table', after: item(doc, 'Middle anchor').ref, rows: [['C', 'D']] },
+  ] });
 
   const saved = blocks(await documentXml(await doc.export()));
-  expect(saved.map(textOf)).toEqual(['Section end', 'A|B', 'Next section']);
+  expect(saved.map(textOf)).toEqual(['Section end', 'A|B', 'Middle anchor', 'C|D', 'Middle end', 'Final section']);
   expect(saved[0]).toContain('<w:sectPr>');
-  expect(saved[1]).toContain('<w:tblW w:w="9360" w:type="dxa"/>');
-  expect(saved[1]).toContain('<w:gridCol w:w="4680"/><w:gridCol w:w="4680"/>');
+  for (const table of [saved[1], saved[3]]) {
+    expect(table).toContain('<w:tblW w:w="10800" w:type="dxa"/>');
+    expect(table).toContain('<w:gridCol w:w="5400"/><w:gridCol w:w="5400"/>');
+  }
+}, 30_000);
+
+test('insert_table rejects Unicode line and paragraph separators before applying the batch', async () => {
+  const doc = await open(await bodyFixture('<w:p><w:r><w:t>Anchor</w:t></w:r></w:p>'));
+  const before = await documentXml(await doc.export());
+  const version = doc.list().version;
+  const after = item(doc, 'Anchor').ref;
+  for (const separator of ['\u2028', '\u2029']) {
+    const error = await refusal(doc.edit({ version, edits: [
+      { op: 'insert_table', after, rows: [['Valid first edit']] },
+      { op: 'insert_table', after, rows: [[`a${separator}b`]] },
+    ] }));
+    expect(error.code).toBe('INVALID_ARGUMENT');
+    expect(error.message).toContain('one line of plain text');
+    expect(error.details).toMatchObject({ failedIndex: 1 });
+  }
+  expect(await documentXml(await doc.export())).toBe(before);
 }, 30_000);
 
 test('insert_table refuses XML-invalid cell text and leaves the saved batch unchanged', async () => {
