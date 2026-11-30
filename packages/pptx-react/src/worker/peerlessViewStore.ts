@@ -155,6 +155,7 @@ export const peerlessEchoStores = new WeakSet<PeerlessViewStore>();
 export function createPeerlessViewStore(
   client: PresentationCommandClient, painters: PeerlessViewPainters,
   { echoEnabled = false, onError }: { echoEnabled?: boolean; onError?(error: PptxFrameDecodeError | PptxCommandRefusedError): void } = {},
+  allowsSelection = () => true,
 ): PeerlessViewStore {
   const initial = client.state;
   const identity = { session: initial.session, incarnation: initial.incarnation, epoch: initial.epoch };
@@ -191,7 +192,7 @@ export function createPeerlessViewStore(
     ? { selection: initial.selection, run: initial.editState.toolbar.echoRun } : null;
   const echoContexts = new Map<number, NonNullable<typeof echoContext>>();
   let view: PeerlessViewSnapshot = {
-    confirmed: initial.frame ? decodeFrame(initial.frame) : null, selection: initial.selection, focused: false,
+    confirmed: initial.frame ? decodeFrame(initial.frame) : null, selection: allowsSelection() ? initial.selection : null, focused: false,
     caret: null, selectionRects: [], composition: null, echo: null, activeLine: null,
     activeContextBytes: 0, pending: [], waitingInputCount: 0,
     appliedThroughSeq: initial.throughSeq, presentedThroughSeq: initial.frame?.coversThroughSeq ?? initial.throughSeq,
@@ -219,6 +220,7 @@ export function createPeerlessViewStore(
   }
 
   function reference(predecessorSelection = false): PresentationCommandSelectionReference | null {
+    if (!allowsSelection()) return null;
     if (!known() || predecessorSelection && !localOnlySelection && localSelectionSeq > view.presentedThroughSeq) {
       const at: PresentationCommandSelectionReference = { source: 'afterSeq',
         seq: sharedInput ? chainTailInput?.ticket?.seq ?? selectionTailSeq : chainTail };
@@ -356,6 +358,7 @@ export function createPeerlessViewStore(
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
+    const selection = allowsSelection() ? ack.selection : null;
     if (ack.historyThroughSeq === ack.throughSeq) {
       localOnlySelection = false;
       localSelectionSeq = ack.throughSeq;
@@ -363,7 +366,7 @@ export function createPeerlessViewStore(
         ack.selection.storyId === view.composition.selection?.storyId
         ? { ...view.composition, selection: ack.selection } : null;
       if (!composition) compositionVisible = false;
-      view = { ...view, selection: ack.selection, composition };
+      view = { ...view, selection, composition };
       if (ack.activeSlideId !== null && ack.activeSlideId !== undefined &&
         (!remoteHistory || ack.activeSlideId !== view.confirmed?.frame.slideId)) {
         navigationReply = { seq: ack.throughSeq, slideId: ack.activeSlideId };
@@ -375,7 +378,7 @@ export function createPeerlessViewStore(
         outcome?.status !== 'refused' && outcome?.status !== 'cancelled' &&
         (!navigationReply || ack.throughSeq > navigationReply.seq)) navigationReply = { seq: ack.throughSeq, slideId };
     }
-    replies.set(ack.throughSeq, ack.selection);
+    replies.set(ack.throughSeq, selection);
     echoContexts.set(ack.throughSeq, { selection: ack.selection, run: ack.editState.toolbar.echoRun });
     const rejected = new Set(ack.outcomes.filter((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled')
       .map((outcome) => outcome.seq));
@@ -431,7 +434,7 @@ export function createPeerlessViewStore(
       }
     }
     if (!view.confirmed) {
-      view = { ...view, selection: ack.selection, presentedThroughSeq: ack.throughSeq,
+      view = { ...view, selection, presentedThroughSeq: ack.throughSeq,
         pending: view.pending.filter((record) => record.seq > ack.throughSeq) };
       replies.clear(); echoContexts.clear();
     }
@@ -480,7 +483,7 @@ export function createPeerlessViewStore(
       drain();
       return true;
     }
-    const selection = activation ? replies.get(frame.coversThroughSeq) ?? null
+    const selection = !allowsSelection() ? null : activation ? replies.get(frame.coversThroughSeq) ?? null
       : localOnlySelection || localSelectionSeq > frame.coversThroughSeq ? view.selection
       : replies.has(frame.coversThroughSeq) ? replies.get(frame.coversThroughSeq)! : view.selection;
     let confirmed: PeerlessConfirmedFrame;
@@ -764,7 +767,9 @@ export function createPeerlessViewStore(
     },
     setSelection(selection) {
       if (disposed || failure) return;
-      if (!known()) {
+      if (!allowsSelection()) {
+        if (selection || !view.selection) return;
+      } else if (!known()) {
         void store.dispatch({ kind: 'setSelection', payload: { selection, inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
         return;
       }
@@ -847,8 +852,8 @@ export function createPeerlessViewStore(
   if (echoEnabled) peerlessEchoStores.add(store);
   controllers.set(store, {
     install, known, reference, hit: (point, borderScale) => hitGeometry(geometry, point, undefined, borderScale),
-    navigate: (motion, extend) => navigateGeometry(geometry, view.selection, motion, extend),
-    inTableCell: () => pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false)),
+    navigate: (motion, extend) => allowsSelection() ? navigateGeometry(geometry, view.selection, motion, extend) : null,
+    inTableCell: () => allowsSelection() && (pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false))),
     finishComposition() {
       const composition = view.composition;
       const at = reference();

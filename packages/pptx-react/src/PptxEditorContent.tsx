@@ -588,7 +588,9 @@ export function PptxEditorContent({
   }, [canvasReview.reviewing]);
 
   const selectable = !readOnly || readOnlySelection;
-  useEffect(() => {
+  const selectableRef = useRef(selectable);
+  selectableRef.current = selectable;
+  useLayoutEffect(() => {
     if (selectable) return;
     pointerGestureRef.current = null;
     recentClickRef.current = null;
@@ -818,6 +820,7 @@ export function PptxEditorContent({
 
   const selectText = useCallback(
     (target: PptxTextSelectionTarget): boolean => {
+      if (!selectableRef.current) return false;
       const handle = handleRef.current;
       const current = modelRef.current;
       if (
@@ -908,6 +911,7 @@ export function PptxEditorContent({
       return showSlide(located.index, focus) ? null : 'layout-unavailable';
     },
     selectShape(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       if (!located || !findShape(located.slide.shapes, target.shapeId)) return 'missing-target';
       if (reviewingRef.current) return 'unsupported';
@@ -917,6 +921,7 @@ export function PptxEditorContent({
       return null;
     },
     selectText(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       const shape = located ? findShape(located.slide.shapes, target.shapeId) : null;
       if (!located || !shape?.textStories.some((story) => story.id === target.storyId)) {
@@ -2132,6 +2137,7 @@ export function PptxEditorContent({
       event.preventDefault();
       return;
     }
+    if (!selectable) return;
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
       !readOnlyRef.current &&
@@ -2222,7 +2228,7 @@ export function PptxEditorContent({
   ): { handled: boolean; selection: PptxTextSelection | null } => {
     const handle = handleRef.current;
     const unhandled = { handled: false, selection };
-    if (!handle || reviewingRef.current) return unhandled;
+    if (!handle || !selectableRef.current || reviewingRef.current) return unhandled;
     const start = Math.min(selection.anchor, selection.focus);
     const end = Math.max(selection.anchor, selection.focus);
     const edited = (next: PptxTextSelection | null) => ({ handled: true, selection: commit(next) });

@@ -178,7 +178,11 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const stage = useRef<HTMLDivElement>(null);
   const capturedPointer = useRef<number | null>(null);
   const slideFrame = useRef<HTMLDivElement>(null);
-  const { presentation, pending, failure } = usePeerlessPresentation(props, canvas);
+  const selectable = !props.readOnly || props.readOnlySelection !== false;
+  const selectableRef = useRef(selectable);
+  selectableRef.current = selectable;
+  const allowsSelection = useCallback(() => selectableRef.current, []);
+  const { presentation, pending, failure } = usePeerlessPresentation(props, canvas, allowsSelection);
   const chrome = pending ?? presentation;
   const subscribeStructure = useCallback((listener: () => void) => chrome?.store.subscribeStructure(listener) ?? (() => {}), [chrome]);
   const structureSnapshot = useCallback(() => chrome?.client.state.slides ?? null, [chrome]);
@@ -194,7 +198,6 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [empty]);
   const { toolbar, showToolbar } = props;
   const hiddenToolbarCommands = useHiddenToolbarCommands(props.hiddenToolbarCommands);
-  const selectable = !props.readOnly || props.readOnlySelection !== false;
   const [zoom, setZoom] = useState<number | 'fit'>(() => initialPptxZoom(props.initialZoom));
   const initialZoom = useRef(props.initialZoom);
   initialZoom.current = props.initialZoom;
@@ -217,7 +220,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const [, setPresentButtonRef] = useToolbarButtonRef(focus);
   const [, setProposalButtonRef] = useToolbarButtonRef(focus);
   const navigate = useCallback(() => { stage.current?.focus(); }, []);
-  const selection = usePeerlessTextSelection(presentation?.store ?? null, { canvas, presentation, focus });
+  const selection = usePeerlessTextSelection(selectable ? presentation?.store ?? null : null, { canvas, presentation, focus });
   const insertion = usePeerlessInsertion(presentation, canvas, focus);
   const [review, setReview] = useState<PeerlessReviewState>({ open: false, selectedId: null, diff: false, presenting: false });
   const previewSlide = useCallback((slideId: string) => {
@@ -252,7 +255,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     pictureOrigin.current = peerlessInsertionOrigin(presentation);
     if (pictureOrigin.current) picker.current?.click();
   }, [presentation]);
-  const shapes = usePeerlessShapeGestures(presentation?.store ?? null, { canvas, presentation });
+  const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const clearPressCursor = (stage: HTMLDivElement, pointerId: number) => {
     if (pointerId !== capturedPointer.current) return;
     stage.style.cursor = '';
@@ -265,6 +268,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   };
   useEffect(() => {
     if (canvas.current) canvas.current.style.cursor = insertion.tool !== 'select' ? 'crosshair' : 'default';
+    if (!selectable && stage.current && capturedPointer.current !== null) clearPressCursor(stage.current, capturedPointer.current);
   }, [insertion.tool, review.diff, selectable]);
   const save = useCallback(async () => {
     try {
@@ -291,10 +295,18 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [presentation]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
     openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng }, hiddenToolbarCommands);
-  useEffect(() => {
-    if (selectable || !presentation?.current || !presentation.store.getSnapshot().selection) return;
-    void presentation.store.dispatch({ kind: 'setSelection', payload: { selection: null,
-      inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
+  useLayoutEffect(() => {
+    if (selectable || !presentation?.current) return;
+    const { store, client } = presentation;
+    let active = true;
+    store.setSelection(null);
+    const clear = () => {
+      if (!active || !presentation.current || !client.state.selection) return;
+      void store.dispatch({ kind: 'setSelection', payload: { selection: null,
+        inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
+    };
+    void store.fence().then(clear, clear);
+    return () => { active = false; };
   }, [selectable, presentation]);
   const contextMenu = usePeerlessContextMenu(presentation, commands, stage, canvas, review.diff || !selectable, focus);
   const [workspace, available] = useDockArea(Boolean(props.plugins?.length));
@@ -304,7 +316,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   useLayoutEffect(() => {
     api.current = null;
     if (!presentation?.current || !canvas.current) return;
-    const value = createPeerlessEditorApi(presentation, canvas.current, focus, commands);
+    const value = createPeerlessEditorApi(presentation, canvas.current, focus, allowsSelection, commands);
     api.current = value;
     let current = true;
     let cleanup: void | (() => void);
@@ -323,8 +335,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       try { callbacks.current.onError?.(error); } catch {}
     });
     return () => { current = false; api.current = null; if (typeof cleanup === 'function') cleanup(); };
-  }, [presentation, focus, commands]);
-  const plugins = usePeerlessPluginHost(presentation, commands, canvas, api, props, review.diff, stage);
+  }, [presentation, focus, allowsSelection, commands]);
+  const plugins = usePeerlessPluginHost(presentation, commands, canvas, api, props, review.diff, stage, allowsSelection);
   useEffect(() => {
     const collaboration = props.collaboration;
     if (!presentation?.current || failure || !collaboration?.onReplica) return;
