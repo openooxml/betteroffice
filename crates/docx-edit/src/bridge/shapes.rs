@@ -15,15 +15,22 @@ use crate::fmath;
 
 const EMU_PER_INCH: f64 = 914_400.0;
 const PIXELS_PER_INCH: f64 = 96.0;
-const MAX_SHAPE_BODY_DEPTH: usize = 8;
+const MAX_SHAPE_BODY_DEPTH: usize = docx_parse::nesting::MAX_NESTING_CEILING;
+const MAX_SHAPE_INLINE_DEPTH: usize = docx_parse::nesting::MAX_INLINE_WRAPPERS;
 
-/// Shared styles for shape text lowering.
+/// Package context for drawing and field payloads.
 #[derive(Clone, Default)]
-pub struct ShapeStyles(Option<Arc<crate::seed::StyleResolver>>);
+pub struct ShapeStyles {
+    resolver: Option<Arc<crate::seed::StyleResolver>>,
+    pub(super) package_depth: usize,
+}
 
 impl ShapeStyles {
     pub(super) fn new(doc: &crate::EditingDoc) -> Self {
-        Self(doc.shape_style_resolver())
+        Self {
+            resolver: doc.shape_style_resolver(),
+            package_depth: doc.package_depth.get(),
+        }
     }
 }
 
@@ -31,18 +38,19 @@ impl std::fmt::Debug for ShapeStyles {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_tuple("ShapeStyles")
-            .field(&self.0.is_some())
+            .field(&self.resolver.is_some())
             .finish()
     }
 }
 
 impl PartialEq for ShapeStyles {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-            (None, None) => true,
-            _ => false,
-        }
+        self.package_depth == other.package_depth
+            && match (&self.resolver, &other.resolver) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -54,7 +62,7 @@ struct ShapeRunStyles<'a> {
 
 impl ShapeRunStyles<'_> {
     fn formatting(&self, run: &Value) -> RunFormatting {
-        let mut formatting = if let Some(source) = &self.env.shape_styles.0 {
+        let mut formatting = if let Some(source) = &self.env.shape_styles.resolver {
             let attributes =
                 crate::seed::payload(source.render_shape_run_attrs(run, self.paragraph.as_deref()))
                     .unwrap_or_default()
@@ -628,7 +636,7 @@ fn shape_paragraph(
     nested_sequences: &mut Vec<String>,
     env: &RenderEnv,
 ) -> ParagraphBlock {
-    let (mut values, paragraph_formatting) = if let Some(source) = &env.shape_styles.0 {
+    let (mut values, paragraph_formatting) = if let Some(source) = &env.shape_styles.resolver {
         let (properties, formatting) = source.render_paragraph(paragraph);
         let values: std::collections::BTreeMap<String, yrs::Any> = crate::seed::payload(properties)
             .unwrap_or_default()
@@ -674,7 +682,7 @@ fn shape_paragraph(
         attrs.list_marker_font_size = number_in(bullet, "size");
         attrs.list_marker_color = resolve_shape_color(bullet.get("color"), env);
     }
-    if env.shape_styles.0.is_some() {
+    if env.shape_styles.resolver.is_some() {
         let styled = super::lower_paragraph_attrs(
             &values,
             None,
@@ -688,7 +696,7 @@ fn shape_paragraph(
     } else {
         attrs.shading = shape_shading(field(paragraph, "formatting"), env);
     }
-    let defaults = if env.shape_styles.0.is_some() {
+    let defaults = if env.shape_styles.resolver.is_some() {
         super::paragraph_run_defaults(&values, super::paragraph_chain_size(env, &values), env)
     } else {
         RunFormatting::default()
@@ -752,7 +760,7 @@ fn shape_content_runs(
     nested_sequences: &mut Vec<String>,
     styles: &ShapeRunStyles<'_>,
 ) -> Vec<Run> {
-    if depth >= MAX_SHAPE_BODY_DEPTH {
+    if depth >= MAX_SHAPE_INLINE_DEPTH {
         skip_deep_content(content, nested_sequences);
         return Vec::new();
     }
@@ -826,7 +834,7 @@ fn skip_deep_content(content: &Value, nested_sequences: &mut Vec<String>) {
 /// A PAGE or NUMPAGES field stays a field, and a field too deep to lower a
 /// hyperlink's runs shows its cached text.
 fn projected_result(field_value: &Value, depth: usize) -> Option<&Vec<Value>> {
-    if depth + 2 >= MAX_SHAPE_BODY_DEPTH
+    if depth + 2 >= MAX_SHAPE_INLINE_DEPTH
         || matches!(
             string(field_value, "fieldType").as_deref(),
             Some("PAGE" | "NUMPAGES")
@@ -980,7 +988,7 @@ fn shape_document_runs(run: &Value, styles: &ShapeRunStyles<'_>) -> Vec<Run> {
                 let payload = crate::seed::chart_payload(chart, &Default::default());
                 let values = crate::seed::payload(payload).ok()?;
                 let values = values.into_iter().collect();
-                let chart = super::lower_chart_block(&values, None, env)?;
+                let chart = super::lower_chart_block(&values, None, env).ok()??;
                 let mut image = super::lower_image_values(&values, &formatting, env);
                 image.width = chart.width;
                 image.height = chart.height;
@@ -1301,49 +1309,7 @@ fn arrow(direction: &str) -> Vec<Value> {
     right
 }
 
-fn bent_connector(segments: usize) -> Vec<Value> {
-    if segments <= 2 {
-        return vec![
-            command("move", &[("x", 0.0), ("y", 0.0)]),
-            command("line", &[("x", 0.5), ("y", 0.0)]),
-            command("line", &[("x", 0.5), ("y", 1.0)]),
-            command("line", &[("x", 1.0), ("y", 1.0)]),
-        ];
-    }
-    let mut output = vec![command("move", &[("x", 0.0), ("y", 0.0)])];
-    for index in 1..segments {
-        let fraction = index as f64 / segments as f64;
-        let point = if index % 2 == 1 {
-            (
-                if index == 1 { 0.5 } else { fraction },
-                (index - 1) as f64 / segments as f64,
-            )
-        } else {
-            ((index - 1) as f64 / segments as f64, fraction)
-        };
-        output.push(command("line", &[("x", point.0), ("y", point.1)]));
-    }
-    output.push(command("line", &[("x", 1.0), ("y", 1.0)]));
-    output
-}
-
 fn curved_connector(segments: usize) -> Vec<Value> {
-    if segments <= 2 {
-        return vec![
-            command("move", &[("x", 0.0), ("y", 0.0)]),
-            command(
-                "cubic",
-                &[
-                    ("cp1x", 0.5),
-                    ("cp1y", 0.0),
-                    ("cp2x", 0.5),
-                    ("cp2y", 1.0),
-                    ("x", 1.0),
-                    ("y", 1.0),
-                ],
-            ),
-        ];
-    }
     let mut output = vec![command("move", &[("x", 0.0), ("y", 0.0)])];
     for index in 0..segments - 1 {
         let start = index as f64 / (segments - 1) as f64;
@@ -1484,11 +1450,6 @@ fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
         "star16" => star(16),
         "star24" => star(24),
         "star32" => star(32),
-        "bentConnector2" => bent_connector(2),
-        "bentConnector3" => bent_connector(3),
-        "bentConnector4" => bent_connector(4),
-        "bentConnector5" => bent_connector(5),
-        "curvedConnector2" => curved_connector(2),
         "curvedConnector3" => curved_connector(3),
         "curvedConnector4" => curved_connector(4),
         "curvedConnector5" => curved_connector(5),
@@ -1829,7 +1790,7 @@ mod tests {
             matches!(&page_runs[..], [Run::Field(field)] if field.field_type == "PAGE"),
             "{page_runs:?}"
         );
-        let nested = (0..6).fold(
+        let nested = (0..MAX_SHAPE_INLINE_DEPTH - 2).fold(
             reference,
             |inner, _| json!({"type": "inlineSdt", "content": [inner]}),
         );
