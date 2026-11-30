@@ -410,6 +410,7 @@ export class EditSession {
      */
     edit_text_resident(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, text?: string | null): string;
     /**
+     * Internal: the worker's input-method typing path, not for hosts.
      * [`Self::edit_text_resident`] of `text` typed at the cursor with the
      * cursor formatting `delta_json` (a [`Self::format_range`] delta), as
      * one edit that leaves what typing it and then formatting it with the

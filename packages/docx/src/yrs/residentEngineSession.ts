@@ -179,6 +179,7 @@ export type ResidentEngineSession = Pick<
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
+   * Internal: the worker's input-method typing path, not for hosts.
    * Types `text` over `range` (inserts it at a collapsed one) with the cursor formatting `delta`
    * as one edit, leaving what `replaceRange` or `insertText` and then `formatRange` of the typed
    * text with `delta` would. `null`, changing nothing, where it cannot (an edit spanning

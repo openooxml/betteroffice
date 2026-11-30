@@ -1788,6 +1788,7 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Internal: the worker's input-method typing path, not for hosts.
     /// [`Self::edit_text_resident`] of `text` typed at the cursor with the
     /// cursor formatting `delta_json` (a [`Self::format_range`] delta), as
     /// one edit that leaves what typing it and then formatting it with the
