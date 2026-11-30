@@ -727,6 +727,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
+ "memchr",
  "quick-xml",
  "serde",
 ]

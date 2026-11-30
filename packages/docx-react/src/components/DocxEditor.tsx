@@ -39,7 +39,7 @@ import type {
   YrsSession,
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
-import type { BundledFontProvider } from '@betteroffice/docx/layout';
+import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -196,6 +196,8 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from './DocxEditor/revisionGroups';
+import type { DocxRevision } from './DocxEditor/revisionGroups';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -346,6 +348,14 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * with collaboration. Default false.
    */
   previewFirstPage?: boolean;
+  /**
+   * Scripts whose bundled fallback face loads whole in the background once the document is open, so text typed in
+   * them later draws without waiting for its outlines, e.g. `['cjk-kr']`. The face is registered even when the
+   * document has no such text yet, so opening it also waits for the face's first slices (about 440 KB for Korean);
+   * layout is unchanged. Only sliced faces load this way (the CJK faces of `@betteroffice/fonts-cjk`), at the cost
+   * of their whole download (about 3.6 MB for Korean); other scripts are skipped. Worker-only editor only.
+   */
+  preloadFontScripts?: readonly FontScript[];
   /**
    * Accessible page DOM in the worker-only editor. `'full'` (default) places each line where
    * it is painted; `'text'` keeps only readable text, links and tables, which costs less but
@@ -582,6 +592,11 @@ export interface DocxEditorRef {
    * edit targets and `expectVersion` from this result.
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
+  /**
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
+   * Revisions owned by host proposals are left out.
+   */
+  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -797,7 +812,7 @@ export interface DocxEditorRef {
   /** Selects and reveals a comment's anchored range, returning false when it no longer exists. */
   scrollToComment: (commentId: number) => Promise<boolean>;
   /** Selects and reveals a revision's range, returning false when it no longer exists. */
-  scrollToChange: (revisionId: number) => Promise<boolean>;
+  scrollToChange: (revisionId: string | number) => Promise<boolean>;
   /** Inserts an anchored comment after pending input commits. Returns null in viewer sessions. */
   insertComment: (options: DocxCommentInsertion) => Promise<number | null>;
   /** Adds a reply to an existing comment. Returns null in viewer sessions. */

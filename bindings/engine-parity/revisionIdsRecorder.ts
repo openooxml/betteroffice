@@ -112,7 +112,11 @@ if (out) {
       const request = JSON.stringify(tree);
       const wire = withSessionRevisionIds(tree, write);
       if (typeof wire !== 'string') throw new Error('S13 revision ID recording requires a JSON wire');
-      const assigned: unknown = JSON.parse(wire);
+      const parsed: unknown = JSON.parse(wire);
+      const hasOrdinals =
+        Array.isArray(parsed) && parsed.length === 2 &&
+        parsed[0] !== null && typeof parsed[0] === 'object' && !Array.isArray(parsed[0]);
+      const assigned: unknown = hasOrdinals ? parsed[0] : parsed;
       const assignedSites = sites.map(({ path, placeholder }) => {
         const site = pointer(path);
         let id = assigned;
@@ -131,7 +135,8 @@ if (out) {
       writeFileSync(
         join(out, `${current?.name ?? 'save'}-${token}.json`),
         JSON.stringify({
-          document, request, session, wire, sites: assignedSites, reservations, used, max, outOfRange, skippedViews,
+          document, request, session, wire: hasOrdinals ? JSON.stringify(assigned) : wire,
+          sites: assignedSites, reservations, used, max, outOfRange, skippedViews,
         })
       );
       if (current) current.count += 1;
