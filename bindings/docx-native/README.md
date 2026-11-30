@@ -40,32 +40,38 @@ Browser imports throw; use `@betteroffice/docx` in browsers.
 
 ## Native vs WebAssembly
 
-Choose native for servers and CLIs in Node, Bun or Deno where a prebuilt binary exists; use WebAssembly in browsers or where an addon can't load.
+Choose native for Node.js, Bun or Deno servers and CLIs that can load the prebuilt addon. Use WebAssembly in browsers or when the addon is unavailable.
 
-Native is not generally faster for documents. On the 3.3 MB report it is slower: edits, save and export take 19 to 24% longer and peak memory is 2% higher. On the two smaller documents, edits are 15 to 34% faster and peak memory is 21 to 34% lower; layout is 25% faster on the 3,000-paragraph document and save 10% faster on the 0.6 MB document, while export on the 3,000-paragraph document is 9% slower. Open shows no clear difference on any document. Engine start-up is no faster.
+Native initializes, edits and saves faster and uses less peak memory on all three documents. On the 3,000-paragraph document, native had higher median layout and export times. The intervals show no clear difference for open, layout or export on that document. The repository fixtures are small, on the order of tens of kB, so their timing rows mostly reflect fixed per-call overhead.[^native-benchmark]
 
 | Document | Operation | WebAssembly | Native | Native / WebAssembly (95% CI) |
 |---|---|---:|---:|---:|
-| 3,000-paragraph document | Open | 136 ms | 143 ms | 1.07 (0.97 to 1.13, no clear difference) |
-| 3,000-paragraph document | Edits | 209 ms | 135 ms | 0.66 (0.64 to 0.79) |
-| 3,000-paragraph document | Save | 1,034 ms | 993 ms | 0.98 (0.96 to 1.08, no clear difference) |
-| 3,000-paragraph document | Layout | 1,144 ms | 842 ms | 0.75 (0.74 to 0.75) |
-| 3,000-paragraph document | Export | 135 ms | 137 ms | 1.09 (1.00 to 1.23) |
-| 3,000-paragraph document | Peak memory | 1,155 MiB | 907 MiB | 0.79 (0.75 to 0.80) |
-| 0.6 MB government document | Open | 112 ms | 100 ms | 0.93 (0.85 to 1.08, no clear difference) |
-| 0.6 MB government document | Edits | 18.3 ms | 16.0 ms | 0.85 (0.81 to 0.90) |
-| 0.6 MB government document | Save | 1,081 ms | 937 ms | 0.90 (0.87 to 0.94) |
-| 0.6 MB government document | Layout | 65.7 ms | 61.3 ms | 0.95 (0.92 to 1.01, no clear difference) |
-| 0.6 MB government document | Export | 106 ms | 119 ms | 0.98 (0.89 to 1.25, no clear difference) |
-| 0.6 MB government document | Peak memory | 479 MiB | 325 MiB | 0.66 (0.65 to 0.70) |
-| 3.3 MB government report | Open | 2,177 ms | 2,091 ms | 0.95 (0.90 to 1.01, no clear difference) |
-| 3.3 MB government report | Edits | 166 ms | 198 ms | 1.19 (1.01 to 1.31) |
-| 3.3 MB government report | Save | 22,099 ms | 27,957 ms | 1.24 (1.18 to 1.44) |
-| 3.3 MB government report | Layout | 1,107 ms | 1,203 ms | 1.08 (0.96 to 1.37, no clear difference) |
-| 3.3 MB government report | Export | 1,995 ms | 2,351 ms | 1.21 (1.13 to 1.40) |
-| 3.3 MB government report | Peak memory | 1,623 MiB | 1,669 MiB | 1.02 (1.02 to 1.03) |
+| 3,000-paragraph document | Init | 111.53 ms | 41.71 ms | 0.38 (0.32 to 0.45) |
+| 3,000-paragraph document | Open | 119.25 ms | 92.94 ms | 0.77 (0.71 to 1.10, no clear difference) |
+| 3,000-paragraph document | Edits | 253.56 ms | 160.02 ms | 0.63 (0.58 to 0.73) |
+| 3,000-paragraph document | Save | 680.90 ms | 435.99 ms | 0.68 (0.53 to 0.75) |
+| 3,000-paragraph document | Layout | 397.27 ms | 424.30 ms | 1.09 (0.66 to 1.14, no clear difference) |
+| 3,000-paragraph document | Export | 96.45 ms | 137.54 ms | 1.30 (0.98 to 1.56, no clear difference) |
+| 3,000-paragraph document | Peak RSS after warm-up | 559.21 MiB | 448.16 MiB | 0.80 (0.79 to 0.82) |
+| 3,000-paragraph document | Peak RSS at end | 603.21 MiB | 504.25 MiB | 0.84 (0.83 to 0.85) |
+| `structure.docx` (39.8 kB) | Init | 102.33 ms | 41.73 ms | 0.40 (0.35 to 0.43) |
+| `structure.docx` (39.8 kB) | Open | 43.76 ms | 32.82 ms | 0.68 (0.60 to 0.93) |
+| `structure.docx` (39.8 kB) | Edits | 5.96 ms | 3.73 ms | 0.63 (0.54 to 0.77) |
+| `structure.docx` (39.8 kB) | Save | 109.30 ms | 77.74 ms | 0.72 (0.58 to 0.84) |
+| `structure.docx` (39.8 kB) | Layout | 8.46 ms | 4.63 ms | 0.55 (0.50 to 0.63) |
+| `structure.docx` (39.8 kB) | Export | 39.83 ms | 26.73 ms | 0.66 (0.51 to 0.95) |
+| `structure.docx` (39.8 kB) | Peak RSS after warm-up | 244.00 MiB | 159.68 MiB | 0.65 (0.64 to 0.67) |
+| `structure.docx` (39.8 kB) | Peak RSS at end | 289.71 MiB | 166.75 MiB | 0.58 (0.55 to 0.59) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Init | 105.55 ms | 41.21 ms | 0.38 (0.35 to 0.42) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Open | 12.60 ms | 8.34 ms | 0.66 (0.59 to 0.75) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Edits | 29.69 ms | 18.42 ms | 0.63 (0.59 to 0.64) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Save | 124.65 ms | 83.40 ms | 0.68 (0.61 to 0.77) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Layout | 14.80 ms | 8.63 ms | 0.57 (0.49 to 0.66) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Export | 10.60 ms | 7.22 ms | 0.72 (0.59 to 0.82) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Peak RSS after warm-up | 293.05 MiB | 130.76 MiB | 0.45 (0.43 to 0.49) |
+| `continuous-title-page-at-page-break.docx` (23.1 kB) | Peak RSS at end | 333.75 MiB | 143.54 MiB | 0.43 (0.42 to 0.45) |
 
-Medians of 9 interleaved rounds on one 6-vCPU Linux machine with Node.js 24. A ratio below 1 favours native. Edits are 200 text inserts, layout is the whole document with one font, and export is Markdown. Timings varied by up to about 25% between rounds, so the ratios are steadier than the absolute values.
+[^native-benchmark]: Measured in November 2026 at commit `14e28e28b` on one 6-vCPU AMD EPYC Linux machine with Node.js v24.22.3. The harness ran 9 interleaved rounds in fresh processes (162 samples across all three formats), timing cold initialization and operations after warm-up, and reports engine medians and median paired ratios with 95% bootstrap intervals from 9 pairs per metric. [Reproduce the benchmark](../../scripts/compare/native-vs-wasm/README.md).
 
 ## Memory and untrusted input
 
