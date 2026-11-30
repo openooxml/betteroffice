@@ -382,7 +382,13 @@ fn a_note_is_remeasured_when_its_embedded_story_arrives() {
         para("00002702", &run("Original footnote")),
     );
     let bytes = Package::new(&body)
-        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &footnotes)
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &footnotes,
+        )
         .bytes();
     let engine = EngineSession::new(CLIENT);
     crate::seed_from_docx(engine.doc(), &bytes).unwrap();
