@@ -4057,6 +4057,12 @@ impl<'a> BodyCascade<'a> {
             })
     }
 
+    fn source_runs(&self, index: usize) -> Option<&'a [pptx_parse::TextRun]> {
+        self.primary
+            .and_then(|body| body.paragraphs.get(index))
+            .map(|paragraph| paragraph.runs.as_slice())
+    }
+
     fn paragraph_properties(
         &self,
         index: usize,
@@ -4807,6 +4813,7 @@ struct ParagraphSource<'a> {
     paragraph: &'a ContentParagraph,
     properties: ParagraphProperties,
     end_properties: Option<&'a RunProperties>,
+    source_runs: Option<&'a [pptx_parse::TextRun]>,
 }
 
 fn paragraph_sources<'a>(
@@ -4855,6 +4862,7 @@ fn paragraph_sources<'a>(
                 paragraph,
                 properties,
                 end_properties,
+                source_runs: cascade.source_runs(index),
             }
         }))
 }
@@ -4890,6 +4898,7 @@ fn resolve_content(
             paragraph,
             properties,
             end_properties,
+            source_runs,
         } = source;
         let language = properties
             .default_run
@@ -4897,11 +4906,17 @@ fn resolve_content(
             .and_then(|value| value.language.as_deref());
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
-        for run in &paragraph.runs {
+        for (run_index, run) in paragraph.runs.iter().enumerate() {
+            let run_style = run_style_with_source_alpha(
+                &run.style,
+                &run.text,
+                source_runs.and_then(|runs| runs.get(run_index)),
+                theme,
+            );
             let style = resolve_style(
                 renderer,
                 theme,
-                &run.style,
+                run_style.as_ref(),
                 properties.default_run.as_ref(),
                 substitutions,
             )?;
@@ -7490,6 +7505,33 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
         .filter(|effects| effects.outer_shadow.is_some())
 }
 
+fn run_style_with_source_alpha<'a>(
+    direct: &'a TextStyle,
+    text: &str,
+    source_run: Option<&pptx_parse::TextRun>,
+    theme: &Theme,
+) -> std::borrow::Cow<'a, TextStyle> {
+    let Some(color) = direct.color.as_deref() else {
+        return std::borrow::Cow::Borrowed(direct);
+    };
+    let hex = color.strip_prefix('#').unwrap_or(color);
+    if hex.len() != 6 {
+        return std::borrow::Cow::Borrowed(direct);
+    }
+    let Some(source_run) = source_run.filter(|run| run.text == text) else {
+        return std::borrow::Cow::Borrowed(direct);
+    };
+    let Some(painted) = resolve_paint_color(source_run.properties.color.as_ref(), theme) else {
+        return std::borrow::Cow::Borrowed(direct);
+    };
+    if painted.len() == 9 && painted[1..7].eq_ignore_ascii_case(hex) {
+        let mut styled = direct.clone();
+        styled.color = Some(painted);
+        return std::borrow::Cow::Owned(styled);
+    }
+    std::borrow::Cow::Borrowed(direct)
+}
+
 /// A run that carries an `a:hlinkClick` is drawn in the theme's `hlink` colour
 /// and underlined, over whatever the placeholder would otherwise give it.
 fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle {
@@ -7498,7 +7540,7 @@ fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle
         bold: properties.bold,
         italic: properties.italic,
         font_size_pt: properties.font_size_pt,
-        color: resolve_color_value_to_hex_with_theme(properties.color.as_ref(), Some(theme))
+        color: resolve_paint_color(properties.color.as_ref(), theme)
             .or_else(|| linked.then(|| format!("#{}", get_theme_color(Some(theme), "hlink")))),
         font_family: properties.font_family.clone(),
         underline: properties
@@ -16145,6 +16187,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolved_fallback.color, "#11223380");
+        assert_eq!(
+            style_from_properties(&fallback, &theme).color.as_deref(),
+            Some("#11223380")
+        );
+
+        let body_with_alpha = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![pptx_parse::TextRun {
+                    text: "MasterAlpha".to_owned(),
+                    properties: fallback,
+                    line_break: false,
+                    field_type: None,
+                    field_id: None,
+                }],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let rendered_master = text_columns_slide(body_with_alpha);
+        let master_colors: Vec<&str> = rendered_master
+            .display_list
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::TextBox { paragraphs, .. } => Some(paragraphs),
+                _ => None,
+            })
+            .flat_map(|paragraphs| paragraphs.iter().flat_map(|paragraph| &paragraph.runs))
+            .filter(|run| run.text == "MasterAlpha")
+            .map(|run| run.color.as_str())
+            .collect();
+        assert_eq!(master_colors, ["#11223380"]);
+
+        let mut source = pptx_parse::parse_pptx(FIXTURE).unwrap();
+        let part = "ppt/slides/slide1.xml";
+        let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="4243" name="AlphaShape"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="112233"><a:alpha val="50000"/></a:srgbClr></a:solidFill></a:rPr><a:t>LoadedAlpha</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let xml = std::str::from_utf8(source.part_bytes(part).unwrap())
+            .unwrap()
+            .replace("</p:spTree>", &format!("{shape}</p:spTree>"));
+        assert!(source.replace_part(part, xml.into_bytes()));
+        let bytes = pptx_parse::write_pptx(&source).unwrap();
+        let loaded_session = DeckSession::open(&bytes, 8_034).unwrap();
+        let rendered_body = renderer
+            .layout_slide(
+                loaded_session.package(),
+                &loaded_session.snapshot().unwrap(),
+                0,
+            )
+            .unwrap();
+        let body_colors: Vec<&str> = rendered_body
+            .display_list
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::TextBox { paragraphs, .. } => Some(paragraphs),
+                _ => None,
+            })
+            .flat_map(|paragraphs| paragraphs.iter().flat_map(|paragraph| &paragraph.runs))
+            .filter(|run| run.text == "LoadedAlpha")
+            .map(|run| run.color.as_str())
+            .collect();
+        assert_eq!(body_colors, ["#11223380"]);
     }
 
     #[test]
@@ -16333,6 +16437,145 @@ mod tests {
     }
 
     #[test]
+    fn fit_to_box_respects_fit_epsilon_without_shrinking_font() {
+        let renderer = renderer();
+        let package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let body = TextBody {
+            wrap: Some(false),
+            inset_left: Some(0),
+            inset_right: Some(0),
+            inset_top: Some(0),
+            inset_bottom: Some(0),
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![pptx_parse::TextRun {
+                    text: "ExactWidth".to_owned(),
+                    properties: RunProperties {
+                        font_size_pt: Some(18.0),
+                        ..RunProperties::default()
+                    },
+                    line_break: false,
+                    field_type: None,
+                    field_id: None,
+                }],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let cascade = BodyCascade {
+            fit_to_box: true,
+            primary: Some(&body),
+            layout: None,
+            master: None,
+            master_slide: None,
+            default_style: &[],
+            default_paragraph: None,
+            placeholder: None,
+            style_color: None,
+        };
+        let make_builder = || LayoutBuilder {
+            renderer: &renderer,
+            slide_part_paths: &[],
+            package: &package,
+            theme: &theme,
+            format_scheme: &format_scheme,
+            theme_part_path: None,
+            master: None,
+            master_other_style_levels: None,
+            layout: None,
+            parsed_slide: Some(&package.slides[0]),
+            shape_filter: None,
+            primitives: Vec::new(),
+            alt_text: BTreeMap::new(),
+            alt_scope: AltScope::default(),
+            title_shape: None,
+            hit_regions: Vec::new(),
+            autofit: HashMap::new(),
+            substitutions: SubstitutionLog::default(),
+            shape_count: 0,
+            line_count: 0,
+            chart_budget: MAX_CHART_PRIMITIVES,
+            link_budget: LinkBudget::default(),
+            metafile_budget: MAX_METAFILE_PRIMITIVES,
+            metafile_bytes: 32 * 1024 * 1024,
+            metafiles: HashMap::new(),
+            media_parts: None,
+            chart_parts: None,
+            slide_number: 1,
+            slide_width: 960.0,
+            slide_height: 540.0,
+            background_paint: None,
+            background_picture: None,
+        };
+        let content = content_from_body("fit-test", &body, &theme, 1, None);
+        let mut substitutions = SubstitutionLog::default();
+        let resolved =
+            resolve_content(&renderer, &theme, &content, cascade, &mut substitutions).unwrap();
+        let wide_rect = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 200.0,
+        };
+        let wide_builder = make_builder();
+        let measured = wide_builder
+            .layout_text_columns(&resolved, wide_rect, cascade, 1.0)
+            .unwrap();
+        let line_width = measured.lines[0].width;
+
+        let mut within_builder = make_builder();
+        within_builder
+            .render_text_box(
+                1,
+                "fit-within",
+                PxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: line_width - FIT_EPSILON_PX * 0.5,
+                    h: 200.0,
+                },
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content_from_body("fit-within", &body, &theme, 1, None),
+                cascade,
+            )
+            .unwrap();
+        let Some(Primitive::TextBox {
+            paragraphs, lines, ..
+        }) = within_builder.primitives.pop()
+        else {
+            panic!("expected TextBox");
+        };
+        assert_eq!(lines.len(), 1);
+        assert!((paragraphs[0].runs[0].font_size_pt - 18.0).abs() < 0.01);
+
+        let mut over_builder = make_builder();
+        over_builder
+            .render_text_box(
+                2,
+                "fit-over",
+                PxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: line_width - FIT_EPSILON_PX * 2.0,
+                    h: 200.0,
+                },
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content_from_body("fit-over", &body, &theme, 1, None),
+                cascade,
+            )
+            .unwrap();
+        let Some(Primitive::TextBox { paragraphs, .. }) = over_builder.primitives.pop() else {
+            panic!("expected TextBox");
+        };
+        assert!(paragraphs[0].runs[0].font_size_pt < 18.0);
+    }
+
+    #[test]
     fn font_limit_allows_up_to_64mb_and_rejects_above() {
         assert_eq!(MAX_FONT_BYTES, 64 * 1024 * 1024);
         let mut renderer = SlideRenderer::new();
@@ -16354,6 +16597,14 @@ mod tests {
             renderer.register_fallback_font("Oversized", false, false, bytes.as_slice()),
             Err(RenderError::ResourceLimit(_))
         ));
+        let above_limit = renderer
+            .register_font("Oversized", false, false, bytes.as_slice())
+            .unwrap_err();
+        assert!(
+            above_limit
+                .to_string()
+                .contains(&MAX_FONT_BYTES.to_string())
+        );
     }
 }
 
