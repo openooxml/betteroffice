@@ -3488,10 +3488,9 @@ impl<'a> LayoutBuilder<'a> {
                 .fold(1.0_f32, f32::max);
             let minimum_scale = 1.0 / largest_font;
             while laid_out.total_height > content_rect.h
-                || laid_out
-                    .lines
-                    .iter()
-                    .any(|line| line.x + line.width > content_rect.x + content_rect.w)
+                || laid_out.lines.iter().any(|line| {
+                    line.x + line.width > content_rect.x + content_rect.w + FIT_EPSILON_PX
+                })
             {
                 let next_scale = (scale * 0.8).max(minimum_scale);
                 if next_scale >= scale {
@@ -6627,7 +6626,7 @@ fn wrap_clusters(
             if cluster.text != "\n"
                 && !cluster.tab
                 && !cluster.text.chars().all(char::is_whitespace)
-                && line_width + cluster.width - cluster.tracking > width + FIT_EPSILON_PX
+                && line_width + cluster.width - cluster.tracking > width + FIT_EPSILON_PX / 2.0
                 && cursor > start
             {
                 end = last_break
@@ -8290,8 +8289,9 @@ fn normalize_family(value: &str) -> String {
 }
 
 fn valid_color(value: &str) -> bool {
-    let value = value.strip_prefix('#').unwrap_or(value);
-    matches!(value.len(), 6 | 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    (hex.len() == 6 || hex.len() == 8 && value.starts_with('#'))
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn points_to_px(value: f32) -> f32 {
@@ -16112,6 +16112,7 @@ mod tests {
     #[test]
     fn resolve_style_preserves_alpha_in_text_color() {
         assert!(valid_color("#112233"));
+        assert!(valid_color("112233"));
         assert!(valid_color("#11223380"));
         assert!(!valid_color("#11223"));
         assert!(!valid_color("#1122334455"));
@@ -16147,6 +16148,25 @@ mod tests {
     }
 
     #[test]
+    fn resolve_style_rejects_unprefixed_eight_digit_color() {
+        assert!(!valid_color("11223380"));
+
+        let direct = TextStyle {
+            color: Some("11223380".to_owned()),
+            ..TextStyle::default()
+        };
+        let resolved = resolve_style(
+            &renderer(),
+            &Theme::default(),
+            &direct,
+            None,
+            &mut SubstitutionLog::default(),
+        )
+        .unwrap();
+        assert_eq!(resolved.color, "#000000");
+    }
+
+    #[test]
     fn wrap_clusters_tolerates_fit_epsilon_without_spurious_wrap() {
         let renderer = renderer();
         let mut substitutions = SubstitutionLog::default();
@@ -16174,7 +16194,7 @@ mod tests {
 
         let mut within_epsilon = vec![
             make_cluster("a", 50.0, true),
-            make_cluster("b", 50.0 + FIT_EPSILON_PX * 0.5, false),
+            make_cluster("b", 50.004, false),
         ];
         assert_eq!(
             wrap_clusters(&mut within_epsilon, 100.0, 0.0, 0.0, &[], 48.0),
@@ -16191,14 +16211,149 @@ mod tests {
         );
     }
 
+    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
+        let renderer = SlideRenderer::new();
+        let package = PptxPackage::default();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = LayoutBuilder {
+            renderer: &renderer,
+            slide_part_paths: &[],
+            package: &package,
+            theme: &theme,
+            format_scheme: &format_scheme,
+            theme_part_path: None,
+            master: None,
+            master_other_style_levels: None,
+            layout: None,
+            parsed_slide: None,
+            shape_filter: None,
+            primitives: Vec::new(),
+            alt_text: BTreeMap::new(),
+            alt_scope: AltScope::default(),
+            title_shape: None,
+            hit_regions: Vec::new(),
+            autofit: HashMap::new(),
+            substitutions: SubstitutionLog::default(),
+            shape_count: 0,
+            line_count: 0,
+            chart_budget: 0,
+            link_budget: LinkBudget::default(),
+            metafile_budget: 0,
+            metafile_bytes: 0,
+            metafiles: HashMap::new(),
+            media_parts: None,
+            chart_parts: None,
+            slide_number: 1,
+            slide_width: 400.0,
+            slide_height: 400.0,
+            background_paint: None,
+            background_picture: None,
+        };
+        let metrics = family_metrics("aptos", false, false).unwrap();
+        let body = TextBody {
+            inset_left: Some(0),
+            inset_top: Some(0),
+            inset_right: Some(0),
+            inset_bottom: Some(0),
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: [("a", 50.0), ("b", second_width)]
+                    .into_iter()
+                    .map(|(text, width)| {
+                        let advance = f64::from(family_cluster_advance(metrics, text).unwrap());
+                        pptx_parse::TextRun {
+                            text: text.to_owned(),
+                            properties: RunProperties {
+                                font_size_pt: Some(width / (advance * CSS_PIXELS_PER_POINT)),
+                                font_family: Some("Aptos".to_owned()),
+                                ..RunProperties::default()
+                            },
+                            field_id: None,
+                            field_type: None,
+                            line_break: false,
+                        }
+                    })
+                    .collect(),
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let mut content = content_from_body("fit", &body, &theme, 1, None);
+        content.refit_autofit = refit_autofit;
+        let rect = PxRect {
+            x: 100.0,
+            y: 0.0,
+            w: 100.0,
+            h: 300.0,
+        };
+        let lines = builder
+            .render_text_box(
+                1,
+                "fit",
+                rect,
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content,
+                BodyCascade {
+                    fit_to_box: !refit_autofit,
+                    ..cell_cascade(&body, &body)
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .lines;
+        if refit_autofit {
+            assert_eq!(
+                builder.autofit.get("inherited:fit"),
+                Some(&TextAutofit::Normal {
+                    font_scale: Some(1.0),
+                    line_space_reduction: Some(0.0),
+                })
+            );
+        }
+        lines
+    }
+
+    #[test]
+    fn smartart_fit_accepts_a_line_within_the_wrap_tolerance() {
+        let lines = layout_near_fit_boundary(50.004, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].x, 100.0);
+        assert!((lines[0].width - 100.004).abs() < 0.0001);
+    }
+
+    #[test]
+    fn normal_autofit_accepts_a_line_within_the_wrap_tolerance() {
+        let lines = layout_near_fit_boundary(50.004, true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].x, 100.0);
+        assert!((lines[0].width - 100.004).abs() < 0.0001);
+        assert_eq!(layout_near_fit_boundary(50.006, true).len(), 2);
+    }
+
     #[test]
     fn font_limit_allows_up_to_64mb_and_rejects_above() {
         assert_eq!(MAX_FONT_BYTES, 64 * 1024 * 1024);
         let mut renderer = SlideRenderer::new();
-        let err = renderer
-            .register_font("Oversized", false, false, vec![0u8; MAX_FONT_BYTES + 1])
-            .unwrap_err();
-        assert!(err.to_string().contains(&MAX_FONT_BYTES.to_string()));
+        let bytes = vec![0u8; MAX_FONT_BYTES + 1];
+        let at_limit = &bytes[..MAX_FONT_BYTES];
+        assert!(matches!(
+            renderer.register_font("Boundary", false, false, at_limit),
+            Err(RenderError::Font(_))
+        ));
+        assert!(matches!(
+            renderer.register_fallback_font("Boundary", false, false, at_limit),
+            Err(RenderError::Font(_))
+        ));
+        assert!(matches!(
+            renderer.register_font("Oversized", false, false, bytes.as_slice()),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(matches!(
+            renderer.register_fallback_font("Oversized", false, false, bytes.as_slice()),
+            Err(RenderError::ResourceLimit(_))
+        ));
     }
 }
 

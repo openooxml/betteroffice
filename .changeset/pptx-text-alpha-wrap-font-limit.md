@@ -5,4 +5,4 @@
 "@betteroffice/rust-crates": patch
 ---
 
-Preserves alpha transparency in PPTX text colors, prevents spurious line wraps from sub-pixel rounding at text box edges, and raises the per-font registration limit from 32 MB to 64 MB for large CJK font files.
+PPTX text preserves transparency from DrawingML fallback colors and `#RRGGBBAA` colors. Lines within a hundredth of a pixel of fitting stay on one line, and fonts up to 64 MB can be registered.
