@@ -1,5 +1,6 @@
 import gc
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -145,6 +146,40 @@ def test_add_text_box_creates_an_editable_story(deck):
     assert (added.x, added.y, added.width, added.height) == (100, 200, 1000, 500)
     assert added.text == "Hello"
     assert added.stories[0].paragraphs[0].runs[0].bold is True
+
+
+def test_add_text_box_supports_autofit_and_text_insets(deck):
+    edit = deck.add_text_box(
+        0,
+        x=100,
+        y=200,
+        width=914400,
+        height=457200,
+        text="62%",
+        font_size=72.0,
+        autofit="normal",
+        text_insets={"left": 0, "top": 0, "right": 0, "bottom": 0},
+    )
+    added = deck[0].shapes[edit.index]
+    assert added.autofit == "normal"
+    assert added.text_insets == {"left": 0, "top": 0, "right": 0, "bottom": 0}
+
+    with pytest.raises(ValueError, match="autofit"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", autofit="shrink")
+    with pytest.raises(ValueError, match="text_insets"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"bad": 0})
+    with pytest.raises(TypeError, match="bool"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": True})
+    with pytest.raises(ValueError, match=r"textInsets\.left"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": -1})
+
+
+def test_text_insets_annotations_without_a_stub_only_type():
+    annotation = bo.Presentation.add_text_box.__annotations__["text_insets"]
+    assert annotation.strip("'\"") == "Mapping[str, object] | None"
+    stub = Path(bo.__file__).with_name("_betteroffice_pptx.pyi").read_text(encoding="utf-8")
+    assert "class TextInsets(" not in stub
+    assert "text_insets: dict[str, Any] | None" in stub
 
 
 def test_add_shape_applies_preset_defaults(deck):
