@@ -132,6 +132,7 @@ import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  selectedYrsToolbarCells,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
   type FormattingAction,
@@ -1173,7 +1174,11 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             }
             return syncYrsInputState(true);
           }
-          if (selection && !selection.context.hasSelection) {
+          if (
+            selection &&
+            !selection.context.hasSelection &&
+            !selectedYrsToolbarCells(yrsCore.session, selection.range)
+          ) {
             const storedAction = storedYrsToolbarFormatting(selection.context, action);
             if (storedAction) {
               yrsInputRef.current?.applyStoredFormatting(storedAction);
@@ -1304,19 +1309,20 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             let range = existing?.range ?? selected;
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
-            if ((collapsed || existing) && command.displayText) {
+            const displayText = command.displayText || (collapsed ? command.href : undefined);
+            if ((collapsed || existing) && displayText) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
                 start: { paraId: at.paraId, offset: at.offset },
-                end: { paraId: at.paraId, offset: at.offset + command.displayText.length },
+                end: { paraId: at.paraId, offset: at.offset + displayText.length },
               };
               if (existing) {
-                const receipt = session.replaceRange(range, command.displayText, structuralAuthor);
+                const receipt = session.replaceRange(range, displayText, structuralAuthor);
                 range = receipt.range ?? insertedRange;
               } else {
                 range =
-                  session.insertText(at, command.displayText, structuralAuthor).range ??
+                  session.insertText(at, displayText, structuralAuthor).range ??
                   insertedRange;
               }
             }

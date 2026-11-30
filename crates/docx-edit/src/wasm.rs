@@ -104,6 +104,13 @@ fn js_err(error: impl std::fmt::Display) -> JsValue {
 impl From<EngineError> for JsValue {
     fn from(error: EngineError) -> Self {
         match error.kind {
+            EngineErrorKind::Message
+                if docx_parse::nesting::nesting_depth_part(&error.message).is_some() =>
+            {
+                let value = js_sys::Error::new(&error.message);
+                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
+                value.into()
+            }
             EngineErrorKind::PeerMetadata { code } => {
                 let value = js_sys::Error::new(&error.message);
                 value.set_name("PeerMetadataError");
@@ -777,10 +784,16 @@ impl EditSession {
     /// `{"upem":n,"cmds":[{"t":"M"|"L"|"Q"|"C"|"Z", …}]}` — commands in font
     /// units, y-up. `font_id` comes from
     /// [`EditSession::register_measure_font`] and `glyph_id` from shaping.
-    /// Errors when the glyph cannot be extracted.
-    pub fn outline_glyph_json(&self, font_id: u32, glyph_id: u32) -> Result<String, JsValue> {
+    /// `synthetic_bold` widens the contours of a regular face that has no bold
+    /// cut without changing metrics. Errors when the glyph cannot be extracted.
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String, JsValue> {
         self.core
-            .outline_glyph_json(font_id, glyph_id)
+            .outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
             .map_err(JsValue::from)
     }
 
@@ -2848,6 +2861,18 @@ impl EditSession {
         self.core.story_segments(story).map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
+        self.core
+            .paragraph_segments(story, para_id)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn work_counts(&self) -> String {
+        self.core.work_counts()
+    }
+
     /// `story_segments` split after each pilcrow into units, as one hex digest
     /// per unit: `["digest", …]`. Equal digests mean equal segments.
     pub fn story_segment_unit_digests(&self, story: &str) -> Result<String, JsValue> {
@@ -3053,20 +3078,20 @@ impl EditSession {
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_structured_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
 /// [`export_docx_structured_json`] rendered as Markdown.
 #[wasm_bindgen]
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::list_content_controls_json`]. No session is created.
 #[wasm_bindgen]
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(js_err)
+    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes that match `query` exactly.
@@ -3076,14 +3101,15 @@ pub fn find_docx_content_controls_json(
     query: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::find_docx_content_controls_json(bytes, query, options).map_err(js_err)
+    crate::session::free::find_docx_content_controls_json(bytes, query, options)
+        .map_err(JsValue::from)
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
 /// `options` is `{"maxBytes"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
@@ -3093,7 +3119,8 @@ pub fn render_docx_markdown_with_pages_json(
     content: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_with_pages_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_with_pages_json(content, options)
+        .map_err(JsValue::from)
 }
 
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when
@@ -4464,8 +4491,8 @@ mod tests {
                     .display_range_rects_region_json("body", "", 1.0, 9.0)
                     .unwrap(),
             ));
-            record(parse(session.outline_glyph_json(0, 36).unwrap()));
-            record(parse(session.outline_glyph_json(1, 36).unwrap()));
+            record(parse(session.outline_glyph_json(0, 36, None).unwrap()));
+            record(parse(session.outline_glyph_json(1, 36, None).unwrap()));
             let pages = parse(
                 session
                     .export_structured_with_pages_json(
@@ -4496,7 +4523,7 @@ mod tests {
                     .unwrap(),
             );
             record(private["content"]["layout"]["fragments"].clone());
-            record(parse(session.outline_glyph_json(0, 36).unwrap()));
+            record(parse(session.outline_glyph_json(0, 36, None).unwrap()));
             session.set_display_window(0, 0);
             session
                 .layout_document_with_regions_retained_json(&request)
@@ -4521,7 +4548,7 @@ mod tests {
             b.layout_document_with_regions_retained_json(&b_request)
                 .unwrap();
             b.build_display_list_frame("{}", 0.0).unwrap();
-            b.outline_glyph_json(1, 36).unwrap();
+            b.outline_glyph_json(1, 36, None).unwrap();
         };
         b_round();
         assert_eq!(drive(&open(83.0), [LIBERATION, CARLITO], &b_round), a_alone);

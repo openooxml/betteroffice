@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use pptx_edit::{
-    CommentFlavor, DeckSession, EditCtx, EditError, PresetShapeDraft, ShapeRect, TextStyle,
+    CommentFlavor, DeckSession, EditCtx, EditError, PresetShapeDraft, ShapeDraft, ShapeRect,
+    TextAutofitMode, TextInsets, TextStyle,
 };
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1564,6 +1565,8 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
                     rect,
                     text: text.to_owned(),
                     style: TextStyle::default(),
+                    autofit: None,
+                    text_insets: None,
                 },
             )
             .unwrap();
@@ -1610,6 +1613,106 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
 }
 
 #[test]
+fn text_box_insets_validate_coordinate32_bounds() {
+    let session = open();
+    let slide_id = session.snapshot().unwrap().slides[1].id.clone();
+    let max = i64::from(i32::MAX);
+    let mut draft = ShapeDraft {
+        name: "Inset boundary".to_owned(),
+        rect: ShapeRect {
+            x: 100_000,
+            y: 200_000,
+            width: 3_000_000,
+            height: 500_000,
+        },
+        text: "Boundary".to_owned(),
+        style: TextStyle::default(),
+        autofit: None,
+        text_insets: Some(TextInsets {
+            left: Some(max),
+            ..TextInsets::default()
+        }),
+    };
+    session.add_text_box(&context(), &slide_id, &draft).unwrap();
+    let saved = parts(&session.save().unwrap());
+    let slide_xml = part_text(&saved, "ppt/slides/slide2.xml");
+    assert!(slide_xml.contains(r#"<a:bodyPr lIns="2147483647"/>"#));
+
+    let before = session.snapshot().unwrap();
+    for left in [max + 1, i64::from(i32::MIN) - 1] {
+        draft.text_insets = Some(TextInsets {
+            left: Some(left),
+            ..TextInsets::default()
+        });
+        let result = session.add_text_box(&context(), &slide_id, &draft);
+        assert!(
+            matches!(&result, Err(EditError::InvalidGeometry(_))),
+            "expected InvalidGeometry for lIns={left}, got {result:?}"
+        );
+        assert_eq!(session.snapshot().unwrap(), before);
+    }
+}
+
+#[test]
+fn added_text_box_autofit_and_insets_survive_reopen() {
+    let session = open();
+    let slide_id = session.snapshot().unwrap().slides[1].id.clone();
+    let boxes = [
+        (
+            "Normal autofit",
+            TextAutofitMode::Normal,
+            TextInsets {
+                left: Some(0),
+                top: Some(9_525),
+                right: Some(19_050),
+                bottom: Some(28_575),
+            },
+        ),
+        (
+            "Explicit no autofit",
+            TextAutofitMode::None,
+            TextInsets {
+                left: Some(38_100),
+                ..TextInsets::default()
+            },
+        ),
+    ];
+    for (name, autofit, insets) in boxes {
+        session
+            .add_text_box(
+                &context(),
+                &slide_id,
+                &ShapeDraft {
+                    name: name.to_owned(),
+                    rect: ShapeRect {
+                        x: 100_000,
+                        y: 200_000,
+                        width: 3_000_000,
+                        height: 500_000,
+                    },
+                    text: "Saved text".to_owned(),
+                    style: TextStyle::default(),
+                    autofit: Some(autofit),
+                    text_insets: Some(insets),
+                },
+            )
+            .unwrap();
+    }
+
+    let saved = session.save().unwrap();
+    let reopened = DeckSession::open(&saved, 12).unwrap().snapshot().unwrap();
+    let shapes = &reopened.slides[1].shapes;
+    let actual = boxes.map(|(name, _, _)| {
+        shapes
+            .iter()
+            .find(|shape| shape.name == name)
+            .map(|shape| (name, shape.autofit, shape.text_insets))
+    });
+    let expected = boxes.map(|(name, autofit, insets)| Some((name, Some(autofit), Some(insets))));
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn a_remote_labelled_shape_without_a_text_box_marker_saves_as_a_shape() {
     use yrs::updates::decoder::Decode;
     use yrs::{Doc, Map, ReadTxn, Transact, Update};
@@ -1630,6 +1733,8 @@ fn a_remote_labelled_shape_without_a_text_box_marker_saves_as_a_shape() {
                 },
                 text: "Ellipse label".to_owned(),
                 style: TextStyle::default(),
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -1683,6 +1788,8 @@ fn a_shape_added_to_an_emptied_slide_lands_after_the_group_properties() {
                 },
                 text: "on an empty slide".to_owned(),
                 style: TextStyle::default(),
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -2684,6 +2791,8 @@ fn a_shape_added_after_a_trailing_connector_lands_on_top() {
                 },
                 text: "above the connector".to_owned(),
                 style: TextStyle::default(),
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();

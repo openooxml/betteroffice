@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import type { LegacyParagraphV1, ParagraphPatchV1 } from '../docx/paragraphPatch';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
-import * as rustWriter from '../docx/rustSaveFacade';
+import * as rustWriter from '../docx/rustSaveWriter';
 import { preloadOpcWasm, unzipContainer } from '../docx/wasm';
 import type { Document } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
@@ -65,7 +65,7 @@ for (const full of [false, true]) {
     } as unknown as YrsSession;
     const document = { package: { document: { content: [] } } } as unknown as Document;
     const buffer = new ArrayBuffer(0);
-    const writer = spyOn(rustWriter, 'writeDocumentWithRust').mockResolvedValue({
+    const writer = spyOn(rustWriter, 'writeDocumentWithRustOrdinals').mockResolvedValue({
       buffer,
       determinism: { seed: 'seed', now: '2026-10-21T00:00:00Z' },
       warnings: [],

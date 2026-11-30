@@ -601,15 +601,8 @@ describe('PPTX wasm boundary', () => {
   });
 
   test('save with fonts fits edited autofit text in a renderer of its own', async () => {
-    const zip = new JSZip();
-    const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
-    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-    zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
-    zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
-    zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
-    zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/></Relationships>`);
-    zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="2476500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
-    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const shapeXml = '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="2476500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp>';
+    const bytes = await singleSlideFixture(shapeXml);
     const slide = async (saved: Uint8Array) => (await JSZip.loadAsync(saved)).file('ppt/slides/slide1.xml')!.async('string');
     const edit = (target: PresentationHandle) => {
       const story = firstStory(target.snapshot().slides[0].shapes);
@@ -630,6 +623,87 @@ describe('PPTX wasm boundary', () => {
     } finally {
       bare.dispose();
       loaded.dispose();
+    }
+  });
+
+  test('added text box autofit and textInsets fit on save with fonts', async () => {
+    const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+    const source = openPresentation(fixture, { clientId: 9303 });
+    try {
+      const slide = source.insertSlide(source.snapshot().slides.length);
+      const hero = source.addTextBox(slide.slideId, {
+        name: 'Autofit Hero',
+        rect: { x: 100_000, y: 100_000, width: 3_800_000, height: 96 * 9_525 },
+        text: '62%',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 88, bold: true },
+        autofit: 'normal',
+        textInsets: { left: 0, top: 0, right: 0, bottom: 0 },
+      });
+      const fixed = source.addTextBox(slide.slideId, {
+        name: 'Fixed Label',
+        rect: { x: 100_000, y: 1_200_000, width: 40 * 9_525, height: 32 * 9_525 },
+        text: '02',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 14 },
+        autofit: 'none',
+        textInsets: { left: 0, right: 0 },
+      });
+      const slides = source.snapshot().slides;
+      const shapes = slides[slides.length - 1]!.shapes;
+      expect(shapes.find((s) => s.id === hero.shapeId)?.autofit).toBe('normal');
+      expect(shapes.find((s) => s.id === hero.shapeId)?.textInsets).toEqual({
+        left: 0, top: 0, right: 0, bottom: 0,
+      });
+      expect(shapes.find((s) => s.id === fixed.shapeId)?.autofit).toBe('none');
+      expect(shapes.find((s) => s.id === fixed.shapeId)?.textInsets).toEqual({ left: 0, right: 0 });
+
+      const lastSlideXml = async (bytes: Uint8Array) => {
+        const zip = await JSZip.loadAsync(bytes);
+        const slideFiles = Object.keys(zip.files)
+          .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+          .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
+        return zip.file(slideFiles[slideFiles.length - 1]!)!.async('string');
+      };
+
+      const plain = await lastSlideXml(source.save());
+      expect(plain).toContain('<a:bodyPr bIns="0" lIns="0" rIns="0" tIns="0"><a:normAutofit/></a:bodyPr>');
+      expect(plain).toContain('<a:bodyPr lIns="0" rIns="0"><a:noAutofit/></a:bodyPr>');
+
+      const fitted = await lastSlideXml(source.save({ fonts }));
+      const scaleMatch = fitted.match(/<a:normAutofit fontScale="(\d+)"/);
+      expect(scaleMatch).not.toBeNull();
+      expect(Number(scaleMatch![1])).toBeLessThan(100_000);
+      expect(fitted).toContain('<a:bodyPr lIns="0" rIns="0"><a:noAutofit/></a:bodyPr>');
+    } finally {
+      source.dispose();
+    }
+  });
+
+  test('added text box autofit and textInsets survive reopening', async () => {
+    const source = openPresentation(await singleSlideFixture(''));
+    try {
+      const slideId = source.snapshot().slides[0]!.id;
+      const boxes = [
+        { name: 'Normal autofit', autofit: 'normal', textInsets: { left: 0, top: 9_525, right: 19_050, bottom: 28_575 } },
+        { name: 'Explicit no autofit', autofit: 'none', textInsets: { left: 38_100 } },
+      ] as const;
+      for (const box of boxes) {
+        source.addTextBox(slideId, {
+          ...box,
+          rect: { x: 100_000, y: 200_000, width: 3_000_000, height: 500_000 },
+          text: 'Saved text',
+          style: {},
+        });
+      }
+
+      const reopened = openPresentation(source.save());
+      try {
+        const shapes = reopened.snapshot().slides[0]!.shapes;
+        expect(shapes.map(({ name, autofit, textInsets }) => ({ name, autofit, textInsets }))).toEqual([...boxes]);
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      source.dispose();
     }
   });
 
@@ -749,6 +823,18 @@ describe('PPTX wasm boundary', () => {
     reopened.dispose();
   });
 });
+
+function singleSlideFixture(shapeXml: string): Promise<Uint8Array> {
+  const zip = new JSZip();
+  const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
+  zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/></Relationships>`);
+  zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapeXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+  return zip.generateAsync({ type: 'uint8array' });
+}
 
 function shapeSnapshot(shapeId: string) {
   return shapeSnapshotFrom(handle, shapeId);
