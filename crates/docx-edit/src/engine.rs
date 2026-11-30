@@ -1951,7 +1951,9 @@ fn couples_picture_flow(block: &LayoutBlock) -> bool {
             .position
             .as_ref()
             .and_then(|position| position.vertical.as_ref())
-            .is_some_and(|vertical| matches!(vertical.relative_to.as_deref(), Some("margin" | "page")))
+            .is_some_and(|vertical| {
+                matches!(vertical.relative_to.as_deref(), Some("margin" | "page"))
+            })
     })
 }
 
@@ -2045,7 +2047,8 @@ fn probe_unframed_pictures(
             .collect(),
         options: input.options.clone(),
     };
-    let layout = docx_layout::place::layout_document(&mut unframed).map_err(layout_error_message)?;
+    let layout =
+        docx_layout::place::layout_document(&mut unframed).map_err(layout_error_message)?;
     let matches_seed = placed_pictures(&unframed, &layout, &side_margin_changes) == *pictures;
     spacing.restore(
         unframed
@@ -9253,7 +9256,13 @@ impl EngineSession {
         let seeded = !pictures.is_empty();
         let mut probe = seeded
             .then(|| {
-                probe_unframed_pictures(&input, &measured_spacing, &regions, &measurement, &pictures)
+                probe_unframed_pictures(
+                    &input,
+                    &measured_spacing,
+                    &regions,
+                    &measurement,
+                    &pictures,
+                )
             })
             .transpose()?;
         if probe.is_some() && self.pictures_settled.get() {

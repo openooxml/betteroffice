@@ -1473,7 +1473,10 @@ fn picture_paragraph_fragment(layout: &Layout, id: &str) -> PictureParagraphFrag
     panic!("paragraph {id} has no fragment");
 }
 
-fn retained_picture_paragraph_fragment(engine: &EngineSession, id: &str) -> PictureParagraphFragment {
+fn retained_picture_paragraph_fragment(
+    engine: &EngineSession,
+    id: &str,
+) -> PictureParagraphFragment {
     picture_paragraph_fragment(engine.pagination.borrow().layout.as_ref().unwrap(), id)
 }
 
