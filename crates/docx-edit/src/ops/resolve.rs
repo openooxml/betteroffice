@@ -32,15 +32,19 @@
 //! revisions (`pPrChange`) resolve alongside them: accepting drops the record,
 //! rejecting restores the properties it captured.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::updates::decoder::Decode;
+use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, TransactionMut};
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::table::resolve_table_row_revisions;
-use crate::ops::{After, Chunk, ChunkKind, inherit_block_revisions, remove_units, snapshot};
+use crate::ops::{
+    After, Chunk, ChunkKind, inherit_block_revisions, is_move_pair, remove_units, snapshot,
+};
 use crate::queries::revision_parts;
 use crate::{
     DEL, EditCtx, EditingDoc, INS, PPR_CHANGE, PPR_DEL, PPR_INS, RevisionId, StoryRange,
@@ -317,11 +321,95 @@ fn removes_chunk<T: ReadTxn>(
             if active_stamp(map_stamp(map, txn, ppr_key), filter).is_some())
 }
 
+fn raw_move_range(xml: &str) -> Option<(&'static str, &str, usize)> {
+    let (tag, id) = xml.split_once(" w:id=\"")?;
+    let (stamp, edge) = match tag {
+        "<w:moveFromRangeStart" => (DEL, 0),
+        "<w:moveFromRangeEnd" => (DEL, 1),
+        "<w:moveToRangeStart" => (INS, 0),
+        "<w:moveToRangeEnd" => (INS, 1),
+        _ => return None,
+    };
+    Some((stamp, id.split_once('"')?.0, edge))
+}
+
+fn remove_resolved_move_ranges(
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    chunks: &[Chunk],
+    mode: ResolveMode,
+    span: (u32, u32),
+    filter: Option<&str>,
+) {
+    let remove_stamp = match mode {
+        ResolveMode::Accept => DEL,
+        ResolveMode::Reject => INS,
+    };
+    let resolves = |chunk: &Chunk, stamp| {
+        [stamp, remove_stamp]
+            .into_iter()
+            .any(|key| active_stamp(chunk.attrs.get(key).cloned(), filter).is_some())
+    };
+    if !chunks.iter().any(|chunk| {
+        chunk.start < span.1
+            && chunk.end() > span.0
+            && [INS, DEL]
+                .into_iter()
+                .any(|key| chunk.attrs.get(key).is_some_and(is_move_pair) && resolves(chunk, key))
+    }) {
+        return;
+    }
+    let Some(marks) = txn.get_map(crate::RAW_INLINES) else {
+        return;
+    };
+    let mut ranges = BTreeMap::new();
+    for (key, value) in marks.iter(txn) {
+        let Out::Any(Any::Map(mark)) = value else {
+            continue;
+        };
+        if let (Some(Any::String(story)), Some(Any::String(xml)), Some(Any::Buffer(at))) =
+            (mark.get("story"), mark.get("xml"), mark.get("at"))
+            && story.as_ref() == story_id
+            && let Some((stamp, id, edge)) = raw_move_range(xml)
+            && let Ok(at) = StickyIndex::decode_v1(at)
+            && let Some(offset) = crate::sticky_offset(&at, txn)
+        {
+            ranges.entry((stamp, id.to_owned())).or_insert([None, None])[edge] =
+                Some((key.to_owned(), offset.index));
+        }
+    }
+    for ((stamp, _), edges) in ranges {
+        let [Some((start_key, start)), Some((end_key, end))] = edges else {
+            continue;
+        };
+        if start >= end {
+            continue;
+        }
+        let first = chunks.partition_point(|chunk| chunk.end() <= start);
+        let mut moved = chunks[first..]
+            .iter()
+            .take_while(|chunk| chunk.start < end)
+            .filter(|chunk| chunk.attrs.get(stamp).is_some_and(is_move_pair))
+            .peekable();
+        if moved.peek().is_some()
+            && moved.all(|chunk| {
+                chunk.start.max(start) >= span.0
+                    && chunk.end().min(end) <= span.1
+                    && resolves(chunk, stamp)
+            })
+        {
+            marks.remove(txn, &start_key);
+            marks.remove(txn, &end_key);
+        }
+    }
+}
+
 /// Resolves one story's tracked changes in place. `span` limits the walk to a story range
 /// (`None` = the whole story, the by-id path); `filter` limits it to one revision id.
 /// Returns the number of units physically removed inside `span`.
 fn resolve_story(
     txn: &mut TransactionMut<'_>,
+    story_id: &str,
     story: &TextRef,
     mode: ResolveMode,
     span: Option<(u32, u32)>,
@@ -332,6 +420,7 @@ fn resolve_story(
     let carry = Carry::capture(story, txn, span_start, span_end, None);
     let mut changes = Vec::new();
     let chunks = snapshot(story, txn);
+    remove_resolved_move_ranges(txn, story_id, &chunks, mode, (span_start, span_end), filter);
     let final_pilcrow = chunks.iter().rev().find_map(|chunk| match chunk.kind {
         ChunkKind::Pilcrow(_) => Some(chunk.start),
         _ => None,
@@ -553,6 +642,7 @@ impl EditingDoc {
                 )?;
                 let removed = resolve_story(
                     &mut txn,
+                    &range.story,
                     &story,
                     mode,
                     Some((range.start, range.end - removed_tables)),
@@ -600,6 +690,7 @@ impl EditingDoc {
                     )?;
                     resolve_story(
                         &mut txn,
+                        story_id,
                         story,
                         mode,
                         None,

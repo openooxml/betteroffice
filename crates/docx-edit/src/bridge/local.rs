@@ -24,7 +24,8 @@ pub(crate) struct LocalLowering {
     pub(crate) table_embeds: HashMap<String, MapRef>,
     #[cfg(test)]
     pub(crate) materialized_text_units: u32,
-    #[cfg(test)]
+    /// Paragraphs whose seeds an edit dropped since this lowering recorded
+    /// them.
     discarded: BTreeSet<String>,
 }
 
@@ -428,7 +429,6 @@ impl LocalLowering {
 
     pub(super) fn replace_seeds(&mut self, pm: &std::ops::Range<u64>, replacement: Self) {
         self.seeds.retain(|_, seed| !pm.contains(&seed.pm_start));
-        #[cfg(test)]
         for id in replacement.seeds.keys() {
             self.discarded.remove(id);
         }
@@ -923,8 +923,13 @@ impl LocalLowering {
             work.set(counts);
         });
         self.seeds.remove(paragraph);
-        #[cfg(test)]
         self.discarded.insert(paragraph.to_owned());
+    }
+
+    /// Whether an edit dropped the seed of `paragraph` since this lowering
+    /// recorded it.
+    pub(crate) fn dropped(&self, paragraph: &str) -> bool {
+        self.discarded.contains(paragraph)
     }
 
     pub(crate) fn patch<T: ReadTxn>(
@@ -1050,6 +1055,38 @@ impl LocalLowering {
             pm: pm_start..old_end,
             delta,
         })
+    }
+}
+
+/// What lowering reads beside the document's stories and the render environment: the source
+/// package, the shape styles and the source theme fonts, compared as
+/// [`LocalLowering::matches_source`] compares them.
+#[derive(Debug)]
+pub(crate) struct LoweringSources {
+    source: std::sync::Weak<crate::seed::SourceMetadata>,
+    shape_styles: ShapeStyles,
+    source_font_scheme: Option<docx_parse::ThemeFontScheme>,
+}
+
+impl LoweringSources {
+    pub(crate) fn of(doc: &EditingDoc) -> Self {
+        Self {
+            source: doc
+                .source_metadata()
+                .as_ref()
+                .map(Arc::downgrade)
+                .unwrap_or_default(),
+            shape_styles: ShapeStyles::new(doc),
+            source_font_scheme: source_font_theme(doc).map(|theme| theme.font_scheme),
+        }
+    }
+}
+
+impl PartialEq for LoweringSources {
+    fn eq(&self, other: &Self) -> bool {
+        self.source.ptr_eq(&other.source)
+            && self.shape_styles == other.shape_styles
+            && self.source_font_scheme == other.source_font_scheme
     }
 }
 
@@ -1378,6 +1415,12 @@ fn page_break_depends_on_paragraph<'a>(
         }
         _ => false,
     }
+}
+
+/// Whether legacy seeds can hold over a body of `blocks`: they need every
+/// block to shift.
+pub(crate) fn legacy_seeds_hold(blocks: &[Rc<LayoutBlock>]) -> bool {
+    blocks.iter().all(|block| shiftable(block))
 }
 
 fn shiftable(block: &LayoutBlock) -> bool {

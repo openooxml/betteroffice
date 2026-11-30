@@ -7,7 +7,7 @@ import type { ResidentPartGeometry, ResidentPartMetadata } from './residentParts
 import type { ResidentControlSnapshot } from './residentControls';
 import type { ResidentPropertyTarget, ResidentPropertySnapshot } from './residentProperties';
 import type { ResidentSectionSnapshot } from './residentSections';
-import type { YrsStoryRange, YrsTableRange } from './index';
+import type { YrsRevisionInfo, YrsStoryRange, YrsTableRange } from './index';
 import type { DocxReviewSnapshot, DocxReviewTarget, DocxReviewTargetRanges } from './residentReview';
 import type { ResidentCommentInsertionRange } from './residentCommentProjection';
 import type { DocxToolbarMetadata } from './residentToolbarMetadata';
@@ -156,6 +156,8 @@ export type DocxDocumentRead = {
     kind: 'readParagraphs';
     request: DocxReadParagraphsRequest;
 } | {
+    kind: 'readRevisions';
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -297,6 +299,7 @@ export interface DocxDocumentReadValues {
         results: DocxParagraphAnchorResult[];
     };
     readParagraphs: DocxReadParagraphsResult;
+    readRevisions: YrsRevisionInfo[];
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;

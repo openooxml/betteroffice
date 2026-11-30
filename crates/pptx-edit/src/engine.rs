@@ -305,6 +305,8 @@ struct ParagraphBreakArgs {
 struct InsertSlideArgs {
     index: u32,
     layout_part_path: Option<String>,
+    #[serde(default)]
+    instantiate_placeholders: bool,
 }
 
 #[derive(Deserialize)]
@@ -1423,13 +1425,20 @@ impl Document {
     }
 
     fn insert_slide(&self, args: InsertSlideArgs) -> Result<SlideReceipt, EngineError> {
-        self.session
-            .insert_slide(
+        if args.instantiate_placeholders {
+            self.session.insert_slide_with_placeholders(
                 &local_context(),
                 args.index,
                 args.layout_part_path.as_deref(),
             )
-            .map_err(message_error)
+        } else {
+            self.session.insert_slide(
+                &local_context(),
+                args.index,
+                args.layout_part_path.as_deref(),
+            )
+        }
+        .map_err(message_error)
     }
 
     fn add_text_box(&self, args: AddTextBoxArgs) -> Result<ShapeReceipt, EngineError> {
@@ -1546,6 +1555,32 @@ mod tests {
 
     fn envelope(json: &str) -> Value {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn text_box_json_rejects_unknown_inset_fields() {
+        let document = Document::open_collaborative(DECK, 91.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let draft = json!({
+            "name": "Box",
+            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+            "text": "Hi",
+            "style": {},
+            "textInsets": {"left": 0, "lIns": 0},
+        });
+        let insertion = json!({"slideId": slide_id, "draft": draft}).to_string();
+        let proposal = json!({
+            "agentId": "test",
+            "edits": [{"type": "addTextBox", "slideId": slide_id, "draft": draft}],
+        })
+        .to_string();
+        for result in [
+            document.add_text_box_json(&insertion),
+            document.validate_proposal_json(&proposal),
+            document.propose_json(&proposal),
+        ] {
+            assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
+        }
     }
 
     #[test]

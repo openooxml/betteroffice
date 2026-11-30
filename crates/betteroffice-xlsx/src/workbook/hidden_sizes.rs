@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use xlsx_model::{MAX_COLS, MAX_ROWS, Sheet, Workbook as WorkbookModel};
 use xlsx_ops::Op;
 
+use super::PreviousDimensions;
 use crate::authority::base_sheet_index;
 
 type Sizes = BTreeMap<u32, f64>;
@@ -126,7 +127,7 @@ pub(super) fn derive_source_hidden_sizes(
 
 pub(super) fn derive_replica_hidden_sizes(
     (model, keys): (&mut WorkbookModel, &[String]),
-    (previous, previous_keys): (&mut WorkbookModel, &[String]),
+    (mut previous, previous_keys): (PreviousDimensions<'_>, &[String]),
     mut authored: Option<LocalDimensions>,
 ) {
     let previous_indices = (previous_keys != keys).then(|| {
@@ -142,8 +143,21 @@ pub(super) fn derive_replica_hidden_sizes(
             None => Some(index),
         };
         if let Some(prior) = prior {
-            let previous = &mut previous.sheets[prior];
-            let mut hidden = HiddenSizes::take(previous);
+            let (previous, mut hidden) = match &mut previous {
+                PreviousDimensions::Take(model) => {
+                    let sheet = &mut model.sheets[prior];
+                    let hidden = HiddenSizes::take(sheet);
+                    (&*sheet, hidden)
+                }
+                PreviousDimensions::Copy(model) => {
+                    let sheet = &model.sheets[prior];
+                    let hidden = HiddenSizes {
+                        rows: sheet.hidden_row_heights.clone(),
+                        cols: sheet.hidden_col_widths.clone(),
+                    };
+                    (sheet, hidden)
+                }
+            };
             if authored.is_none() {
                 derive_axis(&previous.row_heights, &sheet.row_heights, &mut hidden.rows);
                 derive_axis(&previous.col_widths, &sheet.col_widths, &mut hidden.cols);
