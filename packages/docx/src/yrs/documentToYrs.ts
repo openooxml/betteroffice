@@ -396,6 +396,7 @@ function marksToYrsAttrs(marks: readonly MarkDescriptor[]): YrsAttrs {
         id: mark.attrs.revisionId,
         author: mark.attrs.author,
         date: mark.attrs.date,
+        isMovePair: mark.attrs.isMovePair === true ? true : undefined,
       });
     } else {
       attrs[mark.name] = dropNulls(mark.attrs);
@@ -1569,6 +1570,13 @@ function unitsForParagraphContent(content: ParagraphContent): number {
   return paragraphContentUnitCounts.get(content as object) ?? 0;
 }
 
+function moveRangeAttribute(name: string, value: string | undefined): string {
+  if (value === undefined) return '';
+  const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+  return ` w:${name}="${escaped}"`;
+}
+
 function paragraphUnits(
   paragraph: Paragraph,
   styleResolver: StyleResolver | null,
@@ -1579,6 +1587,7 @@ function paragraphUnits(
   const opaqueSequences: string[] = [];
   const commentMarks: CommentMark[] = [];
   const rawMarks: RawMark[] = [];
+  const moveRangeStarts = new Map<string, number>();
   let boundaries: Attrs[] | undefined = [];
   const styleFormatting = paragraphStyleFormatting(paragraph, styleResolver, extraRunFormatting);
 
@@ -1586,6 +1595,19 @@ function paragraphUnits(
     const start = units.length;
     if (content.type === 'commentRangeStart' || content.type === 'commentRangeEnd') {
       commentMarks.push({ unit: start, start: content.type === 'commentRangeStart', id: content.id });
+    } else if (
+      content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart' ||
+      content.type === 'moveFromRangeEnd' || content.type === 'moveToRangeEnd'
+    ) {
+      const range = `${content.type.startsWith('moveFrom')}:${content.id}`;
+      let attributes = moveRangeAttribute('id', String(content.id));
+      if (content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart') {
+        moveRangeStarts.set(range, start);
+        attributes += moveRangeAttribute('author', content.author) + moveRangeAttribute('date', content.date) +
+          moveRangeAttribute('name', content.name);
+      }
+      const assoc = moveRangeStarts.get(range) === start ? 'after' : 'before';
+      rawMarks.push({ unit: start, assoc, xml: `<w:${content.type}${attributes}/>` });
     } else if (content.type === 'run') {
       const boundary = runBoundary(content, styleFormatting, styleResolver);
       if (boundary && boundaries) boundaries.push(boundary);
