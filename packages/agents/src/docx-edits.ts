@@ -114,7 +114,7 @@ export function lineText(text: string) {
   if (typeof text !== 'string' || /[^\t\r\n\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(text)) {
     throw new DocumentToolError('INVALID_ARGUMENT', 'Text must contain only valid XML 1.0 characters.');
   }
-  if (/[\t\r\n\ufffc]/.test(text)) {
+  if (/[\t\r\n\u2028\u2029\ufffc]/.test(text)) {
     throw new DocumentToolError('INVALID_ARGUMENT', 'Paragraph and cell text must be one line of plain text without tabs, line breaks or object placeholders.');
   }
 }
@@ -199,14 +199,53 @@ function textWidth(draft: YrsSession, paraId: string): number {
   return Math.max(720, (resolved.pageWidth ?? 12240) - (resolved.marginLeft ?? 1440) - (resolved.marginRight ?? 1440) - (resolved.gutter ?? 0));
 }
 
+function tableInsertionPoint(draft: YrsSession, target: DocxParagraphTarget) {
+  const { story } = target;
+  const segments = draft.storySegments(story);
+  const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === target.paraId);
+  const following = (from: number) => segments.slice(from).find(segment =>
+    segment.kind === 'pilcrow' || (segment.kind === 'embed' && BLOCK_EMBEDS.has(segment.embedKind)));
+  const next = following(mark + 1);
+  if (next?.kind === 'pilcrow') return { story, paraId: next.paraId, offset: 0 };
+
+  const source = draft.materializeDocx();
+  if (!source) {
+    const span = draft.locateParagraph(story, target.paraId);
+    const paraId = draft.splitParagraph({ ...target, offset: span.end - span.start }).secondParaId;
+    const at = { story, paraId, offset: 0 };
+    const mark = draft.paragraphSegments(story, paraId)?.at(-1);
+    const inherited = Object.keys(mark?.kind === 'pilcrow' ? mark.properties : {}).filter(key => PARAGRAPH_PROPERTIES.has(key));
+    const other = { ...Object.fromEntries(inherited.map(key => [key, null])), pStyle: 'Normal' };
+    draft.setParagraphAttrs({ story, start: at, end: at }, { other });
+    return at;
+  }
+
+  const styles = source.package.styles?.styles?.filter(style => style.type === 'paragraph') ?? [];
+  const anchor = segments[mark] as Pilcrow;
+  const current = styles.find(style => style.styleId === anchor.properties.pStyle) ?? styles.find(style => style.default);
+  const normal = styles.find(style => style.styleId === 'Normal') ?? styles.find(style => style.default);
+  const nextStyle = styles.find(style => style.styleId === current?.next)?.styleId;
+  const [separator] = hostEdit(draft, {
+    op: 'insertParagraphs', target, at: 'end', paragraphs: [{ text: '', styleId: normal?.styleId ?? nextStyle }],
+  }).newParagraphs;
+  const span = draft.locateParagraph(story, separator.paraId);
+  const offset = span.end - span.start;
+  if (offset > 0) {
+    const follower = following(mark + 1 + offset);
+    if (follower?.kind === 'pilcrow') {
+      deleteParagraph(draft, separator);
+      return { story, paraId: follower.paraId, offset };
+    }
+  }
+  const at = { ...separator, offset };
+  if (nextStyle && nextStyle !== normal?.styleId) draft.applyParagraphStyle({ story, start: at, end: at }, nextStyle);
+  return at;
+}
+
 /** Inserts a table of `rows` after the body paragraph `target`, as wide as its section's text, styled by `styleId` or else with single cell borders. */
 export function insertTable(draft: YrsSession, target: DocxParagraphTarget, rows: readonly (readonly string[])[], styleId?: string): DocxParagraphTarget[] {
   const columns = Math.max(...rows.map(row => row.length));
   const width = textWidth(draft, target.paraId);
-  const segments = draft.storySegments(target.story);
-  const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === target.paraId);
-  const next = segments[mark + 1];
-  const following = next && next.kind !== 'embed' ? segments.slice(mark + 1).find((segment): segment is Pilcrow => segment.kind === 'pilcrow') : undefined;
   const borders = styleId ? undefined : { top: SINGLE_BORDER, bottom: SINGLE_BORDER, left: SINGLE_BORDER, right: SINGLE_BORDER };
   const column = Math.max(1, Math.floor(width / columns));
   const table: Parameters<YrsSession['insertTableFragment']>[1] = {
@@ -223,12 +262,7 @@ export function insertTable(draft: YrsSession, target: DocxParagraphTarget, rows
       })),
     })),
   };
-  let paraId = following?.paraId;
-  if (paraId === undefined) {
-    const offset = draft.paragraphSpans(target.story).find(span => span.paraId === target.paraId)!.length;
-    paraId = draft.splitParagraph({ ...target, offset }).secondParaId;
-  }
-  const receipt = draft.insertTableFragment({ story: target.story, paraId, offset: 0 }, table);
+  const receipt = draft.insertTableFragment(tableInsertionPoint(draft, target), table);
   const skipped = receipt.newParaIds.length - receipt.createdStoryIds.length;
   return receipt.createdStoryIds.map((story, index) => ({ story, paraId: receipt.newParaIds[skipped + index] }));
 }

@@ -13,7 +13,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
-use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
+use yrs::{Any, BranchID, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
     ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
@@ -1569,6 +1569,54 @@ fn plan_selection<T: ReadTxn>(
     })
 }
 
+fn after_paragraph_breaks<T: ReadTxn>(
+    txn: &T,
+    source: &SourceMetadata,
+    story_id: &str,
+    anchor: &ParagraphView,
+) -> u32 {
+    let start = anchor.pilcrow + 1;
+    let breaks: Vec<_> = source
+        .read()
+        .provenance
+        .relocated
+        .iter()
+        .filter(|record| record.pin.story == story_id && record.para_id == anchor.para_id)
+        .map(|record| &record.pin)
+        .collect();
+    if breaks.is_empty() {
+        return start;
+    }
+    let Ok(story) = story_ref(txn, story_id) else {
+        return start;
+    };
+    let seed = match AsRef::<yrs::branch::Branch>::as_ref(&story).id() {
+        BranchID::Nested(origin) => source
+            .seed_identity(story_id)
+            .filter(|&(clock, _)| origin.clock < clock)
+            .map(|(clock, len)| (origin.client, clock, len)),
+        _ => None,
+    };
+    crate::ops::snapshot_range(&story, txn, start, start + breaks.len() as u32)
+        .into_iter()
+        .take_while(|chunk| {
+            let crate::ops::ChunkKind::Embed(Some(map)) = &chunk.kind else {
+                return false;
+            };
+            let BranchID::Nested(item) = AsRef::<yrs::branch::Branch>::as_ref(map).id() else {
+                return false;
+            };
+            breaks.iter().any(|pin| {
+                pin.position.as_ref().and_then(|position| position.id()) == Some(&item)
+                    || seed.is_some_and(|(client, clock, len)| {
+                        item.client == client && pin.unit < len && item.clock == clock + pin.unit
+                    })
+            })
+        })
+        .last()
+        .map_or(start, |chunk| chunk.end())
+}
+
 fn plan_insert_paragraphs<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1595,11 +1643,12 @@ fn plan_insert_paragraphs<T: ReadTxn>(
     let anchors = opaque_anchors(source, &story, &[], &requested)?;
     let (boundary, follower) = match at {
         TargetEdge::End => {
+            let boundary = after_paragraph_breaks(views.txn(), source, &target.story, anchor);
             let next = story
                 .paragraphs
                 .get(anchor_index + 1)
-                .filter(|next| next.node_start == next.start);
-            (anchor.pilcrow + 1, next.map(|next| next.para_id.as_str()))
+                .filter(|next| next.node_start == boundary);
+            (boundary, next.map(|next| next.para_id.as_str()))
         }
         TargetEdge::Start => (anchor.node_start, Some(anchor.para_id.as_str())),
     };
