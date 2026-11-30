@@ -909,8 +909,8 @@ impl Filler<'_> {
                 } else {
                     0.0
                 };
-                descent = 0.0;
-                line_height = image_h + added;
+                descent = self.cur.math_depth_px;
+                line_height = image_h + descent + added;
                 ascent = image_h;
             } else {
                 line_height = image_h + buffer;
@@ -1763,5 +1763,32 @@ mod tests {
         let lines = fill_at(5.0, std::slice::from_ref(&run));
         let spans: Vec<(u32, u32)> = lines.iter().map(|l| (l.head_char, l.tail_char)).collect();
         assert_eq!(spans, vec![(0, 1), (1, 3), (3, 4)]);
+    }
+
+    #[test]
+    fn inline_math_and_taller_picture_preserves_equation_depth() {
+        let runs = [
+            PreparedRun::InlineImage(PreparedImage {
+                width: 30.0,
+                height: 30.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: Some(12.0),
+                bidi_level: 0,
+            }),
+            PreparedRun::InlineImage(PreparedImage {
+                width: 40.0,
+                height: 80.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: None,
+                bidi_level: 0,
+            }),
+        ];
+        let lines = fill_at(200.0, &runs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ascent, 80.0);
+        assert_eq!(lines[0].descent, 12.0);
+        assert!(lines[0].line_height >= 92.0);
     }
 }
