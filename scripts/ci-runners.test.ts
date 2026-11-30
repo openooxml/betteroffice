@@ -6,6 +6,7 @@ const REPOSITORY = 'openooxml/betteroffice';
 const KYORA_CLASSES = ['kyora-4x8', 'kyora-8x8', 'kyora-8x16', 'kyora-16x32'];
 const GITHUB_HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
 const REUSABLE = '(reusable workflow)';
+const FORK_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
 
 const pullRequest = (headRepository: string | null) => ({
   event_name: 'pull_request',
@@ -178,21 +179,21 @@ const kyoraJobs = jobs.filter(({ runners }) =>
   resolved(runners).some((labels) => labels[0] !== REUSABLE && !githubHosted(labels))
 );
 const routers = jobs.filter(({ id }) => id === 'route');
-const groupsOf = (router: (typeof jobs)[number]) =>
-  parseGroups(router.job.steps.find((step: any) => step.id === 'route').env.ROUTE_GROUPS) as { name: string; slots: number }[];
+const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
+const groupsOf = (router: (typeof jobs)[number]) => parseGroups(routingEnv(router).ROUTE_GROUPS);
 const everyGroup = Object.fromEntries(routers.flatMap((router) => groupsOf(router).map(({ name }) => [name, LABEL])));
 const runSteps = (job: any): string[] => (job.steps ?? []).map((step: any) => String(step.run ?? '')).filter(Boolean);
 
 describe('CI runner routing', () => {
-  test('with nothing routed, every CI and End-to-end Linux job but the routers, the audit, the two native jobs and the timings upload runs on its kyora class', () => {
+  test('CI and End-to-end default to their kyora classes except for the audit, native gates and timings upload', () => {
     expect(Object.fromEntries(kyoraJobs.map(({ name, runners }) => [name, runners['push to main'].unset]))).toEqual({
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
       'ci.yml rust': ['kyora-8x16'],
       'ci.yml native-viewer': ['kyora-8x16'],
       'ci.yml python': ['kyora-4x8'],
-      'ci.yml route': ['ubuntu-latest'],
-      'e2e.yml route': ['ubuntu-latest'],
+      'ci.yml route': ['kyora-4x8'],
+      'e2e.yml route': ['kyora-4x8'],
       'e2e.yml corpus': ['kyora-8x8'],
       'e2e.yml browser-build': ['kyora-8x8'],
       'e2e.yml browser': ['kyora-8x8'],
@@ -210,28 +211,49 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('fork pull requests and BO_CI_RUNNER=ubuntu-latest run every job on GitHub-hosted runners', () => {
-    for (const { name, runners } of jobs) {
+  test('fork pull requests and BO_CI_RUNNER=ubuntu-latest keep eligible jobs GitHub-hosted', () => {
+    for (const { name, id, runners } of jobs) {
       if (runners['push to main'].unset[0] === REUSABLE) continue;
-      for (const event of UNTRUSTED) {
-        for (const variables of Object.keys(VARIABLES)) {
-          expect(githubHosted(runners[event][variables]), `${name}: ${event}, ${variables}`).toBe(true);
+      if (id !== 'route') {
+        for (const event of UNTRUSTED) {
+          for (const variables of Object.keys(VARIABLES)) {
+            expect(githubHosted(runners[event][variables]), `${name}: ${event}, ${variables}`).toBe(true);
+          }
         }
       }
-      for (const event of Object.keys(EVENTS)) {
+      for (const event of id === 'route' ? TRUSTED : Object.keys(EVENTS)) {
         expect(githubHosted(runners[event]['BO_CI_RUNNER=ubuntu-latest']), `${name}: ${event}`).toBe(true);
       }
     }
   });
 
-  test('each workflow has one kyora router, placed without its own outputs, whose groups are exactly the jobs that read them', () => {
+  test('each router skips fork pull requests and defaults to kyora-4x8 with a runner override', () => {
     expect(routers.map(({ name }) => name).sort()).toEqual(['ci.yml route', 'e2e.yml route']);
+    for (const router of routers) {
+      const { name, job } = router;
+      expect(job.if, name).toBe(`\${{ !(${FORK_PR}) }}`);
+      for (const [event, github] of Object.entries(EVENTS)) {
+        expect(evaluate(job.if.slice(3, -2), { github }), `${name}: ${event}`).toBe(TRUSTED.includes(event));
+      }
+      for (const event of TRUSTED) {
+        expect(router.runsOn(EVENTS[event], {}, everyGroup), name).toEqual(['kyora-4x8']);
+        expect(router.runsOn(EVENTS[event], { BO_CI_RUNNER: 'kyora-8x8' }, everyGroup), name).toEqual(['kyora-8x8']);
+      }
+    }
+  });
+
+  test('router groups are exactly the jobs that read them', () => {
     for (const router of routers) {
       const { name, file, job } = router;
       expect(job.name, name).toBe(ROUTER);
-      expect(router.runsOn(EVENTS['push to main'], {}, everyGroup), name).toEqual(router.runners['push to main'].unset);
       expect(job.permissions, name).toEqual({ actions: 'read', contents: 'read' });
       for (const step of job.steps) expect(step['continue-on-error'], `${name}: ${step.name ?? step.uses}`).toBe(true);
+      const env = routingEnv(router);
+      expect(env.ROUTE_GROUPS, name).toBe(file === 'ci.yml'
+        ? 'packages python native_viewer package_tests:2:self rust:self'
+        : 'browser:4:self corpus:self');
+      expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
+      expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
       const groups = groupsOf(router);
       expect(job.outputs, name).toEqual(
         Object.fromEntries(groups.map((group) => [group.name, `\${{ steps.route.outputs.${group.name} }}`]))
@@ -245,29 +267,42 @@ describe('CI runner routing', () => {
       }
       for (const entry of routed) {
         expect(readers.get(entry.name), entry.name).toHaveLength(1);
-        expect([entry.job.needs].flat()[0], entry.name).toBe('route');
-        // A failed router must not skip a required job, which would count as passed.
-        expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
+        expect([entry.job.needs].flat(), entry.name).toContain('route');
       }
     }
   });
 
-  test('each router declares the total slots of the other routers as ROUTE_PEER_SLOTS', () => {
-    for (const router of routers) {
-      const env = router.job.steps.find((step: any) => step.id === 'route').env;
-      const peerSlots = routers
-        .filter((other) => other !== router)
-        .flatMap((other) => groupsOf(other))
-        .reduce((sum, { slots }) => sum + slots, 0);
-      const raw = String(env.ROUTE_PEER_SLOTS ?? '');
-      const declared = /^\d+$/.test(raw)
-        ? Number(raw)
-        : Number(raw.match(/^\$\{\{\s*github\.event_name == 'workflow_dispatch' && '0' \|\| '(\d+)'\s*\}\}$/)?.[1]);
-      expect(declared, router.name).toBe(peerSlots);
+  test('every route consumer still runs on ubuntu-latest when the router is skipped on a fork', () => {
+    const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
+    expect(consumers.map(({ name }) => name).sort()).toEqual([
+      'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python', 'ci.yml rust',
+      'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
+    ]);
+    for (const entry of consumers) {
+      expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
+      expect(entry.job['runs-on'].startsWith(`\${{ ${FORK_PR} && 'ubuntu-latest' || `), entry.name).toBe(true);
+      for (const event of UNTRUSTED) {
+        for (const vars of Object.values(VARIABLES)) {
+          expect(entry.runsOn(EVENTS[event], vars), `${entry.name}: ${event}`).toEqual(['ubuntu-latest']);
+        }
+      }
     }
   });
 
-  test('routed jobs run GitHub-hosted unless the pull request is a fork, BO_CI_RUNNER pins them or BO_CI_SPILL is off', () => {
+  test('ROUTE_PEER_SLOTS counts only hosted-first groups and is zero on manual dispatch', () => {
+    for (const router of routers) {
+      const env = routingEnv(router);
+      const peerSlots = routers
+        .filter((other) => other !== router)
+        .flatMap((other) => groupsOf(other))
+        .filter((group) => !group.selfHostedFirst)
+        .reduce((sum, { slots }) => sum + slots, 0);
+      expect(resolve(String(env.ROUTE_PEER_SLOTS), { github: EVENTS['push to main'] }), router.name).toEqual([String(peerSlots)]);
+      expect(resolve(String(env.ROUTE_PEER_SLOTS), { github: EVENTS.dispatch }), router.name).toEqual(['0']);
+    }
+  });
+
+  test('route outputs select GitHub-hosted runners and the fork path and overrides take priority', () => {
     for (const entry of kyoraJobs.filter(({ id }) => id !== 'route')) {
       for (const event of TRUSTED) {
         expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual([LABEL]);
