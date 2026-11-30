@@ -6219,7 +6219,11 @@ fn lower_math_kind(
     fallback: String,
     size_pt: Option<f64>,
 ) -> RawRunKind {
-    let size = size_pt.unwrap_or(10.0) as f32;
+    let size = match size_pt {
+        Some(v) if v.is_finite() && v > 0.0 && v <= 1638.0 => v as f32,
+        Some(_) => return RawRunKind::Text(fallback),
+        None => 10.0,
+    };
     let Some(layout) = ooxml_text::math::layout_omml(omml, size, display)
         .filter(|layout| !layout.items.is_empty())
     else {
@@ -6230,14 +6234,24 @@ fn lower_math_kind(
         f64::from(layout.ascent + layout.depth),
         f64::from(layout.depth),
     );
-    let image: ImageRun = serde_json::from_value(serde_json::json!({
+    if !width.is_finite()
+        || !height.is_finite()
+        || !depth.is_finite()
+        || width < 0.0
+        || height < 0.0
+        || depth < 0.0
+    {
+        return RawRunKind::Text(fallback);
+    }
+    let Ok(image) = serde_json::from_value::<ImageRun>(serde_json::json!({
         "src": "",
         "width": width,
         "height": height,
         "wrapType": "inline",
         "displayMode": "inline",
-    }))
-    .expect("static math image shape");
+    })) else {
+        return RawRunKind::Text(fallback);
+    };
     RawRunKind::Image(ImageRun {
         inline_math: Some(Box::new(layout)),
         baseline_depth: Some(depth),

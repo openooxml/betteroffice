@@ -467,12 +467,24 @@ impl Layouter {
             style: ctx.style.fraction(),
             ..ctx
         };
+        let frac_type = node.props_attr("fPr", "type");
+        if frac_type == Some("lin") {
+            let n = self.arg(node, "num", ctx);
+            let d = self.arg(node, "den", ctx);
+            let slash = self.glyph("/", size, false, ctx.bold);
+            return Bx::hcat(vec![n, slash, d]);
+        }
+        let has_bar = frac_type != Some("noBar");
         let n = self.arg(node, "num", inner);
         let d = self.arg(node, "den", inner);
         let display = ctx.style == Style::Display;
-        let t = RULE * size;
+        let t = if has_bar { RULE * size } else { 0.0 };
         let axis = AXIS * size;
-        let gap = if display { 3.0 * t } else { t };
+        let gap = if display {
+            3.0 * RULE * size
+        } else {
+            RULE * size
+        };
         let mut up = size * if display { 0.70 } else { 0.58 };
         let mut down = size * if display { 0.70 } else { 0.50 };
         up = up.max(axis + t / 2.0 + gap + n.d);
@@ -485,12 +497,14 @@ impl Layouter {
             d: (down + d.d).max(t / 2.0 - axis),
             ..Bx::default()
         };
-        out.items.push(Raw::Rule {
-            x: 0.0,
-            y: -axis - t / 2.0,
-            w,
-            h: t,
-        });
+        if has_bar {
+            out.items.push(Raw::Rule {
+                x: 0.0,
+                y: -axis - t / 2.0,
+                w,
+                h: t,
+            });
+        }
         out.put(n, (w - nw) / 2.0, -up);
         out.put(d, (w - dw) / 2.0, down);
         out
@@ -563,10 +577,6 @@ impl Layouter {
         let gsize = size * scale;
         let base_up = AXIS * size - DELIMITER_CENTER * gsize;
         let mut bx = self.glyph(ch, gsize, false, bold);
-        bx.w = ch
-            .chars()
-            .map(|c| advance(c, false) * size * scale.sqrt())
-            .sum();
         bx.simple = false;
         bx.a = (DELIMITER_CENTER + 0.5) * gsize + base_up;
         bx.d = (0.5 - DELIMITER_CENTER) * gsize - base_up;
@@ -634,7 +644,7 @@ impl Layouter {
         let gap = 0.1 * size;
         let total = body.a + body.d + gap + t;
         let scale = (total / size).max(1.0);
-        let sign_w = 0.55 * size * scale.sqrt();
+        let sign_w = advance('√', false) * size * scale;
         let deg_w = deg.as_ref().map_or(0.0, |d| d.w);
         let lead = (deg_w - 0.2 * size).max(0.0);
         let mut out = Bx {
@@ -878,7 +888,7 @@ impl Layouter {
         let total_h: f32 = heights.iter().map(|(a, d)| a + d).sum::<f32>()
             + row_gap * heights.len().saturating_sub(1) as f32;
         let total_w: f32 = widths.iter().sum::<f32>() + col_gap * cols.saturating_sub(1) as f32;
-        let top = -(total_h / 2.0 - AXIS * size);
+        let top = -(total_h / 2.0 + AXIS * size);
         let mut out = Bx {
             w: total_w,
             a: total_h / 2.0 + AXIS * size,
@@ -932,10 +942,12 @@ impl Layouter {
     }
 }
 
+const MAX_MATH_FONT_PT: f32 = 1638.0;
+
 /// Lays out an `m:oMath`/`m:oMathPara` fragment at `font_pt`; `display`
 /// selects TeX display style, otherwise text style.
 pub fn layout_omml(omml: &str, font_pt: f32, display: bool) -> Option<MathLayout> {
-    if !font_pt.is_finite() || font_pt <= 0.0 {
+    if !font_pt.is_finite() || font_pt <= 0.0 || font_pt > MAX_MATH_FONT_PT {
         return None;
     }
     let root = parse_xml(omml)?;
@@ -949,38 +961,53 @@ pub fn layout_omml(omml: &str, font_pt: f32, display: bool) -> Option<MathLayout
     let floor_a = TEXT_ASCENT * font_pt;
     bx.a = bx.a.max(floor_a);
     let k = PX_PER_PT;
-    Some(MathLayout {
-        width: bx.w * k,
-        ascent: bx.a * k,
-        depth: bx.d * k,
-        items: bx
-            .items
-            .into_iter()
-            .map(|item| match item {
-                Raw::Glyph {
+    let width = bx.w * k;
+    let ascent = bx.a * k;
+    let depth = bx.d * k;
+    if !width.is_finite() || !ascent.is_finite() || !depth.is_finite() {
+        return None;
+    }
+    let mut items = Vec::with_capacity(bx.items.len());
+    for item in bx.items {
+        let converted = match item {
+            Raw::Glyph {
+                text,
+                x,
+                y,
+                size,
+                italic,
+                bold,
+            } => {
+                let w = text.chars().map(|c| advance(c, italic) * size).sum::<f32>() * k;
+                let (x, y, size) = (x * k, y * k, size * k);
+                if !x.is_finite() || !y.is_finite() || !size.is_finite() || !w.is_finite() {
+                    return None;
+                }
+                MathItem::Glyph {
+                    width: w,
                     text,
                     x,
                     y,
                     size,
                     italic,
                     bold,
-                } => MathItem::Glyph {
-                    width: text.chars().map(|c| advance(c, italic) * size).sum::<f32>() * k,
-                    text,
-                    x: x * k,
-                    y: y * k,
-                    size: size * k,
-                    italic,
-                    bold,
-                },
-                Raw::Rule { x, y, w, h } => MathItem::Rule {
-                    x: x * k,
-                    y: y * k,
-                    w: w * k,
-                    h: h * k,
-                },
-            })
-            .collect(),
+                }
+            }
+            Raw::Rule { x, y, w, h } => {
+                let (x, y, w, h) = (x * k, y * k, w * k, h * k);
+                if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+                    return None;
+                }
+                MathItem::Rule { x, y, w, h }
+            }
+        };
+        items.push(converted);
+    }
+    Some(MathLayout {
+        width,
+        ascent,
+        depth,
+        items,
     })
 }
 
@@ -1173,5 +1200,78 @@ mod tests {
         assert_eq!(g.len(), 4);
         assert!(g[0].1 < g[1].1);
         assert!(g[0].2 < g[2].2);
+        let bottom_baseline = g[2].2 * PX_PER_PT;
+        assert!(
+            bottom_baseline <= mat_layout.depth + 0.01,
+            "bottom row baseline {bottom_baseline} exceeds depth {}",
+            mat_layout.depth
+        );
+    }
+
+    #[test]
+    fn oversized_font_size_returns_none() {
+        let xml = format!("<m:oMath {NS}>{}</m:oMath>", run("MMMMMMMMMMMMMMMM"));
+        for size in [1639.0_f32, 1e38_f32] {
+            assert!(layout_omml(&xml, size, false).is_none());
+        }
+    }
+
+    #[test]
+    fn barless_and_linear_fractions_honor_fraction_type() {
+        let no_bar = format!(
+            "<m:oMath {NS}><m:f><m:fPr><m:type m:val=\"noBar\"/></m:fPr><m:num>{}</m:num><m:den>{}</m:den></m:f></m:oMath>",
+            run("n"),
+            run("k")
+        );
+        let layout = layout_omml(&no_bar, 12.0, false).unwrap();
+        assert!(
+            !layout
+                .items
+                .iter()
+                .any(|item| matches!(item, MathItem::Rule { .. }))
+        );
+        assert_eq!(glyphs(&layout).len(), 2);
+
+        let linear = format!(
+            "<m:oMath {NS}><m:f><m:fPr><m:type m:val=\"lin\"/></m:fPr><m:num>{}</m:num><m:den>{}</m:den></m:f></m:oMath>",
+            run("a"),
+            run("b")
+        );
+        let lin_layout = layout_omml(&linear, 12.0, false).unwrap();
+        assert!(
+            !lin_layout
+                .items
+                .iter()
+                .any(|item| matches!(item, MathItem::Rule { .. }))
+        );
+        assert!(glyphs(&lin_layout).iter().any(|g| g.0 == "/"));
+    }
+
+    #[test]
+    fn stretched_delimiter_and_radical_reserve_full_painted_width() {
+        let frac = format!(
+            "<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>",
+            run("a"),
+            run("b")
+        );
+        let delim = format!("<m:oMath {NS}><m:d><m:e>{frac}</m:e></m:d></m:oMath>");
+        let layout = layout_omml(&delim, 12.0, false).unwrap();
+        let (open_x, open_w) = match &layout.items[0] {
+            MathItem::Glyph { x, width, .. } => (*x, *width),
+            other => panic!("expected opening delimiter glyph, got {other:?}"),
+        };
+        let inner_x = layout
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MathItem::Glyph { text, x, .. } if text == "a" => Some(*x),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            inner_x + 0.01 >= open_x + open_w,
+            "inner x {inner_x} overlaps opening delimiter end {}",
+            open_x + open_w
+        );
     }
 }

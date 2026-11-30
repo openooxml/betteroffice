@@ -95,3 +95,20 @@ fn deeply_nested_omml_falls_back_to_plain_text_without_crashing() {
     assert!(run.get("inlineMath").is_none(), "{lowered}");
     assert!(run["text"].as_str().is_some_and(|text| text.contains('x')));
 }
+
+#[test]
+fn oversized_equation_run_size_falls_back_without_panicking() {
+    let body = r#"<w:p><m:oMath><m:r><w:rPr><w:sz w:val="2e38"/></w:rPr><m:t>MMMMMMMMMMMMMMMM</m:t></m:r></m:oMath></w:p>"#;
+    let bytes = docx_bytes(body);
+    let engine = EngineSession::new(76605);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    let lowered: Value = serde_json::from_str(
+        &engine
+            .lower_story_json("body", &RenderEnv::default())
+            .unwrap(),
+    )
+    .unwrap();
+    let run = &lowered[0]["runs"][0];
+    assert!(run.get("inlineMath").is_none(), "{lowered}");
+    assert!(run["text"].as_str().is_some_and(|text| text.contains('M')));
+}

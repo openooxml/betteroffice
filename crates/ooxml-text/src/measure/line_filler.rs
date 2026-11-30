@@ -864,7 +864,7 @@ impl Filler<'_> {
             )));
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
-        let content = match self.cur.max_font {
+        let mut content = match self.cur.max_font {
             Some(_) => wm::LineBox {
                 ascent: self.cur.max_ascent,
                 descent: self.cur.max_descent,
@@ -872,6 +872,12 @@ impl Filler<'_> {
             },
             None => self.markless_box(size_px),
         };
+        if self.cur.math_ascent_px > content.ascent {
+            content.ascent = self.cur.math_ascent_px;
+        }
+        if self.cur.math_depth_px > content.descent {
+            content.descent = self.cur.math_depth_px;
+        }
         let content = self.snap_content_box(content);
         let ruled = wm::apply_spacing_rule(content, &self.rule);
         let mut ascent = ruled.ascent;
@@ -915,14 +921,6 @@ impl Filler<'_> {
             // out). Ascent/descent stay put so the extra lands below the
             // descent.
             line_height = self.snap_line_height(line_height);
-        }
-
-        if self.cur.math_ascent_px > ascent || self.cur.math_depth_px > descent {
-            let grow_a = (self.cur.math_ascent_px - ascent).max(0.0);
-            let grow_d = (self.cur.math_depth_px - descent).max(0.0);
-            ascent += grow_a;
-            descent += grow_d;
-            line_height += grow_a + grow_d;
         }
 
         self.clear_full_width_bands(line_height);
