@@ -250,6 +250,13 @@ pub fn build_display_list_value(input: &str) -> Result<display_list::DisplayList
     })
 }
 
+#[doc(hidden)]
+pub fn build_display_list_from_layout(
+    wire: serde_json::Value,
+) -> Result<display_list::DisplayList, String> {
+    with_measure_fonts_ref(|fonts| display_list::build_display_list_from_layout(wire, fonts))
+}
+
 /// Resident counterpart to [`build_display_list_value`]. Large measured and
 /// layout values stay inside the editing wasm; `extras` carries only the
 /// display-specific fields not owned by pagination.

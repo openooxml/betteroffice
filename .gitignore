@@ -30,6 +30,7 @@ cloudflare-env.d.ts
 .DS_Store
 packages/docx/src/wasm/generated/**/*.wasm
 packages/docx/src/wasm/generated/**/*.js
+packages/docx/src/wasm/generated-nesting-128/
 apps/redact-worker/src/wasm/generated/*.wasm
 apps/redact-worker/src/wasm/generated/*.js
 screenshots/

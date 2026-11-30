@@ -25,7 +25,7 @@ use crate::section::{SectionProperties, parse_section_properties};
 use crate::shape::{
     Shape, is_shape_drawing, parse_shape_from_drawing, resolve_shape_fill_pictures,
 };
-use crate::smart_art::{SmartArtContext, is_smart_art_drawing, parse_smart_art_from_drawing};
+use crate::smart_art::{SmartArtContext, is_smart_art_drawing, parse_smart_art};
 use crate::styles::{DocDefaults, StyleMap};
 use crate::text_box::with_bookmark_scope;
 use crate::theme::Theme;
@@ -107,21 +107,19 @@ impl<'de> Deserialize<'de> for ParagraphContent {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| serde::de::Error::custom("paragraph content requires a string type"))?;
         let decoded = match node_type {
-            "insertion" | "deletion" | "moveFrom" | "moveTo" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
-                .map(Self::Tracked),
-            "moveFromRangeStart" | "moveToRangeStart" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
-                .map(Self::RangeStart),
-            "moveFromRangeEnd" | "moveToRangeEnd" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
-                .map(Self::RangeEnd),
-            "commentRangeStart" | "commentRangeEnd" => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
-                .map(Self::CommentRange),
-            _ => serde_json::to_string(&(value))
-                .and_then(|s| serde_json::from_str(&s))
-                .map(Self::Inline),
+            "insertion" | "deletion" | "moveFrom" | "moveTo" => {
+                serde_json::from_value(value).map(Self::Tracked)
+            }
+            "moveFromRangeStart" | "moveToRangeStart" => {
+                serde_json::from_value(value).map(Self::RangeStart)
+            }
+            "moveFromRangeEnd" | "moveToRangeEnd" => {
+                serde_json::from_value(value).map(Self::RangeEnd)
+            }
+            "commentRangeStart" | "commentRangeEnd" => {
+                serde_json::from_value(value).map(Self::CommentRange)
+            }
+            _ => serde_json::from_value(value).map(Self::Inline),
         };
         decoded.map_err(serde::de::Error::custom)
     }
@@ -582,7 +580,7 @@ fn parse_paragraph_contents(
     watermark_claimed_separately: bool,
     scopes: &[DirectionScope],
 ) -> Result<Vec<ParagraphContent>, ParseError> {
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let tracked_context = if deletion {
         TrackedContext::Deletion
     } else {
@@ -1004,7 +1002,7 @@ fn parse_hyperlink_composed(
     watermark_claimed_separately: bool,
     scopes: &[DirectionScope],
 ) -> Result<Hyperlink, ParseError> {
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let mut hyperlink = parse_hyperlink(
         element,
         relationships,
@@ -1539,19 +1537,24 @@ fn parse_drawing_owned_inner(
         DrawingChart::None => {}
     }
     if is_smart_art_drawing(element) {
+        let mut guides = Vec::new();
+        let capture = budget.connector_story.is_some().then_some(&mut guides);
         let shape = match drawing {
-            Some(context) => parse_smart_art_from_drawing(
+            Some(context) => parse_smart_art(
                 element,
                 relationships,
                 Some(context.media),
                 Some(&mut *context.smart_art),
                 budget,
+                false,
+                capture,
             )?,
             None => None,
         };
         return Ok(vec![match shape {
             Some(mut shape) => {
                 apply_shape_metadata(&mut shape, element);
+                budget.record_connector(&shape, guides);
                 RunContent::Shape {
                     shape: Box::new(shape),
                     drawing_properties: None,
@@ -1568,7 +1571,13 @@ fn parse_drawing_owned_inner(
         }]);
     }
     if is_shape_drawing(element) {
-        if let Some(mut shape) = parse_shape_from_drawing(element) {
+        let mut guides = Vec::new();
+        let parsed = if budget.connector_story.is_some() {
+            crate::shape::parse_shape_with_connector_guides(element, &mut guides)
+        } else {
+            parse_shape_from_drawing(element)
+        };
+        if let Some(mut shape) = parsed {
             if shape.scene.is_some()
                 && let Some(context) = drawing.as_deref_mut()
                 && let Some(enrich) = context.group_text_boxes.as_deref_mut()
@@ -1578,6 +1587,7 @@ fn parse_drawing_owned_inner(
             let media = drawing.as_ref().map(|context| context.media);
             resolve_shape_fill_pictures(&mut shape, relationships, media);
             apply_shape_metadata(&mut shape, element);
+            budget.record_connector(&shape, guides);
             crate::text_box::capture_bookmark_source(&mut shape, element);
             return Ok(vec![RunContent::Shape {
                 shape: Box::new(shape),
