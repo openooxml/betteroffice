@@ -2961,7 +2961,9 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
     Ok(snapshot)
 }
 
-fn shape_body_properties(node: Option<&ShapeNode>) -> (Option<TextAutofitMode>, Option<TextInsets>) {
+fn shape_body_properties(
+    node: Option<&ShapeNode>,
+) -> (Option<TextAutofitMode>, Option<TextInsets>) {
     let Some(body) = node.and_then(|node| match node {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,

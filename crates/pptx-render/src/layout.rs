@@ -2325,10 +2325,11 @@ impl<'a> LayoutBuilder<'a> {
                     );
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
-                            && body_cascade.primary.map_or(
-                                body_cascade.autofit_override.is_some(),
-                                |body| self.renderer.story_edited(story, body, self.theme),
-                            );
+                            && body_cascade
+                                .primary
+                                .map_or(body_cascade.autofit_override.is_some(), |body| {
+                                    self.renderer.story_edited(story, body, self.theme)
+                                });
                     content
                 })
             }
@@ -13951,7 +13952,11 @@ mod tests {
     #[test]
     fn inserted_placeholder_keeps_its_inherited_autofit_scale() {
         let cases = [
-            (r#"<a:normAutofit fontScale="80000"/>"#, "Short".to_owned(), 19.0),
+            (
+                r#"<a:normAutofit fontScale="80000"/>"#,
+                "Short".to_owned(),
+                19.0,
+            ),
             ("<a:normAutofit/>", "Overflowing words ".repeat(20), 24.0),
         ];
         let renderer = renderer();
@@ -13993,18 +13998,19 @@ mod tests {
                 let shape = &snapshot.slides[1].shapes[0];
                 let layout = renderer.layout_slide(deck.package(), &snapshot, 1).unwrap();
                 assert!(layout.autofit.is_empty(), "{autofit}");
-                let font_size = layout
-                    .display_list
-                    .primitives
-                    .iter()
-                    .find_map(|primitive| match primitive {
-                        Primitive::TextBox {
-                            shape_id: Some(id),
-                            paragraphs,
-                            ..
-                        } if id == &shape.id => Some(paragraphs[0].runs[0].font_size_pt),
-                        _ => None,
-                    });
+                let font_size =
+                    layout
+                        .display_list
+                        .primitives
+                        .iter()
+                        .find_map(|primitive| match primitive {
+                            Primitive::TextBox {
+                                shape_id: Some(id),
+                                paragraphs,
+                                ..
+                            } if id == &shape.id => Some(paragraphs[0].runs[0].font_size_pt),
+                            _ => None,
+                        });
                 assert_eq!(font_size, Some(size), "{autofit}");
             }
         }
@@ -14041,7 +14047,9 @@ mod tests {
             let snapshot = session.snapshot().unwrap();
             let target = snapshot.slides[0].shapes.last().unwrap();
             let story = &target.text_stories[0];
-            let layout = renderer.layout_slide(session.package(), &snapshot, 0).unwrap();
+            let layout = renderer
+                .layout_slide(session.package(), &snapshot, 0)
+                .unwrap();
             session
                 .insert_text(
                     &pptx_edit::EditCtx::local("test"),

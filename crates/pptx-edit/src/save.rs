@@ -603,9 +603,12 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => {
-                ShapeWrite::Add(Box::new(shape_add(shape, autofit, context, east_asian_fonts)?))
-            }
+            None => ShapeWrite::Add(Box::new(shape_add(
+                shape,
+                autofit,
+                context,
+                east_asian_fonts,
+            )?)),
         };
         writes.push(write);
     }
