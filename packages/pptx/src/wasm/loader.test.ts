@@ -698,7 +698,7 @@ describe('PPTX wasm boundary', () => {
       const reopened = openPresentation(source.save());
       try {
         const shapes = reopened.snapshot().slides[0]!.shapes;
-        expect(shapes.map(({ name, autofit, textInsets }) => ({ name, autofit, textInsets }))).toEqual(boxes);
+        expect(shapes.map(({ name, autofit, textInsets }) => ({ name, autofit, textInsets }))).toEqual([...boxes]);
       } finally {
         reopened.dispose();
       }

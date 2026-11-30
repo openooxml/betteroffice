@@ -389,14 +389,15 @@ test('insertion_preflight_refuses_without_mutation', async () => {
 test('text box insertion treats null autofit and insets as omitted', async () => {
   const session = await open();
   try {
-    let state = session.state;
+    let state: PresentationCommandAck = session.state;
     let seq = 0;
     for (const fields of [{ autofit: null }, { textInsets: null }, { textInsets: { left: null, right: 0 } }]) {
       state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: {
         ...input, slideId: session.story.slideId, draft: { name: 'Box', rect, text: 'Hi', style: {}, ...fields },
       } });
       expect(state.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
-      const shape = session.handle().snapshot().slides[0]!.shapes.at(-1)!;
+      const shapes = session.handle().snapshot().slides[0]!.shapes;
+      const shape = shapes[shapes.length - 1]!;
       expect(shape.autofit).toBeUndefined();
       expect(shape.textInsets).toEqual(seq === 3 ? { right: 0 } : undefined);
     }

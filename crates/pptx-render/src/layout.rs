@@ -1098,10 +1098,10 @@ fn collect_autofit_edited_shapes(
                 .master
                 .and_then(|master| find_placeholder(&master.shapes, placeholder))
         });
-        let has_normal_autofit = match shape.autofit {
-            Some(pptx_edit::TextAutofitMode::Normal) => true,
-            Some(pptx_edit::TextAutofitMode::None) => false,
-            None => matches!(
+        let has_normal_autofit = match (shape.source_id, shape.autofit) {
+            (0, Some(pptx_edit::TextAutofitMode::Normal)) => true,
+            (0, Some(pptx_edit::TextAutofitMode::None)) => false,
+            _ => matches!(
                 [original, layout, master]
                     .into_iter()
                     .flatten()
@@ -2301,18 +2301,16 @@ impl<'a> LayoutBuilder<'a> {
             shape.placeholder.as_ref(),
             false,
         );
-        body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
-            pptx_edit::TextAutofitMode::Normal => body_cascade
-                .primary
-                .and_then(|body| body.autofit)
-                .filter(|autofit| matches!(autofit, TextAutofit::Normal { .. }))
-                .unwrap_or(TextAutofit::Normal {
+        if shape.source_id == 0 {
+            body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
+                pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
                     font_scale: None,
                     line_space_reduction: None,
-                }),
-            pptx_edit::TextAutofitMode::None => TextAutofit::None,
-        });
-        body_cascade.insets_override = shape.text_insets;
+                },
+                pptx_edit::TextAutofitMode::None => TextAutofit::None,
+            });
+            body_cascade.insets_override = shape.text_insets;
+        }
         let text = match shape.kind {
             ShapeKind::GraphicFrame => None,
             ShapeKind::Shape | ShapeKind::Picture | ShapeKind::Group => {
@@ -2328,7 +2326,7 @@ impl<'a> LayoutBuilder<'a> {
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
                             && body_cascade.primary.map_or(
-                                shape.autofit == Some(pptx_edit::TextAutofitMode::Normal),
+                                body_cascade.autofit_override.is_some(),
                                 |body| self.renderer.story_edited(story, body, self.theme),
                             );
                     content
