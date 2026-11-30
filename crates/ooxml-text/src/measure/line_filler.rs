@@ -121,6 +121,8 @@ struct LineState {
     max_below_baseline: f32,
     /// Tallest inline-image footprint on the line.
     max_image_height_px: f32,
+    math_ascent_px: f32,
+    math_depth_px: f32,
     available: f32,
     /// Float margin from the content left edge.
     left_offset: f32,
@@ -267,6 +269,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             max_descent: 0.0,
             max_below_baseline: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available: first_available,
             left_offset: first_margins.text_left(),
             right_offset: first_margins.right,
@@ -416,7 +420,10 @@ impl Filler<'_> {
         if self.cur.width > 0.0 && self.cur.width + img.width > self.cur.available + WRAP_SLACK_PX {
             self.start_new_line(ri, 0)?;
         }
-        if img.height > self.cur.max_image_height_px {
+        if let Some(depth) = img.depth {
+            self.cur.math_ascent_px = self.cur.math_ascent_px.max(img.height - depth);
+            self.cur.math_depth_px = self.cur.math_depth_px.max(depth);
+        } else if img.height > self.cur.max_image_height_px {
             self.cur.max_image_height_px = img.height;
         }
         self.record_atomic(ri, 0, 1, img.width, img.bidi_level);
@@ -910,6 +917,14 @@ impl Filler<'_> {
             line_height = self.snap_line_height(line_height);
         }
 
+        if self.cur.math_ascent_px > ascent || self.cur.math_depth_px > descent {
+            let grow_a = (self.cur.math_ascent_px - ascent).max(0.0);
+            let grow_d = (self.cur.math_depth_px - descent).max(0.0);
+            ascent += grow_a;
+            descent += grow_d;
+            line_height += grow_a + grow_d;
+        }
+
         self.clear_full_width_bands(line_height);
 
         // Float fields are omitted when unset.
@@ -1095,6 +1110,8 @@ impl Filler<'_> {
             max_descent: 0.0,
             max_below_baseline: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available,
             left_offset: margins.text_left(),
             right_offset: margins.right,

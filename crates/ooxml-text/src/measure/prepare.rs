@@ -189,6 +189,7 @@ pub(super) struct PreparedImage {
     pub height: f32,
     pub dist_top: f32,
     pub dist_bottom: f32,
+    pub depth: Option<f32>,
     pub bidi_level: u8,
 }
 
@@ -758,6 +759,7 @@ fn prepare_image_run(run: &RunIn, bidi_level: u8) -> Result<PreparedRun, Measure
             )?,
             dist_top: validate_image_dist(run.dist_top.unwrap_or(6.0), "run.distTop")?,
             dist_bottom: validate_image_dist(run.dist_bottom.unwrap_or(6.0), "run.distBottom")?,
+            depth: None,
             bidi_level,
         }));
     }
@@ -781,6 +783,7 @@ fn prepare_image_run(run: &RunIn, bidi_level: u8) -> Result<PreparedRun, Measure
         )?,
         dist_top: validate_image_dist(run.dist_top.unwrap_or(0.0), "run.distTop")?,
         dist_bottom: validate_image_dist(run.dist_bottom.unwrap_or(0.0), "run.distBottom")?,
+        depth: run.baseline_depth.filter(|d| d.is_finite() && *d >= 0.0),
         bidi_level,
     }))
 }

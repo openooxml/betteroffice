@@ -395,6 +395,10 @@ pub struct RunIn {
     /// Image runs: painter display mode (`inline`/`block`/`float`).
     #[serde(default)]
     pub display_mode: Option<String>,
+    /// Math runs: distance the box reaches below the baseline in px. The box
+    /// grows the line above and below the baseline instead of sitting on it.
+    #[serde(default)]
+    pub baseline_depth: Option<f32>,
     /// Anchor placement; only presence affects floating detection.
     #[serde(default)]
     pub position: Option<serde::de::IgnoredAny>,

@@ -56,6 +56,7 @@ pub mod echo;
 pub mod family_metrics;
 pub mod font_store;
 pub mod line_break;
+pub mod math;
 pub mod measure;
 pub mod outline;
 mod scripts;
