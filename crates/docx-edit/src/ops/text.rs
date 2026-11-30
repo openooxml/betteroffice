@@ -759,7 +759,7 @@ impl EditingDoc {
                 story.clone(),
                 StoryTextChange {
                     inserted_or_removed: projection.inserted > 0 || projection.removed > 0,
-                    removed: projection.removed > 0,
+                    removed_units: projection.removed,
                     plain_insertion: projection.removed == 0 && !ctx.is_suggesting(),
                 },
             ));

@@ -29,6 +29,7 @@ export {
   type DocxErrorInfo,
   type DocxEditorRef,
   type DocxParagraphMatch,
+  type DocxRevision,
   type DocxSelectionInfo,
   type DocxCommentInsertion,
   type DocxDocumentChange,
