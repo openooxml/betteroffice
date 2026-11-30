@@ -9,7 +9,8 @@ import {
   isWrittenByCanonical,
   markHeaderFooterAlias,
 } from '../docx/headerFooterAliasProjection';
-import { type RustParagraphIds, writeDocumentWithRust } from '../docx/rustSaveFacade';
+import type { RustParagraphIds } from '../docx/rustSaveFacade';
+import { writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
 import type { Comment, Paragraph } from '../types/content';
@@ -27,6 +28,7 @@ import type {
   DocxParagraphSavePlan,
   DocxPersistedParagraphAnchor,
   DocxSessionParagraphAnchor,
+  DocxSourceParagraphAnchor,
 } from './paragraphIdentity';
 import {
   assertCommentBookmarkReplacement, projectedSessionKey, restoreBlockBookmarks, yrsToDocument,
@@ -401,6 +403,35 @@ function withSourceOrdinals(
   });
 }
 
+/** Source ordinals in the body writer's paragraph traversal order. */
+function wholeBodySourceOrdinals(document: Document, identities: DocxParagraphIdentitySnapshot) {
+  const { packageSha256 } = identities;
+  if (!packageSha256) return undefined;
+  const byKey = new Map<string, DocxSourceParagraphAnchor | null>();
+  for (const { session, source } of identities.paragraphs) {
+    if (!session) continue;
+    const key = session.paraId;
+    byKey.set(key, !byKey.has(key) && source && source.packageSha256 === packageSha256 ? source : null);
+  }
+  let part: string | undefined;
+  let conflictingParts = false;
+  const ordinals: Array<number | null> = [];
+  mapParagraphs(document.package.document.content, (paragraph) => {
+    const key = projectedSessionKey(paragraph);
+    const source = key === undefined ? undefined : byKey.get(key);
+    if (source) {
+      const path = source.partUri.replace(/^\//, '');
+      part ??= path;
+      conflictingParts ||= part !== path;
+    }
+    ordinals.push(source && !paragraph.paraId ? source.paragraphOrdinal : null);
+    return paragraph;
+  });
+  if (part && !conflictingParts && ordinals.some(ordinal => ordinal !== null)) {
+    return { part, packageSha256, ordinals };
+  }
+}
+
 /** The identities and paragraph ID plan a session save applies. @internal */
 export interface DocxSessionSave {
   identities: DocxParagraphIdentitySnapshot;
@@ -695,9 +726,13 @@ export async function writeSessionSave(
       : undefined;
     const lists = listPlan?.definitions ?? [];
     const modelled = withSourceOrdinals(output, spliced);
+    const bodyOrdinals = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart)
+      ? undefined
+      : wholeBodySourceOrdinals(output, capture.identities);
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
-    const { buffer, warnings } = await writeDocumentWithRust(
-      lists.length ? withCreatedListIds(modelled, numIds) : modelled, source, options, undefined, undefined, plan, skipMutations, yieldSave
+    const { buffer, warnings } = await writeDocumentWithRustOrdinals(
+      lists.length ? withCreatedListIds(modelled, numIds) : modelled,
+      source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals
     );
     let structure = 0;
     const keptParagraphs: DocxKeptParagraph[] = [];

@@ -170,8 +170,8 @@ export function paragraphAttrsToFormatting(
     attrs.beforeAutospacing != null ||
     attrs.afterAutospacing != null ||
     attrs.lineSpacing ||
-    attrs.indentLeft ||
-    attrs.indentRight ||
+    attrs.indentLeft != null ||
+    attrs.indentRight != null ||
     attrs.indentFirstLine ||
     attrs.numPr ||
     attrs.styleId ||
@@ -199,8 +199,8 @@ export function paragraphAttrsToFormatting(
     afterAutospacing: attrs.afterAutospacing ?? undefined,
     lineSpacing: attrs.lineSpacing || undefined,
     lineSpacingRule: attrs.lineSpacingRule || undefined,
-    indentLeft: attrs.indentLeft || undefined,
-    indentRight: attrs.indentRight || undefined,
+    indentLeft: attrs.indentLeft ?? undefined,
+    indentRight: attrs.indentRight ?? undefined,
     indentFirstLine: attrs.indentFirstLine || undefined,
     hangingIndent: attrs.hangingIndent || undefined,
     numPr: isStyleSourcedNumPr(attrs) ? undefined : attrs.numPr || undefined,

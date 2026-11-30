@@ -183,11 +183,17 @@ impl Chunk {
     }
 }
 
+fn is_move_pair(value: &Any) -> bool {
+    matches!(value, Any::Map(stamp) if stamp.get("isMovePair") == Some(&Any::Bool(true)))
+}
+
 pub(crate) fn revision_id_for_author(value: &Any, author: &str) -> Option<String> {
     let Any::Map(revision) = value else {
         return None;
     };
-    if !matches!(revision.get("author"), Some(Any::String(value)) if value.as_ref() == author) {
+    if is_move_pair(value)
+        || !matches!(revision.get("author"), Some(Any::String(value)) if value.as_ref() == author)
+    {
         return None;
     }
     match revision.get("id").or_else(|| revision.get("revisionId")) {
