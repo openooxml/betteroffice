@@ -46,7 +46,7 @@ let echoEnabled = false;
 mock.module('./peerlessViewStore', () => ({
   ...peerlessViewStore,
   createPeerlessViewStore: (...args: Parameters<typeof createPeerlessViewStore>) =>
-    createPeerlessViewStore(args[0], args[1], echoEnabled ? { ...args[2], echoEnabled: true } : args[2]),
+    createPeerlessViewStore(args[0], args[1], echoEnabled ? { ...args[2], echoEnabled: true } : args[2], args[3]),
 }));
 
 const ownsDom = !GlobalRegistrator.isRegistered;

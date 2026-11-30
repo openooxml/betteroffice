@@ -26,7 +26,7 @@ import type { PptxEditorApi, PptxEditorProps, PptxInThreadEditorProps, PptxWorke
 import { PptxEditor, pptxLegacyEditorLoader } from './PptxEditor';
 import { paintSelection, SelectionOverlay } from './PptxEditorContent';
 import { definePptxPlugin, EditorToolbar, PptxCommandProvider, ToolbarCommand, ToolbarCommandButton } from './index';
-import type { PptxPluginSelection } from './plugins/types';
+import type { PptxPluginContext, PptxPluginSelection } from './plugins/types';
 import { isMacPlatform } from './commands/descriptors';
 import { matchesChord } from '../../../shared/keyboard/match';
 import * as presenceRendering from './presence-rendering';
@@ -1189,6 +1189,32 @@ describe('PptxEditor host integration', () => {
 });
 
 describe('PptxEditor viewing transitions', () => {
+  it('blocks API and plugin selection in the in-thread editor when readOnlySelection turns off', async () => {
+    const opened: PptxEditorApi[] = [];
+    let context: PptxPluginContext<null> | undefined;
+    const plugin = definePptxPlugin({ id: 'selection', createState: () => null, onEvent(next) { context = next; } });
+    const props = { file: fixture, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }], plugins: [plugin],
+      onReady: (api: PptxEditorApi) => opened.push(api) };
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly />);
+    await waitFor(() => expect(opened).toHaveLength(1), { timeout: 15_000 });
+    const api = opened[0]!;
+    const slide = api.handle.snapshot().slides[0]!;
+    const shape = slide.shapes.find((candidate) => candidate.textStories.length > 0)!;
+    const target = { shapeId: shape.id, storyId: shape.textStories[0]!.id };
+    await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('slide'));
+    const options = { expectVersion: await api.version() };
+
+    act(() => { view.rerender(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly readOnlySelection={false} />); });
+    await act(async () => {
+      expect(api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(false);
+      expect(fireEvent.keyDown(view.getByRole('application'), { key: 'ArrowRight', shiftKey: true })).toBe(true);
+      expect(await context!.navigation.selectText({ ...target, slideId: slide.id, anchor: 0, focus: 0 }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+      expect(await context!.navigation.selectShape({ slideId: slide.id, shapeId: shape.id }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+    });
+    expect(context?.snapshot.selection?.target.kind).toBe('slide');
+    expect(opened).toHaveLength(1);
+  }, 60_000);
+
   it('turning readOnlySelection off during a text drag keeps the release from selecting', async () => {
     const opened: PptxEditorApi[] = [];
     let selection: PptxPluginSelection = null;
