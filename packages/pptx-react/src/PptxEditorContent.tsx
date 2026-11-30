@@ -11,8 +11,10 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { useTranslation } from './i18n';
+import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
+import { PlaceholderGuides } from './components/PlaceholderGuides';
 import { ProposalCanvasOverlay, ProposalCanvasToolbar, ProposalNotesDiff, useProposalCanvas } from './components/ProposalCanvas';
 import {
   memo,
@@ -109,6 +111,7 @@ import {
 import type { CaretLine, TextSelectionGranularity } from './textSelection';
 import { createWorkerEditorApi, type PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
 import type { EditablePresentation } from './worker/useEditableSessionPresentation';
+import { pptxCaretColors } from './worker/caretColor';
 import { createWorkerInputCoordinator, type WorkerInputCoordinator } from './commands/workerInputCoordinator';
 import { currentContext, frameImages } from './viewer/sessionPaint';
 import { initialPptxZoom } from './initialPptxZoom';
@@ -1841,6 +1844,39 @@ export function PptxEditorContent({
           dragging: false,
         };
         event.currentTarget.setPointerCapture(event.pointerId);
+      } else if (
+        !readOnly &&
+        slide &&
+        hit?.kind === 'text' &&
+        isEmptyEditablePlaceholder(current.frame, hit.shapeId, hit.storyId)
+      ) {
+        handle.story(hit.storyId);
+        setSelection({
+          shapeId: hit.shapeId,
+          storyId: hit.storyId,
+          anchor: hit.position,
+          focus: hit.position,
+          focusLine: hitLocation?.lineIndex,
+        });
+        setShapeSelection(null);
+        setDragPreview(null);
+        pointerGestureRef.current = {
+          kind: 'text',
+          pointerId: event.pointerId,
+          slideId: slide.id,
+          shapeId: hit.shapeId,
+          storyId: hit.storyId,
+          anchor: hit.position,
+          focus: hit.position,
+          focusLine: hitLocation?.lineIndex,
+          granularity: 'character',
+          clickCount,
+          clickShapeId: shape?.id ?? hit.shapeId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          dragging: false,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
       } else if (slide && hit) {
         if (shape) {
           setSelection(null);
@@ -2422,11 +2458,15 @@ export function PptxEditorContent({
     const current = modelRef.current;
     if (!handle || !current) return false;
     const index = current.slideIndex + 1;
+    let layouts;
+    try { layouts = presentationMetadata(handle).layouts; } catch {}
     const layout =
       layoutPartPath === undefined
-        ? current.snapshot.slides[current.slideIndex]?.layoutPartPath ?? undefined
+        ? defaultInsertLayoutPath(layouts, current.snapshot.slides[current.slideIndex]?.layoutPartPath)
         : layoutPartPath ?? undefined;
-    handle.insertSlide(index, layout);
+    handle.addUndoBoundary();
+    handle.insertSlide(index, layout, { instantiatePlaceholders: true });
+    handle.addUndoBoundary();
     setSelection(null);
     setShapeSelection(null);
     setDragPreview(null);
@@ -3074,6 +3114,18 @@ export function PptxEditorContent({
                       aria-hidden="true"
                     />
                   ) : null}
+                  {!readOnly && model.frame ? (
+                    <PlaceholderGuides
+                      displayList={model.frame}
+                      scale={scale}
+                      selectedShapeId={shapeSelection?.shapeId ?? null}
+                      editingShapeId={selection?.shapeId ?? null}
+                      hiddenShapeId={
+                        dragPreview?.shapeId ??
+                        (resizePreview ? shapeSelection?.shapeId ?? null : null)
+                      }
+                    />
+                  ) : null}
                   {textBoxPreview ? (
                     <span
                       style={{
@@ -3523,7 +3575,7 @@ export function paintSelection(
     ];
     if (line) {
       const x = caretX(line, start);
-      ctx.fillStyle = '#1d4ed8';
+      ctx.fillStyle = pptxCaretColors(frame, line, start, { x, y: line.y, width: 1.5, height: line.height }).caret;
       ctx.fillRect(x, line.y, 1.5, line.height);
     }
   }
@@ -3640,7 +3692,7 @@ const styles: Record<string, CSSProperties> = {
   textEditOutline: {
     position: 'absolute',
     zIndex: 3,
-    border: '2px dashed #6b7280',
+    border: '1px solid #6b7280',
     boxSizing: 'border-box',
     boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
     pointerEvents: 'none',

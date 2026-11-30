@@ -5,10 +5,11 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRef, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, SheetId, Workbook};
 
-use crate::read::{SharedStringCells, SourceCellFacts, WorksheetCellFacts};
+use crate::read::{IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts};
 use crate::reference::UnpatchableReference;
+use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
     PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_part_name,
     resolve_part_path, text_attribute, utf8_bom_len, xml_err,
@@ -34,6 +35,7 @@ pub struct PreservedPackage {
     pub(crate) calc_chains: Vec<PartReference>,
     pub(crate) stylesheet_template: Option<XmlTemplate>,
     pub(crate) original_workbook: Workbook,
+    pub(crate) table_parts: Vec<String>,
     pub(crate) active_sheet: SheetId,
     pub(crate) unpatchable_references: Vec<UnpatchableReference>,
     /// Per source sheet, the drawings holding anchors no chart claims; read on first use.
@@ -50,14 +52,14 @@ impl PreservedPackage {
     /// and the save path borrows from it rather than holding a second copy.
     pub(crate) fn capture(
         parts: Vec<(String, Vec<u8>)>,
-        workbook: &Workbook,
-        active_sheet: SheetId,
-        shared_string_cells: &[SharedStringCells],
-        declined_parts: &[String],
-        rich_shared_strings: BTreeSet<usize>,
-        cell_facts: Vec<WorksheetCellFacts>,
+        parsed: &mut IndexedWorkbook,
     ) -> Result<Self, ParseError> {
-        let mut cell_facts = cell_facts.into_iter();
+        let workbook = &parsed.workbook;
+        let active_sheet = parsed.active_sheet;
+        let shared_string_cells = &parsed.shared_string_cells;
+        let declined_parts = &parsed.declined_parts;
+        let rich_shared_strings = std::mem::take(&mut parsed.rich_shared_strings);
+        let mut cell_facts = std::mem::take(&mut parsed.cell_facts).into_iter();
         let workbook_xml = find_part(&parts, "xl/workbook.xml")
             .ok_or_else(|| ParseError::MissingPart("xl/workbook.xml".into()))?;
         let workbook_template = XmlTemplate::capture(workbook_xml)?;
@@ -98,15 +100,18 @@ impl PreservedPackage {
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
                 .map(str::to_owned);
+            let template = XmlTemplate::capture(bytes)?;
+            let mut facts = cell_facts.next().unwrap_or_default();
+            template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
                 path,
                 relationship_id: entry.relationship_id,
                 relationship_type,
                 sheet_id: entry.sheet_id.unwrap_or((index + 1) as u32),
                 attributes: entry.attributes,
-                template: XmlTemplate::capture(bytes)?,
+                template,
                 shared_string_cells: shared_string_cells.get(index).cloned().unwrap_or_default(),
-                cell_facts: cell_facts.next().unwrap_or_default(),
+                cell_facts: facts,
             });
         }
 
@@ -197,6 +202,7 @@ impl PreservedPackage {
             calc_chains,
             stylesheet_template,
             original_workbook: workbook.clone(),
+            table_parts: std::mem::take(&mut parsed.table_parts),
             active_sheet,
             unpatchable_references,
             drawing_anchors: Arc::new(OnceLock::new()),
@@ -440,7 +446,11 @@ impl PreservedPackage {
                 #[cfg(test)]
                 MOVE_GUARD_READS.set(MOVE_GUARD_READS.get() + 1);
                 let unsupported = if table {
-                    table_move_unsupported(bytes, |formula| formula_affected(index, formula))
+                    contains_formula(
+                        bytes,
+                        &[b"calculatedColumnFormula", b"totalsRowFormula"],
+                        |formula| formula_affected(index, formula),
+                    )
                 } else {
                     comment_move_unsupported(bytes, |at| comment_affected(index, at))
                 };
@@ -450,6 +460,107 @@ impl PreservedPackage {
             }
         }
         None
+    }
+
+    #[doc(hidden)]
+    pub fn validate_table_header_cell(&self, origin: usize, at: CellRef) -> Result<(), ParseError> {
+        if let Some(sheet) = self.sheets.get(origin)
+            && sheet.cell_facts.alternate_cells.contains(&(at.row, at.col))
+        {
+            return Err(ParseError::UnsupportedEdit(format!(
+                "table header {} in {} is inside AlternateContent",
+                at.to_a1(),
+                sheet.path
+            )));
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn table_header_reference(
+        &self,
+        origin: Option<usize>,
+        range: CellRange,
+        matches: impl Fn(&str, bool) -> bool,
+        rewrites_sheet: impl Fn(usize) -> bool,
+    ) -> Result<Option<&str>, ParseError> {
+        for (index, sheet) in self.sheets.iter().enumerate() {
+            for child in &sheet.template.children {
+                if child.local_name == "sheetData" {
+                    let local = origin == Some(index);
+                    let alternate = b"AlternateContent";
+                    let has_alternate = child
+                        .bytes
+                        .windows(alternate.len())
+                        .any(|bytes| bytes == alternate);
+                    if (has_alternate
+                        && rewrites_sheet(index)
+                        && crate::patch::alternate_content_matches(&child.bytes, |_| Ok(true))?)
+                        || (has_alternate
+                            && contains_formula_in(
+                                &child.bytes,
+                                &[b"f", b"formula"],
+                                Some(alternate),
+                                |formula| matches(formula, local),
+                            )?)
+                        || crate::patch::table_formula_rename_unsupported(
+                            &child.bytes,
+                            &self.original_workbook.sheets[index],
+                            sheet.cell_facts.source.dropped_array_ranges,
+                            has_alternate,
+                            |formula, at| matches(formula, local && range.contains(at)),
+                        )?
+                    {
+                        return Ok(Some(&sheet.path));
+                    }
+                    continue;
+                }
+                if !matches!(
+                    child.local_name.as_str(),
+                    "dataValidations" | "extLst" | "AlternateContent"
+                ) {
+                    continue;
+                }
+                if contains_formula(
+                    &child.bytes,
+                    &[b"formula1", b"formula2", b"formula", b"f"],
+                    |formula| matches(formula, origin == Some(index)),
+                )? {
+                    return Ok(Some(&sheet.path));
+                }
+            }
+        }
+        let model_charts = self
+            .original_workbook
+            .sheets
+            .iter()
+            .flat_map(|sheet| &sheet.charts)
+            .map(|chart| normalized_part_name(&chart.part))
+            .collect::<HashSet<_>>();
+        for (path, bytes) in &self.parts {
+            let Some(kind) = effective_content_type(&self.content_types, path)
+                .map(|resolved| resolved.value.to_ascii_lowercase())
+            else {
+                continue;
+            };
+            if !kind.ends_with("+xml") && !matches!(kind.as_str(), "application/xml" | "text/xml") {
+                continue;
+            }
+            let normalized = normalized_part_name(path);
+            let affected = |formula: &str| matches(formula, false);
+            let referenced = if model_charts.contains(&normalized) {
+                crate::chart::extension_formula_reference(bytes, affected)?
+            } else {
+                (normalized.starts_with("xl/charts/")
+                    || kind.ends_with(".chart+xml")
+                    || kind.ends_with(".chartex+xml"))
+                    && contains_formula(bytes, &[b"f", b"formula", b"sqref"], affected)?
+            };
+            if referenced {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
     }
 
     /// What of source sheet `index` a fill cannot keep, if anything.
@@ -655,20 +766,46 @@ pub(crate) fn take_move_guard_reads() -> usize {
     MOVE_GUARD_READS.replace(0)
 }
 
-fn table_move_unsupported(
+fn contains_formula(
     bytes: &[u8],
+    elements: &[&[u8]],
+    affected: impl Fn(&str) -> bool,
+) -> Result<bool, ParseError> {
+    contains_formula_in(bytes, elements, None, affected)
+}
+
+fn contains_formula_in(
+    bytes: &[u8],
+    elements: &[&[u8]],
+    ancestor: Option<&[u8]>,
     affected: impl Fn(&str) -> bool,
 ) -> Result<bool, ParseError> {
     let mut xml = reader(bytes);
     let mut buffer = Vec::new();
     let mut depth = 0;
+    let mut ancestor_depth = None;
     loop {
         match next_event(&mut xml, &mut buffer, &mut depth)? {
             Event::Start(start)
-                if matches!(
-                    local_name(&start).as_slice(),
-                    b"calculatedColumnFormula" | b"totalsRowFormula"
-                ) =>
+                if ancestor_depth.is_none() && ancestor == Some(start.local_name().as_ref()) =>
+            {
+                ancestor_depth = Some(depth);
+            }
+            Event::End(_) if ancestor_depth.is_some_and(|start| depth < start) => {
+                ancestor_depth = None;
+            }
+            Event::Start(start)
+                if (ancestor.is_none() || ancestor_depth.is_some())
+                    && elements.contains(&b"formula".as_slice())
+                    && start.local_name().as_ref() == b"cfvo"
+                    && attr(&start, b"type")?.as_deref() == Some("formula")
+                    && attr(&start, b"val")?.as_deref().is_some_and(&affected) =>
+            {
+                return Ok(true);
+            }
+            Event::Start(start)
+                if (ancestor.is_none() || ancestor_depth.is_some())
+                    && elements.contains(&start.local_name().as_ref()) =>
             {
                 let formula = collect_text(&mut xml, &mut buffer, &mut depth)?;
                 if affected(&formula) {
@@ -886,6 +1023,7 @@ pub(crate) struct XmlTemplate {
     root_prefix: Option<String>,
     root_namespace: Option<String>,
     namespaces: Vec<(Option<String>, String)>,
+    has_sheet_data_alternates: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -894,6 +1032,84 @@ pub(crate) struct XmlChild {
     pub(crate) local_name: String,
     pub(crate) bytes: Vec<u8>,
     namespace: Option<String>,
+}
+
+#[doc(hidden)]
+pub fn worksheet_has_alternate_content(bytes: &[u8]) -> Result<bool, ParseError> {
+    let bytes = &bytes[utf8_bom_len(bytes)..];
+    let mut reader = NsReader::from_reader(bytes);
+    let mut root_namespace = None;
+    loop {
+        let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
+        let namespace = match namespace {
+            ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN.as_bytes() => Some(NS_MAIN),
+            ResolveResult::Bound(ns) if ns.as_ref() == NS_STRICT_MAIN.as_bytes() => {
+                Some(NS_STRICT_MAIN)
+            }
+            _ => None,
+        };
+        match event {
+            Event::Start(_) if root_namespace.is_none() => {
+                if namespace.is_none() {
+                    return Ok(false);
+                }
+                root_namespace = namespace;
+            }
+            Event::Start(element) => {
+                if element.local_name().as_ref() == b"sheetData" && namespace == root_namespace {
+                    let offset = reader.buffer_position() as usize;
+                    return Ok(grid_has_alternate_content(
+                        &bytes[offset..],
+                        element.name().as_ref(),
+                    ));
+                }
+                reader.read_to_end(element.name()).map_err(xml_err)?;
+            }
+            Event::Empty(element)
+                if root_namespace.is_none()
+                    || (element.local_name().as_ref() == b"sheetData"
+                        && namespace == root_namespace) =>
+            {
+                return Ok(false);
+            }
+            Event::End(_) | Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+fn grid_has_alternate_content(mut bytes: &[u8], grid_name: &[u8]) -> bool {
+    while let Some(start) = memchr::memchr(b'<', bytes) {
+        bytes = &bytes[start + 1..];
+        let special = if let Some(rest) = bytes.strip_prefix(b"!--") {
+            Some((rest, b"-->".as_slice()))
+        } else if let Some(rest) = bytes.strip_prefix(b"![CDATA[") {
+            Some((rest, b"]]>".as_slice()))
+        } else {
+            bytes
+                .strip_prefix(b"?")
+                .map(|rest| (rest, b"?>".as_slice()))
+        };
+        if let Some((rest, end)) = special {
+            let Some(position) = memchr::memmem::find(rest, end) else {
+                return false;
+            };
+            bytes = &rest[position + end.len()..];
+            continue;
+        }
+        let closing = bytes.first() == Some(&b'/');
+        let name = bytes[usize::from(closing)..]
+            .split(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+            .next()
+            .unwrap_or_default();
+        if closing && name == grid_name {
+            return false;
+        }
+        if !closing && name.rsplit(|&byte| byte == b':').next() == Some(b"AlternateContent") {
+            return true;
+        }
+    }
+    false
 }
 
 impl XmlTemplate {
@@ -985,6 +1201,7 @@ impl XmlTemplate {
         let mut namespaces = Vec::new();
         let mut active_child: Option<(usize, String, Option<String>)> = None;
         let mut spans = Vec::new();
+        let mut has_sheet_data_alternates = false;
 
         loop {
             let before = bom + reader.buffer_position() as usize - context_len;
@@ -992,6 +1209,14 @@ impl XmlTemplate {
             xlsx_model::progress::tick();
             let namespace = resolved_namespace(namespace);
             let after = bom + reader.buffer_position() as usize - context_len;
+            if active_child
+                .as_ref()
+                .is_some_and(|(_, name, _)| name == "sheetData")
+                && matches!(&event, Event::Start(element) | Event::Empty(element)
+                    if element.local_name().as_ref() == b"AlternateContent")
+            {
+                has_sheet_data_alternates = true;
+            }
             match event {
                 Event::Start(element) => {
                     if depth == 0 {
@@ -1071,6 +1296,7 @@ impl XmlTemplate {
             root_prefix,
             root_namespace,
             namespaces,
+            has_sheet_data_alternates,
         })
     }
 
@@ -1101,7 +1327,51 @@ impl XmlTemplate {
             root_name,
             root_namespace: namespace,
             namespaces: namespace_bindings(element)?,
+            has_sheet_data_alternates: false,
         })
+    }
+
+    pub(crate) fn capture_sheet_data_alternates(
+        &self,
+        bytes: &[u8],
+        facts: &mut SourceCellFacts,
+    ) -> Result<(), ParseError> {
+        if self.has_sheet_data_alternates {
+            crate::patch::scan_alternate_content(
+                bytes,
+                self.sheet_data_namespace_stable()?,
+                facts,
+            )?;
+            if !facts.non_inert_alternate {
+                facts.non_inert_alternate = match self.child("sheetData") {
+                    Some(child) => !crate::patch::patchable_alternate_grid(
+                        &child.bytes,
+                        facts.alternate_spans.len(),
+                    )?,
+                    None => true,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn sheet_data_namespace_stable(&self) -> Result<bool, ParseError> {
+        let Some(grid) = self.child("sheetData") else {
+            return Ok(false);
+        };
+        let mut reader = Reader::from_reader(grid.bytes.as_slice());
+        let Event::Start(tag) = reader.read_event().map_err(xml_err)? else {
+            return Ok(false);
+        };
+        let local = namespace_bindings(&tag)?;
+        let default = local
+            .iter()
+            .chain(&self.namespaces)
+            .find(|(prefix, _)| prefix.is_none())
+            .map(|(_, namespace)| namespace.as_str())
+            .filter(|namespace| !namespace.is_empty());
+        Ok(self.root_namespace.as_deref() == default
+            && self.root_prefix.as_ref().is_none_or(|_| default.is_some()))
     }
 
     /// Replaces modeled children in place; children outside the root namespace
@@ -1119,8 +1389,12 @@ impl XmlTemplate {
                 replacements.insert(name, bytes);
                 replacements
             });
-        for bytes in replacements.values_mut().flatten() {
-            *bytes = self.qualify_fragment(bytes)?;
+        for (name, bytes) in &mut replacements {
+            if let Some(bytes) = bytes
+                && !(name == "sheetData" && self.has_sheet_data_alternates)
+            {
+                *bytes = self.qualify_fragment(bytes)?;
+            }
         }
         let source_names = self
             .children

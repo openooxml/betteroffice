@@ -1315,6 +1315,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
   { method: 'EditSession.story_segments', call: ({ session: s }) => s.story_segments('body') },
+  { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
@@ -3650,6 +3651,7 @@ const rows: Row<Docx>[] = [
 
 const HEAP = 'heap accounting of the calling thread; the native and wasm allocators differ by design';
 const OBSERVER = 'a JS callback crosses the napi and wasm-bindgen boundaries differently; what the observer delivers is compared through the drain_update_event and has_pending_update rows';
+const PROVENANCE_TRANSFER = 'provenance transfer is exercised on both engines by packages/docx/src/yrs/paragraphPatchSave.test.ts';
 const exclusions: Exclusion[] = [
   { method: 'set_wasm_heap_limit', reason: HEAP },
   { method: 'set_wasm_heap_counting', reason: HEAP },
@@ -3662,12 +3664,17 @@ const exclusions: Exclusion[] = [
   { method: 'EditSession.apply_input_profiled', reason: 'profiling twin of apply_input; only its timings differ' },
   { method: 'EditSession.apply_delete_profiled', reason: 'profiling twin of apply_delete; only its timings differ' },
   { method: 'EditSession.apply_input_profile_json', reason: 'wall-clock stage timings, different on every run' },
+  { method: 'EditSession.work_counts', reason: 'internal test counters measure work per session' },
   { method: 'EditSession.free', reason: 'releases the object; the harness frees every session itself' },
   { method: 'RetainedLayoutMeta.free', reason: 'releases the object; nothing to compare' },
   { method: 'RunInheritance.free', reason: 'releases the object; nothing to compare' },
   { method: 'EditSession.set_update_observer', reason: OBSERVER },
   { method: 'EditSession.clear_update_observer', reason: OBSERVER },
   { method: 'EditSession.take_base_latin_miss', reason: 'a read-and-reset font-cache flag, not a document result' },
+  { method: 'EditSession.apply_local_update_with_provenance', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.bootstrap_peer_with_provenance', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.encode_edit_provenance_for_transfer', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.paragraph_save_plan_with_local_provenance', reason: 'compared against the base plan on both engines in bindings/docx-native/engine.test.ts' },
 ];
 
 const knownDifferences: KnownDifference[] = [];
@@ -3683,7 +3690,10 @@ const notYetCovered: string[] = [
 ];
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
+const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
+  { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },

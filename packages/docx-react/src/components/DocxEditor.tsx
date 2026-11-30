@@ -156,7 +156,7 @@ import { OUTLINE_BUTTON_RESERVED_SPACE, OUTLINE_RESERVED_SPACE } from './Documen
 import { RULER_WIDTH } from './ui/VerticalRuler';
 import { minLayoutWidth } from './DocxEditor/minLayoutWidth';
 import { useCommentSidebarItems, type CommentCallbacks } from '../hooks/useCommentSidebarItems';
-import { decideReviewChange, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
+import { reviewRevisionIds, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
 import { TrackedChangesReview } from './sidebar/TrackedChangesReview';
 import { useCanvasReviewGeometry } from './sidebar/canvasReviewGeometry';
 import type { ReactSidebarItem } from '../plugin-api/types';
@@ -196,6 +196,8 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from './DocxEditor/revisionGroups';
+import type { DocxRevision } from './DocxEditor/revisionGroups';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -582,6 +584,11 @@ export interface DocxEditorRef {
    * edit targets and `expectVersion` from this result.
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
+  /**
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
+   * Revisions owned by host proposals are left out.
+   */
+  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -797,7 +804,7 @@ export interface DocxEditorRef {
   /** Selects and reveals a comment's anchored range, returning false when it no longer exists. */
   scrollToComment: (commentId: number) => Promise<boolean>;
   /** Selects and reveals a revision's range, returning false when it no longer exists. */
-  scrollToChange: (revisionId: number) => Promise<boolean>;
+  scrollToChange: (revisionId: string | number) => Promise<boolean>;
   /** Inserts an anchored comment after pending input commits. Returns null in viewer sessions. */
   insertComment: (options: DocxCommentInsertion) => Promise<number | null>;
   /** Adds a reply to an existing comment. Returns null in viewer sessions. */
@@ -2901,8 +2908,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
                     activeId={reviewItems.some((item) => item.id === expandedSidebarItem) ? expandedSidebarItem : null}
                     setActive={setExpandedSidebarItem} select={(item) => pagedEditorRef.current?.setSelection(item.anchorPos)}
                     readOnly={readOnly}
-                    acceptAll={() => reviewItems.forEach((item) => decideReviewChange(item.review!.change,
-                      stableCallbacks.onAcceptChangeById, stableCallbacks.onAcceptChange))}>
+                    acceptAll={() => void commands.acceptReviewChanges(
+                      reviewItems.flatMap((item) => reviewRevisionIds(item.review!.change))
+                    )}>
                     {node}
                   </TrackedChangesReview>
                 ),

@@ -26,6 +26,8 @@ pub(crate) struct ParaEntry {
     pub pilcrow: u32,
     /// First content unit after the paragraph's leading block embeds.
     pub node_start: u32,
+    /// Item id of the pilcrow embed.
+    pub pilcrow_id: Option<yrs::ID>,
 }
 
 #[derive(Clone)]
@@ -50,6 +52,7 @@ pub(crate) struct SegmentIndex {
     segs: Vec<Seg>,
     units: Option<Vec<Arc<IndexedUnit>>>,
     formatting_current: bool,
+    pub(crate) geometry_stale: bool,
 }
 
 #[derive(Clone)]
@@ -58,6 +61,8 @@ pub(crate) struct ParagraphIndex {
     by_para: HashMap<Box<str>, u32>,
     /// Paragraph ids more than one paragraph of the story carries.
     repeated: HashSet<Box<str>>,
+    /// Fenwick tree of changes to paragraph lengths.
+    length_changes: Vec<i64>,
 }
 
 pub(crate) fn build_indexes<T: ReadTxn>(
@@ -97,6 +102,11 @@ pub(crate) fn build_indexes<T: ReadTxn>(
                     start: para_start,
                     pilcrow: len,
                     node_start,
+                    pilcrow_id: match <yrs::MapRef as AsRef<yrs::branch::Branch>>::as_ref(map).id()
+                    {
+                        yrs::BranchID::Nested(id) => Some(id),
+                        yrs::BranchID::Root(_) => None,
+                    },
                 });
                 para_start = len + 1;
                 node_start = len + 1;
@@ -131,8 +141,10 @@ pub(crate) fn build_indexes<T: ReadTxn>(
             segs,
             units: Some(units),
             formatting_current: true,
+            geometry_stale: false,
         },
         ParagraphIndex {
+            length_changes: vec![0; paras.len() + 1],
             paras,
             by_para,
             repeated,
@@ -141,43 +153,79 @@ pub(crate) fn build_indexes<T: ReadTxn>(
 }
 
 impl ParagraphIndex {
+    fn shift_before(&self, mut slot: usize) -> i64 {
+        let mut shift = 0;
+        while slot != 0 {
+            shift += self.length_changes[slot];
+            slot &= slot - 1;
+        }
+        shift
+    }
+
+    fn paragraph(&self, slot: usize) -> Option<ParaEntry> {
+        let original = self.paras.get(slot)?;
+        let shift = self.shift_before(slot);
+        Some(ParaEntry {
+            para_id: original.para_id.clone(),
+            start: (i64::from(original.start) + shift) as u32,
+            pilcrow: (i64::from(original.pilcrow) + self.shift_before(slot + 1)) as u32,
+            node_start: (i64::from(original.node_start) + shift) as u32,
+            pilcrow_id: original.pilcrow_id,
+        })
+    }
+
+    fn slot_at(&self, index: u32) -> usize {
+        let mut slot = 0;
+        let mut shift = 0;
+        let mut step = self.paras.len().next_power_of_two();
+        while step != 0 {
+            let next = slot + step;
+            if let Some(para) = self.paras.get(next - 1) {
+                let next_shift = shift + self.length_changes[next];
+                if i64::from(para.pilcrow) + next_shift < i64::from(index) {
+                    slot = next;
+                    shift = next_shift;
+                }
+            }
+            step /= 2;
+        }
+        slot
+    }
+
     pub(crate) fn unit_at(&self, index: u32) -> (usize, u32) {
-        let slot = self.paras.partition_point(|para| para.pilcrow < index);
+        let slot = self.slot_at(index);
         let start = slot
             .checked_sub(1)
-            .map_or(0, |previous| self.paras[previous].pilcrow + 1);
+            .map_or(0, |previous| self.pilcrow_at(previous).unwrap() + 1);
         (slot, start)
     }
 
-    pub(crate) fn para_at_clamped(&self, index: u32) -> Option<&ParaEntry> {
-        self.para_at(index).or_else(|| self.paras.last())
+    pub(crate) fn para_at_clamped(&self, index: u32) -> Option<ParaEntry> {
+        self.paragraph(self.slot_at(index).min(self.paras.len().saturating_sub(1)))
     }
 
     pub(crate) fn unit_range(&self, start: u32, end: u32) -> (usize, usize) {
-        let first = self.paras.partition_point(|para| para.pilcrow < start);
-        let last = self.paras.partition_point(|para| para.pilcrow < end);
+        let first = self.slot_at(start);
+        let last = self.slot_at(end);
         (first, last.min(self.paras.len().saturating_sub(1)))
     }
 
     pub(crate) fn unit_start(&self, unit: usize) -> Option<u32> {
-        self.paras.get(unit).map(|para| para.start)
+        Some((i64::from(self.paras.get(unit)?.start) + self.shift_before(unit)) as u32)
     }
 
     /// `(start, pilcrow)` span of `para_id`, matching the first paragraph with that id.
     pub(crate) fn para_span(&self, para_id: &str) -> Option<(u32, u32)> {
-        let para = self.paras.get(*self.by_para.get(para_id)? as usize)?;
-        Some((para.start, para.pilcrow))
+        let slot = self.para_slot(para_id)? as usize;
+        Some((self.unit_start(slot)?, self.pilcrow_at(slot)?))
     }
 
     /// Story index of the first content unit of the first paragraph with
     /// `para_id`, after the block embeds that lead it, where its lowered text
     /// starts.
     pub(crate) fn para_content_start(&self, para_id: &str) -> Option<u32> {
-        Some(
-            self.paras
-                .get(*self.by_para.get(para_id)? as usize)?
-                .node_start,
-        )
+        let slot = self.para_slot(para_id)? as usize;
+        Some((i64::from(self.paras.get(slot)?.node_start) + self.shift_before(slot)) as u32)
     }
 
     /// Index of the first paragraph with `para_id`.
@@ -195,7 +243,14 @@ impl ParagraphIndex {
     }
 
     pub(crate) fn pilcrow_at(&self, slot: usize) -> Option<u32> {
-        self.paras.get(slot).map(|para| para.pilcrow)
+        Some((i64::from(self.paras.get(slot)?.pilcrow) + self.shift_before(slot + 1)) as u32)
+    }
+
+    /// Item id of the pilcrow at story index `index`, if a pilcrow sits there.
+    pub(crate) fn pilcrow_id_at(&self, index: u32) -> Option<yrs::ID> {
+        self.para_at(index)
+            .filter(|para| para.pilcrow == index)
+            .and_then(|para| para.pilcrow_id)
     }
 
     /// How many paragraphs carry `para_id`: 0, 1, or 2 for two or more.
@@ -209,26 +264,12 @@ impl ParagraphIndex {
 
     /// First paragraph whose pilcrow sits at or after `index` — the paragraph `index`
     /// resolves into.
-    pub(crate) fn para_at(&self, index: u32) -> Option<&ParaEntry> {
-        self.paras
-            .get(self.paras.partition_point(|para| para.pilcrow < index))
+    pub(crate) fn para_at(&self, index: u32) -> Option<ParaEntry> {
+        self.paragraph(self.slot_at(index))
     }
 
     pub(crate) fn shift_for_text_insert(&mut self, index: u32, units: u32) -> bool {
-        let slot = self.paras.partition_point(|para| para.pilcrow < index);
-        let Some(para) = self.paras.get_mut(slot) else {
-            return false;
-        };
-        if index < para.node_start {
-            return false;
-        }
-        para.pilcrow += units;
-        for para in &mut self.paras[slot + 1..] {
-            para.start += units;
-            para.pilcrow += units;
-            para.node_start += units;
-        }
-        true
+        self.shift_for_text_replace(index, index, units)
     }
 
     /// Shifts paragraph positions after deleting content within one paragraph.
@@ -236,19 +277,22 @@ impl ParagraphIndex {
         if start >= end {
             return false;
         }
-        let slot = self.paras.partition_point(|para| para.pilcrow < start);
-        let Some(para) = self.paras.get_mut(slot) else {
+        self.shift_for_text_replace(start, end, 0)
+    }
+
+    pub(crate) fn shift_for_text_replace(&mut self, start: u32, end: u32, inserted: u32) -> bool {
+        let slot = self.slot_at(start);
+        let Some(para) = self.paragraph(slot) else {
             return false;
         };
-        if start < para.node_start || end > para.pilcrow {
+        if start < para.node_start || start > end || end > para.pilcrow {
             return false;
         }
-        let units = end - start;
-        para.pilcrow -= units;
-        for para in &mut self.paras[slot + 1..] {
-            para.start -= units;
-            para.pilcrow -= units;
-            para.node_start -= units;
+        let delta = i64::from(inserted) - i64::from(end - start);
+        let mut at = slot + 1;
+        while at < self.length_changes.len() {
+            self.length_changes[at] += delta;
+            at += at.isolate_lowest_one();
         }
         true
     }
@@ -281,6 +325,18 @@ impl SegmentIndex {
             .rev()
             .find(|seg| matches!(seg.kind, SegKind::Pilcrow))
             .map_or(0, |seg| seg.start + 1);
+        self.splice_indexed_unit(paragraph, paragraph_start, start, end, text, attrs)
+    }
+
+    pub(crate) fn splice_indexed_unit(
+        &mut self,
+        paragraph: usize,
+        paragraph_start: u32,
+        start: u32,
+        end: u32,
+        text: &str,
+        attrs: Option<&Attrs>,
+    ) -> bool {
         let Some(unit) = self
             .units
             .as_mut()
@@ -495,7 +551,7 @@ impl SegmentIndex {
     }
 }
 
-fn utf16_byte_offset(text: &str, offset: u32) -> Option<usize> {
+pub(crate) fn utf16_byte_offset(text: &str, offset: u32) -> Option<usize> {
     let mut units = 0;
     for (byte, ch) in text.char_indices() {
         if units == offset {
@@ -776,19 +832,23 @@ pub(crate) mod tests {
 
     pub(crate) fn assert_paragraph_indexes_eq(actual: &ParagraphIndex, expected: &ParagraphIndex) {
         assert_eq!(actual.paras.len(), expected.paras.len());
-        for (slot, (actual, expected)) in actual.paras.iter().zip(&expected.paras).enumerate() {
+        for slot in 0..actual.paras.len() {
+            let actual = actual.paragraph(slot).unwrap();
+            let expected = expected.paragraph(slot).unwrap();
             assert_eq!(
                 (
                     actual.start,
                     actual.pilcrow,
                     actual.node_start,
                     actual.para_id.as_ref(),
+                    actual.pilcrow_id,
                 ),
                 (
                     expected.start,
                     expected.pilcrow,
                     expected.node_start,
                     expected.para_id.as_ref(),
+                    expected.pilcrow_id,
                 ),
                 "paragraph {slot}"
             );
@@ -803,6 +863,7 @@ pub(crate) mod tests {
             len: 12,
             units: None,
             formatting_current: false,
+            geometry_stale: false,
             segs: vec![
                 Seg {
                     start: 0,
@@ -878,6 +939,7 @@ pub(crate) mod tests {
             len: 0,
             units: None,
             formatting_current: false,
+            geometry_stale: false,
             segs: Vec::new(),
         };
         assert!(empty.shift_for_text_insert(0, "é😀"));
