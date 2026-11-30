@@ -859,6 +859,8 @@ fn collect_paragraph_font_requirements(
     fallback_family: &str,
     collector: &mut FontRequirementCollector,
 ) {
+    use ooxml_text::math::MathItem;
+
     let default_family = paragraph
         .attrs
         .as_ref()
@@ -870,6 +872,22 @@ fn collect_paragraph_font_requirements(
             Run::Text(text) => (&text.fmt, Some(text)),
             Run::Tab(tab) => (&tab.fmt, None),
             Run::Field(field) => (&field.fmt, None),
+            Run::Image(image) => {
+                let Some(math) = &image.inline_math else {
+                    continue;
+                };
+                for item in &math.items {
+                    if let MathItem::Glyph {
+                        text, bold, italic, ..
+                    } = item
+                    {
+                        let scripts =
+                            ooxml_text::paragraph_scripts_with_han_fallback([text.as_str()], false);
+                        collector.name("Cambria Math", *bold, *italic, &scripts, true);
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         let include_regular = text.is_some();
