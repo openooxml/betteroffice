@@ -77,6 +77,7 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
 
   function receiveGlyphSets(sets: readonly DocxEchoGlyphSet[] | undefined): void {
     for (const set of sets ?? []) {
+      // Each synthetic-bold glyph set supplies widened outlines for its font and size.
       glyphSets.set(set.key, { glyphs: indexEchoGlyphSet(set), cache: new GlyphCache({ provider: (fontId, glyphId) => {
         const outline = fontId === set.fontId ? set.outlines[glyphId] : undefined;
         if (outline === undefined) throw new Error('Echo glyph outline is unavailable');
@@ -328,6 +329,7 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
       ctx.clip();
       ctx.setTransform(line.pixelRatio, 0, 0, line.pixelRatio, 0, 0);
       if (glyphs.glyphIds.length) {
+        // The run paints the widened outlines from the line's glyph set for synthetic bold.
         const run: GlyphRunPrimitive = { kind: 'glyphRun', fontId: line.fontId, size: line.size, color: line.color,
           text: draft.text, glyphs: glyphs.glyphIds.map((id, index) => ({ id, x: glyphs.xs[index]!, y: line.y,
             cluster: 0, advance: glyphs.advances[index]! })) };
