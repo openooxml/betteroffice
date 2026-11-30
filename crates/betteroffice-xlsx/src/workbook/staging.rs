@@ -154,6 +154,13 @@ impl Workbook {
                 let mut model = std::mem::take(&mut authority.model);
                 retain_formula_caches(&self.model, &mut model);
                 retain_array_formulas(&self.model, &mut model);
+                if self.needs_alternate_preview() {
+                    self.preview_replica_hidden_sizes(
+                        &mut model,
+                        &authority.structure,
+                        Some(std::mem::take(&mut authority.hidden_sizes)),
+                    );
+                }
                 model
             }
             WorkbookMode::Standalone => staged.model,
@@ -203,7 +210,8 @@ impl Workbook {
             }
             _ => None,
         };
-        if self.needs_alternate_preview() {
+        let alternate_preview = self.needs_alternate_preview();
+        if alternate_preview {
             let mut preserved = self.preserved.clone();
             for op in &ops {
                 match *op {
@@ -273,7 +281,7 @@ impl Workbook {
         if self.authority.built.get().is_some() {
             self.authority.deferred = None;
         }
-        if let Some(structure) = &new_structure {
+        if !alternate_preview && let Some(structure) = &new_structure {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
         self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;

@@ -1371,7 +1371,7 @@ pub(crate) fn table_formula_rename_unsupported(
     if affected.is_empty() {
         return Ok(false);
     }
-    let Some((_, rows)) = scan_sheet_data(data)? else {
+    let Some(SourceSheetData { rows, .. }) = scan_sheet_data(data)? else {
         return Ok(dropped_array_ranges || sheet_data_regeneration_loss(data)?.is_some());
     };
     let cells = rows.iter().flat_map(|row| &row.cells);

@@ -330,21 +330,16 @@ impl PackageSlot {
         workbook: &WorkbookModel,
         origins: &[Option<usize>],
         axes: &[Option<SheetAxes>],
-        use_source_hidden_sizes: bool,
         changed_origins: impl Iterator<Item = usize>,
     ) -> Result<()> {
         if let Some(package) = self.materialized() {
             return Ok(xlsx_parse::validate_alternate_content(
-                workbook,
-                package,
-                origins,
-                axes,
-                use_source_hidden_sizes,
+                workbook, package, origins, axes, false,
             )?);
         }
         for origin in changed_origins {
             if let Some(sources) = self.sheet_alternate_source(origin)? {
-                sources.validate(workbook, origins, axes, use_source_hidden_sizes)?;
+                sources.validate(workbook, origins, axes, false)?;
             }
         }
         Ok(())

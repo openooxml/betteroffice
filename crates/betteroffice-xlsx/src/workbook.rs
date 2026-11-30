@@ -1433,12 +1433,15 @@ impl Workbook {
             options.now_serial,
             self.rand_seed,
         );
-        self.validate_alternate_replay(&model, &frozen.sheet_keys, &structure.sheet_keys)?;
+        let derived_hidden_sizes =
+            self.prepare_alternate_replay(&mut model, &frozen.sheet_keys, &structure)?;
         let mut calculation = calculation_result(&recalc);
         calculation.changed = changed_cells_between(&self.model, &model);
         self.authority = AuthoritySlot::built(candidate);
         self.preserved.resize(frozen.sheet_keys.len());
-        self.derive_replica_hidden_sizes(&mut model, &structure, None);
+        if !derived_hidden_sizes {
+            self.derive_replica_hidden_sizes(&mut model, &structure, None);
+        }
         self.install_model(model)?;
         self.rebase_sheet_positions(&frozen.sheet_keys, &structure.sheet_keys);
         self.invalidate_sheet_info();
@@ -1725,14 +1728,17 @@ impl Workbook {
             options.now_serial,
             self.rand_seed,
         );
-        self.validate_alternate_replay(&model, &previous_keys, &new_structure.sheet_keys)?;
+        let derived_hidden_sizes =
+            self.prepare_alternate_replay(&mut model, &previous_keys, &new_structure)?;
         let mut calculation = calculation_result(&recalc);
         calculation.changed = changed_cells_between(&self.model, &model);
         self.authority
             .get_mut()?
             .apply_staged_update_v1(&commit_update)
             .map_err(authority_error)?;
-        self.derive_replica_hidden_sizes(&mut model, &new_structure, None);
+        if !derived_hidden_sizes {
+            self.derive_replica_hidden_sizes(&mut model, &new_structure, None);
+        }
         self.install_model(model)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
         self.mode = WorkbookMode::Collaborative {
@@ -1844,7 +1850,7 @@ impl Workbook {
                         moved_references: self.moved_references_since_open,
                     },
                     self.active_sheet,
-                    self.is_collaborative(),
+                    false,
                 )?;
                 if parts
                     .iter()
@@ -3098,7 +3104,7 @@ impl Workbook {
             && self.with_staged_model(|baseline| *baseline == preview)
         {
             if axes != self.preserved.axes || origins != self.preserved.origins {
-                self.validate_alternate_projection(&preview, &origins, &axes)?;
+                self.validate_alternate_projection(&self.model, &origins, &axes)?;
             }
             if collaborative {
                 let dimensions = dimension_changes(&ops);
@@ -3115,14 +3121,22 @@ impl Workbook {
                     for op in &ops {
                         batch.apply(op)?;
                     }
+                    let mut candidate = self
+                        .needs_alternate_preview_in(&origins)
+                        .then(|| self.model.clone());
+                    let model = candidate.as_mut().unwrap_or(&mut self.model);
                     for (index, changes) in dimensions {
                         adopt_authored_sizes(
-                            &mut self.model.sheets[index],
+                            &mut model.sheets[index],
                             AuthoredDimensions {
                                 sizes: HiddenSizes::take(&mut preview.sheets[index]),
                                 changes,
                             },
                         );
+                    }
+                    if let Some(candidate) = candidate {
+                        self.validate_alternate_projection(&candidate, &origins, &axes)?;
+                        self.model = candidate;
                     }
                 }
             }
@@ -3572,6 +3586,7 @@ impl Workbook {
         let before = self.with_staged_model(WorkbookModel::clone);
         let mut restored = history.model;
         retain_array_formulas(&self.model, &mut restored);
+        let mut derived_hidden_sizes = false;
         let staged_calculation = if let Some(candidate) = candidate {
             let (graph, recalc) = rebuild_and_recalc_all_after(
                 &mut restored,
@@ -3579,13 +3594,16 @@ impl Workbook {
                 options.now_serial,
                 self.rand_seed,
             );
-            self.validate_alternate_replay(&restored, &previous_keys, &new_structure.sheet_keys)?;
+            derived_hidden_sizes =
+                self.prepare_alternate_replay(&mut restored, &previous_keys, &new_structure)?;
             self.authority = AuthoritySlot::built(candidate);
             Some((graph, recalc))
         } else {
             None
         };
-        self.derive_replica_hidden_sizes(&mut restored, &new_structure, None);
+        if !derived_hidden_sizes {
+            self.derive_replica_hidden_sizes(&mut restored, &new_structure, None);
+        }
         self.install_model(restored)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
         self.mode = WorkbookMode::Collaborative {
@@ -4780,13 +4798,7 @@ impl Workbook {
             && self.needs_alternate_preview_in(origins)
         {
             if package.materialized().is_some() {
-                return package.validate_alternate_content(
-                    model,
-                    origins,
-                    axes,
-                    self.is_collaborative(),
-                    std::iter::empty(),
-                );
+                return package.validate_alternate_content(model, origins, axes, std::iter::empty());
             }
             let before_by_origin: HashMap<_, _> = self
                 .preserved
@@ -4826,13 +4838,7 @@ impl Workbook {
                                 || before_by_origin.get(&origin).copied() != Some(sheet)))
                         .then_some(origin)
                     });
-            package.validate_alternate_content(
-                model,
-                origins,
-                axes,
-                self.is_collaborative(),
-                changed_origins,
-            )?;
+            package.validate_alternate_content(model, origins, axes, changed_origins)?;
         }
         Ok(())
     }
@@ -4946,19 +4952,21 @@ impl Workbook {
         Ok(())
     }
 
-    fn validate_alternate_replay(
+    fn prepare_alternate_replay(
         &self,
-        model: &WorkbookModel,
+        model: &mut WorkbookModel,
         before: &[String],
-        after: &[String],
-    ) -> Result<()> {
+        after: &WorkbookStructure,
+    ) -> Result<bool> {
         if self.needs_alternate_preview() {
+            self.preview_replica_hidden_sizes(model, after, None);
             let mut preserved = self.preserved.clone();
-            preserved.rekey(before, after);
+            preserved.rekey(before, &after.sheet_keys);
             preserved.forget_axes();
             self.validate_alternate_preview(model, &preserved)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn ensure_table_header_history(
@@ -6223,6 +6231,11 @@ struct StagedApply {
     inverse: Vec<Op>,
 }
 
+enum PreviousDimensions<'a> {
+    Take(&'a mut WorkbookModel),
+    Copy(&'a WorkbookModel),
+}
+
 impl StagedApply {
     fn new(model: WorkbookModel, inverse: Vec<Op>) -> Self {
         Self { model, inverse }
@@ -6283,7 +6296,25 @@ impl Workbook {
         if let WorkbookMode::Collaborative { structure } = &self.mode {
             derive_replica_hidden_sizes(
                 (model, &next.sheet_keys),
-                (&mut self.model, &structure.sheet_keys),
+                (
+                    PreviousDimensions::Take(&mut self.model),
+                    &structure.sheet_keys,
+                ),
+                authored,
+            );
+        }
+    }
+
+    fn preview_replica_hidden_sizes(
+        &self,
+        model: &mut WorkbookModel,
+        next: &WorkbookStructure,
+        authored: Option<LocalDimensions>,
+    ) {
+        if let WorkbookMode::Collaborative { structure } = &self.mode {
+            derive_replica_hidden_sizes(
+                (model, &next.sheet_keys),
+                (PreviousDimensions::Copy(&self.model), &structure.sheet_keys),
                 authored,
             );
         }

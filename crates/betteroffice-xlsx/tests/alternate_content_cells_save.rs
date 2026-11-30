@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -768,11 +769,45 @@ fn collaborative_edit_preserves_hidden_wrapped_row_height() {
         r#"<sheetData>{wrapped}<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f>A2*2</f><v>4</v></c></row></sheetData>"#,
     );
     let mut workbook = Workbook::open_collaborative(&package_with_sheet2(&body), 1).unwrap();
-    assert!(workbook.model().sheets[1].hidden_row_heights.is_empty());
+    let hidden_row_heights = BTreeMap::from([(0, 25.0)]);
+    assert_eq!(
+        workbook.model().sheets[1].hidden_row_heights,
+        hidden_row_heights,
+    );
     edit(&mut workbook, 1, "A2", "5");
-    assert!(workbook.model().sheets[1].hidden_row_heights.is_empty());
+    assert_eq!(
+        workbook.model().sheets[1].hidden_row_heights,
+        hidden_row_heights,
+    );
     let xml = saved(&workbook, &[(1, "A2", 5.0), (1, "B2", 10.0)]);
     assert!(xml.contains(&wrapped), "{xml}");
+}
+
+#[test]
+fn collaborative_edit_saves_hidden_height_on_filtered_non_inert_sheet() {
+    let wrapped = wrapper(
+        r#"<c r="B1"><v>2</v></c>"#,
+        r#"<c r="A1"><v>1</v></c>"#,
+    );
+    let row = format!(r#"<row r="1" ht="25" hidden="1">{wrapped}</row>"#);
+    let body = format!("<sheetData>{row}</sheetData>");
+    let mut workbook = Workbook::open_collaborative(&package_with_sheet2(&body), 1).unwrap();
+    assert!(
+        workbook
+            .apply_ops(
+                vec![Op::SetAutoFilter {
+                    sheet: SheetId(1),
+                    range: Some(CellRange::parse_a1("A1:A2").unwrap()),
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap()
+            .applied
+    );
+    edit(&mut workbook, 0, "A1", "20");
+    let xml = saved(&workbook, &[(0, "A1", 20.0)]);
+    assert!(xml.contains(&row), "{xml}");
+    assert!(xml.contains(r#"<autoFilter ref="A1:A2""#), "{xml}");
 }
 
 fn hydrate(workbook: &Workbook) -> Workbook {
