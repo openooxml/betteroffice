@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Typing in a long document with pictures in continuous sections is faster: a keystroke that moves no picture no longer lays out the whole body twice.
+Typing in a long document with pictures in continuous sections is faster: a keystroke reuses the frames its pictures settled in, once an unframed check confirms them, instead of searching for those frames again.
