@@ -1365,6 +1365,96 @@ fn story_paragraphs<T: ReadTxn>(diffs: &[Diff<YChange>], txn: &T) -> Vec<StoryPa
     paragraphs
 }
 
+fn hyperlink_style_id(index: &crate::identity::SourceIndex) -> Option<String> {
+    let package = ooxml_opc::RetainedPackage::from_bytes(index.bytes()).ok()?;
+    let limits = docx_parse::ParseLimits::default();
+    let (position, (part, _)) = package.parts().enumerate().find(|(_, (path, size))| {
+        path.eq_ignore_ascii_case("word/styles.xml") && *size <= limits.max_xml_bytes as u64
+    })?;
+    let xml = package.read(position).ok()?;
+    let definitions = docx_parse::parse_style_definitions(
+        &xml,
+        None,
+        part,
+        &mut docx_parse::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let mut styles = definitions
+        .styles
+        .iter()
+        .filter(|style| style.style_type == "character" && !style.style_id.is_empty());
+    styles
+        .clone()
+        .find(|style| style.style_id.eq_ignore_ascii_case("Hyperlink"))
+        .or_else(|| {
+            styles.find(|style| {
+                style
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Hyperlink"))
+            })
+        })
+        .map(|style| style.style_id.clone())
+}
+
+fn hyperlink_style_delta(
+    source: &crate::seed::SourceMetadata,
+    story: &str,
+    paragraph_style: Option<&str>,
+    run_style: &Any,
+    attrs: &BTreeMap<String, Any>,
+) -> OpResult<Attrs> {
+    if attrs
+        .get(HYPERLINK)
+        .is_some_and(|value| *value != Any::Null)
+    {
+        return Ok(Attrs::new());
+    }
+    let base_run_style = match attrs.get("runStyle") {
+        Some(run_style @ Any::Map(style)) => match style.get("styleId") {
+            Some(Any::String(id)) if id.eq_ignore_ascii_case("DefaultParagraphFont") => {
+                Some(run_style)
+            }
+            Some(Any::String(_)) => return Ok(Attrs::new()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let base = styled_run_base(source, story, paragraph_style, base_run_style)?;
+    let styled = styled_run_base(source, story, paragraph_style, Some(run_style))?;
+    if ["superscript", "subscript"].into_iter().any(|key| {
+        let inherited = base.get(key);
+        styled.get(key) != inherited || attrs.get(key) != inherited
+    }) {
+        return Ok(Attrs::new());
+    }
+    let mut delta = Attrs::from([(Arc::from("runStyle"), run_style.clone())]);
+    for key in styled
+        .keys()
+        .chain(base.keys().filter(|key| !styled.contains_key(*key)))
+    {
+        let key = key.as_str();
+        let inherited = base.get(key);
+        let value = styled.get(key);
+        if key == "runStyle" || value == inherited {
+            continue;
+        }
+        if !FORMATTING_ATTRS.contains(&key) {
+            return Ok(Attrs::new());
+        }
+        let current = attrs.get(key);
+        if current == inherited {
+            delta.insert(Arc::from(key), value.cloned().unwrap_or(Any::Null));
+        } else if [current, inherited, value]
+            .into_iter()
+            .any(|value| matches!(value, Some(Any::Map(_))))
+        {
+            return Ok(Attrs::new());
+        }
+    }
+    Ok(delta)
+}
+
 /// What a formatting pass writes over a range: the given attributes, or cleared character
 /// formatting. A clear with the document's source returns each run to what its paragraph style,
 /// and the table style around it, give; without a source it removes the attributes.
@@ -1735,6 +1825,27 @@ impl EditingDoc {
         (range.start, range.end) =
             crate::ops::code_point_range(&story, &txn, range.start, range.end);
         let len = range.end - range.start;
+        let style = if hyperlink.is_some()
+            && let Some(source) = self.source_metadata()
+            && let Some(index) = self.source_index()
+            && let Some(id) = hyperlink_style_id(&index)
+        {
+            source.prepare_patch_table_styles(&range.story, &index);
+            let run_style = Any::Map(Arc::new(HashMap::from([("styleId".into(), Any::from(id))])));
+            let paragraphs = story_paragraphs(&story.diff(&txn, YChange::identity), &txn);
+            Some((source, run_style, paragraphs))
+        } else {
+            None
+        };
+        let style_delta = |start, attrs: &BTreeMap<String, Any>| {
+            let Some((source, run_style, paragraphs)) = &style else {
+                return Ok(Attrs::new());
+            };
+            let paragraph_style = paragraphs
+                .get(paragraphs.partition_point(|paragraph| paragraph.end <= start))
+                .and_then(|paragraph| paragraph.style.as_deref());
+            hyperlink_style_delta(source, &range.story, paragraph_style, run_style, attrs)
+        };
         if ctx.is_suggesting() {
             let chunks = crate::ops::snapshot_range(&story, &txn, range.start, range.end);
             if holds_suggestion_container(&chunks, &txn) {
@@ -1765,6 +1876,13 @@ impl EditingDoc {
                 );
                 let mut attrs = chunk.attrs.clone();
                 changed |= attrs.get(HYPERLINK) != hyperlink.as_ref();
+                for (key, value) in style_delta(start, &chunk.attrs)? {
+                    if value == Any::Null {
+                        attrs.remove(key.as_ref());
+                    } else {
+                        attrs.insert(key.to_string(), value);
+                    }
+                }
                 attrs.remove(HYPERLINK);
                 if let Some(value) = &hyperlink {
                     attrs.insert(HYPERLINK.to_owned(), value.clone());
@@ -1786,12 +1904,37 @@ impl EditingDoc {
             );
             return Ok(receipt);
         }
+        let mut style_updates: Vec<(u32, u32, Attrs)> = Vec::new();
+        if style.is_some() {
+            for chunk in crate::ops::snapshot_range(&story, &txn, range.start, range.end) {
+                let start = chunk.start.max(range.start);
+                let end = chunk.end().min(range.end);
+                if start >= end || !matches!(chunk.kind, crate::ops::ChunkKind::Text(_)) {
+                    continue;
+                }
+                let attrs = style_delta(start, &chunk.attrs)?;
+                if attrs.is_empty() {
+                    continue;
+                }
+                match style_updates.last_mut() {
+                    Some((_, last_end, last_attrs))
+                        if *last_end == start && *last_attrs == attrs =>
+                    {
+                        *last_end = end;
+                    }
+                    _ => style_updates.push((start, end, attrs)),
+                }
+            }
+        }
         story.format(
             &mut txn,
             range.start,
             len,
             Attrs::from([(Arc::from(HYPERLINK), hyperlink.unwrap_or(Any::Null))]),
         );
+        for (start, end, attrs) in style_updates {
+            story.format(&mut txn, start, end - start, attrs);
+        }
         let loc_range =
             crate::op::loc_range_in_txn(&range.story, &story, &txn, range.start, range.end)?;
         Ok(Receipt {
