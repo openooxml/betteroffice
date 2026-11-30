@@ -29,6 +29,7 @@ use docx_layout::measure_blocks::{
     ColumnWidthBand, FloatFlowReplay, FloatFlowStep, FloatSegmentFlow, FloatWidthPolicy,
     TableMeasurementFrame,
 };
+use docx_layout::paragraph_spacing::PlacementSpacing;
 use docx_layout::paragraph_spacing::resolve_doc_grid_pitch;
 use docx_layout::paragraph_spacing::resolve_line_unit_spacing;
 use docx_layout::place::LayoutCheckpoint;
@@ -607,7 +608,7 @@ impl Drop for MovedArenaGuard<'_> {
         if !pagination.moved_blocks.is_empty() {
             pagination.input = None;
             pagination.measured_spacing.clear();
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.retain_matches.clear();
@@ -1835,20 +1836,242 @@ fn continuous_pictures<'a>(
                     if section.break_type == Some(SectionBreakType::Continuous)
             )
         });
-    has_continuous
-        && blocks.any(|block| {
-            matches!(
-                block,
-                LayoutBlock::Paragraph(paragraph)
-                    if paragraph.runs.iter().any(|run| matches!(run, Run::Image(_)))
-            )
-        })
+    has_continuous && blocks.any(|block| picture_paragraph(block).is_some())
 }
 
+/// The id of `block` when it is a paragraph holding a picture.
+fn picture_paragraph(block: &LayoutBlock) -> Option<Cow<'_, str>> {
+    match block {
+        LayoutBlock::Paragraph(paragraph)
+            if paragraph
+                .runs
+                .iter()
+                .any(|run| matches!(run, Run::Image(_))) =>
+        {
+            Some(block_key(&paragraph.id))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a picture paragraph of `blocks` lies where `side_margin_changes`
+/// marks a continuous section that moved a side margin or changed the page
+/// width: only there does a picture take the frame it lands in.
+fn feeds_back_pictures<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    side_margin_changes: &[bool],
+) -> bool {
+    blocks
+        .into_iter()
+        .zip(side_margin_changes)
+        .any(|(block, &changed)| changed && picture_paragraph(block).is_some())
+}
+
+/// The frame and page width each picture paragraph of a body with continuous
+/// sections was measured in, by block id. A picture without an entry measured in
+/// no frame, as [`region_table_measurement_frames`] leaves every block.
+type PictureFrames = HashMap<String, (docx_layout::types::HorizontalFrame, f64)>;
+
+/// Gives each picture paragraph in `frames` that `side_margin_changes` marks the
+/// frame `pictures` records for it, or no frame when it records none.
+fn seed_picture_frames<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    frames: &mut [TableMeasurementFrame],
+    pictures: &PictureFrames,
+    side_margin_changes: &[bool],
+) {
+    for ((block, frame), &changed) in blocks.into_iter().zip(frames).zip(side_margin_changes) {
+        if !changed {
+            continue;
+        }
+        if let Some(id) = picture_paragraph(block) {
+            let placed = pictures.get(id.as_ref());
+            frame.horizontal_frame = placed.map(|(frame, _)| *frame);
+            frame.page_width = placed.map(|(_, width)| *width);
+        }
+    }
+}
+
+/// The frame and page width the first fragment of each picture paragraph that
+/// `side_margin_changes` marks lands in on `layout`.
+fn placed_pictures(
+    input: &LayoutInput,
+    layout: &Layout,
+    side_margin_changes: &[bool],
+) -> PictureFrames {
+    let ids: HashSet<_> = input
+        .measured
+        .iter()
+        .zip(side_margin_changes)
+        .filter(|(_, changed)| **changed)
+        .filter_map(|(measured, _)| picture_paragraph(&measured.block))
+        .collect();
+    let mut first = HashMap::new();
+    for page in &layout.pages {
+        for fragment in &page.fragments {
+            if let docx_layout::types::Fragment::Paragraph(fragment) = fragment {
+                let id = block_key(&fragment.block_id);
+                if ids.contains(&id) && !first.contains_key(id.as_ref()) {
+                    first.insert(id.into_owned(), (fragment.horizontal_frame, page.size.w));
+                }
+            }
+        }
+    }
+    first
+        .into_iter()
+        .filter_map(|(id, (frame, width))| Some((id, (frame?, width))))
+        .collect()
+}
+
+fn can_seed_picture_frames<'a>(
+    blocks: impl Iterator<Item = &'a LayoutBlock> + Clone,
+    options: &docx_layout::types::LayoutOptions,
+    regions: &DocumentRegions,
+    side_margin_changes: &[bool],
+) -> bool {
+    continuous_pictures(blocks.clone(), options)
+        && feeds_back_pictures(blocks.clone(), side_margin_changes)
+        && !blocks.clone().any(|block| {
+            matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
+                || couples_picture_flow(block)
+                || !collect_note_refs(std::slice::from_ref(block)).is_empty()
+        })
+        && !unequal_column_blocks(blocks, options, regions).contains(&true)
+}
+
+fn couples_picture_flow(block: &LayoutBlock) -> bool {
+    let LayoutBlock::Paragraph(paragraph) = block else {
+        return false;
+    };
+    paragraph.runs.iter().any(|run| {
+        let Run::Image(image) = run else {
+            return false;
+        };
+        image
+            .position
+            .as_ref()
+            .and_then(|position| position.vertical.as_ref())
+            .is_some_and(|vertical| {
+                matches!(vertical.relative_to.as_deref(), Some("margin" | "page"))
+            })
+    })
+}
+
+/// `frames`, with the frame and page width each picture paragraph that
+/// `side_margin_changes` marks lands in on `layout`.
+fn placed_picture_frames(
+    input: &LayoutInput,
+    layout: &Layout,
+    frames: &[TableMeasurementFrame],
+    side_margin_changes: &[bool],
+) -> Vec<TableMeasurementFrame> {
+    let mut placed_frames = frames.to_vec();
+    seed_picture_frames(
+        input.measured.iter().map(|measured| &measured.block),
+        &mut placed_frames,
+        &placed_pictures(input, layout, side_margin_changes),
+        side_margin_changes,
+    );
+    placed_frames
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Continuous-section picture checks against a pass's pagination: those
+    /// that settled, and those that settled and paginated again.
+    pub(crate) static PICTURE_SETTLES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// The frames `frames` gives the picture paragraphs of `blocks`, by block id.
+fn picture_frames_of<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    frames: &[TableMeasurementFrame],
+) -> PictureFrames {
+    blocks
+        .into_iter()
+        .zip(frames)
+        .filter_map(|(block, frame)| {
+            let id = picture_paragraph(block)?;
+            Some((
+                id.into_owned(),
+                (frame.horizontal_frame?, frame.page_width?),
+            ))
+        })
+        .collect()
+}
+
+struct UnframedPictureProbe {
+    input: LayoutInput,
+    matches_seed: bool,
+    side_margin_changes: Vec<bool>,
+}
+
+/// Measures and places the first pass of a cold layout.
+fn probe_unframed_pictures(
+    input: &LayoutInput,
+    measured_spacing: &[BlockSpacing],
+    regions: &DocumentRegions,
+    measurement: &docx_layout::measure_blocks::MeasurementConfig,
+    pictures: &PictureFrames,
+) -> Result<UnframedPictureProbe, String> {
+    let (widths, frames, side_margin_changes) = region_frames_with_side_margin_changes(
+        input.measured.iter().map(|measured| &measured.block),
+        input,
+        regions,
+    );
+    let mut blocks: Vec<_> = input
+        .measured
+        .iter()
+        .enumerate()
+        .map(|(index, measured)| {
+            let mut block = measured.block.clone();
+            measured_spacing[index].restore(&mut block);
+            block
+        })
+        .collect();
+    let measures = docx_layout::measure_blocks::measure_blocks_with_column_frames(
+        &mut blocks,
+        &widths,
+        &frames,
+        measurement,
+        Some(&initial_float_page_geometry(input, regions)),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )?;
+    let spacing = PlacementSpacing::record(&blocks);
+    let mut unframed = LayoutInput {
+        measured: blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect(),
+        options: input.options.clone(),
+    };
+    let layout =
+        docx_layout::place::layout_document(&mut unframed).map_err(layout_error_message)?;
+    let matches_seed = placed_pictures(&unframed, &layout, &side_margin_changes) == *pictures;
+    spacing.restore(
+        unframed
+            .measured
+            .iter_mut()
+            .map(|measured| &mut measured.block),
+    );
+    Ok(UnframedPictureProbe {
+        input: unframed,
+        matches_seed,
+        side_margin_changes,
+    })
+}
+
+/// Re-measures the body until page-side shape offsets, unequal column widths
+/// and the frames of pictures in continuous sections are those its blocks were
+/// measured in. `pictures` holds the frames the pictures were measured in, and
+/// on return the frames they settled in.
 fn stabilize_flow_wrapping<F>(
     input: &mut LayoutInput,
     regions: &DocumentRegions,
     measurement: &docx_layout::measure_blocks::MeasurementConfig,
+    pictures: &mut PictureFrames,
     mut place: F,
 ) -> Result<bool, docx_layout::LayoutError>
 where
@@ -1870,40 +2093,52 @@ where
     let has_unequal = unequal.iter().any(|unequal| *unequal);
     let has_continuous_pictures = continuous_pictures(blocks, &input.options);
     if shapes.is_empty() && !has_unequal && !has_continuous_pictures {
+        pictures.clear();
         return Ok(false);
     }
-    let mut blocks = input
-        .measured
-        .iter()
-        .map(|measured| measured.block.clone())
-        .collect::<Vec<_>>();
+    // Re-measurement starts from the blocks as they were before placement, which
+    // zeroes paragraph spacing in place. Most calls settle on the first placement,
+    // so only that spacing is kept up front, and the blocks are copied when a
+    // phase first re-measures.
+    let spacing = PlacementSpacing::record(input.measured.iter().map(|measured| &measured.block));
+    let mut blocks: Option<Vec<LayoutBlock>> = None;
     let (mut widths, mut table_wrap_frames, side_margin_changes) =
-        region_frames_with_side_margin_changes(blocks.iter(), input, regions);
-    let pictures = if has_continuous_pictures {
-        input
-            .measured
-            .iter()
-            .enumerate()
-            .filter_map(|(index, measured)| match &measured.block {
-                LayoutBlock::Paragraph(paragraph)
-                    if side_margin_changes[index]
-                        && paragraph
-                            .runs
-                            .iter()
-                            .any(|run| matches!(run, Run::Image(_))) =>
-                {
-                    Some(index)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let has_continuous_floats = !pictures.is_empty();
+        region_frames_with_side_margin_changes(
+            input.measured.iter().map(|measured| &measured.block),
+            input,
+            regions,
+        );
+    // Only pictures in a continuous section that moved a side margin or changed
+    // the page width take the frame they land in; elsewhere they lay out as placed.
+    let has_continuous_floats = has_continuous_pictures
+        && feeds_back_pictures(
+            input.measured.iter().map(|measured| &measured.block),
+            &side_margin_changes,
+        );
+    if !has_continuous_floats {
+        pictures.clear();
+    }
     if shapes.is_empty() && !has_unequal && !has_continuous_floats {
         return Ok(false);
     }
+    if has_continuous_floats {
+        seed_picture_frames(
+            input.measured.iter().map(|measured| &measured.block),
+            &mut table_wrap_frames,
+            pictures,
+            &side_margin_changes,
+        );
+    }
+    let settled = |input: &LayoutInput, frames: &[TableMeasurementFrame]| {
+        if has_continuous_floats {
+            picture_frames_of(
+                input.measured.iter().map(|measured| &measured.block),
+                frames,
+            )
+        } else {
+            PictureFrames::new()
+        }
+    };
     let geometry = initial_float_page_geometry(input, regions);
     let mut previous_offsets = BTreeMap::new();
     let mut previous_bands = BTreeMap::new();
@@ -1917,7 +2152,18 @@ where
     } else {
         Vec::new()
     };
-    let mut pinned = BTreeSet::new();
+    let picture_indices = if has_continuous_floats {
+        input
+            .measured
+            .iter()
+            .enumerate()
+            .filter_map(|(index, measured)| picture_paragraph(&measured.block).map(|_| index))
+            .filter(|&index| side_margin_changes[index])
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let mut pinned = BTreeSet::<usize>::new();
     let mut touched = false;
     let max_phases = if has_unequal || has_continuous_floats {
         32 + input.measured.len()
@@ -1957,36 +2203,13 @@ where
                     })
             })
             .collect::<BTreeMap<_, _>>();
-        let mut next_wrap_frames = table_wrap_frames.clone();
-        if has_continuous_floats {
-            for (index, measured) in input.measured.iter().enumerate() {
-                let LayoutBlock::Paragraph(paragraph) = &measured.block else {
-                    continue;
-                };
-                if pinned.contains(&index) || !side_margin_changes[index] {
-                    continue;
-                }
-                if !paragraph
-                    .runs
-                    .iter()
-                    .any(|run| matches!(run, Run::Image(_)))
-                {
-                    continue;
-                }
-                let placed = layout.pages.iter().find_map(|page| {
-                    page.fragments.iter().find_map(|fragment| match fragment {
-                        docx_layout::types::Fragment::Paragraph(fragment)
-                            if fragment.block_id == paragraph.id =>
-                        {
-                            Some((fragment.horizontal_frame, page.size.w))
-                        }
-                        _ => None,
-                    })
-                });
-                next_wrap_frames[index].horizontal_frame = placed.and_then(|(frame, _)| frame);
-                next_wrap_frames[index].page_width =
-                    placed.and_then(|(frame, width)| frame.map(|_| width));
-            }
+        let mut next_wrap_frames = if has_continuous_floats {
+            placed_picture_frames(input, &layout, &table_wrap_frames, &side_margin_changes)
+        } else {
+            table_wrap_frames.clone()
+        };
+        for &index in &pinned {
+            next_wrap_frames[index] = table_wrap_frames[index];
         }
         let frames_changed = next_wrap_frames != table_wrap_frames;
         if offsets == previous_offsets
@@ -1994,6 +2217,7 @@ where
             && bands == previous_bands
             && !frames_changed
         {
+            *pictures = settled(input, &table_wrap_frames);
             return Ok(touched);
         }
         let repeated =
@@ -2008,7 +2232,7 @@ where
         let accept =
             has_unequal && !frames_changed && (repeated.is_some() || phase + 1 == max_phases);
         if let Some(first) = repeated.filter(|_| has_continuous_floats && !has_unequal) {
-            let cycling = pictures
+            let cycling = picture_indices
                 .iter()
                 .copied()
                 .filter(|index| {
@@ -2063,8 +2287,17 @@ where
         }
         widths = next_widths;
         table_wrap_frames = next_wrap_frames;
+        let blocks = blocks.get_or_insert_with(|| {
+            let mut blocks = input
+                .measured
+                .iter()
+                .map(|measured| measured.block.clone())
+                .collect::<Vec<_>>();
+            spacing.restore(&mut blocks);
+            blocks
+        });
         let measures = docx_layout::measure_blocks::measure_blocks_with_column_frames(
-            &mut blocks,
+            blocks,
             &widths,
             &table_wrap_frames,
             measurement,
@@ -2081,6 +2314,7 @@ where
         }
         touched = true;
         if accept {
+            *pictures = settled(input, &table_wrap_frames);
             return Ok(touched);
         }
         previous_offsets = offsets;
@@ -2655,6 +2889,10 @@ struct PaginationState {
     measured_float_width_policy: Option<FloatWidthPolicy>,
     measured_with_floats: bool,
     float_flow: FloatFlowSteps,
+    /// The frames the arena's continuous-section pictures were measured and
+    /// settled in, which the next pass measures its edited pictures in and settles
+    /// them against.
+    settled_picture_frames: PictureFrames,
     /// Pages whose note areas changed since the last display build.
     note_changed_pages: Vec<usize>,
     /// The serial of the measured content each note's item in the retained layout carries, by
@@ -2702,6 +2940,12 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn invalidate_measured_reuse(&mut self) {
+        self.measured_with = None;
+        self.measured_table_wrap_frames.clear();
+        self.settled_picture_frames.clear();
+    }
+
     /// Takes the flowed endnote blocks out of the retained arena, so the next edit walks and
     /// measures the body alone; [`Self::restore_flowed_tail`] puts them back before that edit
     /// places, so placement still resumes from this pass.
@@ -2984,6 +3228,8 @@ pub struct EngineSession {
     #[cfg(test)]
     force_legacy_lowering: Cell<bool>,
     certified_measurement_epoch: Cell<Option<u64>>,
+    /// Whether the last pass verified its picture seeds against both placements.
+    pictures_settled: Cell<bool>,
     measurement_patch_invalidated: Rc<Cell<bool>>,
     relayout_trigger: Rc<Cell<RelayoutTrigger>>,
     interactive_pending: Rc<Cell<bool>>,
@@ -3815,6 +4061,33 @@ enum BlockSpacing {
 }
 
 impl BlockSpacing {
+    fn restore(&self, block: &mut LayoutBlock) {
+        match (self, block) {
+            (Self::Paragraph(before, after), LayoutBlock::Paragraph(paragraph)) => {
+                if let Some(spacing) = paragraph
+                    .attrs
+                    .as_mut()
+                    .and_then(|attrs| attrs.spacing.as_mut())
+                {
+                    spacing.before = before.map(f64::from_bits);
+                    spacing.after = after.map(f64::from_bits);
+                }
+            }
+            (Self::Table(entries), LayoutBlock::Table(table)) => {
+                for (spacing, block) in entries.iter().zip(
+                    table
+                        .rows
+                        .iter_mut()
+                        .flat_map(|row| &mut row.cells)
+                        .flat_map(|cell| &mut cell.blocks),
+                ) {
+                    spacing.restore(block);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn capture_blocks<'a>(
         blocks: impl IntoIterator<Item = &'a LayoutBlock>,
         regions: Option<&DocumentRegions>,
@@ -4770,6 +5043,7 @@ fn resident_float_kinds(
     blocks: &SharedBlocks,
     widths: &[f64],
     float_width_policy: FloatWidthPolicy,
+    frames: &[TableMeasurementFrame],
     measurement: &docx_layout::measure_blocks::MeasurementConfig,
     geometry: &docx_layout::measure_blocks::FloatPageGeometry,
 ) -> Result<(bool, bool), String> {
@@ -4777,11 +5051,16 @@ fn resident_float_kinds(
     let default_width = widths.first().copied().unwrap_or(0.0);
     for (index, block) in blocks.iter().enumerate() {
         let width = widths.get(index).copied().unwrap_or(default_width);
-        let next = docx_layout::measure_blocks::floating_zone_kinds_with_width_policy(
+        let picture_frame = frames
+            .get(index)
+            .filter(|frame| frame.horizontal_frame.is_some())
+            .map_or(&[][..], std::slice::from_ref);
+        let next = docx_layout::measure_blocks::floating_zone_kinds_with_column_frames(
             std::slice::from_ref(block),
             default_width,
             &[width],
             float_width_policy,
+            picture_frame,
             measurement,
             Some(geometry),
         )?;
@@ -5672,6 +5951,7 @@ impl EngineSession {
             #[cfg(test)]
             force_legacy_lowering: Cell::new(false),
             certified_measurement_epoch: Cell::new(None),
+            pictures_settled: Cell::new(false),
             measurement_patch_invalidated,
             relayout_trigger,
             interactive_pending,
@@ -5799,7 +6079,7 @@ impl EngineSession {
         if !preserve_moved && !pagination.moved_blocks.is_empty() {
             pagination.measurement_patch = None;
             pagination.input = None;
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.checkpoints.clear();
@@ -5855,7 +6135,7 @@ impl EngineSession {
             return;
         }
         pagination.input = None;
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.lowered_from = None;
         pagination.lowered_generation = None;
         pagination.measurement_patch = None;
@@ -5866,7 +6146,6 @@ impl EngineSession {
         pagination.measured_widths = Vec::new();
         pagination.measured_grid_pitches = Vec::new();
         pagination.set_font_dependencies(Vec::new(), None);
-        pagination.measured_table_wrap_frames = Vec::new();
         pagination.measured_side_margin_changes = Vec::new();
         pagination.measured_float_geometry = None;
         pagination.measured_float_width_policy = None;
@@ -8510,8 +8789,17 @@ impl EngineSession {
                         measured_spacing =
                             BlockSpacing::capture_blocks(blocks.iter(), Some(&regions));
                         apply_section_geometry(&mut input, &regions);
-                        let (widths, table_wrap_frames, side_margin_changes) =
+                        let (widths, mut table_wrap_frames, side_margin_changes) =
                             region_frames_with_side_margin_changes(blocks.iter(), &input, &regions);
+                        if !trigger.uses_region_path() && prefix.is_none() {
+                            self.seed_settled_pictures(
+                                &input.options,
+                                blocks.shared().iter().map(Rc::as_ref),
+                                &mut table_wrap_frames,
+                                &side_margin_changes,
+                                &regions,
+                            );
+                        }
                         let geometry = initial_float_page_geometry(&input, &regions);
                         measured_widths.clone_from(&widths);
                         measured_table_wrap_frames.clone_from(&table_wrap_frames);
@@ -8522,10 +8810,12 @@ impl EngineSession {
                             blocks,
                             &widths,
                             float_width_policy,
+                            &table_wrap_frames,
                             &measurement,
                             &geometry,
                         )?;
-                        has_floats = floats;
+                        has_floats = floats
+                            || table_wrap_frames.iter().any(|frame| frame.horizontal_frame.is_some());
                         // margin-relative zones couple the whole flow; re-measure all
                         if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
                             return Ok(Arena::Full(blocks.to_vec(), true));
@@ -8544,7 +8834,7 @@ impl EngineSession {
                             &regions,
                             &measurement,
                             measurement_fingerprint,
-                            floats.then_some(&geometry),
+                            has_floats.then_some(&geometry),
                             trigger,
                         )? {
                             Some(measured) => Ok(Arena::Reused(measured)),
@@ -8599,8 +8889,19 @@ impl EngineSession {
                         }
                     }
                     apply_section_geometry_to_blocks(&mut blocks, &mut input.options, &regions);
-                    let (widths, table_wrap_frames) =
-                        region_table_measurement_frames(blocks.iter(), &input, &regions);
+                    let (widths, mut table_wrap_frames, side_margin_changes) =
+                        region_frames_with_side_margin_changes(blocks.iter(), &input, &regions);
+                    if !trigger.uses_region_path() && prefix.is_none() {
+                        self.seed_settled_pictures(
+                            &input.options,
+                            blocks.iter(),
+                            &mut table_wrap_frames,
+                            &side_margin_changes,
+                            &regions,
+                        );
+                        measured_table_wrap_frames.clone_from(&table_wrap_frames);
+                        measured_side_margin_changes.clone_from(&side_margin_changes);
+                    }
                     let geometry = initial_float_page_geometry(&input, &regions);
                     match prefix {
                         // Floats whose zones only settle later, such as shapes that page-side
@@ -8766,6 +9067,31 @@ impl EngineSession {
         })
     }
 
+    /// Gives the pictures of a body with continuous sections the frames the last
+    /// pass settled them in, which the arena's retained pictures were measured in.
+    fn seed_settled_pictures<'a>(
+        &self,
+        options: &docx_layout::types::LayoutOptions,
+        blocks: impl Iterator<Item = &'a LayoutBlock> + Clone,
+        frames: &mut [TableMeasurementFrame],
+        side_margin_changes: &[bool],
+        regions: &DocumentRegions,
+    ) {
+        let pagination = self.pagination.borrow();
+        let pictures = &pagination.settled_picture_frames;
+        if !pictures.is_empty()
+            && pagination.input.as_ref().is_some_and(|input| {
+                input
+                    .measured
+                    .iter()
+                    .all(|measured| !couples_picture_flow(&measured.block))
+            })
+            && can_seed_picture_frames(blocks.clone(), options, regions, side_margin_changes)
+        {
+            seed_picture_frames(blocks, frames, pictures, side_margin_changes);
+        }
+    }
+
     fn stabilize_region_flow(
         &self,
         input: &mut LayoutInput,
@@ -8775,12 +9101,14 @@ impl EngineSession {
         passes: &mut RegionPlacementPasses,
         trigger: RelayoutTrigger,
     ) -> Result<bool, docx_layout::LayoutError> {
+        // The region path measures its pictures in no frame and settles them afresh.
+        let pictures = &mut PictureFrames::new();
         if !trigger.uses_region_path() {
-            return stabilize_flow_wrapping(input, regions, measurement, |input, _| {
+            return stabilize_flow_wrapping(input, regions, measurement, pictures, |input, _| {
                 docx_layout::place::layout_document(input)
             });
         }
-        stabilize_flow_wrapping(input, regions, measurement, |input, phase| {
+        stabilize_flow_wrapping(input, regions, measurement, pictures, |input, phase| {
             let mut fingerprints =
                 measured_fingerprints(input).map_err(docx_layout::LayoutError::Invalid)?;
             self.prepare_placement_fingerprints(
@@ -8800,6 +9128,66 @@ impl EngineSession {
                 &self.pagination.borrow(),
             )
         })
+    }
+
+    /// Checks that both placements agree on the seed, or settles from the cold arena.
+    fn settle_continuous_pictures(
+        &self,
+        mut probe: UnframedPictureProbe,
+        pictures: &mut PictureFrames,
+        regions: &DocumentRegions,
+        measurement: &docx_layout::measure_blocks::MeasurementConfig,
+        revision_preview: Option<(u64, &BTreeMap<String, RevisionPreview>, bool)>,
+        cached_page_totals: bool,
+    ) -> Result<(), String> {
+        let measured_spacing = {
+            let mut pagination = self.pagination.borrow_mut();
+            let input = pagination
+                .input
+                .as_ref()
+                .expect("input retained after successful pagination");
+            let layout = pagination
+                .layout
+                .as_ref()
+                .expect("layout retained after successful pagination");
+            let settled = probe.matches_seed
+                && placed_pictures(input, layout, &probe.side_margin_changes) == *pictures;
+            #[cfg(test)]
+            PICTURE_SETTLES.with(|count| {
+                let (settled_count, again) = count.get();
+                count.set(if settled {
+                    (settled_count + 1, again)
+                } else {
+                    (settled_count, again + 1)
+                });
+            });
+            self.pictures_settled.set(settled);
+            if settled {
+                return Ok(());
+            }
+            // Without a retained input the next pagination is a full one.
+            pagination.input = None;
+            pagination.invalidate_measured_reuse();
+            std::mem::take(&mut pagination.measured_spacing)
+        };
+        pictures.clear();
+        stabilize_flow_wrapping(
+            &mut probe.input,
+            regions,
+            measurement,
+            pictures,
+            |input, _| docx_layout::place::layout_document(input),
+        )
+        .map_err(layout_error_message)?;
+        let fingerprints = measured_fingerprints(&probe.input)?;
+        self.layout_document_value_with_fingerprints(
+            probe.input,
+            fingerprints,
+            measured_spacing,
+            revision_preview,
+            cached_page_totals,
+            RelayoutTrigger::Interactive,
+        )
     }
 
     /// Everything a region layout pass does after body measurement: header and
@@ -8861,13 +9249,52 @@ impl EngineSession {
         } else {
             None
         };
-        if resident_body
-            && stabilize_flow_wrapping(&mut input, &regions, &measurement, |input, _| {
-                docx_layout::place::layout_document(input)
+        let mut pictures = picture_frames_of(
+            input.measured.iter().map(|measured| &measured.block),
+            &measured_table_wrap_frames,
+        );
+        let seeded = !pictures.is_empty();
+        let mut probe = seeded
+            .then(|| {
+                probe_unframed_pictures(
+                    &input,
+                    &measured_spacing,
+                    &regions,
+                    &measurement,
+                    &pictures,
+                )
             })
-            .map_err(layout_error_message)?
-        {
-            block_fingerprints = None;
+            .transpose()?;
+        if probe.is_some() && self.pictures_settled.get() {
+            docx_layout::paragraph_spacing::apply_contextual_spacing_measured(&mut input.measured);
+        } else if resident_body {
+            let mut settled = false;
+            if let Some(probe) = probe.take() {
+                if probe.matches_seed {
+                    let layout = docx_layout::place::layout_document(&mut input)
+                        .map_err(layout_error_message)?;
+                    settled =
+                        placed_pictures(&input, &layout, &probe.side_margin_changes) == pictures;
+                }
+                if !settled {
+                    input = probe.input;
+                    pictures.clear();
+                    block_fingerprints = None;
+                }
+            }
+            self.pictures_settled.set(settled);
+            if !settled
+                && stabilize_flow_wrapping(
+                    &mut input,
+                    &regions,
+                    &measurement,
+                    &mut pictures,
+                    |input, _| docx_layout::place::layout_document(input),
+                )
+                .map_err(layout_error_message)?
+            {
+                block_fingerprints = None;
+            }
         }
         let mut block_fingerprints = match block_fingerprints {
             // Header and footer extents widen the section breaks' margins after the
@@ -8915,6 +9342,11 @@ impl EngineSession {
                 matches!(&measured.block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
             }))
         .then(|| input.clone());
+        // what the copy's pictures were measured in
+        let base_pictures = base_input
+            .as_ref()
+            .map(|_| pictures.clone())
+            .unwrap_or_default();
         let mut restamped_pages = Vec::new();
         self.pagination.borrow_mut().restore_flowed_tail();
         let (mut initial_layout, mut arena) = if refs.is_empty() {
@@ -8926,6 +9358,16 @@ impl EngineSession {
                 cached_page_totals,
                 RelayoutTrigger::Interactive,
             )?;
+            if let Some(probe) = probe {
+                self.settle_continuous_pictures(
+                    probe,
+                    &mut pictures,
+                    &regions,
+                    &measurement,
+                    Some((revision_preview_key, &revision_preview, main_body)),
+                    cached_page_totals,
+                )?;
+            }
             let layout = self
                 .pagination
                 .borrow_mut()
@@ -8992,15 +9434,18 @@ impl EngineSession {
             base_input.as_ref().or(arena.as_ref()),
             &flow,
         )?;
+        let mut note_pass_reshaped = false;
         let stabilized = stabilize_note_layout(
             |reserved| {
                 let mut copy;
-                let pass = match (&base_input, arena.as_mut()) {
+                let mut copied_pictures;
+                let (pass, pass_pictures) = match (&base_input, arena.as_mut()) {
                     (Some(base), _) => {
                         copy = base.clone();
-                        &mut copy
+                        copied_pictures = base_pictures.clone();
+                        (&mut copy, &mut copied_pictures)
                     }
-                    (None, Some(arena)) => arena,
+                    (None, Some(arena)) => (arena, &mut pictures),
                     (None, None) => {
                         return Err(docx_layout::LayoutError::Invalid(
                             "note passes without a body arena".to_owned(),
@@ -9008,11 +9453,15 @@ impl EngineSession {
                     }
                 };
                 pass.options.footnote_reserved_heights = reservation_options(reserved);
-                if resident_body {
-                    stabilize_flow_wrapping(pass, &regions, &measurement, |input, _| {
-                        docx_layout::place::layout_document(input)
-                    })?;
-                }
+                let reshaped = resident_body
+                    && stabilize_flow_wrapping(
+                        pass,
+                        &regions,
+                        &measurement,
+                        pass_pictures,
+                        |input, _| docx_layout::place::layout_document(input),
+                    )?;
+                note_pass_reshaped |= base_input.is_none() && reshaped;
                 let mut layout = docx_layout::place::layout_document(pass)?;
                 apply_document_regions_tracked(&mut layout, &regions, &mut restamped_pages);
                 Ok(layout)
@@ -9025,15 +9474,22 @@ impl EngineSession {
         )
         .map_err(layout_error_message)?;
         let notes_converged = stabilized.converged;
+        if base_input.is_some() {
+            pictures = base_pictures;
+        }
         if let Some(mut final_input) = base_input.or(arena) {
             final_input.options.footnote_reserved_heights =
                 reservation_options(&stabilized.reserved_heights);
             let reshaped = resident_body
-                && stabilize_flow_wrapping(&mut final_input, &regions, &measurement, |input, _| {
-                    docx_layout::place::layout_document(input)
-                })
+                && stabilize_flow_wrapping(
+                    &mut final_input,
+                    &regions,
+                    &measurement,
+                    &mut pictures,
+                    |input, _| docx_layout::place::layout_document(input),
+                )
                 .map_err(layout_error_message)?;
-            let fingerprints = if reshaped {
+            let fingerprints = if reshaped || note_pass_reshaped {
                 measured_fingerprints(&final_input)?
             } else {
                 block_fingerprints
@@ -9212,15 +9668,29 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         let mut pagination = self.pagination.borrow_mut();
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
+        let mut measured_table_wrap_frames = measured_table_wrap_frames;
+        if seeded || !pictures.is_empty() {
+            // The pictures measured in the frames they settled in.
+            if let Some(input) = pagination.input.as_ref() {
+                seed_picture_frames(
+                    input.measured.iter().map(|measured| &measured.block),
+                    &mut measured_table_wrap_frames,
+                    &pictures,
+                    &measured_side_margin_changes,
+                );
+            }
+        }
+        if resident_body && !provisional {
+            pagination.settled_picture_frames = pictures;
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+            pagination.measured_with = Some(measurement_fingerprint);
+        }
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
@@ -9330,7 +9800,7 @@ impl EngineSession {
             next: Vec::new(),
             placed_blocks: 0,
         };
-        if resident_body
+        let mut arena_reshaped = resident_body
             && self
                 .stabilize_region_flow(
                     &mut input,
@@ -9340,8 +9810,8 @@ impl EngineSession {
                     &mut placement_passes,
                     trigger,
                 )
-                .map_err(layout_error_message)?
-        {
+                .map_err(layout_error_message)?;
+        if arena_reshaped {
             block_fingerprints = None;
         }
         let mut block_fingerprints = match block_fingerprints {
@@ -9501,6 +9971,7 @@ impl EngineSession {
                         &mut placement_passes,
                         trigger,
                     )?;
+                arena_reshaped |= reshaped;
                 let mut layout = if !uses_region_path {
                     docx_layout::place::layout_document(pass)?
                 } else {
@@ -9566,6 +10037,7 @@ impl EngineSession {
                             trigger,
                         )
                         .map_err(layout_error_message)?;
+                arena_reshaped |= reshaped;
                 let fingerprints = if reshaped {
                     measured_fingerprints(&final_input)?
                 } else {
@@ -9817,8 +10289,12 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         let mut pagination = self.pagination.borrow_mut();
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
+        if arena_reshaped {
+            pagination.invalidate_measured_reuse();
+        } else if resident_body && !provisional {
+            pagination.measured_with = Some(measurement_fingerprint);
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+        }
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
@@ -9826,7 +10302,6 @@ impl EngineSession {
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
@@ -10907,7 +11382,7 @@ impl EngineSession {
         if trigger.uses_region_path() {
             pagination.retain_matches.clear();
         }
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.measured_float_width_policy = None;
         pagination.set_font_dependencies(Vec::new(), None);
         pagination.lowered_from = None;
@@ -11347,9 +11822,10 @@ impl EngineSession {
         let measurement_patch =
             measurement_patch.filter(|_| floats.is_some() && lowered_from.is_none());
         if side_margin_changes != pagination.measured_side_margin_changes.as_slice()
+            || ((floats.is_some() || !pagination.settled_picture_frames.is_empty())
+                && table_wrap_frames != pagination.measured_table_wrap_frames.as_slice())
             || floats.is_some_and(|geometry| {
                 widths.first() != previous_widths.first()
-                    || table_wrap_frames != pagination.measured_table_wrap_frames.as_slice()
                     || pagination.measured_float_geometry != Some(float_geometry_key(geometry))
             })
         {
@@ -11814,9 +12290,10 @@ impl EngineSession {
         let measurement_patch =
             measurement_patch.filter(|_| floats.is_some() && lowered_from.is_none());
         if side_margin_changes != pagination.measured_side_margin_changes.as_slice()
+            || ((floats.is_some() || !pagination.settled_picture_frames.is_empty())
+                && table_wrap_frames != pagination.measured_table_wrap_frames.as_slice())
             || floats.is_some_and(|geometry| {
                 widths.first() != previous_widths.first()
-                    || table_wrap_frames != pagination.measured_table_wrap_frames.as_slice()
                     || pagination.measured_float_geometry != Some(float_geometry_key(geometry))
             })
         {
@@ -12364,6 +12841,7 @@ impl EngineSession {
                             blocks,
                             &widths,
                             float_width_policy,
+                            &[],
                             measurement.as_ref(),
                             &geometry,
                         )?
@@ -12418,7 +12896,7 @@ impl EngineSession {
                 // the walk moved the retained extents out
                 let mut pagination = self.pagination.borrow_mut();
                 pagination.block_fingerprints.clear();
-                pagination.measured_with = None;
+                pagination.invalidate_measured_reuse();
                 pagination.measured_float_width_policy = None;
                 pagination.measurement_patch = None;
                 pagination.set_font_dependencies(Vec::new(), None);
