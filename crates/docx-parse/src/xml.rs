@@ -1,6 +1,6 @@
 //! Bounded, resolver-free OOXML event/tree core.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use quick_xml::Reader;
@@ -8,7 +8,7 @@ use quick_xml::events::{BytesStart, Event};
 use thiserror::Error;
 
 /// Maximum block and inline nesting depth.
-pub const MAX_NESTING_DEPTH: usize = 64;
+pub const MAX_NESTING_DEPTH: usize = crate::nesting::MAX_NESTING_DEPTH;
 
 const MAX_GROUP_TEXT_BOX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GROUP_TEXT_BOX_NESTING: usize = 4;
@@ -63,7 +63,7 @@ impl Default for ParseLimits {
             max_xml_bytes: 128 * 1024 * 1024,
             max_xml_events: 4_000_000,
             max_xml_text_bytes: 128 * 1024 * 1024,
-            max_xml_depth: 256,
+            max_xml_depth: crate::nesting::MAX_XML_DEPTH,
             max_attributes_per_element: 1024,
             max_attribute_bytes: 4 * 1024 * 1024,
             max_relationships: 250_000,
@@ -105,6 +105,8 @@ pub struct ParseBudget<'a> {
     direction_scopes: u32,
     direction_scope_bytes: std::cell::Cell<usize>,
     unmodeled_inline: Vec<(String, usize)>,
+    pub(crate) preview_connectors: Option<Arc<Mutex<crate::s9::PreviewConnectorSources>>>,
+    pub(crate) connector_story: Option<(String, Option<String>)>,
 }
 
 impl<'a> ParseBudget<'a> {
@@ -132,6 +134,31 @@ impl<'a> ParseBudget<'a> {
             direction_scopes: 0,
             direction_scope_bytes: std::cell::Cell::new(0),
             unmodeled_inline: Vec::new(),
+            preview_connectors: None,
+            connector_story: None,
+        }
+    }
+
+    pub(crate) fn connector_story(&mut self, part: &str, item: Option<String>) {
+        if self.preview_connectors.is_some() {
+            self.connector_story = Some((part.trim_start_matches('/').to_owned(), item));
+        }
+    }
+
+    pub(crate) fn record_connector(
+        &mut self,
+        baseline: &crate::shape::Shape,
+        guides: crate::s9::PreviewConnectorGuides,
+    ) {
+        if !guides.is_empty()
+            && let (Some(sources), Some(story)) = (&self.preview_connectors, &self.connector_story)
+        {
+            sources
+                .lock()
+                .unwrap()
+                .entry(story.clone())
+                .or_default()
+                .push((baseline.clone(), guides));
         }
     }
 
@@ -385,11 +412,28 @@ impl<'a> ParseBudget<'a> {
 
     /// Check the shared story/container depth before descending.
     pub fn check_nesting_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
-        if depth > self.limits.max_nesting_depth {
+        if depth
+            > self
+                .limits
+                .max_nesting_depth
+                .min(crate::nesting::MAX_NESTING_CEILING)
+        {
             return Err(ParseError::ResourceLimit {
                 kind: "nestingDepth",
                 part: part.to_owned(),
             });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_inline_depth(&self, depth: usize, part: &str) -> Result<(), ParseError> {
+        let limit = self
+            .limits
+            .max_nesting_depth
+            .min(crate::nesting::MAX_NESTING_CEILING)
+            + crate::nesting::MAX_INLINE_WRAPPERS;
+        if depth > limit {
+            return Err(crate::nesting::limit("nestingDepth", part));
         }
         Ok(())
     }
@@ -3171,5 +3215,21 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn budget_clones_share_preview_connector_captures() {
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        budget.preview_connectors = Some(Default::default());
+        let shape = crate::shape::Shape::empty("bentConnector2".to_owned(), Default::default());
+        let guides = || vec![(Vec::new(), "bentConnector2".to_owned(), Default::default())];
+        budget.connector_story("word/header1.xml", None);
+        budget.record_connector(&shape, guides());
+
+        let checkpoint = budget.clone();
+        budget.connector_story("word/footer1.xml", None);
+        budget.record_connector(&shape, guides());
+        assert!(format!("{:?}", checkpoint.preview_connectors).contains("word/footer1.xml"));
     }
 }
