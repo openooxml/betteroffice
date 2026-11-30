@@ -592,7 +592,13 @@ export function PptxEditorContent({
   selectableRef.current = selectable;
   useLayoutEffect(() => {
     if (selectable) return;
+    const gesture = pointerGestureRef.current;
     pointerGestureRef.current = null;
+    const canvas = canvasRef.current;
+    if (gesture && canvas?.hasPointerCapture(gesture.pointerId)) {
+      canvas.releasePointerCapture(gesture.pointerId);
+    }
+    typingRef.current = null;
     recentClickRef.current = null;
     setDragPreview(null);
     setSelection(null);

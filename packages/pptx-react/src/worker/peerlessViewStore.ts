@@ -683,14 +683,16 @@ export function createPeerlessViewStore(
       if (failure) return Promise.reject(failure);
       if (view.inputFailure) view = { ...view, inputFailure: undefined };
       const wasKnown = known();
+      const clearsDisabledSelection = intent.kind === 'setSelection' && intent.payload.selection === null && !allowsSelection();
+      const chain = !wasKnown && !clearsDisabledSelection;
       const predecessor = sharedInput ? chainTailInput?.ticket?.seq ?? selectionTailSeq : chainTail;
       const originalReference = 'at' in intent.payload ? intent.payload.at : undefined;
-      let after = sharedInput && !wasKnown &&
+      let after = sharedInput && chain &&
         ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd' ||
           intent.kind === 'selectObject')
         ? chainTailInput : originalReference && resultReferences.get(originalReference);
       while (after?.cancelled) after = after.after;
-      if (!wasKnown && ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd')) {
+      if (chain && ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd')) {
         intent = chainedIntent(intent, predecessor);
       }
       if (wasKnown && intent.kind === 'setSelection') view = { ...view, selection: intent.payload.selection };

@@ -41,9 +41,7 @@ import { PeerlessCaret } from './PeerlessCaret';
 import { PeerlessTextInput } from './PeerlessTextInput';
 import { PeerlessSlideAnnouncer, PeerlessSlideMirror } from './PeerlessSlideMirror';
 import { slideObjectName, slideTitle } from './slideMirror';
-import {
-  type PeerlessConfirmedFrame,
-} from './peerlessViewStore';
+import { peerlessKnownState, type PeerlessConfirmedFrame } from './peerlessViewStore';
 import { usePeerlessPresentation, type PeerlessPresentation } from './usePeerlessPresentation';
 import { createPeerlessEditorApi, notifyingSaveApi, type PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import { usePeerlessTextSelection } from './usePeerlessTextSelection';
@@ -298,15 +296,12 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   useLayoutEffect(() => {
     if (selectable || !presentation?.current) return;
     const { store, client } = presentation;
-    let active = true;
+    const clear = client.state.selection || store.getSnapshot().selection || !peerlessKnownState(store);
     store.setSelection(null);
-    const clear = () => {
-      if (!active || !presentation.current || !client.state.selection) return;
+    if (clear) {
       void store.dispatch({ kind: 'setSelection', payload: { selection: null,
         inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
-    };
-    void store.fence().then(clear, clear);
-    return () => { active = false; };
+    }
   }, [selectable, presentation]);
   const contextMenu = usePeerlessContextMenu(presentation, commands, stage, canvas, review.diff || !selectable, focus);
   const [workspace, available] = useDockArea(Boolean(props.plugins?.length));
