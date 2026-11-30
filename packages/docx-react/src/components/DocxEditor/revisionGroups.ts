@@ -39,7 +39,7 @@ export function groupRevisions(
     }
   }
   for (const revision of grouped.values()) {
-    revision.preview = [...revision.sites.map((site) => site.preview).join(' ')].slice(0, 80).join('');
+    revision.preview = [...revision.sites.map((site) => site.preview).filter(Boolean).join(' ')].slice(0, 80).join('');
   }
   return [...grouped.values()];
 }

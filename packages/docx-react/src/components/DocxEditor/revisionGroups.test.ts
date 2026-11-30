@@ -54,6 +54,16 @@ test('keeps mixed site kinds under the first site kind', () => {
   expect(revision!.preview).toBe('beta BETA');
 });
 
+test('skips empty site previews when joining', () => {
+  const [revision] = groupRevisions([
+    site('4', 'deletion', 'p1', 0, 'foo'),
+    site('4', 'pPrDel', 'p1', 3, ''),
+    site('4', 'deletion', 'p2', 0, 'bar'),
+  ]);
+  expect(revision!.preview).toBe('foo bar');
+  expect(groupRevisions([site('5', 'pPrDel', 'p1', 0, ''), site('5', 'pPrDel', 'p3', 0, '')])[0]!.preview).toBe('');
+});
+
 test('caps the joined preview at 80 code points and nulls an empty date', () => {
   const [revision] = groupRevisions([
     site('1', 'insertion', 'p1', 0, '😀'.repeat(50), ''),
