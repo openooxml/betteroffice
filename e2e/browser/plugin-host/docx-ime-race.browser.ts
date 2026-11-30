@@ -57,22 +57,6 @@ async function converged(page: Page, paragraphs: string[], paint = paragraphs) {
   await vectorsMatch(page);
 }
 
-async function hold(page: Page) {
-  await page.evaluate(() => {
-    window.__docxPeerlessCollab.hold(0);
-    window.__docxPeerlessCollab.hold(1);
-  });
-}
-
-async function release(page: Page, reverse = false) {
-  for (const index of [0, 1]) {
-    await expect.poll(() => page.evaluate(index => window.__docxPeerlessCollab.heldUpdates(index), index)).toBeGreaterThan(0);
-  }
-  await page.evaluate(reverse => {
-    for (const index of reverse ? [1, 0] : [0, 1]) window.__docxPeerlessCollab.release(index);
-  }, reverse);
-}
-
 async function save(page: Page, index: number) {
   const downloading = page.waitForEvent('download');
   await input(page, index).press('ControlOrMeta+s');
