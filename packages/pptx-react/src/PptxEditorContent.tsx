@@ -3174,7 +3174,10 @@ export function PptxEditorContent({
           exitLabel={t('presentation.exit')}
           previousLabel={t('presentation.previousSlide')}
           nextLabel={t('presentation.nextSlide')}
-          onExit={() => setPresenting(false)}
+          onExit={(focusStage) => {
+            setPresenting(false);
+            if (focusStage) stageRef.current?.focus();
+          }}
           onError={reportError}
         />
       ) : null}
