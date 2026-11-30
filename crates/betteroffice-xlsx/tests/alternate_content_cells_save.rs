@@ -785,10 +785,7 @@ fn collaborative_edit_preserves_hidden_wrapped_row_height() {
 
 #[test]
 fn collaborative_edit_saves_hidden_height_on_filtered_non_inert_sheet() {
-    let wrapped = wrapper(
-        r#"<c r="B1"><v>2</v></c>"#,
-        r#"<c r="A1"><v>1</v></c>"#,
-    );
+    let wrapped = wrapper(r#"<c r="B1"><v>2</v></c>"#, r#"<c r="A1"><v>1</v></c>"#);
     let row = format!(r#"<row r="1" ht="25" hidden="1">{wrapped}</row>"#);
     let body = format!("<sheetData>{row}</sheetData>");
     let mut workbook = Workbook::open_collaborative(&package_with_sheet2(&body), 1).unwrap();

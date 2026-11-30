@@ -4798,7 +4798,12 @@ impl Workbook {
             && self.needs_alternate_preview_in(origins)
         {
             if package.materialized().is_some() {
-                return package.validate_alternate_content(model, origins, axes, std::iter::empty());
+                return package.validate_alternate_content(
+                    model,
+                    origins,
+                    axes,
+                    std::iter::empty(),
+                );
             }
             let before_by_origin: HashMap<_, _> = self
                 .preserved

@@ -3296,17 +3296,11 @@ impl AlternateContentSources {
         axes: &[Option<SheetAxes>],
         _use_source_hidden_sizes: bool,
     ) -> Result<(), ParseError> {
-        validate_alternate_content_against(
-            workbook,
-            &self.workbook,
-            origins,
-            axes,
-            |origin| {
-                self.sheets
-                    .get(&origin)
-                    .map(|(facts, bytes)| (facts, bytes.as_slice()))
-            },
-        )
+        validate_alternate_content_against(workbook, &self.workbook, origins, axes, |origin| {
+            self.sheets
+                .get(&origin)
+                .map(|(facts, bytes)| (facts, bytes.as_slice()))
+        })
     }
 }
 
