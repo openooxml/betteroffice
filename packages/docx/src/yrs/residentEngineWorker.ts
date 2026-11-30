@@ -62,7 +62,9 @@ import { decodePackedFontFace, preloadEditWasm, preloadEditWasmFrom } from './wa
 import { shipsWasmAsset } from '../wasm/assetEdit';
 import { engineKind } from '../wasm/engineEdit';
 import { copyDecodedFace, fontBytes } from '../../../../shared/office-session/fontDecoder';
-import { glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec } from './residentProgressiveFonts';
+import {
+  glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec, type SharedOutlineFaces,
+} from './residentProgressiveFonts';
 import {
   createProposalRegistry,
   proposalRevisionPreview,
@@ -1434,6 +1436,7 @@ let retainedFrame: RetainedFrame | null = null;
 let glyphCache: GlyphCache | null = null;
 let echoGlyphState: EchoGlyphState | null = null;
 let progressiveFonts: ResidentProgressiveFonts | null = null;
+const sharedOutlineFaces: SharedOutlineFaces = new Map();
 /** Set while `commandInit` builds and sends its reply: whole-face requests wait until the host knows the session. */
 let holdWholeFaceRequests = false;
 let heldWholeFaceRequest: { session: string; incarnation: number; epoch: number } | null = null;
@@ -2502,6 +2505,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;
+      case 'readRevisions': {
+        const owned = new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
+        value = session.geometryReader.listRevisions()
+          .filter((revision) => !owned.has(revision.revisionId));
+        break;
+      }
       case 'listStories':
         value = session.listStories();
         break;
@@ -3369,13 +3378,30 @@ function openProgressiveFonts(
 ): ResidentProgressiveFonts | null {
   const owner = session;
   const slots = commandFontSlots;
-  if (!owner || !slots || !specs?.length) return null;
+  if (!owner || !slots || !specs?.length) {
+    sharedOutlineFaces.clear();
+    return null;
+  }
   const fonts = new ResidentProgressiveFonts(
     specs, slots.ids, slots.substituteOf,
     { updateFontOutlines: (fontId, bytes) => owner.updateFontOutlines(fontId, bytes) },
-    async (encoded, maxOutput) => copyDecodedFace(decodePackedFontFace(new Uint8Array(encoded), 'zstd', undefined, maxOutput)).font,
+    async (encoded, maxOutput) => {
+      if (trap) throw trap;
+      try {
+        return copyDecodedFace(decodePackedFontFace(new Uint8Array(encoded), 'zstd', undefined, maxOutput)).font;
+      } catch (error) {
+        if (isEngineTrap(error)) trapped(0, error as Error);
+        throw error;
+      }
+    },
+    undefined, undefined, sharedOutlineFaces,
   );
   if (fonts.size === 0) return null;
+  fonts.onFilled((owners) => {
+    if (session !== owner || progressiveFonts !== fonts) return;
+    glyphCache?.invalidateFonts(fonts.fontIdsOf(new Set(owners)));
+    echoGlyphState = null;
+  });
   fonts.onLateInstall(() => {
     if (session !== owner || progressiveFonts !== fonts) return;
     glyphCache = null;
@@ -3388,6 +3414,9 @@ function openProgressiveFonts(
       if (session !== owner || progressiveFonts !== fonts) return;
       requestWholeFaces(identity);
     });
+    fonts.onTrapped((error) => trapped(0, error));
+    // A preview is about to be replaced; only an editing session fills its faces.
+    fonts.scheduleFill();
   }
   return fonts;
 }
@@ -3687,6 +3716,7 @@ function destroySession(keepSurfaces = false): void {
   completedLayout = null;
   retainedFrame = null;
   glyphCache = null;
+  sharedOutlineFaces.clear();
   setProgressiveFonts(null);
   commandFontSlots = null;
   offscreenBackBuffers.clear();
