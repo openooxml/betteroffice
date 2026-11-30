@@ -536,7 +536,7 @@ impl Drop for MovedArenaGuard<'_> {
         if !pagination.moved_blocks.is_empty() {
             pagination.input = None;
             pagination.measured_spacing.clear();
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.retain_matches.clear();
@@ -2660,6 +2660,12 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn invalidate_measured_reuse(&mut self) {
+        self.measured_with = None;
+        self.measured_table_wrap_frames.clear();
+        self.settled_picture_frames.clear();
+    }
+
     /// Takes the flowed endnote blocks out of the retained arena, so the next edit walks and
     /// measures the body alone; [`Self::restore_flowed_tail`] puts them back before that edit
     /// places, so placement still resumes from this pass.
@@ -5778,7 +5784,7 @@ impl EngineSession {
         if !preserve_moved && !pagination.moved_blocks.is_empty() {
             pagination.measurement_patch = None;
             pagination.input = None;
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.checkpoints.clear();
@@ -5834,7 +5840,7 @@ impl EngineSession {
             return;
         }
         pagination.input = None;
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.lowered_from = None;
         pagination.lowered_generation = None;
         pagination.measurement_patch = None;
@@ -5845,9 +5851,7 @@ impl EngineSession {
         pagination.measured_widths = Vec::new();
         pagination.measured_grid_pitches = Vec::new();
         pagination.set_font_dependencies(Vec::new(), None);
-        pagination.measured_table_wrap_frames = Vec::new();
         pagination.measured_side_margin_changes = Vec::new();
-        pagination.settled_picture_frames = PictureFrames::new();
         pagination.measured_float_geometry = None;
         pagination.measured_float_width_policy = None;
         pagination.measured_with_floats = false;
@@ -8868,6 +8872,7 @@ impl EngineSession {
             }
             // Without a retained input the next pagination is a full one.
             pagination.input = None;
+            pagination.invalidate_measured_reuse();
             std::mem::take(&mut pagination.measured_spacing)
         };
         pictures.clear();
@@ -9334,18 +9339,17 @@ impl EngineSession {
                 );
             }
         }
-        if resident_body {
+        if resident_body && !provisional {
             pagination.settled_picture_frames = pictures;
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+            pagination.measured_with = Some(measurement_fingerprint);
         }
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
@@ -9455,7 +9459,7 @@ impl EngineSession {
             next: Vec::new(),
             placed_blocks: 0,
         };
-        if resident_body
+        let mut arena_reshaped = resident_body
             && self
                 .stabilize_region_flow(
                     &mut input,
@@ -9465,8 +9469,8 @@ impl EngineSession {
                     &mut placement_passes,
                     trigger,
                 )
-                .map_err(layout_error_message)?
-        {
+                .map_err(layout_error_message)?;
+        if arena_reshaped {
             block_fingerprints = None;
         }
         let mut block_fingerprints = match block_fingerprints {
@@ -9625,6 +9629,7 @@ impl EngineSession {
                         &mut placement_passes,
                         trigger,
                     )?;
+                arena_reshaped |= reshaped;
                 let mut layout = if !uses_region_path {
                     docx_layout::place::layout_document(pass)?
                 } else {
@@ -9690,6 +9695,7 @@ impl EngineSession {
                             trigger,
                         )
                         .map_err(layout_error_message)?;
+                arena_reshaped |= reshaped;
                 let fingerprints = if reshaped {
                     measured_fingerprints(&final_input)?
                 } else {
@@ -9940,8 +9946,12 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         let mut pagination = self.pagination.borrow_mut();
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
+        if arena_reshaped {
+            pagination.invalidate_measured_reuse();
+        } else if resident_body && !provisional {
+            pagination.measured_with = Some(measurement_fingerprint);
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+        }
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
@@ -9949,9 +9959,7 @@ impl EngineSession {
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
-        pagination.settled_picture_frames = PictureFrames::new();
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
         pagination.measured_float_width_policy =
@@ -10946,7 +10954,7 @@ impl EngineSession {
         if trigger.uses_region_path() {
             pagination.retain_matches.clear();
         }
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.measured_float_width_policy = None;
         pagination.set_font_dependencies(Vec::new(), None);
         pagination.lowered_from = None;
@@ -12460,7 +12468,7 @@ impl EngineSession {
                 // the walk moved the retained extents out
                 let mut pagination = self.pagination.borrow_mut();
                 pagination.block_fingerprints.clear();
-                pagination.measured_with = None;
+                pagination.invalidate_measured_reuse();
                 pagination.measured_float_width_policy = None;
                 pagination.measurement_patch = None;
                 pagination.set_font_dependencies(Vec::new(), None);

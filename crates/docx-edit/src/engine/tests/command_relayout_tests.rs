@@ -2658,3 +2658,193 @@ fn edits_after_a_partial_document_completes_lay_out_as_a_full_recompute_does() {
         host.assert_matches_cold(variant);
     }
 }
+
+#[test]
+fn shrinking_an_earlier_section_returns_a_keep_lines_picture_to_the_first_column() {
+    use equal_column_pictures::{PAGE, first_section, margins, opened, picture};
+    use lowering_fixture::{Package, para, run};
+
+    const LEAD: &str = "0000A101";
+    const KEPT: &str = "0000A103";
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let fixed_lines = |id: &str, pixels: u32, keep: &str, content: &str| {
+        let line = pixels * 15;
+        para(
+            id,
+            &format!(
+                r#"<w:pPr>{keep}<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="exact"/></w:pPr>{content}"#
+            ),
+        )
+    };
+    let section = format!(
+        r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}{}<w:cols w:num="2" w:space="360"/></w:sectPr>"#,
+        margins(360, 360),
+    );
+    let package = |spacer_lines: usize| {
+        let body = format!(
+            "{}{}{}{}{}{section}",
+            fixed_lines(LEAD, 16, "", &run("Start")),
+            first_section(720, 720),
+            fixed_lines(
+                "0000A102",
+                16,
+                "",
+                &format!(
+                    "<w:r><w:t>Column lead</w:t>{}</w:r>",
+                    "<w:br/><w:t>Column lead</w:t>".repeat(spacer_lines - 1),
+                ),
+            ),
+            fixed_lines(
+                KEPT,
+                16,
+                "<w:keepLines/>",
+                &format!("{}{}", picture(238, 75, 180), run(&"end ".repeat(24))),
+            ),
+            filler_paragraphs(0xA200, 24),
+        );
+        Package::new(&body)
+            .rel("image", "image", "media/image1.png")
+            .bytes()
+    };
+    let placement = |engine: &EngineSession| {
+        let pagination = engine.pagination.borrow();
+        let layout = pagination.layout.as_ref().unwrap();
+        for (page_index, page) in layout.pages.iter().enumerate() {
+            for fragment in &page.fragments {
+                if let docx_layout::types::Fragment::Paragraph(paragraph) = fragment
+                    && block_key(&paragraph.block_id) == KEPT
+                {
+                    let column = if paragraph
+                        .horizontal_frame
+                        .is_some_and(|frame| frame.column_x > frame.margin_left)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    return (
+                        (page_index + 1, column),
+                        paragraph.height,
+                        page.size.h - page.margins.bottom - paragraph.y,
+                        paragraph.pm_start,
+                    );
+                }
+            }
+        }
+        panic!("keep-lines picture has no fragment");
+    };
+    let shrink_lead = |engine: &EngineSession, replacement: &str| {
+        engine
+            .doc()
+            .replace_range(
+                &crate::EditCtx::local("", ""),
+                crate::StoryRange::new(
+                    "body",
+                    paragraph_start(engine, LEAD),
+                    paragraph_end(engine, 0),
+                ),
+                replacement,
+            )
+            .unwrap();
+    };
+    let layout = |engine: &EngineSession| {
+        serde_json::from_str::<serde_json::Value>(&engine.retained_layout_json().unwrap()).unwrap()
+    };
+    let client_id = 261704;
+    let candidates = [12, 10, 8, 13]
+        .into_iter()
+        .flat_map(|lines| (12..=70).step_by(2).map(move |words| (lines, words)));
+    for (spacer_lines, words) in candidates {
+        let bytes = package(spacer_lines);
+        let engine = seeded_engine(client_id, &bytes);
+        let mut host = opened(&engine, &bytes);
+        if placement(&engine).0 != (1, 1) {
+            continue;
+        }
+
+        let wide = "MMMMM ".repeat(words);
+        let batch: crate::EditRequest = serde_json::from_value(json!({
+            "expectVersion": engine.doc().version(),
+            "history": "none",
+            "steps": [{"op": "replaceText", "text": wide, "target": {
+                "kind": "paragraph", "story": "body", "paraId": LEAD
+            }}]
+        }))
+        .unwrap();
+        assert!(
+            engine
+                .doc()
+                .apply_edits(&batch, &crate::UndoSession::new())
+                .unwrap()
+                .unwrap()
+                .applied
+        );
+        assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+
+        let replica = || {
+            let cold = cold_session(&engine, client_id, Some((client_id, &bytes)));
+            cold.set_local_lowering(true);
+            cold
+        };
+        let request = host.request.clone();
+        let open_cold = |cold: &EngineSession| {
+            cold.layout_regions_for_trigger(&request, None, RelayoutTrigger::Open)
+                .unwrap();
+        };
+        let grown = replica();
+        open_cold(&grown);
+        let (column, tall, _, position) = placement(&grown);
+        if column != (1, 2) {
+            continue;
+        }
+        for narrower_words in (2..=words.min(28)).step_by(2) {
+            let narrow = format!(
+                "{}{}",
+                "MMMMM ".repeat(words - narrower_words),
+                "iiiii ".repeat(narrower_words),
+            );
+            assert_eq!(narrow.len(), words * "MMMMM ".len());
+            let candidate = replica();
+            shrink_lead(&candidate, &narrow);
+            open_cold(&candidate);
+            let (column, short, room, after) = placement(&candidate);
+            if column != (1, 1) || short > room || tall <= room {
+                continue;
+            }
+            assert!(position.is_some());
+            assert_eq!(
+                position, after,
+                "shrink must preserve the picture's pm_start"
+            );
+
+            host.relayout(None);
+            let (column, height, _, grown_position) = placement(&engine);
+            assert_eq!((column, height, grown_position), ((1, 2), tall, position));
+            shrink_lead(&engine, &narrow);
+            assert_eq!(
+                engine.pending_relayout_trigger(),
+                RelayoutTrigger::Interactive
+            );
+            host.relayout(None);
+            let cold = replica();
+            open_cold(&cold);
+            assert_eq!(placement(&cold), placement(&candidate));
+            let resident = placement(&engine);
+            assert_eq!(
+                resident.3, position,
+                "resident picture's pm_start after shrink"
+            );
+            assert!(
+                layout(&engine) == layout(&cold),
+                "retained layout after shrinking section one differs from cold open: picture at {:?}, cold {:?}",
+                resident.0,
+                placement(&cold).0,
+            );
+            return;
+        }
+    }
+    panic!(
+        "no lead length moved the tall picture to column two and left room for only the short one after shrinking"
+    );
+}
