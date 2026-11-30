@@ -1464,6 +1464,33 @@ mod tests {
     }
 
     #[test]
+    fn proposal_replay_rejects_unknown_text_inset_fields() {
+        let (worker, _) = pair();
+        let slide = &worker.slide_ids().unwrap()[0];
+        let input = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "propose",
+                "args": ["agent", null, [{
+                    "type": "addTextBox",
+                    "slideId": slide,
+                    "draft": {
+                        "name": "Box",
+                        "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                        "text": "Hi",
+                        "style": {},
+                        "textInsets": {"left": 0, "lIns": 0},
+                    }
+                }]]
+            }
+        });
+        assert!(
+            matches!(worker.replay_json(&input.to_string()), Err(error) if error.code == "arguments")
+        );
+    }
+
+    #[test]
     fn add_text_box_replay_accepts_autofit_and_insets_and_rejects_unknown_inset_fields() {
         let (worker, peer) = pair();
         let slide = worker.snapshot().unwrap().slides[0].id.clone();

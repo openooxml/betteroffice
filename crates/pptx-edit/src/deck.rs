@@ -4788,6 +4788,29 @@ mod tests {
     }
 
     #[test]
+    fn remote_text_insets_out_of_range_are_invalid_state() {
+        let session = DeckSession::open(FIXTURE, 103).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let shape_id = &snapshot.slides[0].shapes[0].id;
+        let before = session.encode_state_as_update_v1();
+        let vector = session.encode_state_vector_v1();
+        for insets in [r#"{"left":-1}"#, r#"{"left":2147483648}"#] {
+            let remote = DeckSession::open_from_update(&before, 104).unwrap();
+            {
+                let mut txn = remote.doc.transact_mut();
+                let shape = shape_ref(&txn, shape_id).unwrap();
+                shape.insert(&mut txn, "textInsetsJson", insets);
+            }
+            let update = remote.encode_diff_v1(&vector).unwrap();
+            assert!(matches!(
+                session.apply_update_v1(&update),
+                Err(EditError::InvalidState(message)) if message.contains("textInsets.left")
+            ));
+            assert_eq!(session.encode_state_as_update_v1(), before);
+        }
+    }
+
+    #[test]
     fn an_unmigratable_schema_version_is_reported_before_package_json() {
         let session = DeckSession::open(FIXTURE, 100).unwrap();
         {

@@ -13950,6 +13950,119 @@ mod tests {
     }
 
     #[test]
+    fn inserted_placeholder_keeps_its_inherited_autofit_scale() {
+        let cases = [
+            (r#"<a:normAutofit fontScale="80000"/>"#, "Short".to_owned(), 19.0),
+            ("<a:normAutofit/>", "Overflowing words ".repeat(20), 24.0),
+        ];
+        let renderer = renderer();
+        for (autofit, text, size) in cases {
+            let mut package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+            let layout_path = package.slides[0].layout_part_path.clone().unwrap();
+            let layout = format!(
+                r#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" type="title">
+<p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="476250" y="476250"/><a:ext cx="1905000" cy="952500"/></a:xfrm></p:spPr>
+<p:txBody><a:bodyPr>{autofit}</a:bodyPr><a:lstStyle/><a:p/></p:txBody></p:sp></p:spTree></p:cSld></p:sldLayout>"#
+            );
+            assert!(package.replace_part(&layout_path, layout.into_bytes()));
+            let bytes = pptx_parse::write_pptx(&package).unwrap();
+            let session = DeckSession::open(&bytes, 8_035).unwrap();
+            let context = pptx_edit::EditCtx::local("test");
+            session
+                .insert_slide_with_placeholders(&context, 1, Some(&layout_path))
+                .unwrap();
+            let snapshot = session.snapshot().unwrap();
+            let story = &snapshot.slides[1].shapes[0].text_stories[0];
+            session
+                .insert_text(
+                    &context,
+                    &story.id,
+                    0,
+                    &text,
+                    &pptx_edit::TextStyle {
+                        font_family: Some("Arial".to_owned()),
+                        font_size_pt: Some(24.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let saved = renderer.save(&session).unwrap();
+            let reopened = DeckSession::open(&saved, 8_036).unwrap();
+            for deck in [&session, &reopened] {
+                let snapshot = deck.snapshot().unwrap();
+                let shape = &snapshot.slides[1].shapes[0];
+                let layout = renderer.layout_slide(deck.package(), &snapshot, 1).unwrap();
+                assert!(layout.autofit.is_empty(), "{autofit}");
+                let font_size = layout
+                    .display_list
+                    .primitives
+                    .iter()
+                    .find_map(|primitive| match primitive {
+                        Primitive::TextBox {
+                            shape_id: Some(id),
+                            paragraphs,
+                            ..
+                        } if id == &shape.id => Some(paragraphs[0].runs[0].font_size_pt),
+                        _ => None,
+                    });
+                assert_eq!(font_size, Some(size), "{autofit}");
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_source_ids_keep_the_existing_body_lookup() {
+        let renderer = renderer();
+        for source_id in [0, 2] {
+            let mut package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+            let shape = |name: &str, body: &str| {
+                format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="{source_id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="476250" y="476250"/><a:ext cx="1905000" cy="952500"/></a:xfrm></p:spPr>
+<p:txBody>{body}<a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp>"#
+                )
+            };
+            let first = if source_id == 0 {
+                String::new()
+            } else {
+                shape("First", "<a:bodyPr/>")
+            };
+            let target = shape(
+                "Target",
+                r#"<a:bodyPr lIns="0"><a:normAutofit fontScale="70000"/></a:bodyPr>"#,
+            );
+            let slide = format!(
+                r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>{first}{target}</p:spTree></p:cSld></p:sld>"#
+            );
+            let path = package.slides[0].part_path.clone();
+            assert!(package.replace_part(&path, slide.into_bytes()));
+            let bytes = pptx_parse::write_pptx(&package).unwrap();
+            let session = DeckSession::open(&bytes, 8_037).unwrap();
+            let snapshot = session.snapshot().unwrap();
+            let target = snapshot.slides[0].shapes.last().unwrap();
+            let story = &target.text_stories[0];
+            let layout = renderer.layout_slide(session.package(), &snapshot, 0).unwrap();
+            session
+                .insert_text(
+                    &pptx_edit::EditCtx::local("test"),
+                    &story.id,
+                    story.length - 1,
+                    " and more",
+                    &pptx_edit::TextStyle::default(),
+                )
+                .unwrap();
+            let plain = pptx_parse::parse_pptx(&session.save().unwrap()).unwrap();
+            let fitted = pptx_parse::parse_pptx(&renderer.save(&session).unwrap()).unwrap();
+
+            assert_eq!(target.autofit, None, "source ID {source_id}");
+            assert_eq!(target.text_insets, None, "source ID {source_id}");
+            assert!(layout.autofit.is_empty(), "source ID {source_id}");
+            assert_eq!(fitted.part_bytes(&path), plain.part_bytes(&path));
+        }
+    }
+
+    #[test]
     fn added_text_box_autofit_shrinks_live_and_persists_font_scale_with_custom_insets() {
         let (session, _) = edited_autofit_session("Untouched", false, false);
         let ctx = pptx_edit::EditCtx::local("autofit-added");

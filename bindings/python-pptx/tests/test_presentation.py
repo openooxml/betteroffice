@@ -1,5 +1,6 @@
 import gc
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -169,8 +170,16 @@ def test_add_text_box_supports_autofit_and_text_insets(deck):
         deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"bad": 0})
     with pytest.raises(TypeError, match="bool"):
         deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": True})
-    with pytest.raises(PptxError):
+    with pytest.raises(ValueError, match=r"textInsets\.left"):
         deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": -1})
+
+
+def test_text_insets_annotations_without_a_stub_only_type():
+    annotation = bo.Presentation.add_text_box.__annotations__["text_insets"]
+    assert annotation.strip("'\"") == "Mapping[str, object] | None"
+    stub = Path(bo.__file__).with_name("_betteroffice_pptx.pyi").read_text(encoding="utf-8")
+    assert "class TextInsets(" not in stub
+    assert "text_insets: dict[str, Any] | None" in stub
 
 
 def test_add_shape_applies_preset_defaults(deck):
