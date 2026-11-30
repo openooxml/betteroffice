@@ -61,7 +61,8 @@ test.describe('docx editor on a phone', () => {
     const { x, width } = await renderedBox(firstPageCanvas(page));
     const toggle = await renderedBox(page.locator('.docx-outline-toggle'));
     expect.soft(scrollWidth, 'Pages scroller width including overflow').toBeLessThanOrEqual(clientWidth + 1);
-    expect.soft(width, 'First page canvas width in CSS pixels').toBeGreaterThanOrEqual(0.85 * clientWidth);
+    const besideToggle = clientWidth - (toggle.x + toggle.width);
+    expect.soft(width, 'First page canvas width beside the outline toggle').toBeGreaterThanOrEqual(0.9 * besideToggle);
     expect.soft(x, 'First page starts after the outline toggle').toBeGreaterThanOrEqual(toggle.x + toggle.width - 1);
     expect(width, 'First page canvas width in CSS pixels').toBeLessThanOrEqual(clientWidth + 1);
   });
