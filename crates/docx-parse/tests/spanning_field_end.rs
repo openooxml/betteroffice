@@ -1542,7 +1542,10 @@ fn move_range_starts_round_trip_author_and_date() -> Result<(), Box<dyn Error>> 
     let source = [
         paragraph(
             0,
-            &format!(r#"{from}{}<w:moveFromRangeEnd w:id="1"/>"#, text_run("From")),
+            &format!(
+                r#"{from}{}<w:moveFromRangeEnd w:id="1"/>"#,
+                text_run("From")
+            ),
         ),
         paragraph(
             1,

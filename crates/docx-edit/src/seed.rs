@@ -5049,7 +5049,8 @@ fn paragraph_units(
                     });
                 }
             }
-            kind @ ("moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd") => {
+            kind @ ("moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd"
+            | "moveToRangeEnd") => {
                 let element = match kind {
                     "moveFromRangeStart" => "w:moveFromRangeStart",
                     "moveToRangeStart" => "w:moveToRangeStart",
@@ -5059,9 +5060,7 @@ fn paragraph_units(
                 if let Some(id) = field(Some(content), "id").and_then(Value::as_f64) {
                     let range = (kind.starts_with("moveFrom"), js_number(id));
                     let mut writer = XmlWriter::with_capacity(80);
-                    writer
-                        .start_element(element)
-                        .attribute("w:id", &range.1);
+                    writer.start_element(element).attribute("w:id", &range.1);
                     let assoc = if kind.ends_with("Start") {
                         move_range_starts.insert(range, start);
                         for (key, attribute) in [

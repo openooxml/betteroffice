@@ -420,14 +420,7 @@ fn resolve_story(
     let carry = Carry::capture(story, txn, span_start, span_end, None);
     let mut changes = Vec::new();
     let chunks = snapshot(story, txn);
-    remove_resolved_move_ranges(
-        txn,
-        story_id,
-        &chunks,
-        mode,
-        (span_start, span_end),
-        filter,
-    );
+    remove_resolved_move_ranges(txn, story_id, &chunks, mode, (span_start, span_end), filter);
     let final_pilcrow = chunks.iter().rev().find_map(|chunk| match chunk.kind {
         ChunkKind::Pilcrow(_) => Some(chunk.start),
         _ => None,
