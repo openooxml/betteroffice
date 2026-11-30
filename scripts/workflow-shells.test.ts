@@ -16,20 +16,24 @@ const WINDOWS_STEPS = [
 const pipefail = (shell: unknown) => shell === 'bash' || (typeof shell === 'string' && /\bpipefail\b/.test(shell));
 const label = (step: any) => step.name ?? String(step.run).split('\n')[0];
 
-const runSteps = readdirSync(workflows)
+const workflowSteps = readdirSync(workflows)
   .filter((file) => /\.ya?ml$/.test(file))
   .flatMap((file) => {
     const workflow = Bun.YAML.parse(readFileSync(new URL(file, workflows), 'utf8')) as any;
-    return Object.entries<any>(workflow.jobs).flatMap(([id, job]) =>
-      (job.steps ?? [])
-        .filter((step: any) => step.run !== undefined)
-        .map((step: any) => ({
-          name: `${file} ${id}: ${label(step)}`,
-          job,
-          shell: step.shell ?? job.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
-        }))
-    );
+    const workflowShell = workflow.defaults?.run?.shell;
+    return Object.entries<any>(workflow.jobs).flatMap(([id, job]) => {
+      const steps: any[] = job.steps ?? [];
+      return steps.map((step) => ({ file, id, job, step, workflowShell }));
+    });
   });
+
+const runSteps = workflowSteps
+  .filter(({ step }) => step.run !== undefined)
+  .map(({ file, id, job, step, workflowShell }) => ({
+    name: `${file} ${id}: ${label(step)}`,
+    job,
+    shell: step.shell ?? job.defaults?.run?.shell ?? workflowShell,
+  }));
 
 describe('workflow shells', () => {
   test('every run step runs under bash with pipefail, except the native binding steps that also run on Windows', () => {
@@ -54,5 +58,26 @@ describe('workflow shells', () => {
       });
     expect(steps.length).toBeGreaterThan(0);
     for (const { name, shell } of steps) expect(shell, name).toBe('bash');
+  });
+});
+
+describe('workflow caches', () => {
+  test('every Rust cache step saves only on main', () => {
+    const steps = workflowSteps.filter(({ step }) => /^Swatinem\/rust-cache@/i.test(step.uses ?? ''));
+    expect(steps.length).toBeGreaterThan(0);
+    for (const { file, id, step } of steps) {
+      expect(step.with?.['save-if'], `${file} ${id}: ${step.uses}`).toBe("${{ github.ref == 'refs/heads/main' }}");
+    }
+  });
+
+  test('both WOPI image builds restore the GitHub Actions cache and save only on main', () => {
+    const steps = workflowSteps.filter(({ file, step }) =>
+      file === 'wopi-image.yml' && /^docker\/build-push-action@/i.test(step.uses ?? '')
+    );
+    expect(steps).toHaveLength(2);
+    for (const { id, step } of steps) {
+      expect(step.with?.['cache-from'], id).toBe('type=gha');
+      expect(step.with?.['cache-to'], id).toBe("${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}");
+    }
   });
 });

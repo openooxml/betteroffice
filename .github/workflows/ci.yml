@@ -84,6 +84,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -269,6 +270,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -354,6 +356,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         if: steps.ws.outputs.present == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.ws.outputs.present == 'true'
@@ -534,6 +538,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         with:
           workspaces: apps/native-viewer -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.changes.outputs.run == 'true'
@@ -561,6 +566,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and install the extensions
         env:
@@ -609,6 +615,7 @@ jobs:
             .
             bindings
           key: native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -820,6 +827,7 @@ jobs:
         with:
           workspaces: bindings
           key: native-hooks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7.1.0
         with:

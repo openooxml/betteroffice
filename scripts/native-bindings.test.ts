@@ -820,7 +820,11 @@ describe('native package release wiring', () => {
     const toolchain = job.steps.find((step: any) => step.uses === 'dtolnay/rust-toolchain@stable');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
     const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(cache.with).toEqual({ workspaces: '.\nbindings\n', key: 'native' });
+    expect(cache.with).toEqual({
+      workspaces: '.\nbindings\n',
+      key: 'native',
+      'save-if': "${{ github.ref == 'refs/heads/main' }}"
+    });
     expect(job.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(job.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
     const wasmCache = job.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
@@ -1127,7 +1131,11 @@ describe('native package public names', () => {
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBeUndefined();
     expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
-      .toEqual({ workspaces: 'bindings', key: 'native-hooks' });
+      .toEqual({
+        workspaces: 'bindings',
+        key: 'native-hooks',
+        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+      });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');
     expect(panics.run).toContain('bunx napi build --cwd "$package" --platform --profile hooks --features test-hooks -- --locked');

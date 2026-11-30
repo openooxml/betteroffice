@@ -352,6 +352,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm-${{ matrix.format }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -497,6 +498,7 @@ jobs:
         with:
           shared-key: docx-native-${{ matrix.channel }}
           workspaces: . -> target/native-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compile the complete native DOCX CLI
         env:
@@ -549,6 +551,7 @@ jobs:
         with:
           shared-key: docx-large-synthetic
           workspaces: . -> target/docx-large-synthetic
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compile the synthetic DOCX benchmark
         run: cargo test --locked --release -p betteroffice-docx-edit --test large_document_scaling --no-run --message-format=json > "${RUNNER_TEMP}/docx-large-synthetic-build.jsonl"
@@ -706,6 +709,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm-docx
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -848,6 +852,7 @@ jobs:
         with:
           shared-key: xlsx-native-${{ matrix.channel }}
           workspaces: . -> target/xlsx-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native XLSX recalculation CLI
         env:
           CHANNEL: ${{ matrix.channel }}
@@ -1006,6 +1011,7 @@ jobs:
         with:
           shared-key: pptx-native-${{ matrix.channel }}
           workspaces: . -> target/pptx-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native PPTX rendering CLI
         env:
           CHANNEL: ${{ matrix.channel }}
@@ -1285,6 +1291,7 @@ jobs:
         with:
           shared-key: roundtrip-${{ matrix.format }}-${{ matrix.channel }}
           workspaces: . -> target/roundtrip
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native edit/save probe
         env:
           FORMAT: ${{ matrix.format }}

@@ -85,6 +85,7 @@ jobs:
           workspaces: |
             . -> target
             bindings -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -161,6 +162,7 @@ jobs:
           workspaces: |
             . -> target
             bindings -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
