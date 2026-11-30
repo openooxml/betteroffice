@@ -11317,10 +11317,15 @@ impl EngineSession {
                 adopt_block_positions(&mut measured[to].block, source);
                 #[cfg(any(test, debug_assertions))]
                 {
-                    assert_eq!(measured[to].block, *source, "moved block {to}");
+                    // With regions the arena holds blocks as region measurement normalizes them.
+                    let expected = region.map_or_else(
+                        || source.clone(),
+                        |(regions, _)| normalize_retained_block(blocks, to, regions, 0),
+                    );
+                    assert_eq!(measured[to].block, expected, "moved block {to}");
                     assert_eq!(
                         serde_json::to_vec(&measured[to].block).unwrap(),
-                        serde_json::to_vec(source).unwrap(),
+                        serde_json::to_vec(&expected).unwrap(),
                         "moved block {to} took every position"
                     );
                 }
