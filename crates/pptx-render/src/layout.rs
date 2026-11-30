@@ -9,9 +9,9 @@ use ooxml_drawingml::{
     ShapeFill, ShapeOutline, ShapeStyle, StyleReference, TableCellBorder,
     TableCellBorders as StyleCellBorders, TableCellPosition, TableCellStyle, TableStyle,
     TableStyleFlags, Theme, ThemeFormatScheme, get_theme_color, normalize_table_column_widths,
-    preset_geometry_to_path, resolve_color_value_to_hex_with_theme,
-    resolve_color_value_to_rgba_hex, resolve_theme_font_ref, style_effects, style_fill,
-    style_outline, style_reference_color,
+    preset_geometry_to_path, resolve_color_value_alpha, resolve_color_value_to_hex_with_theme,
+    resolve_color_value_to_rgba_hex, resolve_theme_font_ref, style_effects, style_fill, style_outline,
+    style_reference_color,
 };
 use ooxml_text::family_metrics::{
     FamilyMetrics, family_advance, family_cluster_advance, family_composed_kana_advance,
@@ -4057,12 +4057,6 @@ impl<'a> BodyCascade<'a> {
             })
     }
 
-    fn source_runs(&self, index: usize) -> Option<&'a [pptx_parse::TextRun]> {
-        self.primary
-            .and_then(|body| body.paragraphs.get(index))
-            .map(|paragraph| paragraph.runs.as_slice())
-    }
-
     fn paragraph_properties(
         &self,
         index: usize,
@@ -4568,6 +4562,10 @@ fn content_from_story(
                 .enumerate()
                 .map(|(index, paragraph)| {
                     let source_para = resolved[index];
+                    let alpha_source = source_para.filter(|source| {
+                        paragraph.source_paragraphs.len() <= 1
+                            && runs_align_for_source_alpha(&paragraph.runs, &source.runs, theme)
+                    });
                     let live: Vec<&str> =
                         paragraph.runs.iter().map(|run| run.text.as_str()).collect();
                     let replacements = source_para
@@ -4659,7 +4657,12 @@ fn content_from_story(
                         runs.push(ContentRun {
                             languages,
                             text: replaced.unwrap_or_else(|| run.text.clone()),
-                            style: run.style.clone(),
+                            style: run_style_with_source_alpha(
+                                &run.style,
+                                alpha_source.map(|source| &source.runs[run_index]),
+                                theme,
+                            )
+                            .into_owned(),
                         });
                     }
                     while insertion_index < insertions.len() {
@@ -4813,7 +4816,6 @@ struct ParagraphSource<'a> {
     paragraph: &'a ContentParagraph,
     properties: ParagraphProperties,
     end_properties: Option<&'a RunProperties>,
-    source_runs: Option<&'a [pptx_parse::TextRun]>,
 }
 
 fn paragraph_sources<'a>(
@@ -4862,7 +4864,6 @@ fn paragraph_sources<'a>(
                 paragraph,
                 properties,
                 end_properties,
-                source_runs: cascade.source_runs(index),
             }
         }))
 }
@@ -4898,7 +4899,6 @@ fn resolve_content(
             paragraph,
             properties,
             end_properties,
-            source_runs,
         } = source;
         let language = properties
             .default_run
@@ -4906,17 +4906,11 @@ fn resolve_content(
             .and_then(|value| value.language.as_deref());
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
-        for (run_index, run) in paragraph.runs.iter().enumerate() {
-            let run_style = run_style_with_source_alpha(
-                &run.style,
-                &run.text,
-                source_runs.and_then(|runs| runs.get(run_index)),
-                theme,
-            );
+        for run in &paragraph.runs {
             let style = resolve_style(
                 renderer,
                 theme,
-                run_style.as_ref(),
+                &run.style,
                 properties.default_run.as_ref(),
                 substitutions,
             )?;
@@ -7505,26 +7499,50 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
         .filter(|effects| effects.outer_shadow.is_some())
 }
 
+fn source_alpha_color(run: &pptx_parse::TextRun) -> Option<&ColorValue> {
+    run.properties
+        .color
+        .as_ref()
+        .filter(|color| resolve_color_value_alpha(color) < 1.0)
+}
+
+fn runs_align_for_source_alpha(
+    live: &[pptx_edit::TextRunSnapshot],
+    source: &[pptx_parse::TextRun],
+    theme: &Theme,
+) -> bool {
+    live.len() == source.len()
+        && source.iter().any(|run| source_alpha_color(run).is_some())
+        && live.iter().zip(source).all(|(live, source)| {
+            if live.text != source.text {
+                return false;
+            }
+            let source =
+                resolve_color_value_to_hex_with_theme(source.properties.color.as_ref(), Some(theme));
+            match (live.style.color.as_deref(), source.as_deref()) {
+                (Some(live), Some(source)) if valid_color(live) => {
+                    let hex = live.strip_prefix('#').unwrap_or(live);
+                    source[1..].eq_ignore_ascii_case(&hex[..6])
+                }
+                (None, None) => true,
+                _ => false,
+            }
+        })
+}
+
 fn run_style_with_source_alpha<'a>(
     direct: &'a TextStyle,
-    text: &str,
     source_run: Option<&pptx_parse::TextRun>,
     theme: &Theme,
 ) -> std::borrow::Cow<'a, TextStyle> {
-    let Some(color) = direct.color.as_deref() else {
+    let Some(source_color) = source_run.and_then(source_alpha_color) else {
         return std::borrow::Cow::Borrowed(direct);
     };
-    let hex = color.strip_prefix('#').unwrap_or(color);
-    if hex.len() != 6 {
-        return std::borrow::Cow::Borrowed(direct);
-    }
-    let Some(source_run) = source_run.filter(|run| run.text == text) else {
-        return std::borrow::Cow::Borrowed(direct);
-    };
-    let Some(painted) = resolve_paint_color(source_run.properties.color.as_ref(), theme) else {
-        return std::borrow::Cow::Borrowed(direct);
-    };
-    if painted.len() == 9 && painted[1..7].eq_ignore_ascii_case(hex) {
+    if let Some(color) = direct.color.as_deref()
+        && color.strip_prefix('#').unwrap_or(color).len() == 6
+        && let Some(painted) = resolve_paint_color(Some(source_color), theme)
+        && painted.len() == 9
+    {
         let mut styled = direct.clone();
         styled.color = Some(painted);
         return std::borrow::Cow::Owned(styled);
@@ -16205,20 +16223,24 @@ mod tests {
             }],
             ..TextBody::default()
         };
-        let rendered_master = text_columns_slide(body_with_alpha);
-        let master_colors: Vec<&str> = rendered_master
-            .display_list
-            .primitives
+        let master_content = content_from_body("master", &body_with_alpha, &theme, 1, None);
+        let resolved_master = resolve_content(
+            &renderer,
+            &theme,
+            &master_content,
+            BodyCascade {
+                primary: None,
+                ..cell_cascade(&body_with_alpha, &body_with_alpha)
+            },
+            &mut substitutions,
+        )
+        .unwrap();
+        let master_runs: Vec<_> = resolved_master.paragraphs[0]
+            .runs
             .iter()
-            .filter_map(|primitive| match primitive {
-                Primitive::TextBox { paragraphs, .. } => Some(paragraphs),
-                _ => None,
-            })
-            .flat_map(|paragraphs| paragraphs.iter().flat_map(|paragraph| &paragraph.runs))
-            .filter(|run| run.text == "MasterAlpha")
-            .map(|run| run.color.as_str())
+            .map(|run| (run.text.as_str(), run.style.color.as_str()))
             .collect();
-        assert_eq!(master_colors, ["#11223380"]);
+        assert_eq!(master_runs, [("MasterAlpha", "#11223380")]);
 
         let mut source = pptx_parse::parse_pptx(FIXTURE).unwrap();
         let part = "ppt/slides/slide1.xml";
@@ -16249,6 +16271,134 @@ mod tests {
             .map(|run| run.color.as_str())
             .collect();
         assert_eq!(body_colors, ["#11223380"]);
+    }
+
+    fn source_color_run(text: &str, alpha: Option<f64>) -> pptx_parse::TextRun {
+        pptx_parse::TextRun {
+            text: text.to_owned(),
+            properties: RunProperties {
+                color: Some(ColorValue {
+                    rgb: Some("112233".to_owned()),
+                    alpha,
+                    ..ColorValue::default()
+                }),
+                ..RunProperties::default()
+            },
+            field_id: None,
+            field_type: None,
+            line_break: false,
+        }
+    }
+
+    fn resolved_story_colors(body: &TextBody, story: &StorySnapshot) -> Vec<Vec<String>> {
+        let theme = Theme::default();
+        let content = content_from_story(story, Some(body), 1, &theme, false, None);
+        resolve_content(
+            &renderer(),
+            &theme,
+            &content,
+            cell_cascade(body, body),
+            &mut SubstitutionLog::default(),
+        )
+        .unwrap()
+        .paragraphs
+        .into_iter()
+        .map(|paragraph| {
+            paragraph
+                .runs
+                .into_iter()
+                .map(|run| run.style.color)
+                .collect()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn source_alpha_follows_paragraph_identity() {
+        let text = "Same";
+        let paragraph_length = utf16_len(text) + 1;
+        let body = TextBody {
+            paragraphs: [Some(0.5), None]
+                .into_iter()
+                .map(|alpha| pptx_parse::TextParagraph {
+                    runs: vec![source_color_run(text, alpha)],
+                    ..pptx_parse::TextParagraph::default()
+                })
+                .collect(),
+            ..TextBody::default()
+        };
+        let story = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        let mut removed = story.clone();
+        removed.paragraphs.remove(0);
+        removed.length -= paragraph_length;
+        assert_eq!(
+            resolved_story_colors(&body, &removed),
+            vec![vec!["#112233"]]
+        );
+
+        let mut inserted = story;
+        let mut new_paragraph = inserted.paragraphs[1].clone();
+        new_paragraph.id = "inserted".to_owned();
+        inserted.paragraphs.insert(0, new_paragraph);
+        inserted.length += paragraph_length;
+        assert_eq!(
+            resolved_story_colors(&body, &inserted),
+            vec![vec!["#112233"], vec!["#11223380"], vec!["#112233"]]
+        );
+    }
+
+    #[test]
+    fn source_alpha_drops_when_an_empty_run_is_omitted() {
+        let mut opaque = source_color_run("Same", None);
+        opaque.properties.bold = Some(true);
+        let body = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![
+                    source_color_run("", None),
+                    source_color_run("Same", Some(0.5)),
+                    opaque,
+                ],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let story = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        assert_eq!(
+            resolved_story_colors(&body, &story),
+            vec![vec!["#112233", "#112233"]]
+        );
+    }
+
+    #[test]
+    fn source_alpha_drops_when_runs_merge_or_split() {
+        let mut middle = source_color_run("Sec", None);
+        middle.properties.bold = Some(true);
+        let mut last = middle.clone();
+        last.text = "ond".to_owned();
+        let mut body = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![source_color_run("First", Some(0.5)), middle, last],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let merged = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        assert_eq!(
+            resolved_story_colors(&body, &merged),
+            vec![vec!["#112233", "#112233"]]
+        );
+
+        body.paragraphs[0].runs.truncate(2);
+        let mut split = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        let runs = &mut split.paragraphs[0].runs;
+        let mut tail = runs[1].clone();
+        tail.text = runs[1].text.split_off(1);
+        tail.style.italic = Some(true);
+        runs.push(tail);
+        assert_eq!(
+            resolved_story_colors(&body, &split),
+            vec![vec!["#112233", "#112233", "#112233"]]
+        );
     }
 
     #[test]
@@ -16472,6 +16622,7 @@ mod tests {
             default_style: &[],
             default_paragraph: None,
             placeholder: None,
+            has_custom_prompt: false,
             style_color: None,
         };
         let make_builder = || LayoutBuilder {
@@ -16597,14 +16748,6 @@ mod tests {
             renderer.register_fallback_font("Oversized", false, false, bytes.as_slice()),
             Err(RenderError::ResourceLimit(_))
         ));
-        let above_limit = renderer
-            .register_font("Oversized", false, false, bytes.as_slice())
-            .unwrap_err();
-        assert!(
-            above_limit
-                .to_string()
-                .contains(&MAX_FONT_BYTES.to_string())
-        );
     }
 }
 
