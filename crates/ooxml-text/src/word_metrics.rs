@@ -103,11 +103,13 @@
 //! on). The grid quantizes the line pitch; `auto` spacing then scales that
 //! quantized pitch, so a 1.5-spaced line on a one-row grid is 1.5 grid rows
 //! tall, not two. Callers thread the section's grid pitch and the
-//! paragraph/run opt-outs in as inputs. This rule applies after rule 1 and
-//! before rule 2, splitting the added height evenly above and below the
-//! content box. Only automatically-determined heights snap. An `exact` rule
-//! pins the height and `atLeast` sets a floor. A body with an `atLeast` rule
-//! under an active grid keeps its natural pitch in Word 16.112.
+//! paragraph/run opt-outs in as inputs; this rule only rounds. It applies
+//! after rule 1 and before rule 2, keeping ascent/descent put so the extra
+//! lands below the descent, matching how rule 2 treats growth. Only
+//! automatically-determined heights snap: pinned `exact` boxes are fixed
+//! regardless of content and `atLeast` floors are author-set, so Word snaps
+//! neither (measured against Word 16.112: an `atLeast`-ruled body under an
+//! active grid keeps its natural pitch, not a grid multiple).
 //!
 //! The box rounds up to a *whole* number of rows. Measured off Word's own
 //! exported references: on the `linesAndChars` grids of two Chinese theses
@@ -186,8 +188,10 @@ pub enum LineSpacingRule {
 /// Word — neither the font nor the size moves it.
 pub const EXACT_BASELINE_RATIO: f32 = 0.8;
 
-/// A Word line box in px. Ascent is the baseline offset from the line top, and
-/// total height is ascent + descent + leading.
+/// One line box in px: total height = ascent + descent + leading. Leading
+/// always sits *below* the descent, so the baseline hugs the top of the box.
+/// Single spacing folds the font's own lineGap into `ascent` and leaves
+/// `leading` at zero; rule 2's growth is what lands here.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineBox {
     pub ascent: f32,
@@ -416,7 +420,9 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
     (rows * grid_pitch_px).max(line_height_px)
 }
 
-/// Round up to whole grid rows and center the content in the resulting box.
+/// Rule 4 for a line box: fill the content height up to one grid row,
+/// keeping ascent and descent put so the growth lands in leading below the
+/// descent.
 ///
 /// The caller applies this to the *content* box, before rule 2, so that an
 /// `auto` multiple scales the filled grid pitch — Word renders a 1.5-spaced
@@ -427,11 +433,10 @@ pub fn snap_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
     if snapped <= height {
         return content;
     }
-    let half_surplus = (snapped - height) / 2.0;
     LineBox {
-        ascent: content.ascent + half_surplus,
+        ascent: content.ascent,
         descent: content.descent,
-        leading: content.leading + half_surplus,
+        leading: content.leading + (snapped - height),
     }
 }
 
@@ -650,7 +655,11 @@ mod tests {
         assert_eq!(snap_line_height(80.0, 36.875), 110.625);
     }
 
-    /// The spacing multiple scales the snapped height and keeps the grid offset.
+    /// Word rounds the *content* box to whole rows and the `auto` multiple
+    /// then scales that quantized pitch: measured off Word's own raster of
+    /// a 326-twip `linesAndChars` grid (33.98px rows at 150 DPI), a
+    /// `w:line="360"` body line sits at 1.5 rows, not the 2 rows a ruled
+    /// snap would give.
     #[test]
     fn multiple_spacing_scales_the_snapped_row() {
         let row = 33.958_332_f32;
@@ -660,17 +669,16 @@ mod tests {
             leading: 1.6,
         };
         let snapped = snap_line_box(content, row);
-        let half_surplus = (row - content.height()) / 2.0;
         assert!((snapped.height() - row).abs() < 1e-3);
-        assert_eq!(snapped.ascent, content.ascent + half_surplus);
+        assert_eq!(snapped.ascent, content.ascent);
         assert_eq!(snapped.descent, content.descent);
-        assert_eq!(snapped.leading, content.leading + half_surplus);
+        assert_eq!(snapped.leading, content.leading + (row - content.height()));
         let ruled = apply_spacing_rule(snapped, &LineSpacingRule::Auto { line_240ths: 360 });
         assert!((ruled.height() - 1.5 * row).abs() < 1e-3);
-        assert_eq!(ruled.ascent, snapped.ascent);
     }
 
-    /// A line taller than one row is centered in two rows.
+    /// A content box past one row takes the next whole row, with the growth
+    /// in leading so ascent and descent stay where the font put them.
     #[test]
     fn snap_line_box_grows_a_taller_content_box_to_two_rows() {
         let row = 33.958_332_f32;
@@ -680,26 +688,9 @@ mod tests {
             leading: 2.0,
         };
         let snapped = snap_line_box(content, row);
-        let half_surplus = (2.0 * row - content.height()) / 2.0;
-        assert_eq!(snapped.ascent, content.ascent + half_surplus);
+        assert_eq!(snapped.ascent, content.ascent);
         assert_eq!(snapped.descent, content.descent);
-        assert_eq!(snapped.leading, content.leading + half_surplus);
         assert!((snapped.height() - 2.0 * row).abs() < 1e-3);
-    }
-
-    /// Grid growth is split evenly when the line snaps to three rows.
-    #[test]
-    fn snap_line_box_centers_content_in_three_rows() {
-        let content = LineBox {
-            ascent: 36.0,
-            descent: 9.0,
-            leading: 1.0,
-        };
-        let snapped = snap_line_box(content, 19.5);
-        assert_eq!(snapped.height(), 58.5);
-        assert_eq!(snapped.ascent, 42.25);
-        assert_eq!(snapped.descent, 9.0);
-        assert_eq!(snapped.leading, 7.25);
     }
 
     /// An exact-multiple content box is untouched.

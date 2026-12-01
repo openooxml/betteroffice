@@ -1433,18 +1433,16 @@ fn a_row_boundary_is_not_pushed_over_by_float_error() {
     }
 }
 
-/// One- and two-row grid boxes center the content vertically.
 #[test]
-fn a_grid_grown_box_centers_content() {
+fn a_grid_grown_box_keeps_ascent_and_descent() {
     let content = LineBox {
-        ascent: 34.75,
+        ascent: 20.0,
         descent: 5.0,
         leading: 0.0,
     };
     let snapped = snap_line_box(content, 40.0);
-    assert_eq!(snapped.ascent, 34.875);
+    assert_eq!(snapped.ascent, content.ascent);
     assert_eq!(snapped.descent, content.descent);
-    assert_eq!(snapped.leading, 0.125);
     assert_eq!(snapped.height(), 40.0);
     let two_rows = snap_line_box(
         LineBox {
@@ -1454,8 +1452,7 @@ fn a_grid_grown_box_centers_content() {
         },
         40.0,
     );
-    assert_eq!(two_rows.ascent, 53.5);
+    assert_eq!(two_rows.ascent, 36.0);
     assert_eq!(two_rows.descent, 9.0);
-    assert_eq!(two_rows.leading, 17.5);
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
 }
