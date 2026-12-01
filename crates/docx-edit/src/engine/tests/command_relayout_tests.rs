@@ -1,4 +1,6 @@
 use super::*;
+use equal_column_pictures::{PAGE, first_section, margins, opened, picture, text_end};
+use lowering_fixture::{Package, para, run};
 
 /// The worker's text-command loop over one engine: each command edits, lays
 /// the document out again and builds the frame the host applies.
@@ -815,8 +817,9 @@ fn keystrokes_with_a_repeated_final_section_stay_resident() {
 }
 
 /// Filler paragraphs over several small pages around a table and a bookmarked
-/// paragraph. The local patch declines edits in either, so typing there
-/// re-lowers the whole body.
+/// paragraph. The local patch declines edits in either: typing in the
+/// bookmarked paragraph re-lowers the whole body, typing in a cell only its
+/// table.
 fn relowering_package() -> Vec<u8> {
     use super::lowering_fixture::{Package, para, run};
     let filler = |from: u32, count: u32| -> String {
@@ -882,6 +885,7 @@ fn typed_edits_that_re_lower_the_body_keep_the_full_pass() {
     ] {
         for key in 0..3 {
             let label = format!("{label}: key {key}");
+            let pages = page_count(&engine);
             REGION_FULL_PASSES.with(|count| count.set(0));
             let work = keystroke_work(&engine, || {
                 assert!(
@@ -889,17 +893,18 @@ fn typed_edits_that_re_lower_the_body_keep_the_full_pass() {
                     "{label}"
                 );
             });
-            // a cell's table patch re-lowers the one table instead of the body
+            let passes = REGION_FULL_PASSES.with(Cell::get);
             if story == "body" {
                 assert!(work.full_lowerings > 0, "{label}: {work:?}");
+                assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
             } else {
+                // a cell's table patch re-lowers the one table instead of the
+                // body, which still lays out as one section
                 assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                if page_count(&engine) == pages {
+                    assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                }
             }
-            assert_eq!(
-                REGION_FULL_PASSES.with(Cell::get),
-                1,
-                "{label}: the keystroke left the full pass, {work:?}"
-            );
             host.assert_matches_cold(&label);
         }
     }
@@ -1278,6 +1283,450 @@ fn edits_beside_a_shape_placed_by_page_side_lay_out_as_a_full_recompute_does() {
     host.assert_matches_cold("typing beside the shape");
 }
 
+#[test]
+fn typing_ahead_of_pictures_in_continuous_sections_lays_out_as_a_full_recompute_does() {
+    use super::lowering_fixture::{Package, para, run};
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let section = |kind: &str, side: u32| {
+        format!(
+            r#"<w:sectPr>{kind}<w:pgSz w:w="5760" w:h="5760"/><w:pgMar w:top="360" w:right="{side}" w:bottom="360" w:left="{side}" w:header="200" w:footer="200" w:gutter="0"/></w:sectPr>"#
+        )
+    };
+    // A picture floated an inch from the page edge, which the text beside it
+    // wraps: where it falls in the paragraph depends on the frame.
+    let picture = |id: &str| {
+        let anchor = preview_pagination_anchor().replace(
+            r#"<wp:positionH relativeFrom="margin"><wp:align>left</wp:align>"#,
+            r#"<wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset>"#,
+        );
+        para(
+            id,
+            &format!(
+                "{anchor}{}",
+                run("Text beside the picture wraps on its left side")
+            ),
+        )
+    };
+    // A first section, then a continuous one with narrower margins. Pictures in
+    // the continuous one take its frame only once placed, so each pass measures
+    // them in the frames the last one settled them in.
+    for in_first in [true, false] {
+        let (first, continuous) = if in_first {
+            (
+                format!("{}{}", picture("00001505"), picture("00001506")),
+                String::new(),
+            )
+        } else {
+            (
+                String::new(),
+                format!("{}{}", picture("00001535"), picture("00001536")),
+            )
+        };
+        let body = format!(
+            "{}{first}{}{}{continuous}{}{}",
+            filler_paragraphs(0x1500, 4),
+            para(
+                "00001510",
+                &format!(
+                    "<w:pPr>{}</w:pPr>{}",
+                    section("", 1440),
+                    run("First section ends")
+                ),
+            ),
+            filler_paragraphs(0x1520, 8),
+            filler_paragraphs(0x1540, 8),
+            section(r#"<w:type w:val="continuous"/>"#, 360),
+        );
+        let bytes = Package::new(&body)
+            .rel("image", "image", "media/image1.png")
+            .bytes();
+        let engine = seeded_engine(9747, &bytes);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(9747, bytes);
+        PICTURE_SETTLES.with(|count| count.set((0, 0)));
+        let at = paragraph_end(&engine, 1) - 3;
+        for (key, text) in ["a", "b", "c"].into_iter().enumerate() {
+            assert!(host.command("body", at + key as u32, at + key as u32, Some(text)));
+            host.assert_matches_cold(&format!("typing {text} ahead of the pictures"));
+        }
+        // Settled pictures are checked against each keystroke's pagination. Those in
+        // the continuous section settle ahead of the first keystroke's, which finds
+        // them in the frames they settled in at open. Pictures in the first section
+        // take no frame from their placement, so nothing settles them.
+        let expected = if in_first { (0, 0) } else { (2, 0) };
+        assert_eq!(
+            PICTURE_SETTLES.with(Cell::get),
+            expected,
+            "first section {in_first}"
+        );
+        if !in_first {
+            // A pass measuring its pictures in frames they did not settle in finds
+            // them placed elsewhere: it settles them and paginates again.
+            for (frame, _) in engine
+                .pagination
+                .borrow_mut()
+                .settled_picture_frames
+                .values_mut()
+            {
+                frame.margin_left += 48.0;
+                frame.column_x += 48.0;
+            }
+            PICTURE_SETTLES.with(|count| count.set((0, 0)));
+            let index = engine
+                .doc()
+                .paragraphs("body")
+                .unwrap()
+                .iter()
+                .position(|paragraph| paragraph.para_id == "00001535")
+                .unwrap();
+            let end = paragraph_end(&engine, index) - 3;
+            host.command("body", end, end, Some("d"));
+            host.assert_matches_cold("typing beside a picture measured in another frame");
+            assert_eq!(PICTURE_SETTLES.with(Cell::get), (0, 1));
+            assert!(!engine.pictures_settled.get());
+            // The picture's own paragraph measures in the frame it settled in, ahead
+            // of the pagination and then checked against it.
+            for (offset, text) in ["e", "f"].into_iter().enumerate() {
+                let at = end + 1 + offset as u32;
+                host.command("body", at, at, Some(text));
+                host.assert_matches_cold(&format!("typing {text} beside a settled picture"));
+            }
+            assert_eq!(PICTURE_SETTLES.with(Cell::get), (1, 1));
+        }
+        engine
+            .split_resident_paragraph(crate::Position::new("body", at))
+            .unwrap();
+        host.relayout(Some("body"));
+        host.assert_matches_cold("enter ahead of the pictures");
+        // Enough text to carry the pictures onto other pages.
+        let long = "pushes the pictures along ".repeat(40);
+        host.command("body", at, at, Some(&long));
+        host.assert_matches_cold("a long insert ahead of the pictures");
+        host.command("body", at, at + long.len() as u32, None);
+        host.assert_matches_cold("deleting the long insert");
+    }
+}
+
+const PICTURE_LEAD: &str = "0000F001";
+const PICTURE_PARA: &str = "0000F002";
+const NEXT_PAGE_PARA: &str = "0000F003";
+const TWO_COLUMNS: &str = r#"<w:cols w:num="2" w:space="360"/>"#;
+
+fn cold_picture_layout(host: &CommandHost<'_>) -> EngineSession {
+    let (client_id, bytes) = host.seed.as_ref().unwrap();
+    let cold = cold_session(host.engine, *client_id, Some((*client_id, bytes)));
+    cold.set_local_lowering(true);
+    cold.layout_regions_for_trigger(&host.request, None, RelayoutTrigger::Open)
+        .unwrap();
+    cold
+}
+
+fn assert_picture_layout_matches_cold(engine: &EngineSession, cold: &EngineSession, label: &str) {
+    let layout = |engine: &EngineSession| {
+        serde_json::from_str::<serde_json::Value>(&engine.retained_layout_json().unwrap()).unwrap()
+    };
+    assert!(
+        layout(engine) == layout(cold),
+        "{label}: retained layout differs from cold open"
+    );
+}
+
+#[derive(Debug, PartialEq)]
+struct PictureParagraphFragment {
+    page: usize,
+    column: usize,
+    opens_page: bool,
+    y: f64,
+    height: f64,
+    lines: usize,
+}
+
+fn picture_paragraph_fragment(layout: &Layout, id: &str) -> PictureParagraphFragment {
+    use docx_layout::types::Fragment;
+
+    for (page, sheet) in layout.pages.iter().enumerate() {
+        for (index, fragment) in sheet.fragments.iter().enumerate() {
+            if let Fragment::Paragraph(paragraph) = fragment
+                && block_key(&paragraph.block_id) == id
+            {
+                let column = if paragraph
+                    .horizontal_frame
+                    .is_some_and(|frame| frame.column_x > frame.margin_left)
+                {
+                    2
+                } else {
+                    1
+                };
+                return PictureParagraphFragment {
+                    page: page + 1,
+                    column,
+                    opens_page: index == 0,
+                    y: paragraph.y,
+                    height: paragraph.height,
+                    lines: paragraph.to_line - paragraph.from_line,
+                };
+            }
+        }
+    }
+    panic!("paragraph {id} has no fragment");
+}
+
+fn retained_picture_paragraph_fragment(
+    engine: &EngineSession,
+    id: &str,
+) -> PictureParagraphFragment {
+    picture_paragraph_fragment(engine.pagination.borrow().layout.as_ref().unwrap(), id)
+}
+
+fn picture_section(kind: &str, left: u32, right: u32, columns: &str) -> String {
+    format!(
+        r#"<w:sectPr><w:type w:val="{kind}"/>{PAGE}{}{columns}</w:sectPr>"#,
+        margins(left, right)
+    )
+}
+
+fn fixed_line_paragraph(id: &str, height_px: u32, keep: &str, content: &str) -> String {
+    let line = height_px * 15;
+    para(
+        id,
+        &format!(
+            r#"<w:pPr>{keep}<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="exact"/></w:pPr>{content}"#
+        ),
+    )
+}
+
+fn picture_lead_paragraph(word_count: usize) -> String {
+    fixed_line_paragraph(
+        PICTURE_LEAD,
+        16,
+        "",
+        &run(&format!("MMMMM{}", " MMMMM".repeat(word_count - 1))),
+    )
+}
+
+fn kept_picture_paragraph(text: &str, height: u32) -> String {
+    fixed_line_paragraph(
+        PICTURE_PARA,
+        16,
+        "<w:keepLines/>",
+        &format!("{}{}", picture(238, 75, height), run(text)),
+    )
+}
+
+#[test]
+fn typing_in_a_square_wrap_picture_paragraph_matches_cold_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let body = format!(
+        "{}{}{}{}",
+        first_section(1440, 720),
+        para(
+            PICTURE_PARA,
+            &format!("{}{}", picture(270, 30, 60), run(&"a ".repeat(240))),
+        ),
+        filler_paragraphs(0xF100, 12),
+        picture_section("continuous", 720, 1440, ""),
+    );
+    let bytes = Package::new(&body)
+        .rel("image", "image", "media/image1.png")
+        .bytes();
+    let engine = seeded_engine(261701, &bytes);
+    let mut host = opened(&engine, &bytes).seeded(261701, bytes.clone());
+    let at = text_end(&engine, PICTURE_PARA);
+    assert!(host.command("body", at, at, Some("z")));
+    let cold = cold_picture_layout(&host);
+    let has_wrap = |engine: &EngineSession| {
+        let pagination = engine.pagination.borrow();
+        let input = pagination.input.as_ref().unwrap();
+        input.measured.iter().any(|measured| {
+            matches!(
+                (&measured.block, &measured.measure),
+                (LayoutBlock::Paragraph(paragraph), BlockExtent::Paragraph(extent))
+                    if block_key(&paragraph.id) == PICTURE_PARA
+                        && extent.lines.iter().any(|line| line.right_offset.unwrap_or(0.0) > 0.0)
+            )
+        })
+    };
+    assert!(
+        has_wrap(&cold),
+        "cold open must wrap around the framed picture"
+    );
+    assert_eq!(
+        has_wrap(&engine),
+        has_wrap(&cold),
+        "square wrap after typing"
+    );
+    assert_picture_layout_matches_cold(&engine, &cold, "after typing in the picture paragraph");
+}
+
+#[test]
+fn deleting_text_moves_a_keep_lines_picture_back_to_the_first_column() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    for base_words in [26, 24, 28, 30, 22, 32] {
+        let body = format!(
+            "{}{}{}{}{}",
+            first_section(720, 720),
+            picture_lead_paragraph(base_words),
+            kept_picture_paragraph(&"end ".repeat(24), 180),
+            filler_paragraphs(0xF100, 24),
+            picture_section("continuous", 360, 360, TWO_COLUMNS),
+        );
+        let bytes = Package::new(&body)
+            .rel("image", "image", "media/image1.png")
+            .bytes();
+        let engine = seeded_engine(261702, &bytes);
+        let mut host = opened(&engine, &bytes).seeded(261702, bytes.clone());
+        let initial = retained_picture_paragraph_fragment(&engine, PICTURE_PARA);
+        if (initial.page, initial.column) != (1, 1) {
+            continue;
+        }
+        let at = text_end(&engine, PICTURE_LEAD);
+        let insert = " MMMMM".repeat(38 - base_words);
+        let end = at + insert.len() as u32;
+        assert!(host.command("body", at, at, Some(&insert)));
+        let long_cold = cold_picture_layout(&host);
+        let tall = retained_picture_paragraph_fragment(&long_cold, PICTURE_PARA);
+        if (tall.page, tall.column) != (1, 2) {
+            continue;
+        }
+        let inserted = retained_picture_paragraph_fragment(&engine, PICTURE_PARA);
+        assert_eq!(
+            (inserted.page, inserted.column),
+            (1, 2),
+            "after the lead insert"
+        );
+        assert!(host.command("body", at + " MMMMM MMMMM".len() as u32, end, None));
+        let cold = cold_picture_layout(&host);
+        let short = retained_picture_paragraph_fragment(&cold, PICTURE_PARA);
+        let room = {
+            let pagination = cold.pagination.borrow();
+            let page = &pagination.layout.as_ref().unwrap().pages[0];
+            page.size.h - page.margins.bottom - short.y
+        };
+        if (short.page, short.column) != (1, 1) || short.height > room || tall.height <= room {
+            continue;
+        }
+        assert_eq!(
+            retained_picture_paragraph_fragment(&engine, PICTURE_PARA),
+            short,
+            "keep-lines paragraph after deleting part of the insert"
+        );
+        assert_picture_layout_matches_cold(&engine, &cold, "after deleting part of the insert");
+        return;
+    }
+    panic!("no lead length left room for only the short picture paragraph");
+}
+
+fn footnote_picture_package(lead_lines: usize, spacer_height: u32) -> Vec<u8> {
+    let first = first_section(720, 720).replace(
+        "</w:p>",
+        r#"<w:r><w:footnoteReference w:id="5"/></w:r></w:p>"#,
+    );
+    let section_end = para(
+        "0000F005",
+        &format!(
+            "<w:pPr>{}</w:pPr>",
+            picture_section("continuous", 360, 360, TWO_COLUMNS)
+        ),
+    );
+    let next_page = fixed_line_paragraph(
+        NEXT_PAGE_PARA,
+        16,
+        "<w:keepLines/>",
+        &run(&"end ".repeat(20)),
+    );
+    let body = format!(
+        "{first}{}{}{}{next_page}{}{section_end}{}{}",
+        picture_lead_paragraph(lead_lines * 2),
+        kept_picture_paragraph("a", 440),
+        fixed_line_paragraph("0000F004", spacer_height, "<w:keepLines/>", &run("a")),
+        filler_paragraphs(0xF100, 14),
+        para("0000F006", &run("Final section")),
+        picture_section("nextPage", 720, 720, ""),
+    );
+    let note = fixed_line_paragraph(
+        "0000F007",
+        16,
+        "",
+        r#"<w:r><w:t>First note line</w:t><w:br/><w:t>Second note line</w:t><w:br/><w:t>Third note line</w:t></w:r>"#,
+    );
+    Package::new(&body)
+        .rel("image", "image", "media/image1.png")
+        .part(
+            "footnotes.xml",
+            "footnotes",
+            "footnotes",
+            "footnotes",
+            &format!(
+                r#"<w:footnotes {}><w:footnote w:id="5">{note}</w:footnote></w:footnotes>"#,
+                lowering_fixture::namespaces(),
+            ),
+        )
+        .bytes()
+}
+
+fn page_one_note_reservation(engine: &EngineSession) -> Option<f64> {
+    let pagination = engine.pagination.borrow();
+    let page = &pagination.layout.as_ref().unwrap().pages[0];
+    if page.footnote_ids.as_deref() == Some(&[5.0][..]) {
+        page.footnote_reserved_height.filter(|height| *height > 0.0)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn shrinking_text_before_a_footnote_float_remeasures_the_next_page() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    for lead_lines in 14..=20 {
+        for spacer_height in (216..=272).step_by(8) {
+            let bytes = footnote_picture_package(lead_lines, spacer_height);
+            let engine = seeded_engine(261703, &bytes);
+            let mut host = opened(&engine, &bytes).seeded(261703, bytes.clone());
+            let picture = retained_picture_paragraph_fragment(&engine, PICTURE_PARA);
+            let before = retained_picture_paragraph_fragment(&engine, NEXT_PAGE_PARA);
+            let reservation = page_one_note_reservation(&engine);
+            if (picture.page, picture.column) != (1, 2)
+                || (before.page, before.opens_page) != (2, true)
+                || reservation.is_none()
+            {
+                continue;
+            }
+            let mut unreserved = engine.pagination.borrow().input.as_ref().unwrap().clone();
+            unreserved.options.footnote_reserved_heights = None;
+            let unreserved = docx_layout::place::layout_document(&mut unreserved).unwrap();
+            let unreserved_picture = picture_paragraph_fragment(&unreserved, PICTURE_PARA);
+            if (unreserved_picture.page, unreserved_picture.column) != (1, 1) {
+                continue;
+            }
+            let end = text_end(&engine, PICTURE_LEAD);
+            assert!(host.command("body", end - " MMMMM".len() as u32 * 8, end, None));
+            let cold = cold_picture_layout(&host);
+            let short = retained_picture_paragraph_fragment(&cold, PICTURE_PARA);
+            let after = retained_picture_paragraph_fragment(&cold, NEXT_PAGE_PARA);
+            if (short.page, short.column) != (1, 1)
+                || (after.page, after.opens_page) != (2, true)
+                || before.lines == after.lines
+                || page_one_note_reservation(&cold) != reservation
+            {
+                continue;
+            }
+            assert_eq!(
+                retained_picture_paragraph_fragment(&engine, NEXT_PAGE_PARA),
+                after,
+                "page-two opening paragraph after shrinking the lead"
+            );
+            assert_picture_layout_matches_cold(&engine, &cold, "after shrinking the lead");
+            return;
+        }
+    }
+    panic!("no lead and spacer matched the note, float and page-two transition");
+}
+
 /// Body filler, plain, nested, list-holding, SEQ-holding and (with `floating`)
 /// floating tables, with list items and SEQ fields around them, seeded as a
 /// host opens it.
@@ -1416,6 +1865,39 @@ fn cell_holding(engine: &EngineSession, id: &str) -> String {
         .unwrap()
 }
 
+/// A resident text command over `range` of the cell story `story`: its work,
+/// the full region passes it ran and whether the page count held, as a page
+/// count change falls back by design.
+fn cell_command(
+    host: &mut CommandHost<'_>,
+    label: &str,
+    story: &str,
+    (start, end): (u32, u32),
+    text: Option<&str>,
+) -> (KeystrokeWork, usize, bool) {
+    let engine = host.engine;
+    let pages = page_count(engine);
+    REGION_FULL_PASSES.with(|count| count.set(0));
+    let work = keystroke_work(engine, || {
+        assert!(host.command(story, start, end, text), "{label}");
+    });
+    let passes = REGION_FULL_PASSES.with(Cell::get);
+    (work, passes, page_count(engine) == pages)
+}
+
+/// [`cell_command`], then checked against a cold full pass.
+fn cell_keystroke(
+    host: &mut CommandHost<'_>,
+    label: &str,
+    story: &str,
+    range: (u32, u32),
+    text: Option<&str>,
+) -> (KeystrokeWork, usize, bool) {
+    let outcome = cell_command(host, label, story, range, text);
+    host.assert_matches_cold(label);
+    outcome
+}
+
 #[test]
 fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
     let fonts = docx_layout::MeasureFonts::default();
@@ -1428,6 +1910,7 @@ fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
         let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
         let mut undo = engine.doc().undo_manager();
         TABLE_PATCHES.with(|patches| patches.set((0, 0)));
+        let mut resident = 0;
         let cases = [
             ("a plain cell", "00000F01", true),
             ("a cell's second paragraph", "00000F03", true),
@@ -1450,25 +1933,37 @@ fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
             let label = format!("{label}, floating {floating}");
             for (key, text) in ["x", "한", "😀"].into_iter().enumerate() {
                 let label = format!("{label}: typing {text}");
-                let work = keystroke_work(&engine, || {
-                    assert!(host.command(&story, at, at, Some(text)), "{label}");
-                });
+                let (work, passes, pages_held) =
+                    cell_keystroke(&mut host, &label, &story, (at, at), Some(text));
                 if patched {
                     assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                    // the host repeats the final section; floating tables take the full pass
+                    if !floating && pages_held {
+                        assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                        resident += 1;
+                    }
                 } else if key == 0 {
                     assert!(work.full_lowerings > 0, "{label}: {work:?}");
+                    assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
                 }
-                host.assert_matches_cold(&label);
             }
-            let work = keystroke_work(&engine, || {
-                // the 한 typed after the x, before the emoji typed last
-                assert!(host.command(&story, at + 2, at + 3, None), "{label}");
-            });
+            // the 한 typed after the x, before the emoji typed last
+            let label = format!("{label}: delete");
+            let (work, passes, pages_held) =
+                cell_keystroke(&mut host, &label, &story, (at + 2, at + 3), None);
             if patched {
-                assert_eq!(work.full_lowerings, 0, "{label}: delete {work:?}");
+                assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+                if !floating && pages_held {
+                    assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                    resident += 1;
+                }
             }
-            host.assert_matches_cold(&format!("{label}: delete"));
         }
+        assert_eq!(
+            resident,
+            if floating { 0 } else { 16 },
+            "floating {floating}: patched keystrokes on the region fast path"
+        );
         let (placed, copied) = TABLE_PATCHES.with(Cell::get);
         // only a full region pass, which floating tables take, records the lowering it measured
         assert_eq!(
@@ -1560,8 +2055,11 @@ fn typing_into_a_cell_story_shown_by_two_tables_matches_a_fresh_session() {
         .unwrap();
     let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
     let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
-    assert!(host.command(&shared, 0, 0, Some("x")));
-    host.assert_matches_cold("typing into a cell story two tables show");
+    let label = "typing into a cell story two tables show";
+    let (work, passes, _) = cell_keystroke(&mut host, label, &shared, (0, 0), Some("x"));
+    // no table patch: the body is lowered again, which the full pass lays out
+    assert!(work.full_lowerings > 0, "{label}: {work:?}");
+    assert_eq!(passes, 1, "{label}: the keystroke left the full pass");
 }
 
 /// The index of the top-level table whose cells hold the paragraph keyed `id`
@@ -1596,29 +2094,444 @@ fn tables_after_a_typed_cell_shift_with_their_measurements_and_lay_out_as_a_full
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();
     let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
-    let (engine, bytes) = cell_tables_engine(9813, true);
-    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
-    let mut host = CommandHost::open_with(&engine, request).seeded(9813, bytes);
-    let later = ["00000F11", "00000F22"].map(|id| measured_table_holding(&engine, id));
-    let cell = cell_holding(&engine, "00000F01");
-    for (key, text) in [Some("x"), Some("한"), None].into_iter().enumerate() {
-        CERTIFIED_FLOAT_WORK.with(|work| *work.borrow_mut() = Default::default());
-        let (start, end) = match text {
-            Some(_) => (2, 2),
-            None => (2, 3),
-        };
-        let work = keystroke_work(&engine, || {
-            assert!(host.command(&cell, start, end, text), "key {key}");
-        });
-        assert_eq!(work.full_lowerings, 0, "key {key}");
-        let uncertified = CERTIFIED_FLOAT_WORK.with(|work| work.borrow().0.clone());
-        assert!(!uncertified.is_empty(), "key {key}: the edit is certified");
-        assert!(
-            later.iter().all(|index| !uncertified.contains(index)),
-            "key {key}: the later tables {later:?} keep their measurements, but {uncertified:?} were measured again"
-        );
-        host.assert_matches_cold(&format!("key {key}"));
+    // with a floating table the full pass certifies the float flow; without
+    // one the host-shaped request stays on the region fast path
+    for floating in [true, false] {
+        let client_id = if floating { 9813 } else { 9840 };
+        let (engine, bytes) = cell_tables_engine(client_id, floating);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let edited = measured_table_holding(&engine, "00000F01");
+        let later = ["00000F11", "00000F22"].map(|id| measured_table_holding(&engine, id));
+        let cell = cell_holding(&engine, "00000F01");
+        for (key, text) in [Some("x"), Some("한"), None].into_iter().enumerate() {
+            let label = format!("floating {floating}, key {key}");
+            CERTIFIED_FLOAT_WORK.with(|work| *work.borrow_mut() = Default::default());
+            BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+            let range = match text {
+                Some(_) => (2, 2),
+                None => (2, 3),
+            };
+            let (work, passes, pages_held) = cell_command(&mut host, &label, &cell, range, text);
+            assert_eq!(work.full_lowerings, 0, "{label}");
+            let measured = if floating {
+                CERTIFIED_FLOAT_WORK.with(|work| work.borrow().0.clone())
+            } else {
+                assert!(pages_held, "{label}: the page count held");
+                assert_eq!(passes, 0, "{label}: the keystroke ran the full pass");
+                BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.clone())
+            };
+            assert!(
+                measured.contains(&edited),
+                "{label}: the edited table is measured again"
+            );
+            assert!(
+                later.iter().all(|index| !measured.contains(index)),
+                "{label}: the later tables {later:?} keep their measurements, but {measured:?} were measured again"
+            );
+            host.assert_matches_cold(&label);
+        }
     }
+}
+
+/// Filler around a table long enough to cross small pages, whose first row
+/// repeats as a header, then two short tables with one line between them.
+fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
+    use super::lowering_fixture::{Package, para, run};
+    let filler = |from: u32, count: u32| -> String {
+        (from..from + count)
+            .map(|index| {
+                para(
+                    &format!("{:08X}", 0x1400 + index),
+                    &run(&format!(
+                        "Filler paragraph {index} with enough words to wrap over two lines."
+                    )),
+                )
+            })
+            .collect()
+    };
+    let cell = |id: u32, text: String| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            para(&format!("{id:08X}"), &run(&text))
+        )
+    };
+    let row = |properties: &str, id: u32, text: &str| {
+        format!(
+            "<w:tr>{properties}{}{}</w:tr>",
+            cell(id, format!("{text} left")),
+            cell(id + 1, format!("{text} right"))
+        )
+    };
+    let table = |rows: String| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let rows: String = (0..16)
+        .map(|index| row("", 0x1510 + 2 * index, &format!("Row {index}")))
+        .collect();
+    let long = table(format!(
+        "{}{rows}",
+        row("<w:trPr><w:tblHeader/></w:trPr>", 0x1500, "Header")
+    ));
+    let first = table(row("", 0x1600, "First"));
+    let second = table(row("", 0x1610, "Second"));
+    let body = format!(
+        r#"{}{long}{}{first}{}{second}{}<w:sectPr><w:pgSz w:w="4320" w:h="2880"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#,
+        filler(0, 2),
+        filler(2, 3),
+        para("00001700", &run("Between")),
+        filler(5, 6),
+    );
+    let bytes = Package::new(&body).bytes();
+    (seeded_engine(client_id, &bytes), bytes)
+}
+
+/// The table fragments of each laid-out page: their block, first row and
+/// repeated header rows.
+fn table_fragments_by_page(engine: &EngineSession) -> Vec<Vec<(String, usize, f64)>> {
+    let pagination = engine.pagination.borrow();
+    pagination
+        .layout
+        .as_ref()
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| {
+            page.fragments
+                .iter()
+                .filter_map(|fragment| match fragment {
+                    docx_layout::types::Fragment::Table(table) => Some((
+                        format!("{:?}", table.block_id),
+                        table.row_start,
+                        table.header_row_count.unwrap_or(0.0),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn cell_edits_across_pages_and_beside_another_table_stay_on_the_region_fast_path() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9841;
+    let (engine, bytes) = long_tables_engine(client_id);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+    let pages = table_fragments_by_page(&engine);
+    let long = pages
+        .iter()
+        .flatten()
+        .find(|(_, row, _)| *row == 0)
+        .map(|(block, ..)| block.clone())
+        .unwrap();
+    let continued: Vec<_> = pages
+        .iter()
+        .flatten()
+        .filter(|(block, row, _)| *block == long && *row > 0)
+        .collect();
+    assert!(
+        !continued.is_empty(),
+        "the long table crosses pages: {pages:?}"
+    );
+    assert!(
+        continued.iter().all(|(.., headers)| *headers == 1.0),
+        "each later page repeats the header row: {pages:?}"
+    );
+    let shared = pages
+        .iter()
+        .find(|tables| tables.iter().filter(|(block, ..)| *block != long).count() == 2)
+        .unwrap_or_else(|| panic!("the two short tables share a page: {pages:?}"));
+    assert_eq!(
+        shared.len(),
+        2,
+        "only the short tables on their page: {pages:?}"
+    );
+    for (label, id) in [
+        ("the repeated header row", 0x1500),
+        ("the long table's first row", 0x1511),
+        ("the long table's last row", 0x152F),
+        ("the first of two tables on a page", 0x1600),
+        ("the second of two tables on a page", 0x1611),
+    ] {
+        let id = format!("{id:08X}");
+        let story = cell_holding(&engine, &id);
+        let at = engine
+            .doc()
+            .paragraph_index(&story)
+            .unwrap()
+            .para_span(&id)
+            .unwrap()
+            .0
+            + 2;
+        for (text, range) in [
+            (Some("x"), (at, at)),
+            (Some("한"), (at + 1, at + 1)),
+            (None, (at, at + 1)),
+        ] {
+            let label = format!("{label}: {}", text.unwrap_or("delete"));
+            let (work, passes, pages_held) = cell_keystroke(&mut host, &label, &story, range, text);
+            assert_eq!(work.full_lowerings, 0, "{label}: {work:?}");
+            assert!(pages_held, "{label}: the page count held");
+            assert_eq!(
+                passes, 0,
+                "{label}: the keystroke ran the full pass, {work:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cell_edits_reuse_untouched_blocks_with_document_grid_and_line_unit_spacing() {
+    cell_edit_reuses_untouched_blocks(
+        9861,
+        r#"<w:docGrid w:type="lines" w:linePitch="480"/>"#,
+        r#"<w:spacing w:beforeLines="50" w:afterLines="75"/>"#,
+        "",
+    );
+}
+
+#[test]
+fn cell_edits_reuse_untouched_tables_with_contextual_spacing() {
+    cell_edit_reuses_untouched_blocks(
+        9862,
+        "",
+        "",
+        r#"<w:spacing w:before="240" w:after="240"/><w:contextualSpacing/>"#,
+    );
+}
+
+fn cell_edit_reuses_untouched_blocks(
+    client_id: u64,
+    grid: &str,
+    body_properties: &str,
+    cell_properties: &str,
+) {
+    use super::lowering_fixture::{Package, run};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let paragraph = |id: u32, properties: &str, text: &str| {
+        format!(
+            r#"<w:p w14:paraId="{id:08X}"><w:pPr>{properties}</w:pPr>{}</w:p>"#,
+            run(text)
+        )
+    };
+    let blocks: String = (0..3)
+        .map(|index| {
+            let id = 0x1A01 + index * 3;
+            let first = paragraph(id, cell_properties, "First cell paragraph");
+            let second = paragraph(id + 1, cell_properties, "Second cell paragraph");
+            let between = paragraph(id + 2, body_properties, "Body paragraph");
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid><w:tr><w:tc>{first}{second}</w:tc></w:tr></w:tbl>{between}"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{blocks}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/>{grid}</w:sectPr>"#
+    );
+    let bytes = Package::new(&body).bytes();
+    let engine = seeded_engine(client_id, &bytes);
+    let mut request = lowering_pages::region_request(&engine, &bytes, font);
+    let sections = request["regions"]["sections"].as_array_mut().unwrap();
+    sections.truncate(1);
+    repeat_final_section(&mut request);
+    let mut host = CommandHost::open_with(&engine, request.to_string()).seeded(client_id, bytes);
+    let story = cell_holding(&engine, "00001A01");
+    let label = "typing in the first table";
+    BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+    let (_, passes, pages_held) = cell_command(&mut host, label, &story, (2, 2), Some("x"));
+    let measured = BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.len());
+    println!("MEASURE-COUNT {client_id} full={passes} measured={measured}");
+    assert!(pages_held, "{label}: the page count held");
+    assert_eq!(passes, 0, "{label}: full region passes");
+    host.assert_matches_cold(label);
+    assert_eq!(measured, 1, "{label}: only the edited table is measured");
+}
+
+#[test]
+fn cell_edits_in_a_body_with_a_section_break_keep_the_full_pass() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    for section_break in [false, true] {
+        let client_id = 9842 + u64::from(section_break);
+        let (engine, bytes) = structured_engine(client_id, section_break);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let story = cell_holding(&engine, "00000D01");
+        for (key, text) in ["x", "y"].into_iter().enumerate() {
+            let label = format!("section break {section_break}: key {key}");
+            let at = 2 + key as u32;
+            let (work, passes, pages_held) =
+                cell_keystroke(&mut host, &label, &story, (at, at), Some(text));
+            assert_eq!(
+                work.full_lowerings, 0,
+                "{label}: the table is patched, {work:?}"
+            );
+            assert!(pages_held, "{label}: the page count held");
+            let full = usize::from(section_break);
+            assert_eq!(passes, full, "{label}: full region passes");
+        }
+    }
+}
+
+fn table_class_packages() -> [(&'static str, Vec<u8>, &'static str); 7] {
+    use super::lowering_fixture::{Package, para, run};
+
+    const SECTION: &str = r#"<w:sectPr><w:pgSz w:w="4320" w:h="2880"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#;
+    let cell = |properties: &str, content: &str| {
+        format!("<w:tc><w:tcPr>{properties}</w:tcPr>{content}</w:tc>")
+    };
+    let text_cell = |id: &str, text: &str| cell("", &para(id, &run(text)));
+    let row = |properties: &str, left: &str, right: &str| {
+        format!("<w:tr>{properties}{left}{right}</w:tr>")
+    };
+    let table = |columns: usize, column_width: usize, rows: &str| {
+        let width = columns * column_width;
+        let grid = format!(r#"<w:gridCol w:w="{column_width}"/>"#).repeat(columns);
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let long_table = |header: bool| {
+        let rows: String = (0..28)
+            .map(|index| {
+                let id = 0x1810 + 2 * index;
+                let properties = if header && index == 0 {
+                    "<w:trPr><w:tblHeader/></w:trPr>"
+                } else {
+                    ""
+                };
+                row(
+                    properties,
+                    &text_cell(&format!("{id:08X}"), &format!("Row {index}")),
+                    &text_cell(&format!("{:08X}", id + 1), "Beside it"),
+                )
+            })
+            .collect();
+        table(2, 1500, &rows)
+    };
+
+    let target = "00001801";
+    let left = text_cell(target, "Editable cell");
+    let right = text_cell("00001802", "Beside it");
+    let plain = table(2, 1500, &row("", &left, &right));
+    let inner = table(1, 1200, &row("", &left, ""));
+    let outer_left = cell("", &format!("{inner}{}", para("00001803", "")));
+    let nested = table(2, 1500, &row("", &outer_left, &right));
+    let floating = cell(
+        "",
+        &para(target, &format!("{}{ANCHORED_SHAPE}", run("Editable cell"))),
+    );
+    let anchored = table(2, 1500, &row("", &floating, &right));
+    let merge_start = cell(
+        r#"<w:gridSpan w:val="2"/><w:vMerge w:val="restart"/>"#,
+        &para(target, &run("Merged cell")),
+    );
+    let merge_end = cell(r#"<w:gridSpan w:val="2"/><w:vMerge/>"#, "<w:p/>");
+    let merged = table(
+        3,
+        1200,
+        &format!(
+            "{}{}",
+            row("", &merge_start, &right),
+            row("", &merge_end, &text_cell("00001803", "Below it"))
+        ),
+    );
+    let section_break = format!(
+        r#"<w:p w14:paraId="00001803"><w:pPr>{SECTION}</w:pPr>{}</w:p>{plain}"#,
+        run("Before the section break")
+    );
+    [
+        ("plain", plain, target),
+        ("multipage", long_table(false), "00001818"),
+        ("repeated-header", long_table(true), "00001818"),
+        ("nested", nested, target),
+        ("anchored-float", anchored, target),
+        ("merged", merged, target),
+        ("section-break", section_break, target),
+    ]
+    .map(|(case, body, id)| (case, Package::new(&format!("{body}{SECTION}")).bytes(), id))
+}
+
+#[test]
+fn cell_edits_across_table_classes_lay_out_as_a_full_recompute_does() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let cases = table_class_packages();
+    let case_count = cases.len();
+    let mut steps = 0;
+    for (index, (case, bytes, id)) in cases.into_iter().enumerate() {
+        let client_id = 9850 + index as u64;
+        let engine = seeded_engine(client_id, &bytes);
+        let request = repeated_final_section_request(font);
+        let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+        let multipage = matches!(case, "multipage" | "repeated-header");
+        if multipage {
+            assert!(page_count(&engine) >= 3, "{case}");
+        } else if case == "plain" {
+            assert_eq!(page_count(&engine), 1, "{case}");
+        }
+        let paste = " more words".repeat(if multipage { 24 } else { 5 });
+        let mut edit = |id: &str, step: &str, (start, end): (u32, u32), text: Option<&str>| {
+            let story = cell_holding(&engine, id);
+            let at = engine
+                .doc()
+                .paragraph_index(&story)
+                .unwrap()
+                .para_span(id)
+                .unwrap()
+                .0
+                + 2;
+            let label = format!("{case}/{step}");
+            let before = page_count(&engine);
+            REGION_FULL_PASSES.with(|count| count.set(0));
+            BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().0.clear());
+            assert!(host.command(&story, at + start, at + end, text), "{label}");
+            let full = REGION_FULL_PASSES.with(Cell::get);
+            let measured = BODY_MEASUREMENT_WORK.with(|work| work.borrow().0.len());
+            if case == "section-break" {
+                assert_eq!(full, 1, "{label}: a section break keeps the full pass");
+            } else if page_count(&engine) == before {
+                assert_eq!(full, 0, "{label}: the edit ran the full region pass");
+            }
+            host.assert_matches_cold(&label);
+
+            let pagination = engine.pagination.borrow();
+            let pages = &pagination.layout.as_ref().unwrap().pages;
+            let bytes = engine
+                .with_display_list(|display| serde_json::to_vec(&(pages, display)).unwrap())
+                .unwrap();
+            let digest = bytes
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            println!(
+                "LAYOUT-DIGEST {label} {digest:016x} pages={} full={full} measured={measured}",
+                pages.len()
+            );
+            steps += 1;
+        };
+        edit(id, "key-1", (0, 0), Some("x"));
+        edit(id, "key-2", (1, 1), Some("y"));
+        edit(id, "key-3", (2, 2), Some("z"));
+        edit(id, "delete", (0, 2), None);
+        edit(id, "paste", (1, 1), Some(&paste));
+        if case == "nested" {
+            edit("00001802", "outer-key", (0, 0), Some("x"));
+        }
+    }
+    println!("CASES {case_count} STEPS {steps}");
 }
 
 #[test]
@@ -1663,3 +2576,278 @@ mod equal_column_pictures;
 mod equal_columns_as_released;
 mod equal_side_margin_shift;
 mod resident_matches_fresh;
+
+#[test]
+fn edits_after_a_partial_document_completes_lay_out_as_a_full_recompute_does() {
+    use super::lowering_fixture::{NS, Package, para, run};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = format!(
+        concat!(
+            "{}",
+            r#"<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid><w:tr>"#,
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            r#"<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            "{}",
+            r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr>"#,
+        ),
+        para("00001901", &run("Body text")),
+        para("00001902", &run("Plain cell")),
+        para("00001903", &run("Other cell")),
+        para("00001904", &run("After the table")),
+    );
+    let header = format!(
+        "<w:hdr {NS}>{}</w:hdr>",
+        para(
+            "00001905",
+            r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> pages</w:t></w:r>"#,
+        )
+    );
+    let bytes = Package::new(&body)
+        .part("header1.xml", "rIdHeader", "header", "header", &header)
+        .bytes();
+
+    for (variant, repeated, cell) in [
+        ("repeated-cell", true, true),
+        ("single-cell", false, true),
+        ("repeated-body", true, false),
+        ("single-body", false, false),
+    ] {
+        let client_id = 9860;
+        let engine = seeded_engine(client_id, &bytes);
+        let mut request = lowering_pages::region_request(&engine, &bytes, font);
+        request["regions"]["sections"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        if repeated {
+            repeat_final_section(&mut request);
+        }
+        request["cachedPageTotals"] = json!(false);
+        engine.set_partial_document(true);
+        let mut host =
+            CommandHost::open_with(&engine, request.to_string()).seeded(client_id, bytes.clone());
+        let pages = page_count(&engine);
+        assert!(pages > 0);
+        let headers = engine.retained_headers_footers_json().unwrap().unwrap();
+        let headers: serde_json::Value = serde_json::from_str(&headers).unwrap();
+        assert_eq!(
+            headers["variants"][0]["fieldWidths"][0]["perPage"],
+            json!(vec![0.0; pages]),
+            "{variant}: partial NUMPAGES widths"
+        );
+
+        let (story, paragraph) = if cell {
+            (cell_holding(&engine, "00001902"), "00001902")
+        } else {
+            ("body".to_owned(), "00001901")
+        };
+        let at = engine
+            .doc()
+            .paragraph_index(&story)
+            .unwrap()
+            .para_span(paragraph)
+            .unwrap()
+            .0
+            + 2;
+        engine.set_partial_document(false);
+        assert!(
+            host.command(&story, at, at, Some("x")),
+            "{variant}: the command applied"
+        );
+        assert_eq!(page_count(&engine), pages, "{variant}: page count");
+        host.assert_matches_cold(variant);
+    }
+}
+
+#[test]
+fn shrinking_an_earlier_section_returns_a_keep_lines_picture_to_the_first_column() {
+    use equal_column_pictures::{PAGE, first_section, margins, opened, picture};
+    use lowering_fixture::{Package, para, run};
+
+    const LEAD: &str = "0000A101";
+    const KEPT: &str = "0000A103";
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let fixed_lines = |id: &str, pixels: u32, keep: &str, content: &str| {
+        let line = pixels * 15;
+        para(
+            id,
+            &format!(
+                r#"<w:pPr>{keep}<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="exact"/></w:pPr>{content}"#
+            ),
+        )
+    };
+    let section = format!(
+        r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}{}<w:cols w:num="2" w:space="360"/></w:sectPr>"#,
+        margins(360, 360),
+    );
+    let package = |spacer_lines: usize| {
+        let body = format!(
+            "{}{}{}{}{}{section}",
+            fixed_lines(LEAD, 16, "", &run("Start")),
+            first_section(720, 720),
+            fixed_lines(
+                "0000A102",
+                16,
+                "",
+                &format!(
+                    "<w:r><w:t>Column lead</w:t>{}</w:r>",
+                    "<w:br/><w:t>Column lead</w:t>".repeat(spacer_lines - 1),
+                ),
+            ),
+            fixed_lines(
+                KEPT,
+                16,
+                "<w:keepLines/>",
+                &format!("{}{}", picture(238, 75, 180), run(&"end ".repeat(24))),
+            ),
+            filler_paragraphs(0xA200, 24),
+        );
+        Package::new(&body)
+            .rel("image", "image", "media/image1.png")
+            .bytes()
+    };
+    let placement = |engine: &EngineSession| {
+        let pagination = engine.pagination.borrow();
+        let layout = pagination.layout.as_ref().unwrap();
+        for (page_index, page) in layout.pages.iter().enumerate() {
+            for fragment in &page.fragments {
+                if let docx_layout::types::Fragment::Paragraph(paragraph) = fragment
+                    && block_key(&paragraph.block_id) == KEPT
+                {
+                    let column = if paragraph
+                        .horizontal_frame
+                        .is_some_and(|frame| frame.column_x > frame.margin_left)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    return (
+                        (page_index + 1, column),
+                        paragraph.height,
+                        page.size.h - page.margins.bottom - paragraph.y,
+                        paragraph.pm_start,
+                    );
+                }
+            }
+        }
+        panic!("keep-lines picture has no fragment");
+    };
+    let shrink_lead = |engine: &EngineSession, replacement: &str| {
+        engine
+            .doc()
+            .replace_range(
+                &crate::EditCtx::local("", ""),
+                crate::StoryRange::new(
+                    "body",
+                    paragraph_start(engine, LEAD),
+                    paragraph_end(engine, 0),
+                ),
+                replacement,
+            )
+            .unwrap();
+    };
+    let layout = |engine: &EngineSession| {
+        serde_json::from_str::<serde_json::Value>(&engine.retained_layout_json().unwrap()).unwrap()
+    };
+    let client_id = 261704;
+    let candidates = [12, 10, 8, 13]
+        .into_iter()
+        .flat_map(|lines| (12..=70).step_by(2).map(move |words| (lines, words)));
+    for (spacer_lines, words) in candidates {
+        let bytes = package(spacer_lines);
+        let engine = seeded_engine(client_id, &bytes);
+        let mut host = opened(&engine, &bytes);
+        if placement(&engine).0 != (1, 1) {
+            continue;
+        }
+
+        let wide = "MMMMM ".repeat(words);
+        let batch: crate::EditRequest = serde_json::from_value(json!({
+            "expectVersion": engine.doc().version(),
+            "history": "none",
+            "steps": [{"op": "replaceText", "text": wide, "target": {
+                "kind": "paragraph", "story": "body", "paraId": LEAD
+            }}]
+        }))
+        .unwrap();
+        assert!(
+            engine
+                .doc()
+                .apply_edits(&batch, &crate::UndoSession::new())
+                .unwrap()
+                .unwrap()
+                .applied
+        );
+        assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+
+        let replica = || {
+            let cold = cold_session(&engine, client_id, Some((client_id, &bytes)));
+            cold.set_local_lowering(true);
+            cold
+        };
+        let request = host.request.clone();
+        let open_cold = |cold: &EngineSession| {
+            cold.layout_regions_for_trigger(&request, None, RelayoutTrigger::Open)
+                .unwrap();
+        };
+        let grown = replica();
+        open_cold(&grown);
+        let (column, tall, _, position) = placement(&grown);
+        if column != (1, 2) {
+            continue;
+        }
+        for narrower_words in (2..=words.min(28)).step_by(2) {
+            let narrow = format!(
+                "{}{}",
+                "MMMMM ".repeat(words - narrower_words),
+                "iiiii ".repeat(narrower_words),
+            );
+            assert_eq!(narrow.len(), words * "MMMMM ".len());
+            let candidate = replica();
+            shrink_lead(&candidate, &narrow);
+            open_cold(&candidate);
+            let (column, short, room, after) = placement(&candidate);
+            if column != (1, 1) || short > room || tall <= room {
+                continue;
+            }
+            assert!(position.is_some());
+            assert_eq!(
+                position, after,
+                "shrink must preserve the picture's pm_start"
+            );
+
+            host.relayout(None);
+            let (column, height, _, grown_position) = placement(&engine);
+            assert_eq!((column, height, grown_position), ((1, 2), tall, position));
+            shrink_lead(&engine, &narrow);
+            assert_eq!(
+                engine.pending_relayout_trigger(),
+                RelayoutTrigger::Interactive
+            );
+            host.relayout(None);
+            let cold = replica();
+            open_cold(&cold);
+            assert_eq!(placement(&cold), placement(&candidate));
+            let resident = placement(&engine);
+            assert_eq!(
+                resident.3, position,
+                "resident picture's pm_start after shrink"
+            );
+            assert!(
+                layout(&engine) == layout(&cold),
+                "retained layout after shrinking section one differs from cold open: picture at {:?}, cold {:?}",
+                resident.0,
+                placement(&cold).0,
+            );
+            return;
+        }
+    }
+    panic!(
+        "no lead length moved the tall picture to column two and left room for only the short one after shrinking"
+    );
+}

@@ -9,7 +9,7 @@ use ooxml_drawingml::{
 };
 use pptx_parse::{
     ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode, Slide,
-    SlideLayout,
+    SlideLayout, TextAutofit,
 };
 #[cfg(any(feature = "engine", test))]
 use serde::Serialize;
@@ -25,14 +25,16 @@ use yrs::{
 use crate::comments::{
     baseline_comments, flavor_key, seed_comments, snapshot_comments, snapshot_flavor,
 };
-use crate::inherit::{SlideContext, inherited_transform, layout_transform, record_inherited};
+use crate::inherit::{
+    SlideContext, inherited_transform, layout_geometry, layout_transform, record_inherited,
+};
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, META, MIGRATE_ORIGIN, PendingMedia,
     PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES, ShapeAdjustReceipt,
     ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
     ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope,
-    SlideSnapshot, TransformReceipt,
+    SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -58,6 +60,7 @@ pub(crate) struct SlideMetadata {
 
 #[cfg(any(feature = "engine", test))]
 #[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DeckSize {
     width: i64,
     height: i64,
@@ -65,8 +68,19 @@ pub(crate) struct DeckSize {
 
 #[cfg(any(feature = "engine", test))]
 #[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LayoutMetadata {
+    part_path: String,
+    name: Option<String>,
+    layout_type: Option<String>,
+    master_part_path: Option<String>,
+}
+
+#[cfg(any(feature = "engine", test))]
+#[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct DeckMetadata {
     slides: Vec<SlideMetadata>,
+    layouts: Vec<LayoutMetadata>,
     size: DeckSize,
 }
 
@@ -311,8 +325,20 @@ impl DeckSession {
                 layout_part_path: map_string(&slide, &txn, "layoutPartPath"),
             });
         }
+        let layouts = self
+            .package
+            .layouts
+            .iter()
+            .map(|layout| LayoutMetadata {
+                part_path: layout.part_path.clone(),
+                name: layout.name.clone(),
+                layout_type: layout.layout_type.clone(),
+                master_part_path: layout_master_path(&self.package, layout).map(str::to_owned),
+            })
+            .collect();
         Ok(DeckMetadata {
             slides: summaries,
+            layouts,
             size: DeckSize {
                 width: required_i64(&meta, &txn, "widthEmu")?,
                 height: required_i64(&meta, &txn, "heightEmu")?,
@@ -345,23 +371,65 @@ impl DeckSession {
         index: u32,
         layout_part_path: Option<&str>,
     ) -> EditResult<SlideReceipt> {
-        if let Some(path) = layout_part_path
-            && !self
-                .package
-                .layouts
-                .iter()
-                .any(|layout| layout.part_path == path)
-        {
-            return Err(EditError::InvalidState(format!(
-                "unknown slide layout {path:?}"
-            )));
-        }
-        let (order, slides, position, length) = {
+        self.insert_slide_impl(context, index, layout_part_path, false)
+    }
+
+    /// Inserts a slide and instantiates its layout's editable text placeholders.
+    pub fn insert_slide_with_placeholders(
+        &self,
+        context: &EditCtx,
+        index: u32,
+        layout_part_path: Option<&str>,
+    ) -> EditResult<SlideReceipt> {
+        self.insert_slide_impl(context, index, layout_part_path, true)
+    }
+
+    fn insert_slide_impl(
+        &self,
+        context: &EditCtx,
+        index: u32,
+        layout_part_path: Option<&str>,
+        instantiate_placeholders: bool,
+    ) -> EditResult<SlideReceipt> {
+        let layout = match layout_part_path {
+            Some(path) => Some(
+                self.package
+                    .layouts
+                    .iter()
+                    .find(|layout| layout.part_path == path)
+                    .ok_or_else(|| {
+                        EditError::InvalidState(format!("unknown slide layout {path:?}"))
+                    })?,
+            ),
+            None => None,
+        };
+        let placeholders = if instantiate_placeholders {
+            layout_placeholder_specs(&self.package, layout)?
+        } else {
+            Vec::new()
+        };
+        let (order, slides, shapes, stories, position, length) = {
             let txn = self.doc.transact();
             let order = required_order(&txn)?;
             let (position, length) = slide_insert_position(&order, &txn, index)?;
-            (order, required_map(&txn, SLIDES)?, position, length)
+            (
+                order,
+                required_map(&txn, SLIDES)?,
+                required_map(&txn, SHAPES)?,
+                required_map(&txn, STORIES)?,
+                position,
+                length,
+            )
         };
+        let placeholder_ids: Vec<_> = placeholders
+            .iter()
+            .map(|_| {
+                let shape_id = self.next_id("shape");
+                let story_id = format!("story:{shape_id}:0");
+                let paragraph_id = self.next_id("para");
+                (shape_id, story_id, paragraph_id)
+            })
+            .collect();
         let mut txn = self.transact_for(context);
         let slide_id = self.next_slide_id(&slides, &txn);
         let slide = slides.insert(&mut txn, slide_id.as_str(), MapPrelim::default());
@@ -370,7 +438,42 @@ impl DeckSession {
         if let Some(layout_part_path) = layout_part_path {
             slide.insert(&mut txn, "layoutPartPath", layout_part_path);
         }
-        slide.insert(&mut txn, "shapes", ArrayPrelim::default());
+        let shape_order = slide.insert(&mut txn, "shapes", ArrayPrelim::default());
+        for (spec, (shape_id, story_id, paragraph_id)) in placeholders.iter().zip(placeholder_ids) {
+            seed_plain_story(
+                &stories,
+                &mut txn,
+                &story_id,
+                &paragraph_id,
+                "",
+                &crate::TextStyle::default(),
+            );
+            let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
+            shape.insert(&mut txn, "id", shape_id.as_str());
+            shape.insert(&mut txn, "sourceId", 0_f64);
+            shape.insert(&mut txn, "kind", "shape");
+            shape.insert(&mut txn, "textBox", false);
+            shape.insert(&mut txn, "name", spec.name.as_str());
+            shape.insert(&mut txn, "x", spec.transform.x as f64);
+            shape.insert(&mut txn, "y", spec.transform.y as f64);
+            shape.insert(&mut txn, "width", spec.transform.width as f64);
+            shape.insert(&mut txn, "height", spec.transform.height as f64);
+            shape.insert(&mut txn, "rotationDeg", spec.transform.rotation_deg);
+            shape.insert(&mut txn, "flipH", spec.transform.flip_h);
+            shape.insert(&mut txn, "flipV", spec.transform.flip_v);
+            shape.insert(&mut txn, "geometry", spec.geometry.as_str());
+            if let Some(adjust_values_json) = &spec.adjust_values_json {
+                shape.insert(&mut txn, "adjustValuesJson", adjust_values_json.as_str());
+            }
+            shape.insert(&mut txn, "placeholderJson", spec.placeholder_json.as_str());
+            shape.insert(
+                &mut txn,
+                "textStories",
+                string_array(std::slice::from_ref(&story_id)),
+            );
+            shape.insert(&mut txn, "children", string_array(&[]));
+            shape_order.push_back(&mut txn, shape_id.as_str());
+        }
         order.insert(&mut txn, position, slide_id.as_str());
         Ok(SlideReceipt {
             slide_id,
@@ -695,6 +798,7 @@ impl DeckSession {
         validate_rect(draft.rect)?;
         crate::model::validate_xml_text(&draft.name)?;
         crate::model::validate_xml_text(&draft.text)?;
+        validate_text_insets(draft.text_insets.as_ref()).map_err(EditError::InvalidGeometry)?;
         crate::story::validate_style_values(
             draft.style.font_family.as_deref(),
             draft.style.underline.as_deref(),
@@ -705,6 +809,13 @@ impl DeckSession {
             draft.style.baseline_pct,
             draft.style.kern_pt,
         )?;
+        let text_insets_json = draft
+            .text_insets
+            .filter(|insets| !insets.is_empty())
+            .map(|insets| {
+                serde_json::to_string(&insets).map_err(|error| EditError::Json(error.to_string()))
+            })
+            .transpose()?;
         let fill_json = serde_json::to_string(&ShapeFill::named("none"))
             .map_err(|error| EditError::Json(error.to_string()))?;
         let (order, index, shapes, stories) = {
@@ -736,6 +847,12 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "textBox", true);
+        if let Some(autofit) = draft.autofit {
+            shape.insert(&mut txn, "autofit", autofit.as_str());
+        }
+        if let Some(insets_json) = text_insets_json {
+            shape.insert(&mut txn, "textInsetsJson", insets_json);
+        }
         shape.insert(&mut txn, "name", draft.name.as_str());
         shape.insert(&mut txn, "x", draft.rect.x as f64);
         shape.insert(&mut txn, "y", draft.rect.y as f64);
@@ -1249,6 +1366,113 @@ fn layout_master_path<'a>(package: &'a PptxPackage, layout: &'a SlideLayout) -> 
             .find(|master| master.layout_part_paths.contains(&layout.part_path))
             .map(|master| master.part_path.as_str())
     })
+}
+
+struct PlaceholderSpec {
+    name: String,
+    geometry: String,
+    adjust_values_json: Option<String>,
+    placeholder_json: String,
+    transform: pptx_parse::ShapeTransform,
+}
+
+fn layout_placeholder_specs(
+    package: &PptxPackage,
+    layout: Option<&SlideLayout>,
+) -> EditResult<Vec<PlaceholderSpec>> {
+    let Some(layout) = layout else {
+        return Ok(Vec::new());
+    };
+    let context = SlideContext::new(package, None, Some(layout.part_path.as_str()));
+    let mut specs = Vec::new();
+    for node in &layout.shapes {
+        let ShapeNode::Shape(shape) = node else {
+            continue;
+        };
+        let Some(placeholder) = &shape.base.placeholder else {
+            continue;
+        };
+        let raw_type = placeholder.placeholder_type.as_deref();
+        let normalized = crate::paragraph::normalize_placeholder_type(raw_type);
+        if !matches!(normalized, "title" | "subTitle" | "body") {
+            continue;
+        }
+        let transform = if shape.base.transform.width > 0 && shape.base.transform.height > 0 {
+            shape.base.transform.clone()
+        } else if let Some(inherited) = layout_transform(&context, placeholder)
+            .filter(|value| value.width > 0 && value.height > 0)
+        {
+            inherited.clone()
+        } else {
+            default_placeholder_transform(
+                raw_type.unwrap_or(normalized),
+                package.presentation.width_emu,
+                package.presentation.height_emu,
+            )
+        };
+        let geometry_source = if shape.has_preset_geometry || shape.geometry == "custom" {
+            shape
+        } else {
+            layout_geometry(&context, placeholder).unwrap_or(shape)
+        };
+        let geometry = if matches!(geometry_source.geometry.as_str(), "" | "custom" | "group") {
+            "rect".to_owned()
+        } else {
+            geometry_source.geometry.clone()
+        };
+        let adjust_values_json =
+            if geometry == geometry_source.geometry && !geometry_source.adjust_values.is_empty() {
+                Some(
+                    serde_json::to_string(&geometry_source.adjust_values)
+                        .map_err(|error| EditError::Json(error.to_string()))?,
+                )
+            } else {
+                None
+            };
+        let placeholder_json = serde_json::to_string(placeholder)
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        specs.push(PlaceholderSpec {
+            name: shape.base.name.clone(),
+            geometry,
+            adjust_values_json,
+            placeholder_json,
+            transform,
+        });
+    }
+    Ok(specs)
+}
+
+fn default_placeholder_transform(
+    placeholder_type: &str,
+    slide_width: i64,
+    slide_height: i64,
+) -> pptx_parse::ShapeTransform {
+    let w = slide_width.max(1);
+    let h = slide_height.max(1);
+    let pct = |base: i64, ratio: f64| ((base as f64) * ratio).round().max(1.0) as i64;
+    let (x, y, width, height) = match placeholder_type {
+        "ctrTitle" => (pct(w, 0.10), pct(h, 0.24), pct(w, 0.80), pct(h, 0.26)),
+        "title" => (
+            pct(w, 0.067),
+            pct(h, 0.067),
+            (w - pct(w, 0.134)).max(1),
+            pct(h, 0.16),
+        ),
+        "subTitle" => (pct(w, 0.15), pct(h, 0.56), pct(w, 0.70), pct(h, 0.24)),
+        _ => (
+            pct(w, 0.067),
+            pct(h, 0.255),
+            (w - pct(w, 0.134)).max(1),
+            pct(h, 0.65),
+        ),
+    };
+    pptx_parse::ShapeTransform {
+        x,
+        y,
+        width,
+        height,
+        ..pptx_parse::ShapeTransform::default()
+    }
 }
 
 fn layout_placeholder(shapes: &[ShapeNode], id: u32) -> Option<&Placeholder> {
@@ -2312,6 +2536,12 @@ fn snapshot_slide<T: ReadTxn>(
     let slide = slide_ref(txn, slide_id)?;
     snapshot.notes = slide_notes(&slide, txn, package);
     (snapshot.background, snapshot.background_edited) = slide_background(&slide, txn, package);
+    let context = SlideContext::new(
+        package,
+        snapshot.source_part_path.as_deref(),
+        snapshot.layout_part_path.as_deref(),
+    );
+    let source_nodes = context.source_nodes_by_id();
     for shape_id in shape_ids {
         snapshot.shapes.push(snapshot_shape(
             shapes,
@@ -2320,16 +2550,10 @@ fn snapshot_slide<T: ReadTxn>(
             &shape_id,
             &mut HashSet::new(),
             Some(&theme),
+            &source_nodes,
         )?);
     }
-    record_inherited(
-        &mut snapshot.shapes,
-        &SlideContext::new(
-            package,
-            snapshot.source_part_path.as_deref(),
-            snapshot.layout_part_path.as_deref(),
-        ),
-    );
+    record_inherited(&mut snapshot.shapes, &context);
     Ok(snapshot)
 }
 
@@ -2679,6 +2903,7 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
     shape_id: &str,
     visiting: &mut HashSet<String>,
     theme: Option<&Theme>,
+    source_nodes: &HashMap<u32, &ShapeNode>,
 ) -> EditResult<ShapeSnapshot> {
     if visiting.len() >= MAX_SHAPE_DEPTH {
         return Err(EditError::InvalidState(format!(
@@ -2695,6 +2920,10 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         story_ids,
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
+    let (autofit, text_insets) =
+        shape_body_properties(source_nodes.get(&snapshot.source_id).copied());
+    snapshot.autofit = snapshot.autofit.or(autofit);
+    snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
         let key = crate::table::storage_key(txn, &story_id)?;
         let story = stories
@@ -2707,7 +2936,13 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
     }
     for child_id in child_ids {
         snapshot.children.push(snapshot_shape(
-            shapes, stories, txn, &child_id, visiting, theme,
+            shapes,
+            stories,
+            txn,
+            &child_id,
+            visiting,
+            theme,
+            source_nodes,
         )?);
     }
     visiting.remove(shape_id);
@@ -2724,6 +2959,29 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         _ => None,
     };
     Ok(snapshot)
+}
+
+fn shape_body_properties(
+    node: Option<&ShapeNode>,
+) -> (Option<TextAutofitMode>, Option<TextInsets>) {
+    let Some(body) = node.and_then(|node| match node {
+        ShapeNode::Shape(shape) => shape.text.as_ref(),
+        _ => None,
+    }) else {
+        return (None, None);
+    };
+    let autofit = match body.autofit {
+        Some(TextAutofit::Normal { .. }) => Some(TextAutofitMode::Normal),
+        Some(TextAutofit::None) => Some(TextAutofitMode::None),
+        Some(TextAutofit::Shape) | None => None,
+    };
+    let insets = TextInsets {
+        left: body.inset_left,
+        top: body.inset_top,
+        right: body.inset_right,
+        bottom: body.inset_bottom,
+    };
+    (autofit, (!insets.is_empty()).then_some(insets))
 }
 
 /// A shape's own fields, without its stories, children, graphic payload or unsaved image data,
@@ -2753,6 +3011,12 @@ pub(crate) fn shape_parts<T: ReadTxn>(
     let resolved_outline_color = outline
         .as_ref()
         .and_then(|outline| resolve_color_value_to_hex_with_theme(outline.color.as_ref(), theme));
+    let autofit = map_string(&shape, txn, "autofit")
+        .map(|value| parse_autofit_mode(&value))
+        .transpose()?;
+    let text_insets: Option<TextInsets> = optional_json(&shape, txn, "textInsetsJson")?
+        .filter(|insets: &TextInsets| !insets.is_empty());
+    validate_text_insets(text_insets.as_ref()).map_err(EditError::InvalidState)?;
     let snapshot = ShapeSnapshot {
         id: shape_id.to_owned(),
         source_id: required_u32(&shape, txn, "sourceId")?,
@@ -2771,6 +3035,8 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         inherited: None,
         hidden: map_bool(&shape, txn, "hidden").unwrap_or_default(),
         text_box: map_bool(&shape, txn, "textBox").unwrap_or_default(),
+        autofit,
+        text_insets,
         aspect_ratio_locked: map_bool(&shape, txn, "aspectRatioLocked").unwrap_or_default(),
         geometry: required_string(&shape, txn, "geometry")?,
         adjust_values: optional_json(&shape, txn, "adjustValuesJson")?.unwrap_or_default(),
@@ -2851,6 +3117,12 @@ fn baseline_slide(
     if !color_map {
         theme.color_map = ColorMap::default();
     }
+    let context = SlideContext::new(
+        package,
+        Some(&slide.part_path),
+        slide.layout_part_path.as_deref(),
+    );
+    let source_nodes = context.source_nodes_by_id();
     let mut shapes = Vec::with_capacity(slide.shapes.len());
     for (shape_index, shape) in slide.shapes.iter().enumerate() {
         shapes.push(baseline_shape(
@@ -2858,16 +3130,10 @@ fn baseline_slide(
             &shape_index.to_string(),
             shape,
             Some(&theme),
+            &source_nodes,
         )?);
     }
-    record_inherited(
-        &mut shapes,
-        &SlideContext::new(
-            package,
-            Some(&slide.part_path),
-            slide.layout_part_path.as_deref(),
-        ),
-    );
+    record_inherited(&mut shapes, &context);
     Ok(SlideSnapshot {
         header_footer: None,
         title: None,
@@ -2889,9 +3155,11 @@ fn baseline_shape(
     path: &str,
     shape: &ShapeNode,
     theme: Option<&Theme>,
+    source_nodes: &HashMap<u32, &ShapeNode>,
 ) -> EditResult<ShapeSnapshot> {
     let shape_id = seeded_shape_id(slide_id, path);
     let base = shape_base(shape);
+    let (autofit, text_insets) = shape_body_properties(source_nodes.get(&base.id).copied());
     let transform = &base.transform;
     let kind;
     let geometry;
@@ -2953,6 +3221,7 @@ fn baseline_shape(
                     &seeded_child_path(path, child_index),
                     child,
                     theme,
+                    source_nodes,
                 )?);
             }
         }
@@ -2986,6 +3255,8 @@ fn baseline_shape(
         inherited: None,
         hidden: base.hidden,
         text_box: false,
+        autofit,
+        text_insets,
         aspect_ratio_locked: matches!(shape, ShapeNode::Picture(picture) if picture.aspect_ratio_locked),
         geometry,
         adjust_values,
@@ -3036,6 +3307,38 @@ fn parse_shape_kind(value: &str) -> EditResult<ShapeKind> {
             "unknown shape kind {value}"
         ))),
     }
+}
+
+fn parse_autofit_mode(value: &str) -> EditResult<TextAutofitMode> {
+    match value {
+        "normal" => Ok(TextAutofitMode::Normal),
+        "none" => Ok(TextAutofitMode::None),
+        other => Err(EditError::InvalidState(format!(
+            "unknown autofit mode {other:?}"
+        ))),
+    }
+}
+
+fn validate_text_insets(insets: Option<&TextInsets>) -> Result<(), String> {
+    let Some(insets) = insets else {
+        return Ok(());
+    };
+    let max = i64::from(i32::MAX);
+    for (side, value) in [
+        ("left", insets.left),
+        ("top", insets.top),
+        ("right", insets.right),
+        ("bottom", insets.bottom),
+    ] {
+        if let Some(emu) = value
+            && !(0..=max).contains(&emu)
+        {
+            return Err(format!(
+                "textInsets.{side} ({emu}) must be between 0 and {max}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn required_order<T: ReadTxn>(txn: &T) -> EditResult<ArrayRef> {
@@ -3692,6 +3995,8 @@ mod tests {
             rect,
             text: "Created".into(),
             style: TextStyle::default(),
+            autofit: None,
+            text_insets: None,
         };
         let shape = PresetShapeDraft {
             name: "Shape".into(),
@@ -4161,6 +4466,8 @@ mod tests {
                     rect,
                     text: "Text".into(),
                     style: TextStyle::default(),
+                    autofit: None,
+                    text_insets: None,
                 },
             )
         });
@@ -4208,10 +4515,24 @@ mod tests {
                 })
             })
             .collect();
+        let layouts: Vec<_> = session
+            .package()
+            .layouts
+            .iter()
+            .map(|layout| {
+                serde_json::json!({
+                    "partPath": layout.part_path,
+                    "name": layout.name,
+                    "layoutType": layout.layout_type,
+                    "masterPartPath": layout_master_path(session.package(), layout),
+                })
+            })
+            .collect();
         assert_eq!(
             serde_json::to_value(session.session_metadata().unwrap()).unwrap(),
             serde_json::json!({
                 "slides": slides,
+                "layouts": layouts,
                 "size": { "width": snapshot.width_emu, "height": snapshot.height_emu },
             })
         );
@@ -4457,6 +4778,29 @@ mod tests {
         assert_eq!(target.legend.unwrap().text.as_ref(), Some(&styled));
         assert_eq!(target.axis_list.unwrap()[0].text.as_ref(), Some(&styled));
         assert!(!merge_source_chart_properties(&mut source.clone(), &source));
+    }
+
+    #[test]
+    fn remote_text_insets_out_of_range_are_invalid_state() {
+        let session = DeckSession::open(FIXTURE, 103).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let shape_id = &snapshot.slides[0].shapes[0].id;
+        let before = session.encode_state_as_update_v1();
+        let vector = session.encode_state_vector_v1();
+        for insets in [r#"{"left":-1}"#, r#"{"left":2147483648}"#] {
+            let remote = DeckSession::open_from_update(&before, 104).unwrap();
+            {
+                let mut txn = remote.doc.transact_mut();
+                let shape = shape_ref(&txn, shape_id).unwrap();
+                shape.insert(&mut txn, "textInsetsJson", insets);
+            }
+            let update = remote.encode_diff_v1(&vector).unwrap();
+            assert!(matches!(
+                session.apply_update_v1(&update),
+                Err(EditError::InvalidState(message)) if message.contains("textInsets.left")
+            ));
+            assert_eq!(session.encode_state_as_update_v1(), before);
+        }
     }
 
     #[test]
@@ -4741,6 +5085,8 @@ mod tests {
             },
             text: "Text".to_owned(),
             style: TextStyle::default(),
+            autofit: None,
+            text_insets: None,
         }
     }
 
@@ -4799,5 +5145,230 @@ mod tests {
                 Some(true)
             )]
         );
+    }
+
+    #[test]
+    fn insert_slide_with_placeholders_instantiates_and_saves_layout_shapes() {
+        let fixture_bytes = include_bytes!("../tests/fixtures/proposal-slide-props.pptx");
+        let session = DeckSession::open(fixture_bytes, 205).unwrap();
+        let metadata = session.session_metadata().unwrap();
+        assert_eq!(metadata.layouts.len(), 3);
+        let title_layout = &metadata.layouts[0];
+        let context = EditCtx::local("test");
+        let receipt = session
+            .insert_slide_with_placeholders(&context, 1, Some(&title_layout.part_path))
+            .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let inserted = snapshot
+            .slides
+            .iter()
+            .find(|slide| slide.id == receipt.slide_id)
+            .unwrap();
+        assert_eq!(
+            inserted.layout_part_path.as_deref(),
+            Some(title_layout.part_path.as_str())
+        );
+        assert_eq!(inserted.shapes.len(), 1);
+        assert_eq!(
+            inserted.shapes[0]
+                .placeholder
+                .as_ref()
+                .and_then(|p| p.placeholder_type.as_deref()),
+            Some("title")
+        );
+        assert!(inserted.shapes[0].width > 0 && inserted.shapes[0].height > 0);
+
+        let saved = session.save().unwrap();
+        let reopened = DeckSession::open(&saved, 206).unwrap();
+        let reopened_slide = &reopened.snapshot().unwrap().slides[1];
+        assert_eq!(reopened_slide.shapes.len(), 1);
+        assert_eq!(
+            reopened_slide.shapes[0]
+                .placeholder
+                .as_ref()
+                .and_then(|p| p.placeholder_type.as_deref()),
+            Some("title")
+        );
+    }
+
+    #[test]
+    fn inserted_layout_placeholder_keeps_east_asian_typeface_through_save() {
+        let fixture = include_bytes!("../tests/fixtures/proposal-slide-props.pptx");
+        let session = DeckSession::open(fixture, 7128).unwrap();
+        let metadata = session.session_metadata().unwrap();
+        let context = EditCtx::local("title-placeholder");
+        session
+            .insert_slide_with_placeholders(&context, 1, Some(&metadata.layouts[0].part_path))
+            .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let story = &snapshot.slides[1].shapes[0].text_stories[0];
+        session
+            .insert_text(&context, &story.id, 0, "中文", &TextStyle::default())
+            .unwrap();
+        session
+            .format_text(
+                &context,
+                &story.id,
+                0,
+                2,
+                &TextStylePatch {
+                    font_family: Some("Microsoft YaHei".to_owned()),
+                    ..TextStylePatch::default()
+                },
+            )
+            .unwrap();
+
+        let saved = session.save().unwrap();
+        let reopened = DeckSession::open(&saved, 7129).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        let slide = &snapshot.slides[1];
+        assert_eq!(slide.shapes.len(), 1);
+        assert_eq!(
+            slide.shapes[0]
+                .placeholder
+                .as_ref()
+                .and_then(|p| p.placeholder_type.as_deref()),
+            Some("title")
+        );
+        let bytes = reopened
+            .package()
+            .part_bytes(slide.source_part_path.as_deref().unwrap())
+            .unwrap();
+        let xml = std::str::from_utf8(bytes).unwrap();
+        let run_end = xml.find("<a:t>中文</a:t>").unwrap();
+        let run = &xml[xml[..run_end].rfind("<a:r>").unwrap()..run_end];
+        assert!(
+            run.contains(r#"<a:ea typeface="Microsoft YaHei"/>"#),
+            "{run}"
+        );
+    }
+
+    #[test]
+    fn insert_slide_with_placeholders_skips_master_footer_and_preserves_geometry() {
+        let mut package = pptx_parse::parse_pptx(include_bytes!(
+            "../tests/fixtures/proposal-slide-props.pptx"
+        ))
+        .unwrap();
+        let master = &mut package.masters[0];
+        master.shapes.push(ShapeNode::Shape(pptx_parse::Shape {
+            base: pptx_parse::ShapeBase {
+                id: 90,
+                name: "Footer Placeholder".to_owned(),
+                title: None,
+                description: None,
+                decorative: false,
+                hidden: false,
+                placeholder: Some(Placeholder {
+                    placeholder_type: Some("ftr".to_owned()),
+                    index: Some(1),
+                    orientation: None,
+                    size: None,
+                }),
+                transform: pptx_parse::ShapeTransform {
+                    x: 100_000,
+                    y: 6_000_000,
+                    width: 2_000_000,
+                    height: 300_000,
+                    ..pptx_parse::ShapeTransform::default()
+                },
+            },
+            geometry: "rect".to_owned(),
+            has_preset_geometry: true,
+            adjust_values: BTreeMap::new(),
+            paths: Vec::new(),
+            fill: None,
+            picture_fill: None,
+            use_bg_fill: false,
+            outline: None,
+            effects: None,
+            style: None,
+            text: None,
+        }));
+        let layout = &mut package.layouts[0];
+        if let Some(ShapeNode::Shape(title)) = layout.shapes.first_mut() {
+            title.geometry = "roundRect".to_owned();
+            title.has_preset_geometry = true;
+            title.adjust_values.insert("adj".to_owned(), 0.25);
+        }
+        // OOXML omits `type` on default `obj` content placeholders; a colliding master footer
+        // `idx` must not suppress it, whereas an explicit layout `ftr` placeholder is skipped.
+        layout.shapes.push(ShapeNode::Shape(pptx_parse::Shape {
+            base: pptx_parse::ShapeBase {
+                id: 91,
+                name: "Content Placeholder 2".to_owned(),
+                title: None,
+                description: None,
+                decorative: false,
+                hidden: false,
+                placeholder: Some(Placeholder {
+                    placeholder_type: None,
+                    index: Some(1),
+                    orientation: None,
+                    size: None,
+                }),
+                transform: pptx_parse::ShapeTransform {
+                    x: 100_000,
+                    y: 1_500_000,
+                    width: 4_000_000,
+                    height: 2_000_000,
+                    ..pptx_parse::ShapeTransform::default()
+                },
+            },
+            geometry: "rect".to_owned(),
+            has_preset_geometry: true,
+            adjust_values: BTreeMap::new(),
+            paths: Vec::new(),
+            fill: None,
+            picture_fill: None,
+            use_bg_fill: false,
+            outline: None,
+            effects: None,
+            style: None,
+            text: None,
+        }));
+        layout.shapes.push(ShapeNode::Shape(pptx_parse::Shape {
+            base: pptx_parse::ShapeBase {
+                id: 92,
+                name: "Footer Placeholder".to_owned(),
+                title: None,
+                description: None,
+                decorative: false,
+                hidden: false,
+                placeholder: Some(Placeholder {
+                    placeholder_type: Some("ftr".to_owned()),
+                    index: Some(11),
+                    orientation: None,
+                    size: None,
+                }),
+                transform: pptx_parse::ShapeTransform {
+                    x: 100_000,
+                    y: 6_000_000,
+                    width: 2_000_000,
+                    height: 300_000,
+                    ..pptx_parse::ShapeTransform::default()
+                },
+            },
+            geometry: "rect".to_owned(),
+            has_preset_geometry: true,
+            adjust_values: BTreeMap::new(),
+            paths: Vec::new(),
+            fill: None,
+            picture_fill: None,
+            use_bg_fill: false,
+            outline: None,
+            effects: None,
+            style: None,
+            text: None,
+        }));
+
+        let specs = layout_placeholder_specs(&package, Some(&package.layouts[0])).unwrap();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].geometry, "roundRect");
+        assert!(specs[0].adjust_values_json.is_some());
+        assert_eq!(specs[1].name, "Content Placeholder 2");
+
+        let ctr = default_placeholder_transform("ctrTitle", 12_192_000, 6_858_000);
+        let sub = default_placeholder_transform("subTitle", 12_192_000, 6_858_000);
+        assert!(ctr.y + ctr.height < sub.y);
     }
 }

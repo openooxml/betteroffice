@@ -617,10 +617,14 @@ impl Visit for RangeStart {
         let Self {
             node_type,
             id,
+            author,
+            date,
             name,
         } = self;
         collector.annotation(node_type, *id);
         collector.field("type", node_type);
+        collector.field("author", author);
+        collector.field("date", date);
         collector.field("name", name);
     }
 }

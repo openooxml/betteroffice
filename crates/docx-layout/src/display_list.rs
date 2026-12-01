@@ -983,6 +983,9 @@ pub struct GlyphRunPrimitive {
     pub small_caps: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Requested bold painted from a regular face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_bold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1598,7 +1601,7 @@ impl<'de> Deserialize<'de> for BuildInput {
     where
         D: serde::Deserializer<'de>,
     {
-        let wire = BuildInputWire::deserialize(deserializer)?;
+        let mut wire = BuildInputWire::deserialize(deserializer)?;
         let headers_footers = wire
             .headers_footers
             .clone()
@@ -1607,10 +1610,25 @@ impl<'de> Deserialize<'de> for BuildInput {
             .map_err(serde::de::Error::custom)?;
         let headers_footers_content = wire
             .headers_footers
+            .take()
             .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
             .transpose()
             .map_err(serde::de::Error::custom)?;
-        Ok(Self {
+        Ok(Self::from_wire(
+            wire,
+            headers_footers,
+            headers_footers_content,
+        ))
+    }
+}
+
+impl BuildInput {
+    fn from_wire(
+        wire: BuildInputWire,
+        headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
+        headers_footers_content: Option<HeadersFootersContentIn>,
+    ) -> Self {
+        Self {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
             stale_block_pruning_passes: 0,
@@ -1626,7 +1644,7 @@ impl<'de> Deserialize<'de> for BuildInput {
             comment_authors: wire.comment_authors,
             comment_threads: wire.comment_threads,
             unreadable: Vec::new(),
-        })
+        }
     }
 }
 
@@ -4431,6 +4449,7 @@ fn emit_text_watermark(
             all_caps: false,
             small_caps: false,
             hidden: false,
+            synthetic_bold: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -8472,9 +8491,8 @@ fn emit_line<'a>(
                     baseline - layout_height
                 };
                 if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) = serde_json::to_string(&inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ShapeBlockIn>(&s).ok())
+                    && let Some(shape_block) =
+                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
                 {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
@@ -9322,6 +9340,7 @@ fn glyph_run_primitive(
         all_caps: fmt.all_caps == Some(true),
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
+        synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),
@@ -14206,6 +14225,29 @@ pub fn build_display_list_value_with_fonts(
         .map_err(|e| format!("parse: {e}"))
         .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("parse: {e}")))?;
     Ok(build_display_list(&parsed, fonts))
+}
+
+pub(crate) fn build_display_list_from_layout(
+    mut wire: Value,
+    fonts: &ooxml_text::FontStore,
+) -> Result<DisplayList, String> {
+    normalize_integral_json_numbers(&mut wire);
+    let mut wire: BuildInputWire =
+        serde_json::from_value(wire).map_err(|error| format!("parse: {error}"))?;
+    let headers = wire.headers_footers.take();
+    let bands = headers
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    let content = headers
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    Ok(build_display_list(
+        &BuildInput::from_wire(wire, bands, content),
+        fonts,
+    ))
 }
 
 /// Build from the pagination arena already retained by the editing engine.

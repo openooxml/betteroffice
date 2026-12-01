@@ -17,6 +17,7 @@ use crate::document::{DocumentBody, extract_all_template_variables, parse_docume
 use crate::fonts::{FontTable, parse_font_table};
 use crate::header_footer::{HeaderFooter, parse_related_header_footers};
 use crate::media::{MediaFile, MediaScan, MediaTable, build_media_map_with_warnings};
+use crate::nesting::{scan_package, with_nesting_stack};
 use crate::notes::Note;
 use crate::numbering::{NumberingDefinitions, parse_numbering};
 use crate::paragraph::{HexIdAllocator, Paragraph};
@@ -212,10 +213,37 @@ pub fn parse_docx_s9_wire_parts_with_limits(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>), ParseError> {
+    parse_docx_s9_wire_parts_with_depth(data, options, limits)
+        .map(|(envelope, parts, _)| (envelope, parts))
+}
+
+#[doc(hidden)]
+pub fn parse_docx_s9_wire_parts_with_depth(
+    data: &[u8],
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, usize), ParseError> {
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
-    let envelope = parse_s9_package(&parts, data, options, limits, None, None)?
-        .expect("a whole body is never refused");
-    Ok((envelope, parts))
+    let (envelope, depth) = parse_s9_package(&parts, data, options, limits, None, None)?;
+    let envelope = envelope.ok_or_else(|| ParseError::Container("missing document body".into()))?;
+    Ok((envelope, parts, depth))
+}
+
+pub(crate) fn source_body_blocks(
+    parts: &[(String, Vec<u8>)],
+    data: Option<&[u8]>,
+    limits: &ParseLimits,
+) -> Option<Vec<BlockContent>> {
+    let options = S9ParseOptions {
+        source_ordinals: true,
+        parse_headers_footers: false,
+        parse_notes: false,
+        detect_variables: false,
+        ..Default::default()
+    };
+    let (parsed, _) =
+        parse_s9_package(parts, data.unwrap_or_default(), options, limits, None, None).ok()?;
+    Some(parsed?.document.package.document.content)
 }
 
 /// [`parse_docx_s9_wire_parts_with_limits`] leaving the media in the package:
@@ -237,10 +265,20 @@ pub fn parse_docx_s9_wire_with_media_table_bytes(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, MediaTable), ParseError> {
+    parse_docx_s9_wire_with_media_and_depth(data, options, limits)
+        .map(|(envelope, parts, table, _)| (envelope, parts, table))
+}
+
+#[doc(hidden)]
+pub fn parse_docx_s9_wire_with_media_and_depth(
+    data: PackageBytes,
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, MediaTable, usize), ParseError> {
     let (parts, table) = media_table_parts_bytes(&data)?;
-    let envelope = parse_s9_package(&parts, &data, options, limits, None, Some(&table))?
-        .expect("a whole body is never refused");
-    Ok((envelope, parts, table))
+    let (envelope, depth) = parse_s9_package(&parts, &data, options, limits, None, Some(&table))?;
+    let envelope = envelope.ok_or_else(|| ParseError::Container("missing document body".into()))?;
+    Ok((envelope, parts, table, depth))
 }
 
 /// The package's parts other than its media, inflated, and its media table.
@@ -324,7 +362,7 @@ pub fn parse_docx_s9_preview_from_parts_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 #[doc(hidden)]
@@ -362,7 +400,7 @@ pub fn parse_docx_s9_preview_from_parts_full_dom_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 /// [`parse_docx_s9_preview_from_parts`] with images naming their parts by
@@ -397,7 +435,7 @@ pub fn parse_docx_s9_preview_with_media_table_with_budget(
         paragraph_budget,
         false,
     )
-    .map(|preview| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
+    .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
 
 #[doc(hidden)]
@@ -409,6 +447,26 @@ pub fn parse_docx_preview_with_connectors(
     limits: &ParseLimits,
     paragraph_budget: Option<usize>,
 ) -> Result<Option<PreviewWithConnectors>, ParseError> {
+    parse_docx_preview_with_connectors_and_depth(
+        parts,
+        table,
+        blocks,
+        options,
+        limits,
+        paragraph_budget,
+    )
+    .map(|(preview, _)| preview)
+}
+
+#[doc(hidden)]
+pub fn parse_docx_preview_with_connectors_and_depth(
+    parts: &[(String, Vec<u8>)],
+    table: &MediaTable,
+    blocks: usize,
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+    paragraph_budget: Option<usize>,
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     parse_media_preview(
         parts,
         table,
@@ -428,7 +486,7 @@ fn parse_media_preview(
     limits: &ParseLimits,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
-) -> Result<Option<PreviewWithConnectors>, ParseError> {
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     if options.determinism_seed.is_none() || options.include_canonical {
         return Err(ParseError::Canonical(
             "parsing parts needs a determinism seed and no canonical envelope".to_owned(),
@@ -456,7 +514,7 @@ fn parse_s9_package(
     limits: &ParseLimits,
     body_blocks: Option<usize>,
     media_table: Option<&MediaTable>,
-) -> Result<Option<S9WireEnvelope>, ParseError> {
+) -> Result<(Option<S9WireEnvelope>, usize), ParseError> {
     parse_s9_package_impl(
         parts,
         data,
@@ -468,7 +526,7 @@ fn parse_s9_package(
         None,
         false,
     )
-    .map(|preview| preview.map(|(envelope, _, _)| envelope))
+    .map(|(preview, depth)| (preview.map(|(envelope, _, _)| envelope), depth))
 }
 
 fn validate_main_root(name: &str, namespace: Option<&str>, path: &str) -> Result<(), ParseError> {
@@ -500,13 +558,48 @@ fn parse_s9_package_impl(
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
-) -> Result<Option<PreviewWithConnectors>, ParseError> {
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     if media_table.is_some() && options.include_canonical {
         return Err(ParseError::Canonical(
             "a canonical envelope needs the media inflated".to_owned(),
         ));
     }
     let mut budget = ParseBudget::new(limits);
+    let document_path = crate::relationships::office_document_path(parts, &mut budget)?;
+    let depth = scan_package(parts, false);
+    with_nesting_stack(depth, || {
+        parse_s9_package_inner(
+            parts,
+            data,
+            options,
+            limits,
+            body_blocks,
+            media_table,
+            prefix_preview,
+            paragraph_budget,
+            capture_connectors,
+            document_path,
+            budget,
+            depth,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_s9_package_inner<'a>(
+    parts: &[(String, Vec<u8>)],
+    data: &[u8],
+    options: S9ParseOptions,
+    limits: &ParseLimits,
+    body_blocks: Option<usize>,
+    media_table: Option<&'a MediaTable>,
+    prefix_preview: bool,
+    paragraph_budget: Option<usize>,
+    capture_connectors: bool,
+    document_path: String,
+    mut budget: ParseBudget<'a>,
+    depth: usize,
+) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     budget.preview_connectors = capture_connectors.then(Default::default);
     if let Some(table) = media_table {
         budget.read_media_from(table);
@@ -514,7 +607,6 @@ fn parse_s9_package_impl(
     if options.source_ordinals {
         budget.record_source_ordinals();
     }
-    let document_path = crate::relationships::office_document_path(parts, &mut budget)?;
     let document_relationships_path = crate::relationships::relationship_part_path(&document_path);
 
     let settings = parse_settings(
@@ -584,14 +676,12 @@ fn parse_s9_package_impl(
     let mut warnings = crate::package_integrity::package_warnings(parts, media_table, limits);
     let (mut body, budget_stopped) = match document_part {
         Some((path, xml)) => {
-            let mut scanned_budget = body_blocks
-                .filter(|_| prefix_preview)
-                .map(|_| budget.clone());
             let mut legacy_partial = None;
             let prefix = if let Some(blocks) = body_blocks.filter(|_| prefix_preview) {
+                let mut scanned_budget = budget.clone();
                 match crate::document::streaming_body_cut_with_limit(
                     xml,
-                    scanned_budget.as_mut().unwrap(),
+                    &mut scanned_budget,
                     body_blocks.filter(|_| paragraph_budget.is_some()),
                 ) {
                     Ok(cut) => {
@@ -601,25 +691,25 @@ fn parse_s9_package_impl(
                                 cut.root_namespace.as_deref(),
                                 path,
                             )?;
-                            return Ok(None);
+                            return Ok((None, depth));
                         }
                         legacy_partial = paragraph_budget.map(|_| cut.partial);
                         let keep = blocks.saturating_mul(2).max(blocks.saturating_add(64));
-                        crate::document::body_prefix(xml, keep).map(|xml| (xml, keep))
+                        crate::document::body_prefix(xml, keep)
+                            .map(|xml| (xml, keep, scanned_budget))
                     }
                     _ => None,
                 }
             } else {
                 None
             };
-            let parsed = parse_xml(
-                prefix.as_ref().map_or(xml, |(xml, _)| xml.as_slice()),
-                path,
-                &mut budget,
-            )?;
-            if prefix.is_some() {
-                budget = scanned_budget.unwrap();
-            }
+            let (parsed, prefix_keep) = if let Some((prefix, keep, scanned_budget)) = prefix {
+                let parsed = parse_xml(&prefix, path, &mut budget)?;
+                budget = scanned_budget;
+                (parsed, Some(keep))
+            } else {
+                (parse_xml(xml, path, &mut budget)?, None)
+            };
             match parsed.root() {
                 Some(root) => {
                     let namespace = match root.namespace_prefix() {
@@ -629,7 +719,7 @@ fn parse_s9_package_impl(
                     .map(String::as_str);
                     validate_main_root(&root.name, namespace, path)?;
                     if body_blocks.is_some() && crate::document::refuses_a_body_cut(root) {
-                        return Ok(None);
+                        return Ok((None, depth));
                     }
                     budget.connector_story(path, None);
                     let mut parser = StoryParser {
@@ -645,10 +735,10 @@ fn parse_s9_package_impl(
                         ids: &mut ids,
                         part: path,
                     };
-                    if let Some((_, keep)) = &prefix {
+                    if let Some(keep) = prefix_keep {
                         let kept_children = root.child("w", "body").map_or(0, |body| {
                             body.child_elements()
-                                .take(*keep)
+                                .take(keep)
                                 .map(|child| {
                                     if matches!(child.local_name(), "customXml" | "smartTag") {
                                         crate::block::transparent_children(child, false).len()
@@ -896,22 +986,31 @@ fn parse_s9_package_impl(
         .filter(|(_, xml)| is_valid_utf8_xml_text(xml))
         .map(|(_, xml)| String::from_utf8_lossy(xml).into_owned());
 
-    Ok(Some((
-        S9WireEnvelope {
-            wire_version: 1,
-            document,
-            embedded_font_parts,
-            font_table_relationships_xml,
-            canonical_base64,
-            canonical_sha256,
-        },
-        budget_stopped,
-        budget
-            .preview_connectors
-            .map_or_else(BTreeMap::new, |sources| {
-                std::mem::take(&mut *sources.lock().unwrap())
-            }),
-    )))
+    let connectors = budget
+        .preview_connectors
+        .map(|sources| {
+            sources
+                .lock()
+                .map(|mut sources| std::mem::take(&mut *sources))
+                .map_err(|_| ParseError::Container("preview connectors unavailable".into()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok((
+        Some((
+            S9WireEnvelope {
+                wire_version: 1,
+                document,
+                embedded_font_parts,
+                font_table_relationships_xml,
+                canonical_base64,
+                canonical_sha256,
+            },
+            budget_stopped,
+            connectors,
+        )),
+        depth,
+    ))
 }
 
 /// Flags every paragraph whose ID repeats one earlier in the package,

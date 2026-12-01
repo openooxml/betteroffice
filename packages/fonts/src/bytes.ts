@@ -1,3 +1,4 @@
+import { acquire } from './asset-cache';
 import type { BundledFontFace } from './manifest';
 
 export class HttpFontError extends Error {
@@ -71,19 +72,55 @@ function validateByteLength(
   return bytes;
 }
 
+const sharedFetchTimeout = Symbol.for('betteroffice.fonts.shared-fetch-timeout');
+
 export async function readFontBytes(
   file: string,
   url: URL,
   timeoutMs?: number,
 ): Promise<ArrayBuffer> {
+  const href = url.href;
   const onDisk = readFileAsset(url);
   if (onDisk) return onDisk;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return fetchFontBytes(file, url, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
+  }
+  const lease = acquire(`bytes|${href}|${timeoutMs ?? ''}`);
+  try {
+    if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, new URL(href)));
+    const deadline = performance.now() + timeoutMs;
+    let remaining = timeoutMs;
+    for (;;) {
+      let startedFetch = false;
+      try {
+        return await lease.read(async () => {
+          startedFetch = true;
+          const signal = AbortSignal.timeout(remaining);
+          try {
+            return await fetchFontBytes(file, new URL(href), signal);
+          } catch (error) {
+            if (signal.aborted && error === signal.reason) throw { [sharedFetchTimeout]: error };
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (typeof error !== 'object' || error === null || !(sharedFetchTimeout in error)) throw error;
+        remaining = deadline - performance.now();
+        if (startedFetch || remaining <= 0) throw error[sharedFetchTimeout];
+      }
+    }
+  } finally {
+    lease.release();
+  }
+}
+
+async function fetchFontBytes(file: string, url: URL, signal?: AbortSignal): Promise<ArrayBuffer> {
   const response = await fetch(
     url,
-    timeoutMs === undefined
+    signal === undefined
       ? undefined
       : {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal,
           credentials: 'omit',
           referrerPolicy: 'no-referrer',
         },

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use docx_parse::serializer::{XmlWriter, js_number};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -48,12 +49,13 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         .get_map(crate::identity::SESSION)
         .expect("session root is declared by EditingDoc::new");
     let previous = session.get(&txn, OPAQUE_SEQUENCES);
+    let depth = document.package_depth.get();
     if let Some(seeded) = seeded {
-        debug_assert_eq!(seeded, holds_sequence_fields(&txn));
+        debug_assert_eq!(seeded, holds_sequence_fields(&txn, depth));
     }
     if previous.is_none()
         && names.is_empty()
-        && !seeded.unwrap_or_else(|| holds_sequence_fields(&txn))
+        && !seeded.unwrap_or_else(|| holds_sequence_fields(&txn, depth))
     {
         return;
     }
@@ -91,7 +93,7 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
 
 /// Whether a story embeds anything that names a SEQ field (a field instruction, nested
 /// sequence names, shape text). A document without one seeds exactly as before.
-fn holds_sequence_fields<T: ReadTxn>(txn: &T) -> bool {
+fn holds_sequence_fields<T: ReadTxn>(txn: &T, depth: usize) -> bool {
     let Some(stories) = txn.get_map(crate::STORIES) else {
         return false;
     };
@@ -117,7 +119,7 @@ fn holds_sequence_fields<T: ReadTxn>(txn: &T) -> bool {
         let mut values = vec![any];
         while let Some(value) = values.pop() {
             match value {
-                Any::String(text) if names_sequence(text) => return true,
+                Any::String(text) if names_sequence(text, depth) => return true,
                 Any::Array(items) => values.extend(items.iter()),
                 Any::Map(entries) => values.extend(entries.values()),
                 _ => {}
@@ -129,7 +131,10 @@ fn holds_sequence_fields<T: ReadTxn>(txn: &T) -> bool {
 
 /// Whether the embed values a fresh seed writes hold a string with SEQ, as
 /// [`holds_sequence_fields`] reads them back; `None` for ops a seed never writes.
-fn seeded_sequence_fields<'a>(ops: impl IntoIterator<Item = &'a RawOp>) -> Option<bool> {
+fn seeded_sequence_fields<'a>(
+    ops: impl IntoIterator<Item = &'a RawOp>,
+    depth: usize,
+) -> Option<bool> {
     let mut found = false;
     for op in ops {
         match op {
@@ -147,7 +152,7 @@ fn seeded_sequence_fields<'a>(ops: impl IntoIterator<Item = &'a RawOp>) -> Optio
                     !payload.iter().any(|(key, _)| key == crate::KIND_KEY) && kind.contains("SEQ");
                 while !found && let Some(value) = values.pop() {
                     match value {
-                        Any::String(text) => found = names_sequence(text),
+                        Any::String(text) => found = names_sequence(text, depth),
                         Any::Array(items) => values.extend(items.iter()),
                         Any::Map(entries) => values.extend(entries.values()),
                         _ => {}
@@ -163,14 +168,14 @@ fn seeded_sequence_fields<'a>(ops: impl IntoIterator<Item = &'a RawOp>) -> Optio
 }
 
 /// Whether an embed string names SEQ, leaving out the run a complex field keeps as read.
-fn names_sequence(text: &str) -> bool {
+fn names_sequence(text: &str, depth: usize) -> bool {
     if !text.contains("SEQ") {
         return false;
     }
     if !text.contains("\"sourceRunXml\"") {
         return true;
     }
-    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut value) = docx_parse::json::reparse_scanned_model::<Value>(text, depth) else {
         return true;
     };
     drop_field_runs(&mut value);
@@ -264,6 +269,7 @@ struct StoryOptions {
 }
 
 struct LoweringContext {
+    package_depth: usize,
     styles: StyleResolver,
     theme: Option<Value>,
     source_json: Arc<BTreeMap<String, String>>,
@@ -2547,7 +2553,8 @@ fn marks_to_attrs(marks: &[Mark]) -> JsonObject {
                 drop_nulls(json!({
                     "id": get("revisionId"),
                     "author": get("author"),
-                    "date": get("date")
+                    "date": get("date"),
+                    "isMovePair": get("isMovePair").as_bool().filter(|value| *value),
                 })),
             );
         } else {
@@ -2913,11 +2920,39 @@ fn structured_field_result(field_value: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
+pub(crate) fn is_closed_pageref(value: &Value) -> bool {
+    value["type"] == "complexField"
+        && value["fieldType"] == "PAGEREF"
+        && ["structuredCode", "structuredResult"]
+            .into_iter()
+            .all(|key| part_block_count(value, key) == Some(None))
+}
+
+pub(crate) fn unlinked_toc_entry_runs(value: &Value) -> Option<&[Value]> {
+    if value["type"] != "complexField"
+        || value["fieldType"] != "TOC"
+        || part_block_count(value, "structuredCode")?.is_some()
+        || part_block_count(value, "structuredResult")?.is_none()
+    {
+        return None;
+    }
+    let (page, label) = structured_field_result(value)?.split_last()?;
+    (is_closed_pageref(page)
+        && label.last()?.get("content")?.as_array()?.last()?["type"] == "tab"
+        && label.iter().all(|run| {
+            run["type"] == "run"
+                && array(run.get("content"))
+                    .iter()
+                    .all(|item| matches!(item["type"].as_str(), Some("text" | "tab")))
+        }))
+    .then_some(label)
+}
+
 fn field_result_runs(field_value: &Value, projected: bool) -> &[Value] {
-    if projected {
-        structured_field_result(field_value).unwrap_or(&[])
-    } else {
-        flat_field_result(field_value)
+    match projected {
+        true if unlinked_toc_entry_runs(field_value).is_some() => &[],
+        true => structured_field_result(field_value).unwrap_or(&[]),
+        false => flat_field_result(field_value),
     }
 }
 
@@ -3733,6 +3768,7 @@ fn field_to_units(
     }
     let result = structured_field_result(value).unwrap_or(&[]);
     let code = array(field(field(Some(value), "structuredCode"), "inline"));
+    let entry_runs = unlinked_toc_entry_runs(value).map_or(0, |runs| runs.len());
     let projected_children = code
         .iter()
         .enumerate()
@@ -3747,6 +3783,9 @@ fn field_to_units(
     let mut children = Vec::new();
     for (index, child) in projected_children {
         let mut projected = match string(field(Some(child), "type")) {
+            Some("run") if index >= 0 && (index as usize) < entry_runs => {
+                run_to_units(child, style_formatting, styles, &[], source)
+            }
             Some("hyperlink") => {
                 opaque_sequences.extend(hyperlink_sequence_names(child));
                 hyperlink_to_units(
@@ -3806,6 +3845,17 @@ fn field_to_units(
             "resultProjection".to_owned(),
             json!({"id":projection_id, "children":children}),
         );
+    }
+    if ["structuredCode", "structuredResult"]
+        .iter()
+        .any(|key| matches!(part_block_count(value, key), Some(Some(_))))
+    {
+        let projection = if entry_runs > 0 {
+            "unlinkedToc"
+        } else {
+            "standard"
+        };
+        payload.insert("spanningFieldProjection".to_owned(), json!(projection));
     }
     units.push(embed_unit("field", payload, &marks, 1));
     units
@@ -4982,6 +5032,7 @@ fn paragraph_units(
     let mut opaque_sequences = Vec::new();
     let mut comment_marks = Vec::new();
     let mut raw_marks = Vec::new();
+    let mut move_range_starts = HashMap::new();
     let mut boundaries = Some(Vec::new());
     let mut unit_counts = Vec::new();
     let style_formatting = paragraph_style_formatting(paragraph, styles, extra_run_formatting);
@@ -4995,6 +5046,43 @@ fn paragraph_units(
                         unit: start,
                         start: string(field(Some(content), "type")) == Some("commentRangeStart"),
                         id: js_string(id),
+                    });
+                }
+            }
+            kind @ ("moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd"
+            | "moveToRangeEnd") => {
+                let element = match kind {
+                    "moveFromRangeStart" => "w:moveFromRangeStart",
+                    "moveToRangeStart" => "w:moveToRangeStart",
+                    "moveFromRangeEnd" => "w:moveFromRangeEnd",
+                    _ => "w:moveToRangeEnd",
+                };
+                if let Some(id) = field(Some(content), "id").and_then(Value::as_f64) {
+                    let range = (kind.starts_with("moveFrom"), js_number(id));
+                    let mut writer = XmlWriter::with_capacity(80);
+                    writer.start_element(element).attribute("w:id", &range.1);
+                    let assoc = if kind.ends_with("Start") {
+                        move_range_starts.insert(range, start);
+                        for (key, attribute) in [
+                            ("author", "w:author"),
+                            ("date", "w:date"),
+                            ("name", "w:name"),
+                        ] {
+                            if let Some(value) = string(field(Some(content), key)) {
+                                writer.attribute(attribute, value);
+                            }
+                        }
+                        Assoc::After
+                    } else if move_range_starts.get(&range) == Some(&start) {
+                        Assoc::After
+                    } else {
+                        Assoc::Before
+                    };
+                    writer.end_element();
+                    raw_marks.push(RawMark {
+                        unit: start,
+                        assoc,
+                        xml: writer.finish(),
                     });
                 }
             }
@@ -6235,12 +6323,12 @@ impl BlockCursor {
 }
 
 /// A field embed's data when it may span paragraphs.
-fn spanning_field_data(payload: &JsonObject) -> Option<Value> {
+fn spanning_field_data(payload: &JsonObject, depth: usize) -> Option<Value> {
     payload
         .get("fieldData")
         .and_then(Value::as_str)
         .filter(|data| data.contains("\"block"))
-        .and_then(|data| serde_json::from_str(data).ok())
+        .and_then(|data| docx_parse::json::reparse_scanned_model(data, depth).ok())
 }
 
 /// How many story blocks a field's structured code or result spans after the field's paragraph:
@@ -6276,7 +6364,12 @@ fn field_spans(data: &Value, blocks: &[Value], owner: usize) -> Option<(usize, u
 }
 
 /// The sequences of SEQ fields in the story blocks the fields of a paragraph span.
-fn spanned_sequence_names(units: &[InlineUnit], blocks: &[Value], owner: usize) -> Vec<String> {
+fn spanned_sequence_names(
+    units: &[InlineUnit],
+    blocks: &[Value],
+    owner: usize,
+    depth: usize,
+) -> Vec<String> {
     let mut names = Vec::new();
     for unit in units {
         let UnitContent::Embed { kind, payload } = &unit.content else {
@@ -6286,7 +6379,7 @@ fn spanned_sequence_names(units: &[InlineUnit], blocks: &[Value], owner: usize) 
             continue;
         }
         let Some((code, result)) =
-            spanning_field_data(payload).and_then(|data| field_spans(&data, blocks, owner))
+            spanning_field_data(payload, depth).and_then(|data| field_spans(&data, blocks, owner))
         else {
             continue;
         };
@@ -6315,6 +6408,7 @@ fn bind_field_result_blocks(
     owner: usize,
     after_owner: BlockCursor,
     table_ids: &mut BTreeMap<usize, String>,
+    depth: usize,
 ) {
     for unit in units {
         let UnitContent::Embed { kind, payload } = &mut unit.content else {
@@ -6331,7 +6425,7 @@ fn bind_field_result_blocks(
         {
             continue;
         }
-        let Some((start, count)) = spanning_field_data(payload)
+        let Some((start, count)) = spanning_field_data(payload, depth)
             .and_then(|data| cached_result_blocks(&data, blocks, owner))
         else {
             continue;
@@ -6368,6 +6462,7 @@ fn bind_field_code_blocks(
     blocks: &[Value],
     owner: usize,
     after_owner: BlockCursor,
+    depth: usize,
 ) {
     for unit in units {
         let UnitContent::Embed { kind, payload } = &mut unit.content else {
@@ -6377,7 +6472,7 @@ fn bind_field_code_blocks(
             continue;
         }
         let Some((code, result)) =
-            spanning_field_data(payload).and_then(|data| field_spans(&data, blocks, owner))
+            spanning_field_data(payload, depth).and_then(|data| field_spans(&data, blocks, owner))
         else {
             continue;
         };
@@ -6438,6 +6533,7 @@ fn record_field_span_blocks(
     blocks: &[Value],
     owner: usize,
     after_owner: BlockCursor,
+    depth: usize,
 ) {
     for unit in units {
         let UnitContent::Embed { kind, payload } = &mut unit.content else {
@@ -6447,7 +6543,7 @@ fn record_field_span_blocks(
             continue;
         }
         let Some((code, result)) =
-            spanning_field_data(payload).and_then(|data| field_spans(&data, blocks, owner))
+            spanning_field_data(payload, depth).and_then(|data| field_spans(&data, blocks, owner))
         else {
             continue;
         };
@@ -6918,6 +7014,7 @@ fn visit_story(
                     &units,
                     blocks,
                     block_index,
+                    context.package_depth,
                 ));
                 bind_field_result_blocks(
                     &mut units,
@@ -6926,9 +7023,24 @@ fn visit_story(
                     block_index,
                     cursor,
                     &mut result_table_ids,
+                    context.package_depth,
                 );
-                bind_field_code_blocks(&mut units, &story_id, blocks, block_index, cursor);
-                record_field_span_blocks(&mut units, &story_id, blocks, block_index, cursor);
+                bind_field_code_blocks(
+                    &mut units,
+                    &story_id,
+                    blocks,
+                    block_index,
+                    cursor,
+                    context.package_depth,
+                );
+                record_field_span_blocks(
+                    &mut units,
+                    &story_id,
+                    blocks,
+                    block_index,
+                    cursor,
+                    context.package_depth,
+                );
                 let unit_base = context.plans[plan_index].units.len();
                 context.plans[plan_index]
                     .comment_marks
@@ -7395,6 +7507,15 @@ pub(crate) fn parse_docx_package_with_digest(
     bytes: &[u8],
     digest: String,
 ) -> Result<(docx_parse::S9WireEnvelope, Vec<(String, Vec<u8>)>), String> {
+    parse_docx_package_with_digest_and_limits(bytes, digest, &docx_parse::ParseLimits::default())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_package_with_digest_and_limits(
+    bytes: &[u8],
+    digest: String,
+    limits: &docx_parse::ParseLimits,
+) -> Result<(docx_parse::S9WireEnvelope, Vec<(String, Vec<u8>)>), docx_parse::ParseError> {
     docx_parse::parse_docx_s9_wire_parts_with_limits(
         bytes,
         docx_parse::S9ParseOptions {
@@ -7402,13 +7523,13 @@ pub(crate) fn parse_docx_package_with_digest(
             determinism_seed: Some(digest),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        limits,
     )
-    .map_err(|error| error.to_string())
 }
 
 /// [`parse_docx_package_with_digest`] leaving the media in the package: an
 /// image names its part by a `media:{n}` token of the returned table.
+#[cfg(test)]
 pub(crate) fn parse_docx_package_with_media(
     bytes: PackageBytes,
     digest: String,
@@ -7417,32 +7538,58 @@ pub(crate) fn parse_docx_package_with_media(
         docx_parse::S9WireEnvelope,
         Vec<(String, Vec<u8>)>,
         docx_parse::media::MediaTable,
+        usize,
     ),
     String,
 > {
-    docx_parse::parse_docx_s9_wire_with_media_table_bytes(
+    parse_docx_package_with_depth(bytes, digest, &docx_parse::ParseLimits::default())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_package_with_depth(
+    bytes: PackageBytes,
+    digest: String,
+    limits: &docx_parse::ParseLimits,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        Vec<(String, Vec<u8>)>,
+        docx_parse::media::MediaTable,
+        usize,
+    ),
+    docx_parse::ParseError,
+> {
+    docx_parse::s9::parse_docx_s9_wire_with_media_and_depth(
         bytes,
         docx_parse::S9ParseOptions {
             source_ordinals: true,
             determinism_seed: Some(digest),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        limits,
     )
-    .map_err(|error| error.to_string())
 }
 
 /// [`parse_docx_for_edit`] plus the parts provenance resolves against.
 pub(crate) fn parse_docx_with_parts(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts), String> {
-    let (envelope, parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
+    parse_docx_with_parts_scanned(bytes)
+        .map(|(envelope, parts, _)| (envelope, parts))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_docx_with_parts_scanned(
+    bytes: &[u8],
+) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
+    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok((envelope, SourceParts::new(parts)))
+    )?;
+    let mut parts = SourceParts::new(parts);
+    parts.scanned_depth = Some(depth);
+    Ok((envelope, parts, depth))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -7466,8 +7613,9 @@ struct LoweredDocx {
 fn lower_docx(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
+    depth: usize,
 ) -> Result<LoweredDocx, String> {
-    lower_docx_with(envelope, parts, true)
+    lower_docx_with(envelope, parts, true, depth)
 }
 
 /// [`lower_docx`], without the retained source JSON that only seeded payloads carry when
@@ -7598,12 +7746,13 @@ fn lower_docx_with(
     mut envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
     payloads: bool,
+    depth: usize,
 ) -> Result<LoweredDocx, String> {
     envelope.document.package.media_entries.clear();
     let relationships = envelope.document.package.relationship_entries.clone();
     let mut referenced_fonts = BTreeSet::new();
     collect_font_table_fonts(&envelope, &mut referenced_fonts);
-    let mut script_fonts = ScriptFontUse::default();
+    let mut script_fonts = ScriptFontUse::new(depth);
     script_fonts.font_table(&envelope.document.package.font_table.fonts);
     let mut parsed = serde_json::to_value(&envelope.document).map_err(|error| error.to_string())?;
     resolve_seed_font_names(&mut parsed, &envelope.document.package.theme);
@@ -7615,8 +7764,8 @@ fn lower_docx_with(
     let source_json = if payloads && needs_source_json(&parsed) {
         let serialized =
             serde_json::to_string(&envelope.document).map_err(|error| error.to_string())?;
-        let mut ordered: OrderedValue =
-            serde_json::from_str(&serialized).map_err(|error| error.to_string())?;
+        let mut ordered: OrderedValue = docx_parse::json::reparse_scanned_model(&serialized, depth)
+            .map_err(|error| error.to_string())?;
         resolve_seed_ordered_fonts(&mut ordered, &envelope.document.package.theme);
         let mut values = BTreeMap::new();
         ordered.collect_source_json(&mut values);
@@ -7628,13 +7777,13 @@ fn lower_docx_with(
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
     let mut read = read_source(package, &parsed, parts);
-    let (mut context, roots) = lower_package(package, source_json);
+    let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
     read.provenance = std::mem::take(&mut context.provenance);
     read.seeded_comments = seeded_comments(&context.plans);
     if let Some(parts) = parts {
-        let comment_raw = comment_raw_sources(&context.styles, &read);
+        let comment_raw = comment_raw_sources(&context.styles, &read, depth);
         let represented = represented_controls(&context.plans, &read);
         read.resolve_sources(parts, comment_raw, &represented);
     }
@@ -7657,9 +7806,13 @@ pub(crate) fn seed_parsed_docx_with(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
 ) -> Result<Vec<String>, String> {
-    let mut lowered = lower_docx(envelope, parts)?;
-    lowered.script_fonts = None;
-    seed_lowered(document, lowered, None, SeedMedia::AsParsed, false).map(|fonts| fonts.referenced)
+    let depth = parts.map(SourceParts::package_depth).unwrap_or_default();
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        let mut lowered = lower_docx(envelope, parts, depth)?;
+        lowered.script_fonts = None;
+        seed_lowered(document, lowered, None, SeedMedia::AsParsed, false)
+            .map(|fonts| fonts.referenced)
+    })
 }
 
 /// The fonts a seeded document references, and those of them it names only
@@ -7744,7 +7897,12 @@ fn seed_lowered(
         )?,
     };
     let seeded = scan_sequences
-        .then(|| seeded_sequence_fields(batches.iter().flat_map(|(_, ops)| ops)))
+        .then(|| {
+            seeded_sequence_fields(
+                batches.iter().flat_map(|(_, ops)| ops),
+                context.package_depth,
+            )
+        })
         .flatten();
     let ctx = EditCtx::local(String::new(), String::new());
     document
@@ -7756,6 +7914,7 @@ fn seed_lowered(
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
         .map_err(|error| error.to_string())?;
+    document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
     document.set_media_sources(sources);
     read.pin(document, &ranges);
@@ -7811,8 +7970,8 @@ fn seed_lowered(
 
 /// Where the raw XML blocks of every source comment body sit in the comments part, as lowering
 /// the body into a story of its own records them.
-fn comment_raw_sources(styles: &StyleResolver, read: &ReadSource) -> Vec<RawSource> {
-    let mut context = scratch_context(styles.clone());
+fn comment_raw_sources(styles: &StyleResolver, read: &ReadSource, depth: usize) -> Vec<RawSource> {
+    let mut context = scratch_context(styles.clone(), depth);
     for comment in &read.comments {
         let story = format!("comment:{}", comment.id);
         context
@@ -7823,8 +7982,9 @@ fn comment_raw_sources(styles: &StyleResolver, read: &ReadSource) -> Vec<RawSour
     context.provenance.raw_sources
 }
 
-fn scratch_context(styles: StyleResolver) -> LoweringContext {
+fn scratch_context(styles: StyleResolver, depth: usize) -> LoweringContext {
     LoweringContext {
+        package_depth: depth,
         styles,
         theme: None,
         source_json: Arc::new(BTreeMap::new()),
@@ -7923,6 +8083,7 @@ pub(crate) fn seed_blocks(
         source
             .map(|source| source.styles.clone())
             .unwrap_or_default(),
+        doc.package_depth.get(),
     );
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
@@ -7956,10 +8117,10 @@ pub(crate) fn replica_source(
     parts: Vec<(String, Vec<u8>)>,
     bytes: PackageBytes,
     digest: String,
+    depth: usize,
 ) -> Result<(SourceMetadata, SourceIndex, Vec<String>), String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
     let LoweredDocx {
         mut context,
         referenced_fonts,
@@ -7967,8 +8128,8 @@ pub(crate) fn replica_source(
         relationships,
         read,
         ..
-    } = lower_docx_with(envelope, Some(&parts), false)?;
-    let mut index = build_source_index(
+    } = lower_docx_with(envelope, Some(&parts), false, depth)?;
+    let index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -7977,7 +8138,6 @@ pub(crate) fn replica_source(
         &relationships,
         std::mem::take(&mut context.paragraphs),
     );
-    index.projection_envelope = Some(projection_envelope);
     Ok((
         SourceMetadata {
             styles: context.styles,
@@ -7995,9 +8155,11 @@ pub(crate) fn replica_source(
 fn lower_package(
     package: &Value,
     source_json: BTreeMap<String, String>,
+    depth: usize,
 ) -> (LoweringContext, Vec<SourceRoot>) {
     let compatibility_mode = compatibility_mode_from_package(Some(package));
     let mut context = LoweringContext {
+        package_depth: depth,
         styles: StyleResolver::new(field(Some(package), "styles")),
         theme: field(Some(package), "theme").cloned(),
         source_json: Arc::new(source_json),
@@ -8204,23 +8366,26 @@ pub(crate) fn source_index(
     digest: Option<String>,
 ) -> Result<SourceIndex, String> {
     let digest = digest.unwrap_or_else(|| package_digest(&bytes));
-    let (envelope, parts, media) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
-    let ids = PackageIds::scan(&parts);
-    let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
-    let lowered = lower_docx(envelope, None)?;
-    let mut index = build_source_index(
-        bytes,
-        digest,
-        &parts,
-        ids,
-        lowered.roots,
-        &lowered.relationships,
-        lowered.context.paragraphs,
-    );
-    index.projection_envelope = Some(projection_envelope);
-    index.projection_media = Some(media);
-    Ok(index)
+    let (envelope, parts, _, depth) = parse_docx_package_with_depth(
+        bytes.clone(),
+        digest.clone(),
+        &docx_parse::ParseLimits::default(),
+    )
+    .map_err(|error| error.to_string())?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        let ids = PackageIds::scan(&parts);
+        let parts = SourceParts::new(parts);
+        let lowered = lower_docx(envelope, None, depth)?;
+        Ok(build_source_index(
+            bytes,
+            digest,
+            &parts,
+            ids,
+            lowered.roots,
+            &lowered.relationships,
+            lowered.context.paragraphs,
+        ))
+    })
 }
 
 /// Seeds every story of the parsed package, resolving source provenance against `parts`, and
@@ -8233,12 +8398,12 @@ pub(crate) fn seed_parsed_docx(
     bytes: PackageBytes,
     digest: String,
     media: SeedMedia<'_>,
+    depth: usize,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
-    let projection_envelope = Arc::new(envelope.clone());
-    let mut lowered = lower_docx(envelope, Some(&parts))?;
-    let mut index = build_source_index(
+    let mut lowered = lower_docx(envelope, Some(&parts), depth)?;
+    let index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -8247,7 +8412,6 @@ pub(crate) fn seed_parsed_docx(
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
     );
-    index.projection_envelope = Some(projection_envelope);
     seed_lowered(document, lowered, Some(index), media, true)
 }
 
@@ -8268,8 +8432,23 @@ pub fn seed_from_docx_with_generation(
     bytes: &[u8],
     generation: &str,
 ) -> Result<(), String> {
+    seed_from_docx_with_generation_and_limits(
+        document,
+        bytes,
+        generation,
+        &docx_parse::ParseLimits::default(),
+    )
+}
+
+#[doc(hidden)]
+pub fn seed_from_docx_with_generation_and_limits(
+    document: &EditingDoc,
+    bytes: &[u8],
+    generation: &str,
+    limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
-    seed_stories(document, bytes)?;
+    seed_stories_with_limits(document, bytes, limits)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -8291,6 +8470,7 @@ pub fn seed_from_parsed_docx(
     envelope: docx_parse::S9WireEnvelope,
     parts: Vec<(String, Vec<u8>)>,
     bytes: &[u8],
+    depth: usize,
 ) -> Result<(), String> {
     seed_parsed_docx(
         document,
@@ -8299,6 +8479,7 @@ pub fn seed_from_parsed_docx(
         PackageBytes::from(bytes),
         package_digest(bytes),
         SeedMedia::AsParsed,
+        depth,
     )?;
     document.begin_opening(None);
     Ok(())
@@ -8319,12 +8500,15 @@ pub fn seed_docx_preview(
     bytes: &[u8],
     blocks: usize,
 ) -> Result<bool, String> {
-    let Some((envelope, media, _, document_path, connectors)) =
-        parse_docx_preview(bytes.into(), blocks, None)?
+    let Some((envelope, media, _, document_path, connectors, depth)) =
+        parse_docx_preview(bytes.into(), blocks, None).map_err(|error| error.to_string())?
     else {
         return Ok(false);
     };
-    seed_preview_envelope(document, envelope, media, &document_path, connectors).map(|_| true)
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        seed_preview_envelope(document, envelope, media, &document_path, connectors, depth)
+            .map(|_| true)
+    })
 }
 
 /// The parse [`seed_docx_preview`] seeds from and the media its images name,
@@ -8340,12 +8524,13 @@ pub(crate) fn parse_docx_preview(
         bool,
         String,
         docx_parse::s9::PreviewConnectorSources,
+        usize,
     )>,
-    String,
+    docx_parse::ParseError,
 > {
-    let (parts, media) =
-        docx_parse::media_table_parts_bytes(&bytes).map_err(|error| error.to_string())?;
-    let envelope = docx_parse::s9::parse_docx_preview_with_connectors(
+    let (parts, media) = docx_parse::media_table_parts_bytes(&bytes)?;
+    let limits = docx_parse::ParseLimits::default();
+    let (envelope, depth) = docx_parse::s9::parse_docx_preview_with_connectors_and_depth(
         &parts,
         &media,
         blocks,
@@ -8354,25 +8539,23 @@ pub(crate) fn parse_docx_preview(
             determinism_seed: Some(PREVIEW_SEED.to_owned()),
             ..docx_parse::S9ParseOptions::default()
         },
-        &docx_parse::xml::ParseLimits::default(),
+        &limits,
         paragraph_budget,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let Some((envelope, budget_stopped, connectors)) = envelope else {
         return Ok(None);
     };
-    let limits = docx_parse::xml::ParseLimits::default();
     let document_path = docx_parse::relationships::office_document_path(
         &parts,
         &mut docx_parse::xml::ParseBudget::new(&limits),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     Ok(Some((
         envelope,
         media,
         budget_stopped,
         document_path,
         connectors,
+        depth,
     )))
 }
 
@@ -8385,8 +8568,9 @@ pub(crate) fn seed_preview_envelope(
     media: docx_parse::media::MediaTable,
     document_path: &str,
     connectors: docx_parse::s9::PreviewConnectorSources,
+    depth: usize,
 ) -> Result<SeededFonts, String> {
-    let mut lowered = lower_docx(envelope, None)?;
+    let mut lowered = lower_docx(envelope, None, depth)?;
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -8460,7 +8644,8 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
     let fresh_seed = document.holds_nothing();
     let source = PackageBytes::from(bytes);
     let digest = package_digest(&source);
-    let (envelope, parts, media) = parse_docx_package_with_media(source.clone(), digest.clone())?;
+    let (envelope, parts, media, depth) =
+        parse_docx_package_with_media(source.clone(), digest.clone())?;
     seed_parsed_docx(
         document,
         envelope,
@@ -8471,6 +8656,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
             table: &media,
             layout_tokens: true,
         },
+        depth,
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -8478,22 +8664,35 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
 }
 
 pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), String> {
+    seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
+}
+
+fn seed_stories_with_limits(
+    document: &EditingDoc,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
-    let (envelope, parts, media) = parse_docx_package_with_media(bytes.clone(), digest.clone())?;
-    seed_parsed_docx(
-        document,
-        envelope,
-        parts,
-        bytes,
-        digest,
-        SeedMedia::DataUrls {
-            table: &media,
-            layout_tokens: false,
-        },
-    )?;
-    document.install_media(media);
-    Ok(())
+    let (envelope, parts, media, depth) =
+        parse_docx_package_with_depth(bytes.clone(), digest.clone(), limits)
+            .map_err(|error| error.to_string())?;
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        seed_parsed_docx(
+            document,
+            envelope,
+            parts,
+            bytes,
+            digest,
+            SeedMedia::DataUrls {
+                table: &media,
+                layout_tokens: false,
+            },
+            depth,
+        )?;
+        document.install_media(media);
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -8511,7 +8710,7 @@ mod header_footer_alias_tests {
 
     fn main_seed(doc: &EditingDoc, bytes: &[u8]) -> Vec<String> {
         let envelope = parse_docx_for_edit(bytes).unwrap();
-        let mut lowered = lower_docx(envelope, None).unwrap();
+        let mut lowered = lower_docx(envelope, None, 0).unwrap();
         let stories = lowered
             .context
             .plans
@@ -8671,7 +8870,7 @@ mod tests {
         let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
         let LoweredDocx {
             context, mut read, ..
-        } = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None).unwrap();
+        } = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
         let doc = EditingDoc::new(74102);
         let stories: Vec<String> = context
             .plans
@@ -8809,7 +9008,7 @@ mod tests {
     #[test]
     fn placeholder_delete_commit_preserves_single_transaction_seed_bytes() {
         let bytes = include_bytes!("../../../apps/demo/public/betteroffice-demo.docx");
-        let mut lowered = lower_docx(parse_docx_for_edit(bytes).unwrap(), None).unwrap();
+        let mut lowered = lower_docx(parse_docx_for_edit(bytes).unwrap(), None, 0).unwrap();
         let original = EditingDoc::new(1);
         original
             .create_empty_stories(
@@ -8836,7 +9035,7 @@ mod tests {
         seed_opaque_sequences(&original, &lowered.context.opaque_sequences, None);
 
         let split = EditingDoc::new(1);
-        let lowered = lower_docx(parse_docx_for_edit(bytes).unwrap(), None).unwrap();
+        let lowered = lower_docx(parse_docx_for_edit(bytes).unwrap(), None, 0).unwrap();
         seed_lowered(&split, lowered, None, SeedMedia::AsParsed, false).unwrap();
         assert_eq!(
             split.encode_state_as_update_v1(),
@@ -9065,6 +9264,7 @@ mod tests {
     /// The body seeded from `blocks`, with the sequences the seed keeps cached.
     fn lowered_body(blocks: &[Value]) -> (EditingDoc, Vec<String>) {
         let mut context = LoweringContext {
+            package_depth: 0,
             styles: StyleResolver::new(None),
             theme: None,
             source_json: Arc::new(BTreeMap::new()),
@@ -9464,7 +9664,7 @@ mod tests {
         ))
         .rel("rIdImage", "image", "media/image1.png")
         .bytes();
-        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None).unwrap();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
         let breaks: Vec<_> = lowered
             .read
             .provenance
@@ -9512,7 +9712,7 @@ mod tests {
             json!({"type":"paragraph","paraId":"code","content":[run("Code")]}),
             json!({"type":"paragraph","paraId":"result","content":[run("Result")]}),
         ];
-        bind_field_code_blocks(&mut units, "body", &blocks, 0, BlockCursor::default());
+        bind_field_code_blocks(&mut units, "body", &blocks, 0, BlockCursor::default(), 0);
         let UnitContent::Embed { payload, .. } = &units[0].content else {
             panic!("the field is an embed");
         };
@@ -9773,7 +9973,7 @@ mod tests {
         let data = Value::String(data.to_string());
         let payload = JsonObject::from([("fieldData".to_owned(), data)]);
         let mut units = [embed_unit("field", payload, &[], 1)];
-        bind_field_code_blocks(&mut units, "body", &blocks, 0, BlockCursor::default());
+        bind_field_code_blocks(&mut units, "body", &blocks, 0, BlockCursor::default(), 0);
         let UnitContent::Embed { payload, .. } = &units[0].content else {
             panic!("the field is an embed");
         };
@@ -11413,6 +11613,7 @@ mod tests {
     #[test]
     fn raw_blocks_seed_no_content_control_or_child_story() {
         let mut context = LoweringContext {
+            package_depth: 0,
             styles: StyleResolver::new(None),
             theme: None,
             source_json: Arc::new(BTreeMap::new()),
@@ -12164,7 +12365,7 @@ mod tests {
             let package = json!({ "document": { "content": [
                 table, continuation, { "type": "table", "rows": [] }
             ] } });
-            let (context, _) = lower_package(&package, BTreeMap::new());
+            let (context, _) = lower_package(&package, BTreeMap::new(), 0);
             assert_eq!(
                 context
                     .plans
@@ -12266,7 +12467,7 @@ mod tests {
             let expected = batches(context);
             for _ in 0..2 {
                 assert_eq!(
-                    batches(lower_package(&package, BTreeMap::new()).0),
+                    batches(lower_package(&package, BTreeMap::new(), 0).0),
                     expected
                 );
             }
@@ -12309,7 +12510,7 @@ mod tests {
         );
         let body = format!("{}{table}{}", paragraph("10000001"), paragraph("10000008"));
         let bytes = fixture::Package::new(&body).styles(&styles).bytes();
-        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None).unwrap();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
         assert_eq!(
             lowered
                 .context
@@ -12720,7 +12921,7 @@ mod tests {
             assert_eq!(value, &unshared[0].1);
             assert!(!Arc::ptr_eq(value, &unshared[0].1));
         }
-        let lowered = lower_docx(parse_docx_for_edit(&custom).unwrap(), None).unwrap();
+        let lowered = lower_docx(parse_docx_for_edit(&custom).unwrap(), None, 0).unwrap();
         let expected: Vec<HashMap<String, Any>> = lowered
             .context
             .plans
@@ -13438,6 +13639,7 @@ mod tests {
     #[test]
     fn comment_coverage_follows_overlapping_and_cross_paragraph_markers() {
         let mut context = LoweringContext {
+            package_depth: 0,
             styles: StyleResolver::new(None),
             theme: None,
             source_json: Arc::new(BTreeMap::new()),
@@ -13636,7 +13838,7 @@ mod shape_style_seed_tests {
         let bytes = package();
         let envelope = parse_docx_for_edit(&bytes).unwrap();
         let parsed = serde_json::to_value(&envelope).unwrap();
-        let lowered = lower_docx(envelope, None).unwrap();
+        let lowered = lower_docx(envelope, None, 0).unwrap();
         let mut expected = Vec::new();
         source_payloads(&parsed, &lowered.context.source_json, &mut expected);
         let native = EditingDoc::new(75370);
@@ -13700,7 +13902,7 @@ mod shape_style_seed_tests {
         for (doc, enabled) in [(&with, true), (&without, false)] {
             seed_lowered(
                 doc,
-                lower_docx(parse_docx_for_edit(&bytes).unwrap(), None).unwrap(),
+                lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap(),
                 None,
                 SeedMedia::AsParsed,
                 enabled,
