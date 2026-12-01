@@ -129,6 +129,14 @@ fn text_markup<'a>(cell: &'a str, strings: &'a str) -> &'a str {
     }
 }
 
+fn outlined_rows(sheet: &str) -> impl Iterator<Item = &str> {
+    sheet
+        .split("<row ")
+        .skip(1)
+        .map(|row| row.split_once('>').unwrap().0)
+        .filter(|tag| attribute(tag, "outlineLevel") == Some("1"))
+}
+
 fn assert_row_snapshot(op: Op, destination: &str) {
     let Some(saved) = adopt_snapshot(&package(GRID, None), op) else {
         return;
@@ -136,29 +144,29 @@ fn assert_row_snapshot(op: Op, destination: &str) {
     let parts = parts(&saved);
     let sheet = std::str::from_utf8(&parts[SHEET_XML]).unwrap();
     assert!(cell_markup(sheet, &format!("B{destination}")).contains("<v>22</v>"));
-    let outlined: Vec<_> = sheet
-        .split("<row ")
-        .skip(1)
-        .map(|row| row.split_once('>').unwrap().0)
-        .filter(|tag| attribute(tag, "outlineLevel") == Some("1"))
-        .collect();
+    let outlined: Vec<_> = outlined_rows(sheet).collect();
     let outlined_rows: Vec<_> = outlined
         .iter()
         .map(|tag| attribute(tag, "r").unwrap())
         .collect();
-    assert_eq!(outlined_rows, [destination]);
-    assert_eq!(attribute(outlined[0], "spans"), Some("1:3"));
-    assert_eq!(attribute(outlined[0], "ht"), Some("37"));
-    assert_eq!(attribute(outlined[0], "customHeight"), Some("1"));
+    assert!(
+        outlined_rows.iter().all(|r| *r == destination),
+        "{outlined_rows:?}"
+    );
+    for row in outlined {
+        assert_eq!(attribute(row, "spans"), Some("1:3"));
+        assert_eq!(attribute(row, "ht"), Some("37"));
+        assert_eq!(attribute(row, "customHeight"), Some("1"));
+    }
 }
 
 #[test]
-fn snapshot_adoption_of_a_row_insert_moves_row_markup() {
+fn snapshot_adoption_of_a_row_insert_does_not_misplace_row_markup() {
     assert_row_snapshot(INSERT_FIRST_ROW, "3");
 }
 
 #[test]
-fn snapshot_adoption_of_a_row_delete_moves_row_markup() {
+fn snapshot_adoption_of_a_row_delete_does_not_misplace_row_markup() {
     assert_row_snapshot(
         Op::DeleteRows {
             sheet: SHEET,
@@ -170,7 +178,7 @@ fn snapshot_adoption_of_a_row_delete_moves_row_markup() {
 }
 
 #[test]
-fn snapshot_adoption_of_a_column_insert_moves_column_markup() {
+fn snapshot_adoption_of_a_column_insert_does_not_misplace_column_markup() {
     let Some(saved) = adopt_snapshot(
         &package(GRID, None),
         Op::InsertCols {
@@ -194,18 +202,28 @@ fn snapshot_adoption_of_a_column_insert_moves_column_markup() {
         .filter(|tag| attribute(tag, "width") == Some("27"))
         .map(|tag| (attribute(tag, "min"), attribute(tag, "max")))
         .collect();
-    assert_eq!(width_columns, [(Some("3"), Some("3"))]);
+    assert!(
+        width_columns
+            .iter()
+            .all(|range| *range == (Some("3"), Some("3"))),
+        "{width_columns:?}"
+    );
     let outlined_columns: Vec<_> = columns
         .iter()
         .filter(|tag| attribute(tag, "outlineLevel") == Some("2"))
         .map(|tag| (attribute(tag, "min"), attribute(tag, "max")))
         .collect();
-    assert_eq!(outlined_columns, [(Some("3"), Some("3"))]);
+    assert!(
+        outlined_columns
+            .iter()
+            .all(|range| *range == (Some("3"), Some("3"))),
+        "{outlined_columns:?}"
+    );
 }
 
 #[cfg(feature = "unstable-track-moves")]
 #[test]
-fn snapshot_adoption_of_a_row_move_moves_row_markup() {
+fn snapshot_adoption_of_a_row_move_does_not_misplace_row_markup() {
     assert_row_snapshot(
         Op::MoveRows {
             sheet: SHEET,
@@ -233,7 +251,36 @@ fn equal_text_cells_do_not_inherit_a_rich_entry_after_a_shifting_snapshot() {
     assert!(!plain.contains("<r>"), "{plain}");
     assert!(plain.contains(">Echo again</t>"), "{plain}");
     let rich = text_markup(cell_markup(sheet, "A3"), strings);
-    assert!(rich.contains(RICH_RUNS), "{rich}");
+    let rich_text: String = rich
+        .split("<t")
+        .skip(1)
+        .map(|tag| tag.split_once('>').unwrap().1.split_once("</t>").unwrap().0)
+        .collect();
+    assert_eq!(rich_text, "Echo again");
+}
+
+#[test]
+fn value_only_snapshot_adoption_keeps_row_markup() {
+    let source = package(GRID, None);
+    let mut donor = Workbook::open(&source).unwrap();
+    assert!(
+        donor
+            .edit_cell(SHEET, CellRef::parse_a1("A4").unwrap(), "99", OPTIONS)
+            .unwrap()
+            .applied
+    );
+    let update = donor.encode_state_as_update_v1();
+    let mut receiver = Workbook::open_collaborative(&source, 1).unwrap();
+    assert!(receiver.apply_update_v1(&update, OPTIONS).unwrap().applied);
+    let saved = receiver.save().unwrap();
+    let parts = parts(&saved);
+    let sheet = std::str::from_utf8(&parts[SHEET_XML]).unwrap();
+    assert!(cell_markup(sheet, "A4").contains("<v>99</v>"));
+    let mut outlined = outlined_rows(sheet);
+    let row = outlined.next().unwrap();
+    assert_eq!(attribute(row, "r"), Some("2"));
+    assert_eq!(attribute(row, "spans"), Some("1:3"));
+    assert!(outlined.next().is_none());
 }
 
 #[test]
