@@ -1,4 +1,5 @@
 import type { EchoEntry } from '../../../../../../shared/office-session/commands/types';
+import { textScripts } from '../../../../../../shared/office-session/textScripts';
 import { drawGlyphRunPrimitive, GlyphCache, type GlyphRunPrimitive } from '@betteroffice/docx/layout/render';
 import {
   indexEchoGlyphSet, leadingWordWidth, placeEchoFaceGlyphs, placeEchoLine, type EchoGlyphIndex,
@@ -191,9 +192,13 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
     if (line.previousSlack !== undefined && text[0] !== context.text[0]) return undefined;
     // a line wrapped inside a word rewraps as the word grows or shrinks; one wrapped between East
     // Asian characters keeps its break only while its last character stays (a break after it may not be)
-    if (line.next && (text.match(/ *$/)?.[0] !== context.text.match(/ *$/)?.[0] ||
-      !text.endsWith(' ') && !line.next.startsWith(' ') &&
-      (!line.faces || /^[A-Za-z0-9]/.test(line.next) || [...text].at(-1) !== [...context.text].at(-1)))) return undefined;
+    if (line.next) {
+      const last = [...text].at(-1);
+      if (text.match(/ *$/)?.[0] !== context.text.match(/ *$/)?.[0] ||
+        !text.endsWith(' ') && !line.next.startsWith(' ') &&
+        (!line.faces || /^[A-Za-z0-9]/.test(line.next) || !last || last !== [...context.text].at(-1) ||
+          !isEastAsian(last))) return undefined;
+    }
     // the line keeps its height only while it holds the line metrics faces it had
     if (line.faces && (!faces || metricsOf(faces) !== lineMetrics)) return undefined;
     const faceKey = faces?.join(',') ?? '';
@@ -548,6 +553,12 @@ function applyIntent(draft: EchoDraft, intent: PeerlessTextIntent, line?: DocxCo
   next.faces = [...draft.faces.slice(0, from), ...faces, ...draft.faces.slice(to)];
   next.own = [...draft.own.slice(0, from), ...faces.map(() => true), ...draft.own.slice(to)];
   return next;
+}
+
+function isEastAsian(char: string): boolean {
+  const point = char.codePointAt(0)!;
+  return (point >= 0xffe0 && point <= 0xffe6) || (point >= 0x1aff0 && point <= 0x1b16f) ||
+    textScripts(char).some((script) => script.startsWith('cjk-'));
 }
 
 function simpleText(text: string): boolean {

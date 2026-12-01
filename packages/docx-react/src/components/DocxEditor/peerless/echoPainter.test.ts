@@ -188,6 +188,9 @@ test('echo declines appending a word that joins the next line first word', () =>
   expect(painter.preview({ kind: 'insertText', payload: { text: 'x' } })).toBeUndefined();
 });
 
+const wrappedFilenameSet = { ...testEchoGlyphSet, advances: [...testEchoGlyphSet.alphabet]
+  .map((char) => char === 'a' ? 900 : char === ' ' || char === '-' ? 300 : 1000) };
+
 test('single-font echo declines edits inside aaaaaaaaaa wrapped before .png', () => {
   const text = 'aaaaaaaaaa';
   const base = context();
@@ -198,10 +201,18 @@ test('single-font echo declines edits inside aaaaaaaaaa wrapped before .png', ()
     selection: { anchorGrapheme: 5, focusGrapheme: 5 },
     glyphs: testEchoGlyphLine({ right: 96, next: '.', nextWord: 10 }),
   };
-  const set = { ...testEchoGlyphSet, advances: [...testEchoGlyphSet.alphabet]
-    .map((char) => char === 'a' ? 900 : char === ' ' || char === '-' ? 300 : 1000) };
   for (const separator of [' ', '-']) {
-    const { painter } = setup({}, [set], echo);
+    const { painter } = setup({}, [wrappedFilenameSet], echo);
+    expect(painter.preview({ kind: 'insertText', payload: { text: separator } })).toBeUndefined();
+  }
+});
+
+test('routed echo declines edits inside aaaaaaaaaa wrapped before .png', () => {
+  const text = 'aaaaaaaaaa';
+  const echo = faceContext(1, text, Array<number>(text.length).fill(0), 5,
+    { right: 96, next: '.', nextFace: 0, nextWord: 10 });
+  for (const separator of [' ', '-']) {
+    const { painter } = setup({}, [wrappedFilenameSet, hangulSet()], echo);
     expect(painter.preview({ kind: 'insertText', payload: { text: separator } })).toBeUndefined();
   }
 });
@@ -864,12 +875,11 @@ test('a table cell line paints inside the clip the page raster paints its text w
 });
 
 test('a line wrapped between East Asian characters keeps its break only while its last character stays', () => {
-  // the line wraps before 가 with no space: a break may follow a syllable, not every character
-  const wrapped = (caret: number, next: string) => faceSetup('ab', [0, 0], caret, { next, nextFace: next === '가' ? 1 : 0 });
-  expect(wrapped(1, '가').painter.preview(insert('x'))).toBeDefined();
-  expect(wrapped(1, '가').painter.preview({ kind: 'deleteBackward', payload: {} })).toBeDefined();
-  expect(wrapped(2, '가').painter.preview(insert('x'))).toBeUndefined();
-  expect(wrapped(2, '가').painter.preview({ kind: 'deleteBackward', payload: {} })).toBeUndefined();
+  const wrapped = (caret: number, next: string) => faceSetup('가나', [1, 1], caret, { next, nextFace: next === '다' ? 1 : 0 });
+  expect(wrapped(1, '다').painter.preview(insert('다'))).toBeDefined();
+  expect(wrapped(1, '다').painter.preview({ kind: 'deleteBackward', payload: {} })).toBeDefined();
+  expect(wrapped(2, '다').painter.preview(insert('다'))).toBeUndefined();
+  expect(wrapped(2, '다').painter.preview({ kind: 'deleteBackward', payload: {} })).toBeUndefined();
   // a word wrapped before a letter grows into the next line's word
-  expect(wrapped(1, 'c').painter.preview(insert('x'))).toBeUndefined();
+  expect(wrapped(1, 'c').painter.preview(insert('다'))).toBeUndefined();
 });
