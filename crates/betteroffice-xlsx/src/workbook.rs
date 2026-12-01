@@ -16,6 +16,7 @@ mod geometry;
 mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod preserved_fragments;
+mod proposal_preview;
 mod proposals;
 pub(crate) mod reads;
 pub(crate) mod recovery;
@@ -34,7 +35,7 @@ use self::hidden_sizes::{
     AuthoredDimensions, HiddenSizes, LocalDimensions, adopt_authored_sizes,
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
 };
-use self::proposals::proposal_edit_is_stale;
+use self::proposals::{StagedProposal, proposal_edit_is_stale};
 use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
@@ -2126,17 +2127,8 @@ impl Workbook {
         names: FormulaNames<'_>,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
-        let sheet_ref = self.sheet(sheet)?;
-        let (input, is_formula) = match sheet_ref.cell(cell) {
-            Some(stored) => match &stored.formula {
-                Some(formula) => (format!("={}", display_formula(formula, names)), true),
-                None => (
-                    value_to_input(&self.model, sheet, cell, &stored.value),
-                    false,
-                ),
-            },
-            None => (String::new(), false),
-        };
+        self.sheet(sheet)?;
+        let (input, is_formula) = shown_input(&self.model, sheet, cell, names);
         Ok(CellEdit {
             cell,
             input,
@@ -3716,14 +3708,7 @@ impl Workbook {
         force: bool,
         options: CalculationOptions,
     ) -> Result<ProposalAcceptance> {
-        let proposal = self
-            .proposals
-            .list()
-            .iter()
-            .find(|proposal| proposal.id == id)
-            .cloned()
-            .ok_or_else(|| Error::ProposalNotFound(id.to_string()))?;
-
+        let proposal = self.pending_proposal(id)?;
         if proposal.edits.is_empty() {
             self.proposals.remove(id);
             return Ok(ProposalAcceptance {
@@ -3731,72 +3716,13 @@ impl Workbook {
                 mutation: MutationResult::default(),
             });
         }
-
-        let stale: Vec<_> = proposal
-            .edits
-            .iter()
-            .filter(|edit| {
-                edit.stale == Some(true) || (!force && proposal_edit_is_stale(&self.model, edit))
-            })
-            .map(|edit| CellAddress {
-                sheet: SheetId(edit.sheet),
-                cell: CellRef::new(edit.row, edit.col),
-            })
-            .collect();
-        if !stale.is_empty() {
-            return Err(Error::StaleProposal(stale));
-        }
-
-        let mut touched = Vec::with_capacity(proposal.edits.len());
-        let mut ops = Vec::with_capacity(proposal.edits.len());
-        let mut per_op = Vec::with_capacity(proposal.edits.len());
+        self.refuse_stale_proposal(&proposal, force)?;
         let mut preview = self.with_staged_model(WorkbookModel::clone);
-        let names = DefinedFunctionNames::new(&preview.defined_names);
-        for edit in &proposal.edits {
-            let sheet = SheetId(edit.sheet);
-            let cell = CellRef::new(edit.row, edit.col);
-            self.validate_target(sheet, cell)?;
-            self.ensure_cells_writable(sheet, [cell], ProtectedSheets::Refuse)?;
-            if edit.number_format.is_some() {
-                self.ensure_cells_formattable(sheet, ProtectedSheets::Refuse)?;
-            }
-            let (mut state, format) = edit_cell_state(
-                &preview,
-                &names,
-                sheet,
-                cell,
-                &edit.input,
-                options.now_serial,
-            );
-            state.formula = entered_formula(&preview, sheet, cell, state.formula)?;
-            let header = xlsx_ops::table_header_at(&preview.tables, sheet, cell).is_some();
-            validate_cell_input_state(&state, header)?;
-            if !cell_write_is_unchanged(&preview, sheet, cell, &state)? {
-                touched.push((sheet, cell, state.formula.clone()));
-                let op = Op::SetCell {
-                    sheet,
-                    at: cell,
-                    cell: state,
-                };
-                self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
-                let inverse = xlsx_ops::apply_in_place(&mut preview, &op)?.0;
-                per_op.push(inverse);
-                ops.push(op);
-            }
-            if let Some(format) = format {
-                per_op.push(xlsx_ops::apply_in_place(&mut preview, &format)?.0);
-                ops.push(format);
-            }
-            if let Some(format) = &edit.number_format {
-                let op = Op::SetRangeNumberFormat {
-                    sheet,
-                    range: CellRange::new(cell, cell),
-                    format: format.clone(),
-                };
-                per_op.push(xlsx_ops::apply_in_place(&mut preview, &op)?.0);
-                ops.push(op);
-            }
-        }
+        let StagedProposal {
+            touched,
+            ops,
+            inverses: per_op,
+        } = self.stage_proposal(&proposal, &mut preview, options)?;
         if ops.is_empty()
             || self.with_staged_model(|model| models_semantically_equal(&preview, model))
         {
@@ -4362,19 +4288,7 @@ impl Workbook {
             validate_range(range)?;
         }
         let geometry = self.sheet_geometry(sheet)?;
-        let mut viewport = match options.range {
-            Some(range) => viewport_for_range_with_geometry(&geometry, range),
-            None => viewport_for_used_range_with_geometry(sheet_ref, &geometry, |grown| {
-                renderable(sheet_ref, &geometry, grown, options.scale)
-            }),
-        };
-        viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
-        viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
-        validate_viewport(&viewport)?;
-        let width = ((viewport.width * options.scale).ceil() as u32).max(1);
-        let height = ((viewport.height * options.scale).ceil() as u32).max(1);
-        validate_render_size(width, height)?;
-        validate_display_region(sheet_ref, &geometry, &viewport)?;
+        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
@@ -7716,6 +7630,22 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+/// The input a cell shows for editing, and whether it is a formula.
+fn shown_input(
+    model: &WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+) -> (String, bool) {
+    match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
+        Some(stored) => match &stored.formula {
+            Some(formula) => (format!("={}", display_formula(formula, names)), true),
+            None => (value_to_input(model, sheet, cell, &stored.value), false),
+        },
+        None => (String::new(), false),
+    }
+}
+
 fn value_to_input(
     workbook: &WorkbookModel,
     sheet: SheetId,
@@ -8070,6 +8000,28 @@ fn renderable(sheet: &Sheet, geometry: &GridGeometry, viewport: &Viewport, scale
     let height = ((viewport.height * scale).ceil() as u32).max(1);
     validate_render_size(width, height).is_ok()
         && validate_display_region(sheet, geometry, viewport).is_ok()
+}
+
+/// The viewport `options` render of `sheet`, and its size in pixels.
+fn png_viewport(
+    sheet: &Sheet,
+    geometry: &GridGeometry,
+    options: &RenderOptions,
+) -> Result<(Viewport, u32, u32)> {
+    let mut viewport = match options.range {
+        Some(range) => viewport_for_range_with_geometry(geometry, range),
+        None => viewport_for_used_range_with_geometry(sheet, geometry, |grown| {
+            renderable(sheet, geometry, grown, options.scale)
+        }),
+    };
+    viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
+    viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
+    validate_viewport(&viewport)?;
+    let width = ((viewport.width * options.scale).ceil() as u32).max(1);
+    let height = ((viewport.height * options.scale).ceil() as u32).max(1);
+    validate_render_size(width, height)?;
+    validate_display_region(sheet, geometry, &viewport)?;
+    Ok((viewport, width, height))
 }
 
 fn validate_render_size(width: u32, height: u32) -> Result<()> {
