@@ -4980,9 +4980,11 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
         .filter(|run| !matches!(run, Run::Text(text) if text.text.is_empty()))
         .collect();
     let image_only = !non_empty.is_empty()
-        && non_empty
-            .iter()
-            .all(|run| matches!(run, Run::Image(_) | Run::Reserved(_)));
+        && non_empty.iter().all(|run| match run {
+            Run::Image(image) => image.inline_math.is_none(),
+            Run::Reserved(_) => true,
+            _ => false,
+        });
     if !image_only {
         return extent.total_height;
     }
@@ -8011,6 +8013,43 @@ mod tests {
             let measured = measure_table(&mut table, 100.0, &MeasurementConfig::default()).unwrap();
             assert_eq!(measured.rows[0].height, expected);
             assert_eq!(measured.rows[0].cells[0].height, expected);
+        }
+    }
+
+    #[test]
+    fn inline_math_only_cells_keep_the_measured_paragraph_height() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        for (pitch, multiplier, height, depth) in
+            [(Some(24.0), 0.5, 32.0, 10.0), (None, 1.0, 8.0, 2.0)]
+        {
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":"table", "columnWidths":[100],
+                "rows":[{"id":"row", "cells":[{
+                    "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                    "blocks":[{"kind":"paragraph","id":"equation",
+                        "attrs":{"docGridPitchPx":pitch,
+                            "spacing":{"line":multiplier,"lineUnit":"multiplier","lineRule":"auto"}},
+                        "runs":[{"kind":"image","src":"","width":30,"height":height,
+                            "baselineDepth":depth,"inlineMath":{
+                                "width":30,"ascent":height - depth,"depth":depth,"items":[]
+                            }}]}]
+                }]}]
+            }))
+            .unwrap();
+            let measured = measure_table(&mut table, 100.0, &config).unwrap();
+            let row = &measured.rows[0];
+            let [BlockExtent::Paragraph(paragraph)] = row.cells[0].blocks.as_slice() else {
+                panic!("expected one paragraph extent");
+            };
+            assert_eq!(paragraph.lines.len(), 1);
+            if pitch.is_some() {
+                assert_eq!(paragraph.total_height, 24.0);
+            } else {
+                assert!(paragraph.total_height > height);
+            }
+            assert_eq!(row.height, paragraph.total_height, "pitch {pitch:?}");
         }
     }
 
