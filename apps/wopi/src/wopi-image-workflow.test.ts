@@ -19,6 +19,7 @@ type Step = {
 };
 type Job = {
   if?: string;
+  "runs-on"?: string;
   uses?: string;
   needs?: string | string[];
   outputs?: Record<string, string>;
@@ -166,6 +167,14 @@ describe("wopi-image workflow", () => {
     expect(smoke!.run).toMatch(/-v\s+"\$[A-Za-z_]+:\/data"/);
     expect(JSON.stringify(build)).not.toContain("packages: write");
     expect(JSON.stringify(build)).not.toContain("ghcr.io");
+  });
+
+  test("keeps the build GitHub-hosted by default and on forks, with an override for other runs", () => {
+    const workflow = loadWorkflow(wopiWorkflowPath);
+    expect(workflow.jobs.build!["runs-on"]).toBe(
+      "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_WOPI_RUNNER || 'ubuntu-latest' }}",
+    );
+    expect(workflow.jobs.publish!["runs-on"]).toBe("ubuntu-latest");
   });
 
   test("publishes multi-arch to ghcr only behind the repository variable", () => {

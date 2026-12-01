@@ -4949,20 +4949,19 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
     else {
         return extent_height(measure);
     };
-    if paragraph
-        .attrs
-        .as_ref()
-        .is_some_and(|attrs| attrs.leading_inline_box.is_some())
-    {
+    let attrs = paragraph.attrs.as_ref();
+    if attrs.is_some_and(|attrs| attrs.leading_inline_box.is_some()) {
         return extent.total_height;
     }
+    let [line] = extent.lines.as_slice() else {
+        return extent.total_height;
+    };
     let non_empty: Vec<_> = paragraph
         .runs
         .iter()
         .filter(|run| !matches!(run, Run::Text(text) if text.text.is_empty()))
         .collect();
-    let image_only = extent.lines.len() == 1
-        && !non_empty.is_empty()
+    let image_only = !non_empty.is_empty()
         && non_empty
             .iter()
             .all(|run| matches!(run, Run::Image(_) | Run::Reserved(_)));
@@ -4979,22 +4978,23 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
             _ => None,
         })
         .fold(0.0_f64, f64::max);
-    let spacing = paragraph
-        .attrs
-        .as_ref()
-        .and_then(|attrs| attrs.spacing.as_ref());
-    // A multiple rule adds its room below an image alone on its line.
-    let added = match synthetic_line_rule(spacing) {
-        Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240 => {
-            extent.lines.first().map_or(0.0, |line| {
-                (line.line_height - line.ascent - line.descent).max(0.0)
-            })
-        }
-        _ => 0.0,
+    let spacing = attrs.and_then(|attrs| attrs.spacing.as_ref());
+    let rule = synthetic_line_rule(spacing);
+    let grid_active = attrs.is_some_and(|attrs| {
+        attrs.snap_to_grid != Some(false)
+            && attrs
+                .doc_grid_pitch_px
+                .is_some_and(|pitch| pitch > 0.0 && pitch <= 100_000.0)
+    }) && matches!(rule, None | Some(LineSpacingRule::Auto { .. }));
+    let content_height = if grid_active && line.synthetic_fallback != Some(true) {
+        line.line_height.max(image_height) + line.float_skip_before.unwrap_or(0.0)
+    } else if matches!(rule, Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240) {
+        image_height + (line.line_height - line.ascent - line.descent).max(0.0)
+    } else {
+        image_height
     };
     spacing.and_then(|value| value.before).unwrap_or(0.0)
-        + image_height
-        + added
+        + content_height
         + spacing.and_then(|value| value.after).unwrap_or(0.0)
 }
 
@@ -7994,6 +7994,51 @@ mod tests {
             assert_eq!(measured.rows[0].height, expected);
             assert_eq!(measured.rows[0].cells[0].height, expected);
         }
+    }
+
+    #[test]
+    fn grid_snapped_image_paragraph_reserves_room_for_the_following_cell_block() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut block: LayoutBlock = serde_json::from_value(json!({
+            "kind":"table", "id":"table", "columnWidths":[100],
+            "rows":[{"id":"row", "cells":[{
+                "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                "blocks":[
+                    {"kind":"paragraph","id":"picture",
+                        "attrs":{"spacing":{"line":1.5,"lineUnit":"multiplier"}},
+                        "runs":[{"kind":"image","src":"","width":10,"height":20}]},
+                    {"kind":"paragraph","id":"caption","runs":[{"kind":"text","text":"Caption"}]}
+                ]
+            }]}]
+        }))
+        .unwrap();
+        crate::paragraph_spacing::resolve_doc_grid_pitch(&mut block, Some(24.0));
+        let BlockExtent::Table(table) = measure_block(&mut block, 100.0, &config).unwrap() else {
+            panic!("expected a table extent");
+        };
+        let row = &table.rows[0];
+        let [
+            BlockExtent::Paragraph(picture),
+            BlockExtent::Paragraph(caption),
+        ] = row.cells[0].blocks.as_slice()
+        else {
+            panic!("expected two paragraph extents");
+        };
+        assert_eq!(picture.lines[0].line_height, 36.0);
+        assert_eq!(caption.lines[0].line_height, 24.0);
+        let lines_height = picture
+            .lines
+            .iter()
+            .chain(&caption.lines)
+            .map(|line| line.line_height)
+            .sum::<f64>();
+        assert!(
+            row.height >= lines_height,
+            "{} < {lines_height}",
+            row.height
+        );
     }
 
     #[test]
