@@ -5,10 +5,11 @@ import { shardTestMatch } from '../shards';
 
 const root = resolve(import.meta.dirname, '../../..');
 const output = process.env.BETTEROFFICE_BROWSER_OUTPUT ?? resolve(root, '.source/e2e/browser');
+const pluginHostTests = /[\\/](?:plugin-host[\\/][^\\/]+|docx-echo-two-client)\.browser\.ts$/;
 
 export default defineConfig({
-  testDir: import.meta.dirname,
-  testMatch: shardTestMatch() ?? '*.browser.ts',
+  testDir: resolve(import.meta.dirname, '..'),
+  testMatch: shardTestMatch(undefined, file => pluginHostTests.test(file)) ?? pluginHostTests,
   outputDir: resolve(output, 'plugin-host-results'),
   reporter: [['list'], ['json', { outputFile: resolve(output, 'plugin-host-report.json') }]],
   fullyParallel: false,

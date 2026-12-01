@@ -11,7 +11,7 @@ const output =
 export default defineConfig({
   testDir: import.meta.dirname,
   testMatch: shardTestMatch() ?? '**/*.browser.ts',
-  testIgnore: 'plugin-host/**',
+  testIgnore: ['plugin-host/**', 'docx-echo-two-client.browser.ts'],
   outputDir: resolve(output, 'results'),
   reporter: [
     ['list'],
