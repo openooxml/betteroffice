@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { CanvasImageResolver, PaintFontCoverage, ProposalDiffSlide, ProposalStripEntry } from '@betteroffice/pptx';
 import { proposalImages, proposalPaintChanges } from './proposalImages';
@@ -44,7 +45,7 @@ function Thumbnail({ slideId, load, resolveImage, decodeImage, fontCoverage }: {
   return <canvas ref={canvas} aria-hidden="true" style={{ width: 128, display: 'block' }} />;
 }
 
-export function ProposalSlideStrip({ entries, selectedSlideId, load, onSelect, resolveImage, decodeImage, fontCoverage }: {
+export function ProposalSlideStrip({ entries, selectedSlideId, load, onSelect, resolveImage, decodeImage, fontCoverage, horizontal, activeButtonRef }: {
   entries: ProposalStripEntry[];
   selectedSlideId?: string | null;
   load(slideId: string): ProposalThumbnailPreview | Promise<ProposalThumbnailPreview>;
@@ -52,10 +53,13 @@ export function ProposalSlideStrip({ entries, selectedSlideId, load, onSelect, r
   resolveImage?: CanvasImageResolver;
   decodeImage?: (bytes: Uint8Array, message: string) => Promise<CanvasImageSource>;
   fontCoverage?: PaintFontCoverage;
+  horizontal?: boolean;
+  activeButtonRef?: Ref<HTMLButtonElement>;
 }) {
   const { t } = useProposalTranslation();
-  return <div aria-label={t('proposals.slideStrip')} data-testid="pptx-proposal-slide-strip">
+  return <div aria-label={t('proposals.slideStrip')} data-testid="pptx-proposal-slide-strip" style={horizontal ? { display: 'contents' } : undefined}>
     {entries.map((entry, index) => <button key={entry.slideId} type="button"
+      ref={selectedSlideId === entry.slideId ? activeButtonRef : undefined}
       data-testid={`pptx-proposal-slide-${entry.status}`} data-slide-id={entry.slideId}
       aria-label={t('proposals.previewSlide', { number: index + 1 })}
       aria-current={selectedSlideId === entry.slideId ? 'page' : undefined}
