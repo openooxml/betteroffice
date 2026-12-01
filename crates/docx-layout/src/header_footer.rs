@@ -78,7 +78,8 @@ fn borders_form_group(a: &ParagraphBorders, b: Option<&ParagraphBorders>) -> boo
 fn border_extent(edge: Option<&BorderStyle>) -> f64 {
     edge.filter(|edge| border_paints(edge.style.as_deref(), None, edge.width))
         .map_or(0.0, |edge| {
-            edge.space.unwrap_or(0.0) + edge.width.unwrap_or(1.0)
+            let extent = edge.space.unwrap_or(0.0).max(0.0) + edge.width.unwrap_or(1.0).max(0.0);
+            if extent.is_finite() { extent } else { 0.0 }
         })
 }
 
@@ -181,12 +182,12 @@ pub fn measure_header_footer(
     let mut flow = HeaderFooterFlow::default();
     let mut border_height = 0.0;
     let mut prev_borders = None;
-    let mut in_flow = blocks
-        .iter()
-        .zip(&measures)
-        .filter(|(block, _)| contributes_to_flow(block))
-        .peekable();
-    while let Some((block, measure)) = in_flow.next() {
+    let mut in_order = blocks.iter().zip(&measures).peekable();
+    while let Some((block, measure)) = in_order.next() {
+        if !contributes_to_flow(block) {
+            prev_borders = None;
+            continue;
+        }
         let (before, after) = block_spacing(block);
         flow.place(
             (extent_height(measure) - before - after).max(0.0),
@@ -201,7 +202,10 @@ pub fn measure_header_footer(
                 borders.top.as_ref()
             };
             border_height += border_extent(top);
-            let next_borders = in_flow.peek().and_then(|(block, _)| paragraph_borders(block));
+            let next_borders = in_order
+                .peek()
+                .filter(|(block, _)| contributes_to_flow(block))
+                .and_then(|(block, _)| paragraph_borders(block));
             if !borders_form_group(borders, next_borders) {
                 border_height += border_extent(borders.bottom.as_ref());
             }
@@ -1114,6 +1118,12 @@ mod tests {
             );
             assert_eq!(bordered.flow_height, plain.flow_height);
         }
+        let edge = json!({"style": "single", "width": 6, "space": -80});
+        let (negative, _, _) = header_footer_with_blocks(
+            kind,
+            vec![header_paragraph("title", json!({"top": edge, "bottom": edge}))],
+        );
+        assert_eq!(negative.flow_height - plain.flow_height, 12.0);
     }
 
     #[test]
