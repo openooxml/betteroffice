@@ -6081,6 +6081,7 @@ fn note_item_has_backlink(
 /// Returns `None`, leaving the page untouched, when its regions do not list `layout_page`'s
 /// backlinks one for one (by area, order and note id); otherwise whether an anchor changed.
 /// An unbuilt page shows no regions and has nothing to rewrite.
+#[doc(hidden)]
 pub fn refresh_note_region_anchors(
     page: &mut DisplayPage,
     layout_page: &crate::types::Page,
