@@ -67,7 +67,8 @@ jobs:
   build:
     name: Build WOPI image
     if: ${{ !inputs.publish }}
-    runs-on: ubuntu-latest
+    # Docker on self-hosted runners is unverified. Stay GitHub-hosted until a maintainer sets BO_CI_WOPI_RUNNER.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_WOPI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -85,7 +86,7 @@ jobs:
           load: true
           tags: betteroffice-wopi:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Smoke test image
         env:
@@ -212,7 +213,7 @@ jobs:
           sbom: true
           provenance: mode=max
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Attest build provenance
         if: steps.exists.outputs.exists == 'false'
