@@ -121,6 +121,7 @@ export function DocxEditorShell({
   sidebarOpen,
   documentShift = SIDEBAR_DOCUMENT_SHIFT,
   minLayoutWidth,
+  pageFitInsets,
   editorScrollLeft,
   expandedSidebarItem,
   trackedChanges,
@@ -158,6 +159,7 @@ export function DocxEditorShell({
   sidebarOpen: boolean;
   documentShift?: number;
   minLayoutWidth: number;
+  pageFitInsets?: { left: number; right: number };
   editorScrollLeft: number;
   expandedSidebarItem: string | null;
   trackedChanges: TrackedChangesResult['entries'];
@@ -258,8 +260,9 @@ export function DocxEditorShell({
                               top: 0,
                               // Must sit above the inline HF editor so the ruler stays readable.
                               zIndex: Z_INDEX.ruler,
-                              paddingLeft: 20,
-                              paddingRight: 20 + (sidebarOpen ? documentShift * 2 : 0),
+                              paddingLeft: pageFitInsets?.left ?? 20,
+                              paddingRight: (pageFitInsets?.right ?? 20) + (sidebarOpen ? documentShift * 2 : 0),
+                              boxSizing: pageFitInsets ? 'border-box' : undefined,
                               minWidth: minLayoutWidth,
                               transition: 'padding 0.2s ease',
                             }}
@@ -282,6 +285,8 @@ export function DocxEditorShell({
                               position: 'relative',
                               flex: 1,
                               minWidth: 0,
+                              marginLeft: pageFitInsets?.left,
+                              marginRight: pageFitInsets?.right,
                             }}
                             onMouseDown={onEditorBgMouseDown}
                             onContextMenu={onEditorContextMenu}
@@ -292,7 +297,7 @@ export function DocxEditorShell({
                               <div
                                 style={{
                                   position: 'absolute',
-                                  left: 0,
+                                  left: pageFitInsets ? -pageFitInsets.left : 0,
                                   top: 0,
                                   // Above the inline HF editor so it stays readable on horizontal scroll.
                                   zIndex: Z_INDEX.ruler,
