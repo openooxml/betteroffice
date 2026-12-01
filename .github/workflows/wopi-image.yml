@@ -67,7 +67,8 @@ jobs:
   build:
     name: Build WOPI image
     if: ${{ !inputs.publish }}
-    runs-on: ubuntu-latest
+    # Docker on self-hosted runners is unverified. Stay GitHub-hosted until a maintainer sets BO_CI_WOPI_RUNNER.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_WOPI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
