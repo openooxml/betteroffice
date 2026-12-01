@@ -86,7 +86,7 @@ jobs:
           load: true
           tags: betteroffice-wopi:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Smoke test image
         env:
@@ -213,7 +213,7 @@ jobs:
           sbom: true
           provenance: mode=max
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Attest build provenance
         if: steps.exists.outputs.exists == 'false'
