@@ -1469,9 +1469,17 @@ impl EditingDoc {
             story_id,
             before,
             after,
-            at.as_ref().map(|(id, offset)| (id.as_str(), *offset)),
-            text.encode_utf16().count() as i64,
-            true,
+            at.as_ref()
+                .map(|(id, offset)| {
+                    [(
+                        id.as_str(),
+                        *offset,
+                        text.encode_utf16().count() as i64,
+                        true,
+                    )]
+                })
+                .as_ref()
+                .map(|moves| moves.as_slice()),
         );
         {
             let mut indexes = self.paragraph_indexes.lock().unwrap();
@@ -1544,9 +1552,17 @@ impl EditingDoc {
             story_id,
             before,
             after,
-            at.as_ref().map(|(id, offset)| (id.as_str(), *offset)),
-            -i64::from(end.saturating_sub(start)),
-            false,
+            at.as_ref()
+                .map(|(id, offset)| {
+                    [(
+                        id.as_str(),
+                        *offset,
+                        -i64::from(end.saturating_sub(start)),
+                        false,
+                    )]
+                })
+                .as_ref()
+                .map(|moves| moves.as_slice()),
         );
         {
             let mut indexes = self.paragraph_indexes.lock().unwrap();
@@ -1609,9 +1625,44 @@ impl EditingDoc {
         before: u64,
         after: u64,
         replacement: ops::text::IndexedReplacement,
+        resident: bool,
     ) {
         if before.checked_add(1) != Some(after) {
             return;
+        }
+        if resident {
+            let start = replacement.start;
+            let end = start + replacement.removed;
+            let paragraph = self
+                .paragraph_indexes
+                .lock()
+                .unwrap()
+                .get(story_id, before)
+                .and_then(|index| index.para_at(start))
+                .filter(|para| start >= para.node_start && end <= para.pilcrow);
+            let moves = paragraph.as_ref().map(|para| {
+                [
+                    (
+                        para.para_id.as_ref(),
+                        end - para.node_start,
+                        -i64::from(replacement.removed),
+                        false,
+                    ),
+                    (
+                        para.para_id.as_ref(),
+                        start - para.node_start,
+                        i64::from(replacement.inserted),
+                        true,
+                    ),
+                ]
+            });
+            self.advance_resident_geometry(
+                story_id,
+                before,
+                after,
+                moves.as_ref().map(|moves| moves.as_slice()),
+            );
+            self.advance_table_membership(before, after);
         }
         let mut paragraph_cache = self.paragraph_indexes.lock().unwrap();
         let mut segment_cache = self.segment_indexes.lock().unwrap();
@@ -1621,7 +1672,11 @@ impl EditingDoc {
         ) else {
             return;
         };
-        if replacement.advance(Arc::make_mut(&mut paragraphs), Arc::make_mut(&mut segments)) {
+        if replacement.advance(
+            Arc::make_mut(&mut paragraphs),
+            Arc::make_mut(&mut segments),
+            resident,
+        ) {
             paragraph_cache.advance(before, after);
             segment_cache.advance(before, after);
             paragraph_cache.insert(story_id, after, paragraphs);
