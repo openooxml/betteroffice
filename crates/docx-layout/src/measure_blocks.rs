@@ -8019,8 +8019,10 @@ mod tests {
             panic!("expected a table extent");
         };
         let row = &table.rows[0];
-        let [BlockExtent::Paragraph(picture), BlockExtent::Paragraph(caption)] =
-            row.cells[0].blocks.as_slice()
+        let [
+            BlockExtent::Paragraph(picture),
+            BlockExtent::Paragraph(caption),
+        ] = row.cells[0].blocks.as_slice()
         else {
             panic!("expected two paragraph extents");
         };
@@ -8032,7 +8034,11 @@ mod tests {
             .chain(&caption.lines)
             .map(|line| line.line_height)
             .sum::<f64>();
-        assert!(row.height >= lines_height, "{} < {lines_height}", row.height);
+        assert!(
+            row.height >= lines_height,
+            "{} < {lines_height}",
+            row.height
+        );
     }
 
     #[test]
