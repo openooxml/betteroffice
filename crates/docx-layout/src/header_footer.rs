@@ -8,9 +8,9 @@ use crate::measure_blocks::{
 };
 use crate::paragraph_spacing::{apply_contextual_spacing_blocks, suppress_document_auto_before};
 use crate::types::{
-    AxisPosition, BlockExtent, BlockId, BorderStyle, BoxEdges, FieldRun, ImageRun, ImageRunPosition,
-    Layout, LayoutBlock, MeasuredBlock, PageFloatBand, PageMargins, ParagraphBlock,
-    ParagraphBorders, Run, Size,
+    AxisPosition, BlockExtent, BlockId, BorderStyle, BoxEdges, FieldRun, ImageRun,
+    ImageRunPosition, Layout, LayoutBlock, MeasuredBlock, PageFloatBand, PageMargins,
+    ParagraphBlock, ParagraphBorders, Run, Size,
 };
 
 const DEFAULT_HF_DISTANCE_PX: f64 = 48.0;
@@ -1084,7 +1084,10 @@ mod tests {
         let kind = HeaderFooterKind::Header;
         let (plain, _, _) = header_footer_with_blocks(
             kind,
-            vec![header_paragraph("a", json!(null)), header_paragraph("b", json!(null))],
+            vec![
+                header_paragraph("a", json!(null)),
+                header_paragraph("b", json!(null)),
+            ],
         );
         assert_eq!(plain.flow_height, 128.0);
         for (between, added_height) in [
@@ -1098,7 +1101,10 @@ mod tests {
             });
             let (bordered, _, _) = header_footer_with_blocks(
                 kind,
-                vec![header_paragraph("a", borders.clone()), header_paragraph("b", borders)],
+                vec![
+                    header_paragraph("a", borders.clone()),
+                    header_paragraph("b", borders),
+                ],
             );
             assert_eq!(bordered.flow_height - plain.flow_height, added_height);
         }
@@ -1114,14 +1120,20 @@ mod tests {
             let edge = json!({"style": style, "width": width, "space": 20});
             let (bordered, _, _) = header_footer_with_blocks(
                 kind,
-                vec![header_paragraph("title", json!({"top": edge, "bottom": edge}))],
+                vec![header_paragraph(
+                    "title",
+                    json!({"top": edge, "bottom": edge}),
+                )],
             );
             assert_eq!(bordered.flow_height, plain.flow_height);
         }
         let edge = json!({"style": "single", "width": 6, "space": -80});
         let (negative, _, _) = header_footer_with_blocks(
             kind,
-            vec![header_paragraph("title", json!({"top": edge, "bottom": edge}))],
+            vec![header_paragraph(
+                "title",
+                json!({"top": edge, "bottom": edge}),
+            )],
         );
         assert_eq!(negative.flow_height - plain.flow_height, 12.0);
     }
