@@ -182,8 +182,7 @@ pub(crate) struct PreservedSheetState {
     pub(crate) origins: Vec<Option<usize>>,
     pub(crate) shared_string_cells: Arc<Vec<xlsx_parse::SharedStringCells>>,
     /// Where each sheet's source rows and columns sit after the row and column
-    /// edits made since the package was read. `None` once an identity-less
-    /// replay replaced the model wholesale, which reserializes edited sheets.
+    /// edits made since the package was read; `None` for a sheet with no source.
     pub(crate) axes: Vec<Option<xlsx_parse::SheetAxes>>,
     /// Whether each sheet was added in this session, so its properties are the
     /// defaults of a new sheet rather than unknown ones.
@@ -323,18 +322,6 @@ impl PreservedSheetState {
                 _ => {}
             }
         }
-    }
-
-    /// Drops shared-string provenance after identity-less replay.
-    fn forget_shared_strings(&mut self) {
-        for cells in Arc::make_mut(&mut self.shared_string_cells) {
-            cells.clear();
-        }
-    }
-
-    /// Drops source-address tracking after identity-less replay.
-    fn forget_axes(&mut self) {
-        self.axes.fill(None);
     }
 }
 
@@ -1456,8 +1443,6 @@ impl Workbook {
         self.undo.clear();
         self.preserved_undo.clear();
         self.preserved_redo.clear();
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         self.authority.get_mut()?.clear_history();
         self.proposals.clear();
         self.edited_since_open = true;
@@ -1752,8 +1737,6 @@ impl Workbook {
         self.undo.clear();
         self.preserved_undo.clear();
         self.preserved_redo.clear();
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         self.authority.get_mut()?.clear_history();
         self.edited_since_open = true;
         self.committed_changes += 1;
@@ -3611,8 +3594,6 @@ impl Workbook {
         };
         self.invalidate_sheet_info();
         self.edited_since_open = true;
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         let result = match staged_calculation {
             Some((graph, recalc)) => self.adopt_calculated_preview(graph, &recalc, options),
             None => self.rebuild_and_recalculate(options),
@@ -4967,7 +4948,6 @@ impl Workbook {
             self.preview_replica_hidden_sizes(model, after, None);
             let mut preserved = self.preserved.clone();
             preserved.rekey(before, &after.sheet_keys);
-            preserved.forget_axes();
             self.validate_alternate_preview(model, &preserved)?;
             return Ok(true);
         }
