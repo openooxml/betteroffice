@@ -40,6 +40,7 @@ jobs:
         if: matrix.app == 'demo'
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
         if: matrix.app == 'demo'
