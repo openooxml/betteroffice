@@ -979,7 +979,7 @@ test('U+2028 and U+2029 are rejected atomically across every insert_paragraphs p
       ['Bullet item', { after: 'x', list: 'continue', paragraphs: plain }],
     ];
     for (const [anchor, edit] of attempts) {
-      expect(await code(insert(doc, anchor, edit))).toBe('INVALID_STEP');
+      expect(await code(insert(doc, anchor, edit))).toBe('INVALID_ARGUMENT');
     }
   }
   expect(doc.list().version).toBe(version);
