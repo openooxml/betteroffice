@@ -1029,6 +1029,78 @@ test('a hidden reservation answers the boundary its hidden text leaves, read wit
 const span = (version: string, paraId: string, from: number, to: number) =>
   ({ kind: 'range', version, range: { story: 'body', start: at(paraId, from), end: at(paraId, to), view: 'accepted' } }) as const;
 
+async function reservationRelayout(change: 'unchanged' | 'removed' | 'moved') {
+  const h = proposalHost();
+  const store = h.binding.viewStore;
+  const version = h.snapshot().version;
+  const chip = { id: 'chip', kind: 'inline' as const, width: 40, height: 20, anchor: span(version, '00000004', 7, 7) };
+  let sent = { version, key: '1', sets: [{ owner: 'probe', items: [chip] }] };
+  const pageBounds = { x: 0, y: 0, width: 300, height: 500 };
+  const pages = document.createElement('div');
+  pages.getBoundingClientRect = () => bounds(0, 0, pageBounds.width, pageBounds.height);
+  const host = document.createElement('div');
+  host.setAttribute('data-docx-pages-host', '');
+  host.getBoundingClientRect = pages.getBoundingClientRect;
+  pages.appendChild(host);
+  const layer = document.createElement('div');
+  layer.getBoundingClientRect = pages.getBoundingClientRect;
+  const present = (x: number) => {
+    const frame = store.getSnapshot().geometry!;
+    const { owner, items } = sent.sets[0]!;
+    store.installFrameGeometry({ ...frame, frameEpoch: frame.frameEpoch + 1, layoutEpoch: 1, layoutRevision: frame.layoutRevision + 1,
+      reservations: { version: sent.version, key: sent.key },
+      pages: [{ page: { pageId: '1', pageIndex: 0 }, bounds: pageBounds, transform: [1, 0, 0, 1, 0, 0],
+        displayPage: { pageIndex: 0, width: pageBounds.width, height: pageBounds.height, primitives: [],
+          reservations: items.map(({ id, width, height }) => ({ owner, id, x, y: 40, width, height })) } }],
+    });
+  };
+  const engine = {} as Awaited<ReturnType<typeof display.loadRustDisplayListQueryEngine>>;
+  const held = Promise.withResolvers<typeof engine>();
+  const load = spyOn(display, 'loadRustDisplayListQueryEngine').mockResolvedValueOnce(engine).mockReturnValueOnce(held.promise);
+  const create = spyOn(display, 'createDisplayListQueries').mockImplementation(displayList => ({
+    displayList, pageBounds: (pageIndex: number) => ({ pageIndex, ...pageBounds }), dispose() {},
+  }) as unknown as display.DisplayListQueries);
+  const plugin = createWorkerPluginGeometry(h.controller, () => pages, () => layer, () => {}, undefined, () => sent);
+  const read = () => scopePluginGeometry(plugin.geometry()!, 'probe').getAnchorGeometry(reservation('chip'));
+  try {
+    present(30);
+    await plugin.update();
+    const before = ok(read()).rects;
+    expect(before).toEqual([{ pageIndex: 0, x: 30, y: 40, width: 40, height: 20 }]);
+
+    if (change === 'removed') sent = { ...sent, key: '2', sets: [{ owner: 'probe', items: [] }] };
+    if (change === 'moved') sent = { ...sent, key: '2', sets: [{ owner: 'probe', items: [{ ...chip, anchor: span(version, '00000004', 8, 8) }] }] };
+    present(50);
+    const updating = plugin.update();
+    let during: DocxAnchorGeometryResult;
+    try {
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(create).toHaveBeenCalledTimes(1);
+      during = read();
+    } finally {
+      held.resolve(engine);
+      await updating;
+    }
+    return { before, during, after: read() };
+  } finally { plugin.dispose(); load.mockRestore(); create.mockRestore(); h.controller.dispose(); }
+}
+
+test('an unchanged reservation keeps its boxes through a relayout until new geometry arrives', async () => {
+  const { before, during, after } = await reservationRelayout('unchanged');
+  expect(ok(after).rects).toEqual([{ pageIndex: 0, x: 50, y: 40, width: 40, height: 20 }]);
+  expect(during).toMatchObject({ ok: true, rects: before });
+});
+
+test('a removed reservation drops at once on relayout', async () => {
+  const { during } = await reservationRelayout('removed');
+  expect(during.ok).toBe(false);
+});
+
+test('a changed reservation (moved range or new reservation version) drops at once on relayout', async () => {
+  const { during } = await reservationRelayout('moved');
+  expect(during.ok).toBe(false);
+});
+
 /** `sets` laid out with the fixture as one sent set, their paragraph anchors naming each session's `sessionId`. */
 async function setShell(sets: (version: string, sessionId: string) => DocxReservationsPayload['sets'], prepare?: (main: YrsSession) => void) {
   const laid = await laidOut(undefined, undefined, (main) => ({ version: 'v', sets: sets('v', main.paragraphIdentities().sessionId) }), prepare);
