@@ -15,9 +15,8 @@ import { decodeCommandFrameDeltas } from './frameDeltas';
 import type { PeerlessTextIntent } from './inputEvents';
 
 type GlyphSetEntry = { glyphs: EchoGlyphIndex; cache: GlyphCache; set: DocxEchoGlyphSet };
-type EchoLayout = { placement: NonNullable<ReturnType<typeof placeEchoLine>>; cache: GlyphCache;
-  /** Face of each placed glyph and each face's set, for a line that mixes fonts. */
-  faces?: { charFaces: readonly number[]; sets: readonly GlyphSetEntry[] } };
+type EchoLayout = { placement: NonNullable<ReturnType<typeof placeEchoLine>>;
+  sets: readonly GlyphSetEntry[]; charFaces?: readonly number[] };
 
 /** @internal Display-only drafts retain counts of original admissions after merging. */
 export interface PeerlessEchoIntent {
@@ -94,9 +93,8 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
         superseded.add(grown);
       }
       if (incoming.replaces !== undefined && incoming.replaces !== incoming.key) superseded.add(incoming.replaces);
-      const outlines = set.outlines;
       glyphSets.set(set.key, { set, glyphs: indexEchoGlyphSet(set), cache: new GlyphCache({ provider: (fontId, glyphId) => {
-        const outline = fontId === set.fontId ? outlines[glyphId] : undefined;
+        const outline = fontId === set.fontId ? set.outlines[glyphId] : undefined;
         if (outline === undefined) throw new Error('Echo glyph outline is unavailable');
         return outline;
       } }) });
@@ -214,10 +212,11 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
     try {
       placement.glyphIds.forEach((id, index) => {
         const face = faces?.[index] ?? 0;
-        sets[face]!.cache.get(line.faces?.[face]?.fontId ?? line.fontId, id);
+        const { cache, set: glyphSet } = sets[face]!;
+        cache.get(glyphSet.fontId, id, glyphSet.syntheticBold === true);
       });
     } catch { return undefined; }
-    const value: EchoLayout = { placement, cache: set.cache, ...(line.faces && faces ? { faces: { charFaces: faces, sets } } : {}) };
+    const value: EchoLayout = { placement, sets, ...(line.faces && faces ? { charFaces: faces } : {}) };
     prepared = { context, set, text, faces: faceKey, value };
     return value;
   }
@@ -403,14 +402,16 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
       const chars = [...draft.text];
       // one run per stretch of characters that take one face
       for (let from = 0; from < glyphs.glyphIds.length;) {
-        const face = placed.faces?.charFaces[from] ?? 0;
+        const face = placed.charFaces?.[from] ?? 0;
         let to = from + 1;
-        while (to < glyphs.glyphIds.length && (placed.faces?.charFaces[to] ?? 0) === face) to += 1;
-        const run: GlyphRunPrimitive = { kind: 'glyphRun', fontId: line.faces?.[face]?.fontId ?? line.fontId,
+        while (to < glyphs.glyphIds.length && (placed.charFaces?.[to] ?? 0) === face) to += 1;
+        const { cache, set } = placed.sets[face]!;
+        const run: GlyphRunPrimitive = { kind: 'glyphRun', fontId: set.fontId,
           size: line.size, color: line.color, text: chars.slice(from, to).join(''),
+          ...(set.syntheticBold ? { syntheticBold: true } : {}),
           glyphs: glyphs.glyphIds.slice(from, to).map((id, index) => ({ id, x: glyphs.xs[from + index]!, y: line.y,
             cluster: 0, advance: glyphs.advances[from + index]! })) };
-        drawGlyphRunPrimitive(ctx, run, { glyphCache: placed.faces?.sets[face]?.cache ?? placed.cache });
+        drawGlyphRunPrimitive(ctx, run, { glyphCache: cache });
         from = to;
       }
     } finally { ctx.restore(); }
@@ -514,6 +515,8 @@ function applyIntent(draft: EchoDraft, intent: PeerlessTextIntent, line?: DocxCo
   const boundaries = [0];
   for (const point of draft.text) boundaries.push(boundaries[boundaries.length - 1]! + point.length);
   if (intent.kind === 'insertText' || intent.kind === 'replaceSelection') {
+    // A composition step types over the step before it; the echo does not draw it.
+    if ('replaceBefore' in intent.payload && intent.payload.replaceBefore !== undefined) return undefined;
     replacement = intent.payload.text;
     if (!simpleText(replacement)) return undefined;
   } else if (start === end) {

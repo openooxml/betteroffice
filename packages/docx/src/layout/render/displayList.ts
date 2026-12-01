@@ -499,6 +499,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
   /** Canvas-only glyph stand-in text for the fillText fallback. */
   paintText?: string;
   glyphs: PositionedGlyph[];
+  /** Regular face painted heavier when a requested bold face is unavailable. */
+  syntheticBold?: boolean;
   echo?: { x: number; right: number; kern?: boolean; primaryFont?: boolean;
     kerning?: number; letterSpacing?: number; position?: number; scale?: number; canEmpty?: boolean;
     /** East Asian auto-spacing the paragraph turns off: bit 1 against Latin letters, bit 2 against digits. */

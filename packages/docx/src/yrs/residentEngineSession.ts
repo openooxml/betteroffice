@@ -19,6 +19,7 @@ import type {
   YrsStoryRange,
   YrsTextMatch,
   YrsLoc,
+  YrsInlineFormatDelta,
 } from './index';
 import type {
   CollaborationTextInsertion,
@@ -177,6 +178,15 @@ export type ResidentEngineSession = Pick<
 > & {
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
+  /**
+   * Internal: the worker's input-method typing path, not for hosts.
+   * Types `text` over `range` (inserts it at a collapsed one) with the cursor formatting `delta`
+   * as one edit, leaving what `replaceRange` or `insertText` and then `formatRange` of the typed
+   * text with `delta` would. `null`, changing nothing, where it cannot (an edit spanning
+   * paragraphs, one whose paragraph resident input is not ready, a delta that sets nothing or is
+   * refused): the caller then types and formats as two edits.
+   */
+  typeWithCaretMarks?(range: YrsStoryRange, text: string, delta: YrsInlineFormatDelta): YrsReplaceReceipt | null;
   setUndoInputTime(span: readonly [first: number, last: number] | null): void;
   splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
   /**
@@ -197,7 +207,8 @@ export type ResidentEngineSession = Pick<
   clearCellSelection(): YrsLoc | null;
   /**
    * @internal A key that changes whenever an embed, a table's rows, cells or cell stories, or
-   * the set of stories changes, and with every document instance, seed or loaded state.
+   * the set of stories changes, and with every document instance, seed or loaded state. Text
+   * deleted inside one paragraph leaves it as it was.
    */
   cellStructureKey?(): string;
   controlTargets(): ResidentControlTarget[];
@@ -864,7 +875,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const payload = session.table_payload(story, index);
       return payload === undefined ? null : JSON.parse(payload);
     },
-    cellStructureKey: () => `${session.version().split('-')[0]}:${session.resident_section_revision().split(':')[0]}`,
+    cellStructureKey: () => {
+      // `structure:sections:tables`; an engine without the table revision keys by structure.
+      const [structure, , tables] = session.resident_section_revision().split(':');
+      return `${session.version().split('-')[0]}:${tables === undefined ? `s${structure}` : `t${tables}`}`;
+    },
     setHyperlink: (range, hyperlink, suggesting) => applyCommandMutation(range.story, () =>
       session.set_hyperlink(...rangeArgs(range), JSON.stringify(hyperlink), suggesting?.name, suggesting?.date)),
     setImageGeometryAt: (at, geometry) => applyCommandMutation(at.story, () =>
@@ -894,10 +909,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     insertText: (at, text, author) => applyCommandMutation(at.story, () => JSON.parse(author
       ? session.insert_text(at.story, at.paraId, at.offset, text, author.name, author.date)
       : session.edit_text_resident(at.story, at.paraId, at.offset, at.paraId, at.offset, text))),
+    typeWithCaretMarks: (range, text, delta) => applyFormatting(range.story, () => {
+      const receipt = session.edit_text_resident_marked(...rangeArgs(range), text, JSON.stringify(delta));
+      return receipt === undefined ? null : JSON.parse(receipt) as YrsReplaceReceipt;
+    }),
     insertLineBreak: (at, author) => applyCommandMutation(at.story, () =>
       JSON.parse(session.insert_line_break(at.story, at.paraId, at.offset, author?.name, author?.date))),
-    replaceRange: (range, text, author) => applyCommandMutation(range.story, () =>
-      JSON.parse(session.replace_range(...rangeArgs(range), text, author?.name, author?.date))),
+    replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
+      ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
+      : session.edit_text_resident(...rangeArgs(range), text))),
     deleteRange: (range, author) => applyCommandMutation(range.story, () => JSON.parse(author
       ? session.delete_range(...rangeArgs(range), author.name, author.date)
       : session.edit_text_resident(...rangeArgs(range), undefined))),
@@ -1225,7 +1245,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const profile = JSON.parse(session.apply_input_profile_json()) as YrsEngineApplyProfile;
       return { frame, profile };
     },
-    outlineGlyphJson: (fontId, glyphId) => session.outline_glyph_json(fontId, glyphId),
+    outlineGlyphJson: (fontId, glyphId, syntheticBold) =>
+      session.outline_glyph_json(fontId, glyphId, syntheticBold),
     echoGlyphSetJson: (fontId, size, kern, alphabet, language, known) =>
       session.echo_glyph_set_json(fontId, size, kern, alphabet, language, known),
     echoFacesJson: (position, alphabet, lineStart, lineEnd) => session.echo_faces_json(position, alphabet, lineStart, lineEnd),

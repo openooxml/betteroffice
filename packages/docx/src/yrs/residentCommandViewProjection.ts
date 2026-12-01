@@ -33,10 +33,10 @@ export interface EchoGlyphSource {
 
 /** @internal The worker's shaping facts for exact echo placement. */
 export interface EchoGlyphProvider {
-  /** The set of a font at a size, kerning gate and shaping language whose alphabet holds `chars`. */
-  glyphSet(fontId: number, size: number, kern: boolean, language?: string, chars?: string): EchoGlyphSource | undefined;
+  /** Glyphs covering `chars` in the shaping language, with widened outlines for synthetic bold. */
+  glyphSet(fontId: number, size: number, kern: boolean, syntheticBold?: boolean, language?: string, chars?: string): EchoGlyphSource | undefined;
   /** Ink box of one glyph in font units with the font's units per em; null without ink, undefined when unknown. */
-  glyphInk(fontId: number, glyphId: number): { upem: number; xMin: number; xMax: number; yMin: number; yMax: number } | null | undefined;
+  glyphInk(fontId: number, glyphId: number, syntheticBold?: boolean): { upem: number; xMin: number; xMax: number; yMin: number; yMax: number } | null | undefined;
   pixelRatio: number;
 }
 
@@ -412,6 +412,7 @@ const CSS_FONT = /^(italic )?(400|700) (\d+(?:\.\d+)?)px (.+), sans-serif$/;
 function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rect: DocxEchoRect } | undefined {
   const { provider, retained, runs, text, baseline } = input;
   const first = runs[0]!;
+  const syntheticBold = first.syntheticBold === true;
   const facts = first.echo;
   const kern = facts?.kern ?? false;
   if (!facts || runs.some(run => !run.echo ||
@@ -429,6 +430,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   if (center !== undefined && (routed || input.lineOffset !== 0 || text.length !== input.paragraphText.length ||
     text.endsWith(' '))) return undefined;
   if (runs.some((run) => run.size !== first.size || run.color !== first.color ||
+    (run.syntheticBold === true) !== syntheticBold ||
     !routed && (run.fontId !== first.fontId || run.fallbackFont !== first.fallbackFont)) ||
     [...input.omitted].some((index) => retained.page.primitives[index]!.kind !== 'glyphRun')) return undefined;
   const font = CSS_FONT.exec(first.fallbackFont ?? '');
@@ -462,7 +464,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   let route: Pick<DocxEchoGlyphLine, 'glyphSet' | 'fontId' | 'faces' | 'charFaces' | 'nextFace' | 'typed' | 'typedRun' |
     'letterSpacing' | 'shapingSize' | 'autoSpaceOff'>;
   if (!routed) {
-    const source = provider.glyphSet(first.fontId, shapingSize, kern);
+    const source = provider.glyphSet(first.fontId, shapingSize, kern, syntheticBold);
     if (!source) return undefined;
     let previous: number | undefined;
     const count = source.glyphs.set.glyphIds.length;
@@ -486,6 +488,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     const caretPosition = input.start + Math.max(0, input.caret - 1);
     const answer = input.faces(caretPosition, alphabet, input.start, input.end + next.length);
     if (!answer || answer.faces.length !== [...alphabet].length) return undefined;
+    const typedSpan = answer.run;
     const languageOf = (eastAsian: number | null | undefined) =>
       (eastAsian ? answer.eastAsia ?? answer.latin : answer.latin) ?? undefined;
     const faces: { fontId: number; language: string | undefined; metrics: number; chars: Set<string>; typed: string }[] = [];
@@ -496,12 +499,16 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     };
     const charFaces: number[] = [];
     const lineMetrics = new Set<number>();
+    const typedFonts = new Set<number>();
     let utf16 = 0;
     for (let index = 0; index < lineChars.length; index += 1) {
       const entry = answer.line[utf16];
       const run = charRuns[index]!;
       // the display list draws it with the face measurement placed it with
       if (!entry || entry[0] !== run.fontId || entry[1] !== run.fontId || typeof entry[2] !== 'number') return undefined;
+      if (typedSpan && input.start + utf16 >= typedSpan[0] && input.start + utf16 < typedSpan[1]) {
+        typedFonts.add(run.fontId);
+      }
       lineMetrics.add(entry[2]);
       const face = faceOf(run.fontId, run.lang, entry[2]);
       faces[face]!.chars.add(lineChars[index]!);
@@ -515,14 +522,15 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     if (nextFace >= 0) faces[nextFace]!.chars.add(next);
     // typing goes into the run left of the caret; a character types where both paths take one face
     // whose line metrics the line already holds
-    const run = answer.run;
-    const typedRun: [number, number] | undefined = run && input.caret > 0
-      ? [Math.max(0, run[0] - input.start), Math.min(text.length, run[1] - input.start)] : undefined;
+    const typedRun: [number, number] | undefined = typedSpan && input.caret > 0
+      ? [Math.max(0, typedSpan[0] - input.start), Math.min(text.length, typedSpan[1] - input.start)] : undefined;
     if (typedRun && typedRun[0] < input.caret && typedRun[1] >= input.caret) {
+      const caretRun = charRuns[[...text.slice(0, input.caret)].length - 1];
+      const bold = syntheticBold || CSS_FONT.exec(caretRun?.fallbackFont ?? '')?.[2] === '700';
       [...alphabet].forEach((char, index) => {
         const [display, measured, metrics, eastAsian] = answer.faces[index]!;
         if (typeof display !== 'number' || display !== measured || typeof metrics !== 'number' ||
-          !lineMetrics.has(metrics)) return;
+          !lineMetrics.has(metrics) || bold && !typedFonts.has(display)) return;
         const face = faces[faceOf(display, languageOf(eastAsian), metrics)]!;
         face.chars.add(char);
         face.typed += char;
@@ -538,7 +546,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     }
     const shaped = new Map<string, EchoGlyphSource>();
     for (const [key, entry] of wanted) {
-      const source = provider.glyphSet(entry.fontId, shapingSize, false, entry.language, [...entry.chars].join(''));
+      const source = provider.glyphSet(entry.fontId, shapingSize, false, syntheticBold, entry.language, [...entry.chars].join(''));
       if (!source) return undefined;
       shaped.set(key, source);
     }
@@ -602,7 +610,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
           const count = [...run.text].filter((char) => char === ' ').length;
           if (!count) continue;
           if (echoRound3(Math.round(run.size * 1.5) / 2 * 96 / 72) !== run.size) return undefined;
-          const source = provider.glyphSet(run.fontId, echoShapingSize(run.size), false, run.lang, ' ');
+          const source = provider.glyphSet(run.fontId, echoShapingSize(run.size), false, run.syntheticBold, run.lang, ' ');
           const index = source?.glyphs.chars.get(' ');
           if (!source || index === undefined) return undefined;
           const space = source.glyphs.advance(source.glyphs.set.advances[index]!) +
@@ -645,7 +653,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   let painted = right - 1 + ink.overhang * first.size;
   for (const run of runs) {
     for (const glyph of run.glyphs) {
-      const outline = provider.glyphInk(run.fontId, glyph.id);
+      const outline = provider.glyphInk(run.fontId, glyph.id, run.syntheticBold === true);
       if (outline === null) continue;
       painted = Math.max(painted, outline ? glyph.x + outline.xMax * run.size / outline.upem
         : glyph.x + (glyph.advance ?? 0) + ink.overhang * first.size);
@@ -666,7 +674,8 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   if (paintedOver(provider, page, input.omitted, band) || edgedUnder(page, input.omitted, device, ratio)) return undefined;
   return {
     line: { ...route, size: first.size,
-      color: first.color, x: chosen.x, y: baseline, next, right, ...(center === undefined ? {} : { center }),
+      color: first.color, ...(syntheticBold ? { syntheticBold } : {}), x: chosen.x, y: baseline, next, right,
+      ...(center === undefined ? {} : { center }),
       ...(facts.canEmpty === undefined ? {} : { canEmpty: facts.canEmpty }),
       ...(previousSlack === undefined ? {} : { previousSlack }), ...(nextWord === undefined ? {} : { nextWord }),
       device, pixelRatio: ratio, ...(clip ? { clip } : {}) },
@@ -734,7 +743,7 @@ function paintedOver(
     if (!meets({ x: coarse.x - primitive.size, y: coarse.y - primitive.size,
       w: coarse.w + 2 * primitive.size, h: coarse.h + 2 * primitive.size })) return false;
     return primitive.glyphs.some((glyph) => {
-      const ink = provider.glyphInk(primitive.fontId, glyph.id);
+      const ink = provider.glyphInk(primitive.fontId, glyph.id, primitive.syntheticBold === true);
       if (ink === null) return false;
       if (!ink) return true;
       const scale = primitive.size / ink.upem;

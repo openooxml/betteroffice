@@ -1377,10 +1377,16 @@ impl EditSession {
     }
 
     #[napi(catch_unwind, js_name = "outline_glyph_json")]
-    pub fn outline_glyph_json(&self, env: Env, font_id: u32, glyph_id: u32) -> Result<String> {
+    pub fn outline_glyph_json(
+        &self,
+        env: Env,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .outline_glyph_json(font_id, glyph_id)
+            .outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
             .map_err(|error| map_error(env, error))
     }
 
@@ -1861,6 +1867,34 @@ impl EditSession {
                 end_offset,
                 text,
             )
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "edit_text_resident_marked")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit_text_resident_marked(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        text: String,
+        delta_json: String,
+    ) -> Result<Either<String, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .edit_text_resident_marked(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &text,
+                &delta_json,
+            )
+            .map(optional_result)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3899,9 +3933,15 @@ pub fn clear_measure_fonts(env: Env) -> Result<()> {
 }
 
 #[napi(catch_unwind, js_name = "outline_glyph_json")]
-pub fn outline_glyph_json(env: Env, font_id: u32, glyph_id: u32) -> Result<String> {
+pub fn outline_glyph_json(
+    env: Env,
+    font_id: u32,
+    glyph_id: u32,
+    synthetic_bold: Option<bool>,
+) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::outline_glyph_json(font_id, glyph_id).map_err(|error| map_error(env, error))
+    docx_engine::outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "open_display_list")]

@@ -78,6 +78,7 @@ export const editsession_drain_update_event: (a: number) => [number, number];
 export const editsession_echo_faces_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const editsession_edit_text_resident: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+export const editsession_edit_text_resident_marked: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
 export const editsession_encode_diff: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_encode_diff_chunks: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const editsession_encode_edit_provenance_for_transfer: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -150,7 +151,7 @@ export const editsession_note_separators_state: (a: number) => [number, number, 
 export const editsession_open_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const editsession_open_docx_preview: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_open_docx_preview_with_budget: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-export const editsession_outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
+export const editsession_outline_glyph_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_paragraph_identities: (a: number) => [number, number, number, number];
@@ -282,7 +283,7 @@ export const list_docx_content_controls_json: (a: number, b: number, c: number, 
 export const measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
 export const memory: WebAssembly.Memory;
 export const open_display_list: (a: number, b: number) => [number, number, number];
-export const outline_glyph_json: (a: number, b: number) => [number, number, number, number];
+export const outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const paragraphPatchWriterVersion: () => number;
 export const parse_docx_relationships: (a: number, b: number) => [number, number, number, number];
 export const parse_docx_s2: (a: number, b: number) => [number, number, number, number];
