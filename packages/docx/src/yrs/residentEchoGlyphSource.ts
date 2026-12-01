@@ -10,7 +10,7 @@ export interface EchoGlyphEngine {
 }
 
 type InkBox = { upem: number; xMin: number; xMax: number; yMin: number; yMax: number };
-type Shaped = Pick<DocxEchoGlyphSet, 'horizontal' | 'glyphIds' | 'advances' | 'kerning' | 'unsafePairs'>;
+type Shaped = Pick<DocxEchoGlyphSet, 'horizontal' | 'advances' | 'kerning' | 'unsafePairs'> & { glyphIds: number[] };
 
 /** A set grows past this many characters only by starting over from what its line needs. */
 const MAX_ALPHABET = 1024;
@@ -107,14 +107,6 @@ export class EchoGlyphSources {
       const known = earlier?.alphabet.length ?? 0;
       const shaped = JSON.parse(this.engine.echoGlyphSetJson(fontId, size, kern, alphabet.join(''), language,
         known || undefined)) as Shaped;
-      if (earlier) {
-        const before = earlier.payload;
-        // pairs only grow from what the earlier set paired; a glyph it could not echo stays out
-        if (before.glyphIds.some((id, index) => shaped.glyphIds[index] !== id && (id === 0 || shaped.glyphIds[index] !== 0)) ||
-          before.horizontal !== shaped.horizontal) {
-          return this.build(base, fontId, size, kern, syntheticBold, language, alphabet, undefined, earlier.key);
-        }
-      }
       const outlines: Record<string, string> = { ...earlier?.payload.outlines };
       const added: Record<string, string> = {};
       const ink = { upem: 0, xMin: 0, yMin: 0, yMax: 0, overhang: 0 };
@@ -124,6 +116,11 @@ export class EchoGlyphSources {
         if (json === undefined) json = outlines[id] = added[id] = this.engine.outlineGlyphJson(fontId, id, syntheticBold);
         const box = this.glyphInk(fontId, id, syntheticBold, json);
         if (box === undefined) throw new Error('Echo glyph outline is unavailable');
+        // Sliced faces also return empty outlines for glyphs whose chunks are still unloaded.
+        if (box === null && !/\s/u.test(alphabet[index]!)) {
+          shaped.glyphIds[index] = 0;
+          return;
+        }
         // a blank glyph has no ink box, so the units per em are read from the outline itself
         const outline = JSON.parse(json) as { upem: number };
         ink.upem = outline.upem;
@@ -133,6 +130,14 @@ export class EchoGlyphSources {
         ink.yMax = Math.max(ink.yMax, box.yMax);
         ink.overhang = Math.max(ink.overhang, box.xMax - shaped.advances[index]!);
       });
+      if (earlier) {
+        const before = earlier.payload;
+        // pairs only grow from what the earlier set paired; a glyph it could not echo stays out
+        if (before.glyphIds.some((id, index) => shaped.glyphIds[index] !== id && (id === 0 || shaped.glyphIds[index] !== 0)) ||
+          before.horizontal !== shaped.horizontal) {
+          return this.build(base, fontId, size, kern, syntheticBold, language, alphabet, undefined, earlier.key);
+        }
+      }
       if (!ink.upem) return null;
       const key = `${this.generation}:${base}:${++this.version}`;
       const identity = { key, fontId, alphabet: alphabet.join(''), ...(syntheticBold ? { syntheticBold } : {}) };

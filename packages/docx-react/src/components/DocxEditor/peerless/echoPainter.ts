@@ -193,7 +193,7 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
     // Asian characters keeps its break only while its last character stays (a break after it may not be)
     if (line.next && (text.match(/ *$/)?.[0] !== context.text.match(/ *$/)?.[0] ||
       !text.endsWith(' ') && !line.next.startsWith(' ') &&
-      (/^[A-Za-z0-9]/.test(line.next) || [...text].at(-1) !== [...context.text].at(-1)))) return undefined;
+      (!line.faces || /^[A-Za-z0-9]/.test(line.next) || [...text].at(-1) !== [...context.text].at(-1)))) return undefined;
     // the line keeps its height only while it holds the line metrics faces it had
     if (line.faces && (!faces || metricsOf(faces) !== lineMetrics)) return undefined;
     const faceKey = faces?.join(',') ?? '';

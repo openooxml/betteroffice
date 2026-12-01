@@ -426,7 +426,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
         : send(after) ?? defer(after, false, () => undefined);
       if (fenceEcho && barrier) barrier.ticket = ticket;
-      if (isText(intent) && !echo && !echoTicket && !fenceEcho) markUnechoed(ticket);
+      if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       track(ticket, isRevision(intent), tabDirection !== undefined);
       if (echoTicket) {
         const entry = echoTicket;

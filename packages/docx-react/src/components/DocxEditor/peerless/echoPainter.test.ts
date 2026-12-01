@@ -188,6 +188,24 @@ test('echo declines appending a word that joins the next line first word', () =>
   expect(painter.preview({ kind: 'insertText', payload: { text: 'x' } })).toBeUndefined();
 });
 
+test('single-font echo declines edits inside aaaaaaaaaa wrapped before .png', () => {
+  const text = 'aaaaaaaaaa';
+  const base = context();
+  const echo: DocxCommandEchoContext = { ...base, text,
+    styleRuns: base.styleRuns.map((run) => ({ ...run, endUtf16: text.length })),
+    boundaries: Array.from({ length: text.length + 1 }, (_, utf16) => ({ utf16, grapheme: utf16,
+      caret: { x: 9 * utf16, y: 0, width: 1, height: 20 } })),
+    selection: { anchorGrapheme: 5, focusGrapheme: 5 },
+    glyphs: testEchoGlyphLine({ right: 96, next: '.', nextWord: 10 }),
+  };
+  const set = { ...testEchoGlyphSet, advances: [...testEchoGlyphSet.alphabet]
+    .map((char) => char === 'a' ? 900 : char === ' ' || char === '-' ? 300 : 1000) };
+  for (const separator of [' ', '-']) {
+    const { painter } = setup({}, [set], echo);
+    expect(painter.preview({ kind: 'insertText', payload: { text: separator } })).toBeUndefined();
+  }
+});
+
 test('echo declines changing a break opportunity adjacent to the soft wrap', () => {
   const { painter } = wrappedSetup(7, 7, 'aaa bb  ');
   expect(painter.preview({ kind: 'deleteForward', payload: {} })).toBeUndefined();

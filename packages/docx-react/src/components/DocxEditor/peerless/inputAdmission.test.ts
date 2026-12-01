@@ -1146,6 +1146,33 @@ test('composition_steps_type_into_the_document_and_a_matching_commit_sends_nothi
   admission.dispose();
 });
 
+test('typing after a Hangul commit and ArrowLeft waits for a context covering the commit', async () => {
+  const { admission, submitted, present } = lane();
+  try {
+    const reservation = admission.reserveComposition();
+    admission.composeText(reservation.slot, 'ㅎ');
+    submitted[0]!.settle({ status: 'applied', seq: 1 });
+    await submitted[0]!.ticket.ack;
+    present(1);
+
+    admission.settleComposition(reservation.slot, { text: '하', target: reservation.target });
+    admitIntent(admission, { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } });
+    submitted[1]!.settle({ status: 'applied', seq: 2 });
+    submitted[2]!.settle({ status: 'noop', seq: 3 });
+    await submitted[2]!.ticket.ack;
+
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'a' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: false });
+    expect(submitted[3]!.options.echo).toBeUndefined();
+
+    submitted[3]!.settle({ status: 'applied', seq: 4 });
+    await submitted[3]!.ticket.ack;
+    present(4);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'b' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally { admission.dispose(); }
+});
+
 test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () => {
   const { admission, submitted } = lane();
   const reservation = admission.reserveComposition(100);

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { DocxEchoGlyphSet } from './residentCommandProtocol';
-import { echoRound3, indexEchoGlyphSet, leadingWordWidth, outlineBounds, placeEchoFaceGlyphs, placeEchoGlyphs, widenF32 } from './residentEchoGlyphs';
+import { echoAutoSpace, echoRound3, indexEchoGlyphSet, leadingWordWidth, outlineBounds, placeEchoFaceGlyphs, placeEchoGlyphs, widenF32 } from './residentEchoGlyphs';
 
 function glyphSet(overrides: Partial<DocxEchoGlyphSet> = {}): DocxEchoGlyphSet {
   const alphabet = 'AVabx ';
@@ -92,4 +92,15 @@ test('mixed-font placement declines letter spacing that moves the pen left, as s
   const narrow = widenF32(Math.fround(1139 * latin.set.horizontal));
   expect(placeEchoFaceGlyphs(line(-1), 'aab', '', 10)!.end).toBeLessThan(10 + 3 * narrow);
   expect(placeEchoFaceGlyphs(line(-narrow - 1), 'aab', '', 10)).toBeUndefined();
+});
+
+test('echo auto-spacing skips fullwidth punctuation and matches the engine for letters, digits and currency', () => {
+  for (const punctuation of '（：［｛') {
+    expect(echoAutoSpace(punctuation, 'a', 12)).toBe(0);
+    expect(echoAutoSpace('1', punctuation, 12)).toBe(0);
+  }
+  for (const eastAsian of 'Ａａ１￦') {
+    expect(echoAutoSpace(eastAsian, 'a', 12)).toBe(3);
+    expect(echoAutoSpace('1', eastAsian, 12)).toBe(3);
+  }
 });

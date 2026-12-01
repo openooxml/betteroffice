@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { DocxCommandEchoContext } from './residentCommandProtocol';
 import { type EchoGlyphEngine, EchoGlyphSources } from './residentEchoGlyphSource';
-import { DOCX_ECHO_ALPHABET } from './residentEchoGlyphs';
+import { DOCX_ECHO_ALPHABET, placeEchoGlyphs } from './residentEchoGlyphs';
 
 test('retained glyph providers read shipped sets and cached ink without building', () => {
   let shapes = 0;
@@ -56,6 +56,27 @@ function growingEngine() {
 }
 
 const naming = (key: string) => ({ glyphs: { faces: [{ glyphSet: key }] } }) as unknown as DocxCommandEchoContext;
+
+test('a sliced glyph with an empty outline cannot be echoed until its chunk loads', () => {
+  const { engine } = growingEngine();
+  const outline = engine.outlineGlyphJson;
+  let loaded = false;
+  engine.outlineGlyphJson = (fontId, glyphId, syntheticBold) => {
+    if (glyphId === 32 || (glyphId === '힣'.codePointAt(0) && !loaded)) {
+      return JSON.stringify({ upem: 1000, cmds: [] });
+    }
+    return outline(fontId, glyphId, syntheticBold);
+  };
+  const provider = new EchoGlyphSources(engine, 1).provider(1);
+  provider.glyphSet(1, 12, false);
+  const sliced = provider.glyphSet(1, 12, false, false, undefined, '힣')!;
+  expect(placeEchoGlyphs(sliced.glyphs, '힣 ', '', 0)).toBeUndefined();
+  expect(placeEchoGlyphs(sliced.glyphs, 'a ', '', 0)).toBeDefined();
+
+  loaded = true;
+  const filled = new EchoGlyphSources(engine, 2).provider(1).glyphSet(1, 12, false, false, undefined, '힣')!;
+  expect(placeEchoGlyphs(filled.glyphs, '힣 ', '', 0)).toBeDefined();
+});
 
 test.each([false, true])('a set with syntheticBold=%s sends growth only to a main thread holding its base', (syntheticBold) => {
   const { engine, calls } = growingEngine();

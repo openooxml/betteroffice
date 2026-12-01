@@ -148,7 +148,8 @@ function spacingClass(char: string): 'eastAsian' | 'latin' | 'numeric' | undefin
   if (code >= 0x3040 && code <= 0x30ff || code >= 0x3100 && code <= 0x312f || code >= 0x31a0 && code <= 0x31bf ||
     code >= 0x3190 && code <= 0x319f || code >= 0x3400 && code <= 0x4dbf || code >= 0x4e00 && code <= 0x9fff ||
     code >= 0xf900 && code <= 0xfaff || code >= 0xa000 && code <= 0xa4cf || code >= 0xac00 && code <= 0xd7af ||
-    code >= 0x1100 && code <= 0x11ff || code >= 0x3130 && code <= 0x318f || code >= 0xff01 && code <= 0xff60 ||
+    code >= 0x1100 && code <= 0x11ff || code >= 0x3130 && code <= 0x318f || code >= 0xff10 && code <= 0xff19 ||
+    code >= 0xff21 && code <= 0xff3a || code >= 0xff41 && code <= 0xff5a ||
     code >= 0xffe0 && code <= 0xffe6 || code >= 0x20000 && code <= 0x2fa1f) return 'eastAsian';
   if (code >= 0x2000) return undefined;
   if (code >= 0x30 && code <= 0x39) return 'numeric';
