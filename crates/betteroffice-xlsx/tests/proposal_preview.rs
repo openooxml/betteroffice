@@ -376,3 +376,64 @@ fn rendered_rich_text_follows_the_cells_accepting_writes() {
         );
     }
 }
+
+#[test]
+fn a_collaborative_peer_receives_nothing_from_a_preview_or_render() {
+    let options = CalculationOptions::default();
+    let mut local = workbook(true);
+    let mut peer = Workbook::from_model_collaborative(
+        WorkbookModel {
+            sheets: vec![Sheet::new("Data")],
+            ..WorkbookModel::default()
+        },
+        8,
+    )
+    .unwrap();
+    peer.apply_update_v1(&local.encode_state_as_update_v1(), options)
+        .unwrap();
+    let cells = ["A1", "B1", "C1", "D1"];
+    let peer_values = cells.map(|at| value(&peer, at));
+    assert_eq!(
+        peer_values,
+        [number(10.0), number(20.0), CellValue::Empty, number(20.0)]
+    );
+
+    let id = propose_at(&mut local, "A1", "5");
+    let updates = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&updates);
+    let _subscription = local
+        .observe_update_v1(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+    let version = local.version();
+    let history = local.history_state();
+    let pending = local.proposals().to_vec();
+    let state_vector = local.encode_state_vector_v1();
+    let full_update = local.encode_state_as_update_v1();
+    let peer_vector = peer.encode_state_vector_v1();
+    let diff = local.encode_diff_v1(&peer_vector).unwrap();
+
+    local.preview_proposal(&id, options).unwrap();
+    #[cfg(feature = "raster")]
+    local
+        .render_proposal(&id, SheetId(0), &Default::default(), options)
+        .unwrap();
+
+    assert_eq!(updates.load(Ordering::Relaxed), 0);
+    assert_eq!(local.version(), version);
+    assert_eq!(local.history_state(), history);
+    assert_eq!(local.proposals(), pending);
+    assert_eq!(local.encode_state_vector_v1(), state_vector);
+    assert_eq!(local.encode_state_as_update_v1(), full_update);
+    let update = local.encode_diff_v1(&peer_vector).unwrap();
+    assert_eq!(update, diff);
+    peer.apply_update_v1(&update, options).unwrap();
+    assert_eq!(cells.map(|at| value(&peer, at)), peer_values);
+
+    local.accept_proposal(&id, false, options).unwrap();
+    let update = local.encode_diff_v1(&peer.encode_state_vector_v1()).unwrap();
+    assert!(peer.apply_update_v1(&update, options).unwrap().applied);
+    assert_eq!(value(&peer, "A1"), number(5.0));
+    assert_eq!(value(&peer, "B1"), number(10.0));
+}
