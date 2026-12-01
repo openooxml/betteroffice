@@ -359,11 +359,16 @@ async function editRotateSave(page: Page, format: Format, info: TestInfo, double
   if (format === 'xlsx') expect(await cellValue(page, reopened.xml)).toBe(marker);
 }
 
-async function swipe(page: Page, scroller: Locator) {
+async function swipe(page: Page, scroller: Locator, direction: 'vertical' | 'horizontal' = 'vertical') {
   const box = (await scroller.boundingBox())!;
-  const x = Math.min(box.x + box.width * 0.65, page.viewportSize()!.width - 12);
-  const start = box.y + box.height * 0.8;
-  const end = box.y + box.height * 0.2;
+  const horizontal = direction === 'horizontal';
+  const fixedCoordinate = horizontal ? box.y + box.height * 0.65
+    : Math.min(box.x + box.width * 0.65, page.viewportSize()!.width - 12);
+  const start = horizontal ? box.x + box.width * 0.8 : box.y + box.height * 0.8;
+  const end = horizontal ? box.x + box.width * 0.2 : box.y + box.height * 0.2;
+  const touchPoint = (position: number) => horizontal
+    ? { x: position, y: fixedCoordinate, id: 1 }
+    : { x: fixedCoordinate, y: position, id: 1 };
   await scroller.evaluate((element) => {
     element.setAttribute('data-mobile-scroll-ended', 'false');
     element.setAttribute('data-mobile-touch-ended', 'false');
@@ -376,11 +381,11 @@ async function swipe(page: Page, scroller: Locator) {
   });
   const cdp = await page.context().newCDPSession(page);
   try {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: start, id: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint(start)] });
     for (let step = 1; step <= 12; step++) {
       await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
       await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchMove', touchPoints: [{ x, y: start + (end - start) * step / 12, id: 1 }],
+        type: 'touchMove', touchPoints: [touchPoint(start + (end - start) * step / 12)],
       });
     }
     await scroller.evaluate((element) => element.setAttribute('data-mobile-touch-ended', 'true'));
@@ -491,11 +496,17 @@ test.describe('phone async editors', () => {
         : format === 'xlsx'
           ? page.getByTestId('xlsx-scroll')
           : page.locator('aside[aria-label="Slides"]');
-      await expect.poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(100);
-      const top = await scroller.evaluate((element) => element.scrollTop);
+      const horizontal = format === 'pptx'
+        && await scroller.evaluate((element) => element.closest('[data-pptx-compact]') !== null);
+      await expect.poll(() => scroller.evaluate((element, horizontal) => horizontal
+        ? element.scrollWidth - element.clientWidth
+        : element.scrollHeight - element.clientHeight, horizontal)).toBeGreaterThan(100);
+      const scrollPosition = () => scroller.evaluate((element, horizontal) => horizontal
+        ? element.scrollLeft : element.scrollTop, horizontal);
+      const beforeScroll = await scrollPosition();
       const pagePosition = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
-      await swipe(page, scroller);
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(top + 30);
+      await swipe(page, scroller, horizontal ? 'horizontal' : 'vertical');
+      await expect.poll(scrollPosition).toBeGreaterThan(beforeScroll + 30);
       await expect(scroller).toHaveAttribute('data-mobile-scroll-ended', 'true');
       expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(pagePosition);
       expect((await save(page, format, info, 'swipe-after')).text).toEqual(before.text);
