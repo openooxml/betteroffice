@@ -486,6 +486,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         with:
           key: features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy optional features
         if: steps.ws.outputs.present == 'true'
