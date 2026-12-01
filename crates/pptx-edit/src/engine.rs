@@ -1558,6 +1558,32 @@ mod tests {
     }
 
     #[test]
+    fn text_box_json_rejects_unknown_inset_fields() {
+        let document = Document::open_collaborative(DECK, 91.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let draft = json!({
+            "name": "Box",
+            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+            "text": "Hi",
+            "style": {},
+            "textInsets": {"left": 0, "lIns": 0},
+        });
+        let insertion = json!({"slideId": slide_id, "draft": draft}).to_string();
+        let proposal = json!({
+            "agentId": "test",
+            "edits": [{"type": "addTextBox", "slideId": slide_id, "draft": draft}],
+        })
+        .to_string();
+        for result in [
+            document.add_text_box_json(&insertion),
+            document.validate_proposal_json(&proposal),
+            document.propose_json(&proposal),
+        ] {
+            assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
+        }
+    }
+
+    #[test]
     fn batch_envelopes_default_and_refuse_as_data() {
         let document = Document::open_collaborative(DECK, 91.0, TEST_HOST).unwrap();
         let version = document.document_version();
