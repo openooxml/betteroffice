@@ -209,7 +209,6 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
     }
     const previous = current;
     const hold: BuiltGeometry['hold'] = previous && previous.frame !== frame ? (previous.hold = { live: true }) : undefined;
-    let installed = false;
     try {
       const native = await loadRustDisplayListQueryEngine();
       if (request !== generation || controller.getSnapshot().view?.geometry !== frame) return;
@@ -219,10 +218,10 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       current?.queries.dispose();
       disposeHoldQueries();
       current = built;
-      installed = true;
     } finally {
-      if (hold && !installed) {
+      if (hold && current === previous && previous?.hold === hold) {
         hold.live = false;
+        disposeHoldQueries();
         publish();
       }
     }
@@ -282,7 +281,7 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       const view = snapshot.view;
       const next = view?.geometry;
       const source = current;
-      if (snapshot.status !== 'ready' || !view || !next || !sameView(view.identity, frame.identity) || next === frame ||
+      if (snapshot.status !== 'ready' || !view || !next || !pages() || !layer() || !sameView(view.identity, frame.identity) || next === frame ||
         workerDocumentVersion(view) !== frame.documentVersion || (next.documentVersion !== undefined && next.documentVersion !== frame.documentVersion) ||
         controller.ref.getZoom() !== layout.zoom || source?.layout !== layout || globalThis.devicePixelRatio !== source.pixelRatio ||
         next.reservations?.key !== frame.reservations?.key || next.reservations?.version !== frame.reservations?.version ||
@@ -303,8 +302,13 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
         complete: () => !next.layoutProvisional,
         pending: pageIndex => !pageBuilt(nextQueries, pageIndex),
         respond(rects) {
-          const samePages = rects.length === result.rects.length && rects.every(({ pageIndex }, index) =>
-            next.pages[pageIndex]?.page.pageId === frame.pages[result.rects[index]!.pageIndex]?.page.pageId);
+          const samePages = rects.length === result.rects.length && rects.every(({ pageIndex }, index) => {
+            const before = frame.pages[pageIndex];
+            const after = next.pages[pageIndex];
+            return pageIndex === result.rects[index]!.pageIndex && !!before && !!after && before.page.pageId === after.page.pageId &&
+              before.bounds.x === after.bounds.x && before.bounds.y === after.bounds.y &&
+              before.bounds.width === after.bounds.width && before.bounds.height === after.bounds.height;
+          });
           return samePages ? result : unavailable();
         },
       }, owner, id);
