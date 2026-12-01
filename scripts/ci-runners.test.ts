@@ -367,6 +367,10 @@ describe('CI runner routing', () => {
     expect(jobs.find(({ name }) => name === 'ci.yml rust')!.job['timeout-minutes']).toBe(115);
   });
 
+  test('the Package gate leaves room for a cold Wasm build on its self-hosted class', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml packages')!.job['timeout-minutes']).toBe(75);
+  });
+
   test('the expression subset follows GitHub where routing depends on it', () => {
     const context = { github: pullRequest(null), vars: {}, matrix: { suite: 'corpus' } };
     expect(evaluate('github.event.pull_request.head.repo.full_name != github.repository', context)).toBe(true);
