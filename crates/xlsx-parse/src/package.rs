@@ -1154,7 +1154,12 @@ impl Relationship {
     }
 
     fn is_internal(&self) -> bool {
-        self.target().is_some() && matches!(self.attribute("TargetMode"), None | Some("Internal"))
+        self.target().is_some()
+            && self
+                .attributes
+                .iter()
+                .filter(|attribute| attribute.local_name() == "TargetMode")
+                .all(|attribute| attribute.value == "Internal")
     }
 
     pub(crate) fn is_hyperlink(&self) -> bool {

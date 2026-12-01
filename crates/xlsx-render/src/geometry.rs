@@ -189,9 +189,12 @@ impl RowFit {
         if use_source_row_rules
             && let Some(declared) = unpinned
             && natural - declared > 1.0 + 1e-9
+            && let shrunk =
+                ((declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0) - 0.5 - 1e-9).ceil()
+                    * 72.0
+                    / dpi
+            && shrunk >= 1.0
         {
-            let units = declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0;
-            let shrunk = (units - 0.5 - 1e-9).ceil() * 72.0 / dpi;
             height.min(shrunk)
         } else {
             height

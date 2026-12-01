@@ -14893,6 +14893,47 @@ fn print_keeps_row_heights_with_external_or_unresolved_relationships() {
 }
 
 #[test]
+fn print_keeps_row_heights_when_any_target_mode_is_external() {
+    let mut parts = synthetic_print_parts("Calibri", 11.0, &sheet_with_print_heights("", ""));
+    let (_, rels) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/_rels/workbook.xml.rels")
+        .unwrap();
+    *rels = String::from_utf8(std::mem::take(rels))
+        .unwrap()
+        .replace(
+            r#"<Relationships xmlns="#,
+            r#"<Relationships xmlns:x="urn:other" xmlns="#,
+        )
+        .replace(
+            r#" Target="styles.xml""#,
+            r#" Target="styles.xml" x:TargetMode="Internal" TargetMode="External""#,
+        )
+        .into_bytes();
+    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+}
+
+#[test]
+fn print_keeps_a_default_row_that_would_shrink_below_a_point() {
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="0.5"/><sheetData><row r="2" ht="15"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#;
+    let metrics = calibri_print_metrics();
+    let height = |family: &str| {
+        let parts = synthetic_print_parts(family, 11.0, xml);
+        Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap())
+            .unwrap()
+            .print_display_list(
+                SheetId(0),
+                CellRange::parse_a1("A1:A2").unwrap(),
+                &metrics,
+                false,
+            )
+            .unwrap()
+            .height
+    };
+    assert_eq!(height("Calibri"), height("Arial"));
+}
+
+#[test]
 fn print_keeps_default_rows_when_only_the_caller_supplies_a_low_height() {
     for sheet_format in [r#"<sheetFormatPr defaultRowHeight="15"/>"#, ""] {
         let xml = format!(
