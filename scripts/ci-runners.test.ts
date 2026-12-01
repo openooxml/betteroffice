@@ -179,7 +179,9 @@ const resolved = (runners: Record<string, Record<string, string[]>>) =>
 const kyoraJobs = jobs.filter(({ runners }) =>
   resolved(runners).some((labels) => labels[0] !== REUSABLE && !githubHosted(labels))
 );
-const routedJobs = kyoraJobs.filter(({ id, name }) => id !== 'route' && name !== 'ci.yml native');
+const routedJobs = kyoraJobs.filter(({ id, name }) =>
+  id !== 'route' && name !== 'ci.yml native' && name !== 'ci.yml rust-gate'
+);
 const routers = jobs.filter(({ id }) => id === 'route');
 const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
 const groupsOf = (router: (typeof jobs)[number]) => parseGroups(routingEnv(router).ROUTE_GROUPS);
@@ -192,6 +194,8 @@ describe('CI runner routing', () => {
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
       'ci.yml rust': ['kyora-8x16'],
+      'ci.yml rust-features': ['kyora-8x16'],
+      'ci.yml rust-gate': ['kyora-4x8'],
       'ci.yml native-viewer': ['kyora-8x16'],
       'ci.yml python': ['kyora-4x8'],
       'ci.yml native': ['kyora-8x16'],
@@ -261,7 +265,7 @@ describe('CI runner routing', () => {
       for (const step of job.steps) expect(step['continue-on-error'], `${name}: ${step.name ?? step.uses}`).toBe(true);
       const env = routingEnv(router);
       expect(env.ROUTE_GROUPS, name).toBe(file === 'ci.yml'
-        ? 'packages python native_viewer package_tests:2:self rust:self'
+        ? 'packages python native_viewer package_tests:2:self rust:2:self'
         : 'browser:4:self corpus:self');
       expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
       expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
@@ -286,7 +290,8 @@ describe('CI runner routing', () => {
   test('every route consumer still runs on ubuntu-latest when the router is skipped on a fork', () => {
     const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
     expect(consumers.map(({ name }) => name).sort()).toEqual([
-      'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python', 'ci.yml rust',
+      'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
+      'ci.yml rust', 'ci.yml rust-features',
       'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
     ]);
     for (const entry of consumers) {
@@ -363,8 +368,90 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('the Rust gate leaves room for a cold GitHub-hosted run and ends before the class timeout', () => {
-    expect(jobs.find(({ name }) => name === 'ci.yml rust')!.job['timeout-minutes']).toBe(115);
+  test('the Rust jobs have separate timeouts and the named gate always checks both', () => {
+    const { job: rust } = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    const { job: gate } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
+    expect(rust.name).toBe('Rust tests');
+    expect(rust['timeout-minutes']).toBe(90);
+    expect(features.name).toBe('Rust optional features');
+    expect(features['timeout-minutes']).toBe(60);
+    expect(gate.name).toBe('Rust gate');
+    expect(gate['timeout-minutes']).toBe(5);
+    expect(gate.needs).toEqual(['rust', 'rust-features']);
+    expect(gate.if).toBe('${{ always() }}');
+    expect(gate['runs-on']).toBe(`\${{ ${FORK_PR} && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}`);
+  });
+
+  test('the Rust gate succeeds only when both jobs report success', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
+    expect(job.steps).toHaveLength(1);
+    const [step] = job.steps;
+    expect(step.env).toEqual({
+      RUST_RESULT: '${{ needs.rust.result }}',
+      RUST_FEATURES_RESULT: '${{ needs.rust-features.result }}',
+    });
+    expect(step.run).toBe('[[ "$RUST_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" ]]');
+    const results = ['success', 'failure', 'cancelled', 'skipped'];
+    for (const rust of results) {
+      for (const features of results) {
+        const condition = step.run.slice(3, -3)
+          .replace('"$RUST_RESULT"', `'${rust}'`)
+          .replace('"$RUST_FEATURES_RESULT"', `'${features}'`)
+          .replaceAll('"success"', "'success'");
+        const exitCode = evaluate(condition, {}) ? 0 : 1;
+        expect(exitCode, `${rust}, ${features}`).toBe(rust === 'success' && features === 'success' ? 0 : 1);
+      }
+    }
+  });
+
+  test('Rust optional features use the same runner selection as Rust tests', () => {
+    const rust = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const features = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    expect(features.job['runs-on']).toBe(rust.job['runs-on']);
+    for (const event of UNTRUSTED) {
+      for (const vars of Object.values(VARIABLES)) {
+        const rustRunner = rust.runsOn(EVENTS[event], vars);
+        expect(rustRunner, event).toEqual([LABEL]);
+        expect(features.runsOn(EVENTS[event], vars), event).toEqual(rustRunner);
+      }
+    }
+  });
+
+  test('only the optional feature checks move to the Rust optional features job', () => {
+    const { job: rust } = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    const stepLabel = (step: { name?: string; uses?: string }) => step.name ?? step.uses;
+    const setup = [
+      'actions/checkout@v7.0.1',
+      'Free disk space',
+      'Detect Rust workspace',
+      './.github/actions/rust-toolchain',
+      'Swatinem/rust-cache@v2',
+    ];
+    expect(rust.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'Format check',
+      'Clippy',
+      'Lint standalone Rust bindings',
+      'Test the native heap counters and panic lines, then free their build for the workspace tests',
+      'Lint the standalone fuzz package',
+      'Test',
+      'Test DOCX at depth 128 in Rust',
+      'Package publishable crates',
+      'taiki-e/install-action@v2',
+      'License and advisory gate',
+      'License and advisory gate for the fuzz package',
+      'Disk usage',
+    ]);
+    expect(features.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'Clippy optional features',
+      'Test optional features',
+    ]);
+    for (const step of features.steps.slice(-2)) {
+      expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
+    }
   });
 
   test('the expression subset follows GitHub where routing depends on it', () => {

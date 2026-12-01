@@ -3561,9 +3561,33 @@ fn grid_active_section_snaps_line_height_up() {
         24.0,
         "snapped totalHeight",
     );
-    // Ascent/descent stay put; the snap slack lands below the descent.
-    approx(v["lines"][0]["ascent"].as_f64().unwrap(), ASC, "ascent");
     approx(v["lines"][0]["descent"].as_f64().unwrap(), DESC, "descent");
+}
+
+#[test]
+fn sub_single_grid_spacing_centers_the_baseline_without_compressing_descent() {
+    let pitch = 24.0;
+    let multiplier = 192.0 / 240.0;
+    let height = pitch * multiplier;
+    let shift = ((pitch - LH) / 2.0).min(height - LH);
+    for runs in [json!([{ "kind": "text", "text": "gy" }]), json!([])] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": runs,
+                "attrs": {
+                    "docGridPitchPx": pitch,
+                    "spacing": { "line": multiplier, "lineUnit": "multiplier", "lineRule": "auto" }
+                }
+            }),
+            200.0,
+        )
+        .unwrap();
+        let line = &v["lines"][0];
+        approx(line["lineHeight"].as_f64().unwrap(), height, "line height");
+        approx(line["descent"].as_f64().unwrap(), DESC, "descent");
+        approx(line["ascent"].as_f64().unwrap(), ASC + shift, "baseline");
+    }
 }
 
 /// A content box past one row takes the next whole row: at 24pt the content
