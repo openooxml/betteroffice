@@ -11323,7 +11323,8 @@ impl EngineSession {
                             .is_none_or(|heights| heights.is_empty())
                         && display.list.as_ref().is_some_and(|list| {
                             previous_page_count == Some(list.pages.len())
-                                && list.pages
+                                && list
+                                    .pages
                                     .iter()
                                     .all(|page| !page.unbuilt && page.note_areas.is_empty())
                         })
