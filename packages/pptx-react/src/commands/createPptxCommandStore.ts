@@ -91,6 +91,7 @@ export interface PptxCommandBinding {
 
 export interface PptxChromeContext {
   i18n: Translations | undefined;
+  hiddenToolbarCommands?: ReadonlySet<PptxCommandId>;
 }
 
 /** A command whose arguments are chosen later, such as in a prompt, bound to what it opened for. */
@@ -135,7 +136,7 @@ export interface PptxCommandController {
   /** Marks host chrome whose keyboard shortcuts belong to this editor. */
   registerChrome(element: HTMLElement): () => void;
   ownsChrome(target: EventTarget | null): boolean;
-  /** Stable until the editor's locale changes. */
+  /** Stable until the editor's locale or hidden commands change. */
   chrome(): PptxChromeContext | null;
   subscribeChrome(listener: () => void): () => void;
   focusEditor(): void;
@@ -310,7 +311,8 @@ export function createPptxCommandController(): PptxCommandController {
     }
     const same =
       next === chromeSnapshot ||
-      (next !== null && chromeSnapshot !== null && next.i18n === chromeSnapshot.i18n);
+      (next !== null && chromeSnapshot !== null && next.i18n === chromeSnapshot.i18n &&
+        next.hiddenToolbarCommands === chromeSnapshot.hiddenToolbarCommands);
     if (same) return;
     chromeSnapshot = next;
     for (const listener of [...chromeListeners]) listener();

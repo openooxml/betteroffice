@@ -172,6 +172,23 @@ test('app registration overtakes a pending browser default without blocking its 
   expect(wire.coverage).not.toHaveBeenCalled();
 });
 
+test('app font registration accepts 64 MiB and refuses larger faces', async () => {
+  const wire = connection(['active']);
+  const client = await createPresentationCommandClient(Uint8Array.of(0),
+    { session: 'fonts', incarnation: 'worker', fonts: [], defaultFonts: false }, wire.transport);
+  clients.push(client);
+
+  const maxFontBytes = 64 * 1024 * 1024;
+  const atLimit = await client.dispatch({ kind: 'registerFont', payload: { inputTime: 1, undoGroup: 'app-font',
+    font: { family: 'Boundary', bytes: new ArrayBuffer(maxFontBytes) } } });
+  expect(atLimit.outcomes[0].status).toBe('applied');
+
+  const oversized = await client.dispatch({ kind: 'registerFont', payload: { inputTime: 2, undoGroup: 'app-font',
+    font: { family: 'Oversized', bytes: new ArrayBuffer(maxFontBytes + 1) } } });
+  expect(oversized.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  expect(wire.registered).toEqual(['Boundary']);
+});
+
 test('expired module imports acknowledge open, then load arriving requests and repaint', async () => {
   const expire = deadline();
   const wire = connection(['target', 'other']);

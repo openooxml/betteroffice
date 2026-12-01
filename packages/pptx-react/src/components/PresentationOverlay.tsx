@@ -1,6 +1,6 @@
 import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { CanvasImageResolver, PresentationHandle } from '@betteroffice/pptx';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 
 export function PresentationOverlay({
@@ -25,12 +25,13 @@ export function PresentationOverlay({
   exitLabel: string;
   previousLabel: string;
   nextLabel: string;
-  onExit: () => void;
+  onExit: (focusStage: boolean) => void;
   onError: (error: unknown) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const previousFocus = useRef<Element | null>(null);
   const callbacks = useRef({ onExit, onError });
   callbacks.current = { onExit, onError };
   const [requestedIndex, setIndex] = useState(startIndex);
@@ -39,22 +40,24 @@ export function PresentationOverlay({
   const step = (delta: number) =>
     setIndex(Math.max(0, Math.min(index + delta, slideCount - 1)));
 
-  useEffect(() => {
-    setIndex((current) => Math.max(0, Math.min(current, slideCount - 1)));
-    if (slideCount === 0) callbacks.current.onExit();
-  }, [slideCount]);
+  const exit = useCallback(() => {
+    const focusStage = !previousFocus.current?.isConnected;
+    if (focusStage) dialogRef.current?.close();
+    callbacks.current.onExit(focusStage);
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current!;
     const container = containerRef.current!;
-    const previousFocus = document.activeElement;
+    const focusedElement = document.activeElement;
+    previousFocus.current = focusedElement;
     let active = true;
     dialog.showModal();
     dialog.focus();
     void container
       .requestFullscreen?.()
       .then(() => {
-        if (active) {
+        if (active && dialog.open) {
           dialog.close();
           dialog.showModal();
           dialog.focus();
@@ -64,7 +67,7 @@ export function PresentationOverlay({
       })
       .catch(() => undefined);
     const onFullscreenChange = () => {
-      if (!document.fullscreenElement) callbacks.current.onExit();
+      if (!document.fullscreenElement) exit();
     };
     const onResize = () =>
       setViewport({ width: window.innerWidth, height: window.innerHeight });
@@ -79,10 +82,15 @@ export function PresentationOverlay({
         void document.exitFullscreen().catch(() => undefined);
       }
       dialog.close();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
-        previousFocus.focus();
+      if (focusedElement instanceof HTMLElement && focusedElement.isConnected)
+        focusedElement.focus();
     };
-  }, []);
+  }, [exit]);
+
+  useEffect(() => {
+    setIndex((current) => Math.max(0, Math.min(current, slideCount - 1)));
+    if (slideCount === 0) exit();
+  }, [exit, slideCount]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -108,13 +116,13 @@ export function PresentationOverlay({
     void paint().catch((error: unknown) => {
       if (!cancelled) {
         callbacks.current.onError(error);
-        callbacks.current.onExit();
+        exit();
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [handle, index, slideCount, resolveImage, viewport]);
+  }, [exit, handle, index, slideCount, resolveImage, viewport]);
 
   return (
     <div ref={containerRef}>
@@ -125,7 +133,7 @@ export function PresentationOverlay({
         style={styles.presentationOverlay}
         onCancel={(event) => {
           event.preventDefault();
-          onExit();
+          exit();
         }}
         onClick={(event) => {
           if (event.target === dialogRef.current) step(1);
@@ -155,7 +163,7 @@ export function PresentationOverlay({
               setIndex(Math.max(0, slideCount - 1));
               break;
             case 'Escape':
-              onExit();
+              exit();
               break;
             default:
               return;
@@ -167,7 +175,7 @@ export function PresentationOverlay({
         <canvas ref={canvasRef} style={styles.presentationCanvas} />
         <button
           type="button"
-          onClick={onExit}
+          onClick={exit}
           aria-label={exitLabel}
           title={exitLabel}
           style={styles.presentationExit}
