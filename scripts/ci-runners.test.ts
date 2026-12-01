@@ -363,6 +363,10 @@ describe('CI runner routing', () => {
     }
   });
 
+  test('the Rust gate leaves room for a cold GitHub-hosted run and ends before the class timeout', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml rust')!.job['timeout-minutes']).toBe(115);
+  });
+
   test('the expression subset follows GitHub where routing depends on it', () => {
     const context = { github: pullRequest(null), vars: {}, matrix: { suite: 'corpus' } };
     expect(evaluate('github.event.pull_request.head.repo.full_name != github.repository', context)).toBe(true);
