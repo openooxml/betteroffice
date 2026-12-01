@@ -24,6 +24,7 @@ import { useTranslation } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { MaterialSymbol } from '../ui/MaterialSymbol';
 import {
+  ToolbarHiddenUnitsContext,
   ToolbarOverflowContext,
   useOverflowSource,
   type OverflowPrompt,
@@ -169,7 +170,9 @@ export function ToolbarRail({ children, className, style, label, testId }: Toolb
           className="relative flex min-w-0 flex-1 items-center overflow-hidden"
           data-toolbar-items=""
         >
-          {children}
+          <ToolbarHiddenUnitsContext.Provider value={hidden}>
+            {children}
+          </ToolbarHiddenUnitsContext.Provider>
         </div>
       </ToolbarOverflowContext.Provider>
       {hidden.length > 0 && (
