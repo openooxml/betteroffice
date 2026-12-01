@@ -33,6 +33,10 @@ const jobs = readdirSync(workflows)
     }));
   });
 
+const workflowSteps = jobs.flatMap(({ name, job }) =>
+  (job.steps ?? []).map((step: any) => ({ name, step }))
+);
+
 const compositeActions = readdirSync(actions, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => {
@@ -83,6 +87,27 @@ describe('workflow shells', () => {
     );
     expect(steps.length).toBeGreaterThan(0);
     for (const { name, shell } of steps) expect(shell, name).toBe('bash');
+  });
+});
+
+describe('workflow caches', () => {
+  test('every Rust cache step saves only on main', () => {
+    const steps = workflowSteps.filter(({ step }) => /^Swatinem\/rust-cache@/i.test(step.uses ?? ''));
+    expect(steps.length).toBeGreaterThan(0);
+    for (const { name, step } of steps) {
+      expect(step.with?.['save-if'], `${name}: ${step.uses}`).toBe("${{ github.ref == 'refs/heads/main' }}");
+    }
+  });
+
+  test('both WOPI image builds restore the GitHub Actions cache and save only on main', () => {
+    const steps = workflowSteps.filter(({ name, step }) =>
+      name.startsWith('wopi-image.yml ') && /^docker\/build-push-action@/i.test(step.uses ?? '')
+    );
+    expect(steps).toHaveLength(2);
+    for (const { name, step } of steps) {
+      expect(step.with?.['cache-from'], name).toBe('type=gha');
+      expect(step.with?.['cache-to'], name).toBe("${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}");
+    }
   });
 });
 
