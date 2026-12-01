@@ -47,7 +47,7 @@ import {
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
-import { RAW_INLINE_KIND, noteYrsStoriesDirty } from './yrsToDocument';
+import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { sessionMaterializedSource } from './sessionInternals';
@@ -396,6 +396,7 @@ function marksToYrsAttrs(marks: readonly MarkDescriptor[]): YrsAttrs {
         id: mark.attrs.revisionId,
         author: mark.attrs.author,
         date: mark.attrs.date,
+        isMovePair: mark.attrs.isMovePair === true ? true : undefined,
       });
     } else {
       attrs[mark.name] = dropNulls(mark.attrs);
@@ -760,7 +761,9 @@ function fieldPayload(
   payload: Attrs;
   marks: MarkDescriptor[];
 } {
-  const runs = projected ? field.structuredResult?.inline ?? [] : flatFieldResult(field);
+  const runs = projected
+    ? (field.type === 'complexField' && unlinkedTocEntryRuns(field) ? [] : field.structuredResult?.inline ?? [])
+    : flatFieldResult(field);
   const ownerRuns = Array.isArray(runs)
     ? runs.flatMap((child) => {
         if (child?.type !== 'run') return [];
@@ -929,6 +932,7 @@ function fieldToUnits(
   const code = value.structuredCode?.inline;
   const resultChildren = Array.isArray(result) ? result : [];
   const codeChildren = Array.isArray(code) ? code : [];
+  const entryRuns = unlinkedTocEntryRuns(value)?.length ?? 0;
   const projectedChildren = [
     ...codeChildren.map((child, index) => ({ child, index: -index - 1 })),
     ...resultChildren.map((child, index) => ({ child, index })),
@@ -936,14 +940,19 @@ function fieldToUnits(
   const units: InlineUnit[] = [];
   const children: Attrs[] = [];
   projectedChildren.forEach(({ child, index }) => {
-    if (child?.type !== 'hyperlink' && child?.type !== 'simpleField') return;
-    opaqueSequences.push(
-      ...(child.type === 'hyperlink' ? hyperlinkSequenceNames(child) : nestedSequenceNames(child))
-    );
-    const nested = child.type === 'simpleField' ? fieldPayload(child, styleFormatting, styleResolver) : null;
-    const projected = child.type === 'hyperlink'
-      ? hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences)
-      : [embedUnit('field', nested!.payload, nested!.marks)];
+    let projected: InlineUnit[];
+    if (child?.type === 'run' && index >= 0 && index < entryRuns) {
+      projected = runToUnits(child, styleFormatting, styleResolver, opaqueSequences);
+    } else if (child?.type === 'hyperlink') {
+      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      projected = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences);
+    } else if (child?.type === 'simpleField') {
+      opaqueSequences.push(...nestedSequenceNames(child));
+      const nested = fieldPayload(child, styleFormatting, styleResolver);
+      projected = [embedUnit('field', nested.payload, nested.marks)];
+    } else {
+      return;
+    }
     children.push({ index, items: projected.map((unit) => unit.kind === 'text'
       ? { kind: 'text', text: unit.text, attributes: unit.attrs }
       : { kind: 'embed', embedKind: unit.embedKind, payload: unit.payload, attributes: unit.attrs }) });
@@ -961,6 +970,11 @@ function fieldToUnits(
     children.length > 0
   );
   if (children.length > 0) field.payload.resultProjection = { id: projectionId, children };
+  const codeBlocks = partBlockCount(value.structuredCode);
+  const resultBlocks = partBlockCount(value.structuredResult);
+  if (typeof codeBlocks === 'number' || typeof resultBlocks === 'number') {
+    field.payload.spanningFieldProjection = entryRuns > 0 ? 'unlinkedToc' : 'standard';
+  }
   units.push(embedUnit('field', field.payload, field.marks));
   return units;
 }
@@ -1556,6 +1570,13 @@ function unitsForParagraphContent(content: ParagraphContent): number {
   return paragraphContentUnitCounts.get(content as object) ?? 0;
 }
 
+function moveRangeAttribute(name: string, value: string | undefined): string {
+  if (value === undefined) return '';
+  const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+  return ` w:${name}="${escaped}"`;
+}
+
 function paragraphUnits(
   paragraph: Paragraph,
   styleResolver: StyleResolver | null,
@@ -1566,6 +1587,7 @@ function paragraphUnits(
   const opaqueSequences: string[] = [];
   const commentMarks: CommentMark[] = [];
   const rawMarks: RawMark[] = [];
+  const moveRangeStarts = new Map<string, number>();
   let boundaries: Attrs[] | undefined = [];
   const styleFormatting = paragraphStyleFormatting(paragraph, styleResolver, extraRunFormatting);
 
@@ -1573,6 +1595,19 @@ function paragraphUnits(
     const start = units.length;
     if (content.type === 'commentRangeStart' || content.type === 'commentRangeEnd') {
       commentMarks.push({ unit: start, start: content.type === 'commentRangeStart', id: content.id });
+    } else if (
+      content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart' ||
+      content.type === 'moveFromRangeEnd' || content.type === 'moveToRangeEnd'
+    ) {
+      const range = `${content.type.startsWith('moveFrom')}:${content.id}`;
+      let attributes = moveRangeAttribute('id', String(content.id));
+      if (content.type === 'moveFromRangeStart' || content.type === 'moveToRangeStart') {
+        moveRangeStarts.set(range, start);
+        attributes += moveRangeAttribute('author', content.author) + moveRangeAttribute('date', content.date) +
+          moveRangeAttribute('name', content.name);
+      }
+      const assoc = moveRangeStarts.get(range) === start ? 'after' : 'before';
+      rawMarks.push({ unit: start, assoc, xml: `<w:${content.type}${attributes}/>` });
     } else if (content.type === 'run') {
       const boundary = runBoundary(content, styleFormatting, styleResolver);
       if (boundary && boundaries) boundaries.push(boundary);

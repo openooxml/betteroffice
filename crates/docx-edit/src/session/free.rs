@@ -21,12 +21,14 @@ pub fn snapshot_json<T: Serialize>(
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    snapshot_json(crate::structured::export_docx_structured(bytes, &options))
+    crate::structured::with_exported_docx(bytes, &options, snapshot_json)
 }
 
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    snapshot_json(crate::structured::export_docx_markdown(bytes, &options))
+    crate::structured::with_exported_docx(bytes, &options, |content| {
+        snapshot_json(crate::structured::markdown_snapshot(content, &options))
+    })
 }
 
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {

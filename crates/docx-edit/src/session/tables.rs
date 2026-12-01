@@ -36,16 +36,19 @@ impl EditSessionCore {
         author_name: Option<String>,
         author_date: Option<String>,
     ) -> EngineResult<String> {
-        writable_story(self.engine.doc(), story)?;
-        let index = loc_index(self.engine.doc(), story, para_id, offset)?;
-        let ctx = edit_ctx(author_name, author_date)?;
-        let fragment: Value = serde_json::from_str(fragment_json).map_err(EngineError::message)?;
-        let receipt = self
-            .engine
-            .doc()
-            .insert_table_fragment(&ctx, Position::new(story, index), &fragment)
-            .map_err(EngineError::message)?;
-        serde_json::to_string(&receipt).map_err(EngineError::message)
+        self.on_stack(|| {
+            writable_story(self.engine.doc(), story)?;
+            let index = loc_index(self.engine.doc(), story, para_id, offset)?;
+            let ctx = edit_ctx(author_name, author_date)?;
+            let fragment: Value =
+                serde_json::from_str(fragment_json).map_err(EngineError::message)?;
+            let receipt = self
+                .engine
+                .doc()
+                .insert_table_fragment(&ctx, Position::new(story, index), &fragment)
+                .map_err(EngineError::message)?;
+            serde_json::to_string(&receipt).map_err(EngineError::message)
+        })
     }
 
     pub fn validate_table_fragment(&self, fragment_json: &str) -> EngineResult<()> {

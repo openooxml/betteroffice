@@ -390,7 +390,24 @@ impl JsClock {
     }
 }
 
+fn throw_nesting_depth(env: &Env, message: String) -> Error {
+    let result = (|| -> Result<()> {
+        let mut exception = env.create_error(Error::from_reason(message.clone()))?;
+        exception.set_named_property("code", "nestingDepth")?;
+        env.throw(exception)
+    })();
+    match result {
+        Ok(()) => Error::new(Status::PendingException, message),
+        Err(error) => error,
+    }
+}
+
 fn map_error(env: Env, error: EngineError) -> Error {
+    if error.kind == EngineErrorKind::Message
+        && docx_parse::nesting::nesting_depth_part(&error.message).is_some()
+    {
+        return throw_nesting_depth(&env, error.message);
+    }
     let result = (|| -> Result<()> {
         match error.kind {
             EngineErrorKind::Message => env.throw(&error.message),
@@ -1360,10 +1377,16 @@ impl EditSession {
     }
 
     #[napi(catch_unwind, js_name = "outline_glyph_json")]
-    pub fn outline_glyph_json(&self, env: Env, font_id: u32, glyph_id: u32) -> Result<String> {
+    pub fn outline_glyph_json(
+        &self,
+        env: Env,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .outline_glyph_json(font_id, glyph_id)
+            .outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
             .map_err(|error| map_error(env, error))
     }
 
@@ -3478,6 +3501,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "paragraph_segments")]
+    pub fn paragraph_segments(&self, env: Env, story: String, para_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_segments(&story, &para_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "work_counts")]
+    pub fn work_counts(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document_unclocked(env)?.work_counts())
+    }
+
     #[napi(catch_unwind, js_name = "table_payload")]
     pub fn table_payload(
         &self,
@@ -3842,9 +3881,15 @@ pub fn clear_measure_fonts(env: Env) -> Result<()> {
 }
 
 #[napi(catch_unwind, js_name = "outline_glyph_json")]
-pub fn outline_glyph_json(env: Env, font_id: u32, glyph_id: u32) -> Result<String> {
+pub fn outline_glyph_json(
+    env: Env,
+    font_id: u32,
+    glyph_id: u32,
+    synthetic_bold: Option<bool>,
+) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::outline_glyph_json(font_id, glyph_id).map_err(|error| map_error(env, error))
+    docx_engine::outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "open_display_list")]
