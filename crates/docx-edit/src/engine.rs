@@ -11309,11 +11309,24 @@ impl EngineSession {
                         }))
             {
                 let previous = &mut *previous;
-                deltas = position_deltas(
-                    previous.input.as_ref().expect("eligibility checked input"),
-                    &input,
-                );
-                let attempted = docx_layout::place::layout_document_incremental_ranges(
+                let previous_input = previous.input.as_ref().expect("eligibility checked input");
+                deltas = position_deltas(previous_input, &input);
+                let reuse_display = {
+                    let display = self.display.borrow();
+                    display.window.is_none()
+                        && previous_input
+                            .options
+                            .footnote_reserved_heights
+                            .as_ref()
+                            .is_none_or(|heights| heights.is_empty())
+                        && display.list.as_ref().is_some_and(|list| {
+                            previous_page_count == Some(list.pages.len())
+                                && list.pages
+                                    .iter()
+                                    .all(|page| !page.unbuilt && page.note_areas.is_empty())
+                        })
+                };
+                let attempted = docx_layout::place::layout_document_incremental_with_display_reuse(
                     &mut input,
                     previous
                         .layout
@@ -11323,6 +11336,7 @@ impl EngineSession {
                     &previous.block_fingerprints,
                     &block_fingerprints,
                     dirty_index,
+                    reuse_display,
                 );
                 match attempted {
                     Ok(run) => {

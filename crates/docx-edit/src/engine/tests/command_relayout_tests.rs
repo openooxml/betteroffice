@@ -2987,3 +2987,210 @@ fn shrinking_an_earlier_section_returns_a_keep_lines_picture_to_the_first_column
         "no lead length moved the tall picture to column two and left room for only the short one after shrinking"
     );
 }
+
+fn split_table_display_body(rows: u32, lead: &str, between: &str, tail: &str) -> String {
+    let rows: String = (0..rows)
+        .map(|row| {
+            let cell = fixed_line_paragraph(
+                &format!("{:08X}", 0xD100 + row),
+                13,
+                "",
+                &run(&format!("Row {row}")),
+            );
+            format!(
+                r#"<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="225" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr>"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{}{}<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl>{between}{}"#,
+        fixed_line_paragraph("0000D001", 14, "", lead),
+        fixed_line_paragraph("0000D002", 14, "", &run("Spacer")),
+        fixed_line_paragraph("0000D005", 14, "<w:pageBreakBefore/>", tail),
+    )
+}
+
+fn assert_split_table_display_matches_fresh(host: &CommandHost<'_>, cold: &EngineSession) {
+    cold.set_local_lowering(true);
+    cold.layout_regions_for_trigger(&host.request, None, RelayoutTrigger::Open)
+        .unwrap();
+    cold.build_display_list_frame(&host.extras, 0).unwrap();
+    let placed = |engine: &EngineSession| {
+        let pagination = engine.pagination.borrow();
+        let pages = serde_json::to_value(&pagination.layout.as_ref().unwrap().pages).unwrap();
+        let blocks = serde_json::to_value(&pagination.input.as_ref().unwrap().measured).unwrap();
+        (pages, blocks)
+    };
+    let (pages, blocks) = placed(host.engine);
+    let (fresh_pages, fresh_blocks) = placed(cold);
+    assert_eq!(pages, fresh_pages, "placed pages");
+    assert_eq!(blocks, fresh_blocks, "measured blocks");
+    let actual = host.engine.with_display_list(Clone::clone).unwrap();
+    let fresh = cold.with_display_list(Clone::clone).unwrap();
+    assert_eq!(actual.pages.len(), fresh.pages.len());
+    for (index, (page, fresh)) in actual.pages.iter().zip(&fresh.pages).enumerate() {
+        assert_eq!(page.unbuilt, fresh.unbuilt, "page {index} build state");
+        assert_eq!(page, fresh, "display page {index}");
+    }
+}
+
+#[test]
+fn removing_a_footnote_reservation_repaints_split_table_continuations() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let lead = format!(
+        r#"{}<w:r><w:footnoteReference w:id="5"/></w:r>"#,
+        run("Lead")
+    );
+    let tail = r#"<w:r><w:t>After</w:t></w:r><w:r><w:endnoteReference w:id="6"/></w:r>"#;
+    let body = split_table_display_body(22, &lead, "", tail);
+    let note = fixed_line_paragraph("0000D006", 40, "", &run("Footnote"));
+    let bytes = Package::new(&body)
+        .part(
+            "footnotes.xml",
+            "footnotes",
+            "footnotes",
+            "footnotes",
+            &format!(
+                r#"<w:footnotes {}><w:footnote w:id="5">{note}</w:footnote></w:footnotes>"#,
+                lowering_fixture::namespaces(),
+            ),
+        )
+        .bytes();
+    let client = 28041;
+    let engine = seeded_engine(client, &bytes);
+    let mut request: serde_json::Value = serde_json::from_str(&small_page_request(font)).unwrap();
+    request["notes"] = json!({"contents": [{"id": 5, "noteKind": "footnote", "height": 0}]});
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
+    let mut host = CommandHost::open_with(&engine, request.to_string());
+    assert_eq!(page_count(&engine), 4);
+    assert!(page_one_note_reservation(&engine).is_some());
+    assert!(engine.pagination.borrow().region_placements.len() >= 2);
+    let before = table_fragments_by_page(&engine);
+    let at = paragraph_start(&engine, "0000D001") + 4;
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .delete_range(
+                &crate::EditCtx::local("", ""),
+                crate::StoryRange::new("body", at, at + 1),
+            )
+            .unwrap();
+    }
+    assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+    host.relayout(None);
+    assert_eq!(page_count(&engine), 4);
+    assert!(engine.pagination.borrow().last_incremental);
+    assert!(page_one_note_reservation(&engine).is_none());
+    let after = table_fragments_by_page(&engine);
+    assert_ne!(before[1], after[1]);
+    assert_ne!(before[2], after[2]);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    assert_split_table_display_matches_fresh(&host, &cold);
+}
+
+#[test]
+fn a_windowed_edit_builds_split_table_continuations_for_the_caret() {
+    use yrs::{Assoc, IndexedSequence, Transact};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = split_table_display_body(22, &run("Lead"), "", &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28042;
+    let engine = seeded_engine(client, &bytes);
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    let unbuilt = |engine: &EngineSession| {
+        engine
+            .with_display_list(|list| {
+                list.pages.iter().map(|page| page.unbuilt).collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    window(&engine);
+    let mut host = CommandHost::open(&engine, font);
+    assert_eq!(unbuilt(&engine), [false, true, true, true]);
+    let story = cell_holding(&engine, "0000D100");
+    let head = {
+        let txn = engine.doc().yrs_doc().transact();
+        crate::story_ref(&txn, &story)
+            .unwrap()
+            .sticky_index(&txn, 2, Assoc::After)
+            .unwrap()
+    };
+    engine.set_resident_caret_head(Some((story.clone(), head.clone())));
+    host.insert(paragraph_start(&engine, "0000D001") + 2, "x");
+    assert!(engine.pagination.borrow().last_incremental);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    cold.set_resident_caret_head(Some((story, head)));
+    assert_split_table_display_matches_fresh(&host, &cold);
+    assert_eq!(unbuilt(&engine), [false, false, false, true]);
+}
+
+#[test]
+fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let hidden = para(
+        "0000D003",
+        r#"<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden</w:t></w:r>"#,
+    );
+    let next = fixed_line_paragraph("0000D004", 14, "", &run("Visible"));
+    let body = split_table_display_body(13, &run("Lead"), &format!("{hidden}{next}"), &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28043;
+    let engine = seeded_engine(client, &bytes);
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    let span = |engine: &EngineSession| {
+        engine
+            .with_display_list(|list| {
+                assert_eq!(list.pages.len(), 3);
+                assert!(list.pages[1].unbuilt);
+                list.pages[1].position_span.unwrap()
+            })
+            .unwrap()
+    };
+    window(&engine);
+    let mut host = CommandHost::open(&engine, font);
+    let [start, end] = span(&engine);
+    let edits = vec![
+        crate::RawOp::Insert {
+            index: paragraph_start(&engine, "0000D003") + 2,
+            text: "abcdefghij".to_owned(),
+            attrs: Attrs::from([("hidden".to_owned(), Any::Bool(true))]),
+        },
+        crate::RawOp::Insert {
+            index: paragraph_start(&engine, "0000D001") + 2,
+            text: "x".to_owned(),
+            attrs: Attrs::new(),
+        },
+    ];
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .apply_raw_ops("body", edits, &crate::EditCtx::local("", ""))
+            .unwrap();
+    }
+    assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+    host.relayout(None);
+    assert!(engine.pagination.borrow().last_incremental);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    assert_split_table_display_matches_fresh(&host, &cold);
+    assert_eq!(span(&engine), [start + 1, end + 11]);
+}

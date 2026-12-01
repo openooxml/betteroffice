@@ -762,6 +762,27 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
     next_fingerprints: &[F],
     dirty_index: usize,
 ) -> Result<IncrementalLayout, LayoutError> {
+    layout_document_incremental_with_display_reuse(
+        input,
+        previous_layout,
+        previous_checkpoints,
+        previous_fingerprints,
+        next_fingerprints,
+        dirty_index,
+        false,
+    )
+}
+
+#[doc(hidden)]
+pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
+    input: &mut Input,
+    previous_layout: &mut Layout,
+    previous_checkpoints: &[LayoutCheckpoint],
+    previous_fingerprints: &[F],
+    next_fingerprints: &[F],
+    dirty_index: usize,
+    reuse_display: bool,
+) -> Result<IncrementalLayout, LayoutError> {
     input.clamp_column_counts();
     let options = &input.options;
     let page_size = options.page_size.clone().unwrap_or(DEFAULT_PAGE_SIZE);
@@ -981,10 +1002,11 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
                 (
                     Some(dirty),
                     Some(Convergence::Skip { previous, .. } | Convergence::Suffix { previous, .. }),
-                ) if options
-                    .footnote_reserved_heights
-                    .as_ref()
-                    .is_none_or(|heights| heights.is_empty()) =>
+                ) if reuse_display
+                    && options
+                        .footnote_reserved_heights
+                        .as_ref()
+                        .is_none_or(|heights| heights.is_empty()) =>
                 {
                     settled_trailing_pages(
                         placed,
