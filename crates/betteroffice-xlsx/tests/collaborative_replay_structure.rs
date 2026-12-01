@@ -91,10 +91,12 @@ fn adopt_snapshot(source: &[u8], op: Op) -> Option<Vec<u8>> {
 }
 
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    tag.trim_end_matches('/').split_ascii_whitespace().find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        (key == name).then_some(value.trim_matches('"'))
-    })
+    tag.trim_end_matches('/')
+        .split_ascii_whitespace()
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then_some(value.trim_matches('"'))
+        })
 }
 
 fn cell_markup<'a>(sheet: &'a str, address: &str) -> &'a str {
