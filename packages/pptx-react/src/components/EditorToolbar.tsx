@@ -7,6 +7,7 @@ import { LocaleProvider } from '../i18n';
 import {
   EditorChromeContext,
   EditorToolbarContext,
+  HiddenToolbarCommandsContext,
   ToolbarModeContext,
 } from './EditorToolbarContext';
 import type { EditorToolbarProps } from './EditorToolbarContext';
@@ -48,6 +49,7 @@ function ExternalChrome({
 }) {
   const controller = pptxCommandController(usePptxCommands());
   const chrome = usePptxChrome();
+  const hiddenCommands = useContext(HiddenToolbarCommandsContext);
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -56,7 +58,11 @@ function ExternalChrome({
   }, [controller]);
   return (
     <div ref={rootRef} style={{ display: 'contents' }}>
-      <LocaleProvider i18n={i18n ?? chrome?.i18n}>{children}</LocaleProvider>
+      <LocaleProvider i18n={i18n ?? chrome?.i18n}>
+        <HiddenToolbarCommandsContext.Provider value={chrome?.hiddenToolbarCommands ?? hiddenCommands}>
+          {children}
+        </HiddenToolbarCommandsContext.Provider>
+      </LocaleProvider>
     </div>
   );
 }

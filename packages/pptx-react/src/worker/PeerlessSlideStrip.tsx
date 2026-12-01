@@ -1,6 +1,6 @@
 import { peerlessProposalFrameSource } from './peerlessFrameSource';
 import { AsyncProposalSlideStrip } from '../components/ProposalSlideStrip';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import { pptxContextMenuEntries } from '../contextMenu/menus';
@@ -17,6 +17,8 @@ import { slideTitle } from './slideMirror';
 import { peerlessPainterFactories, type PeerlessPresentation } from './usePeerlessPresentation';
 
 const SLIDE_PREVIEW_SETTLE_MS = 400;
+
+type StripOrientation = 'vertical' | 'horizontal';
 
 function afterNextPaint(callback: () => void): () => void {
   let timer: number | undefined;
@@ -112,9 +114,10 @@ const Preview = memo(function Preview({ frame, run, fit, previewFit, current }: 
   return <canvas ref={canvas} style={{ width: 128, display: 'block' }} aria-hidden="true" />;
 });
 
-const Slide = memo(function Slide({ id, name, index, total, active, disabled, frame, run, previewFit, current, onNavigate }: {
+const Slide = memo(function Slide({ id, name, index, total, active, disabled, frame, run, previewFit, current, onNavigate, orientation }: {
   id: string; name: string | null; index: number; total: number; active: boolean; disabled: boolean;
   frame: PeerlessConfirmedFrame | null | undefined; run: PeerlessPresentation;
+  orientation: StripOrientation;
   previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
   current(token: SlideFit, run: PeerlessPresentation): boolean;
   onNavigate(): void;
@@ -149,7 +152,7 @@ const Slide = memo(function Slide({ id, name, index, total, active, disabled, fr
         if (next >= 0 && next < run.client.state.slides.length) void peerlessMoveSlide(run, id, next).catch(() => {});
         return;
       }
-      const jump = peerlessSlideKeyJump(event);
+      const jump = peerlessSlideKeyJump(event, orientation);
       if (!jump || event.defaultPrevented || event.currentTarget.ownerDocument.activeElement !== event.currentTarget) return;
       event.preventDefault();
       const target = jumpPeerlessSlide(run, jump, id);
@@ -181,13 +184,14 @@ function SlideActions({ run, active, disabled }: { run: PeerlessPresentation; ac
   </div>;
 }
 
-export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide }: {
+export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide, orientation = 'vertical' }: {
   run: PeerlessPresentation; commands: PptxCommandStore; previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
   current(token: SlideFit, run: PeerlessPresentation): boolean;
   onNavigate(): void;
   proposalId?: string | null;
   previewSlideId?: string | null;
   onPreviewSlide?(slideId: string): void;
+  orientation?: StripOrientation;
 }) {
   const { store, client } = run;
   const { t } = useMenuTranslation();
@@ -243,15 +247,34 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
     };
   }, [store, client, run]);
   const view = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const horizontal = orientation === 'horizontal';
+  const revealSlide = useCallback((button: HTMLButtonElement | null) => {
+    const scroller = button?.closest('aside');
+    if (!button || !scroller) return;
+    const thumbnail = button.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const start = horizontal ? thumbnail.left - viewport.left : thumbnail.top - viewport.top;
+    const end = horizontal ? thumbnail.right - viewport.left - scroller.clientWidth
+      : thumbnail.bottom - viewport.top - scroller.clientHeight;
+    const delta = start < 0 ? start : Math.max(0, end);
+    if (!delta) return;
+    if (horizontal) scroller.scrollLeft += delta;
+    else scroller.scrollTop += delta;
+  }, [horizontal]);
+  const activeIndex = view.slides.findIndex((slide) => slide.id === view.active);
+  useLayoutEffect(() => {
+    revealSlide(strip.current?.querySelector<HTMLButtonElement>('button[aria-current="page"]') ?? null);
+  }, [activeIndex, view.active, proposalId, revealSlide, run]);
   const readStrip = useCallback((id: string) => client.access!('proposalSlideStrip', id), [client, view]);
   const loadProposalSlide = useCallback((slideId: string) => peerlessProposalFrameSource(run, proposalId!, slideId), [run, proposalId, view]);
-  return <div style={styles.strip}><aside ref={strip} style={{ overflowY: 'auto', flex: 1 }} aria-label={t('slides.panelLabel')}>
-    {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}
-      load={loadProposalSlide} fontCoverage={run.fontCoverage?.thumbnails}
-      selectedSlideId={previewSlideId ?? view.active} onSelect={onPreviewSlide} />
-      : view.slides.map((slide, index) => <Slide key={slide.id} {...slide} index={index} total={view.slides.length} active={slide.id === view.active}
-      disabled={view.disabled} run={run} previewFit={previewFit} current={current} onNavigate={onNavigate} />)}
-  </aside><SlideActions run={run} active={view.active} disabled={view.disabled} />{contextMenu.element}</div>;
+  return <div data-pptx-slide-strip="" style={horizontal ? { ...styles.strip, ...styles.horizontalStrip } : styles.strip}>
+    <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}>
+      {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}
+        load={loadProposalSlide} fontCoverage={run.fontCoverage?.thumbnails}
+        selectedSlideId={previewSlideId ?? view.active} onSelect={onPreviewSlide} horizontal={horizontal} activeButtonRef={revealSlide} />
+        : view.slides.map((slide, index) => <Slide key={slide.id} {...slide} index={index} total={view.slides.length} active={slide.id === view.active}
+        disabled={view.disabled} run={run} previewFit={previewFit} current={current} onNavigate={onNavigate} orientation={orientation} />)}
+    </aside><SlideActions run={run} active={view.active} disabled={view.disabled} />{contextMenu.element}</div>;
 });
 
 function actionButton(disabled: boolean): CSSProperties {
@@ -261,6 +284,10 @@ function actionButton(disabled: boolean): CSSProperties {
 const styles: Record<string, CSSProperties> = {
   strip: { width: 184, display: 'flex', flexDirection: 'column', padding: '14px 10px', background: '#eef1f5',
     borderRight: '1px solid #d8dee9', boxSizing: 'border-box' },
+  horizontalStrip: { gridRow: 2, width: 'auto', padding: '8px 10px', borderRight: 0, borderTop: '1px solid #d8dee9' },
+  verticalThumbnails: { overflowY: 'auto', flex: 1 },
+  horizontalThumbnails: { display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '164px', alignItems: 'start',
+    gap: 8, overflowX: 'auto', overflowY: 'hidden', flex: 1 },
   slide: { display: 'flex', alignItems: 'flex-start', gap: 6, width: '100%', marginBottom: 12, padding: 4,
     border: '2px solid transparent', borderRadius: 5, background: 'transparent', cursor: 'pointer' },
   activeSlide: { display: 'flex', alignItems: 'flex-start', gap: 6, width: '100%', marginBottom: 12, padding: 4,
