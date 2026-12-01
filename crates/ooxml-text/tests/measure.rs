@@ -3538,8 +3538,7 @@ fn an_oversized_fallback_chain_measures_like_its_head() {
 // The grid quantizes the content box, so an `auto` multiple scales the
 // quantized row; `exact` and `atLeast` are pinned and never snap.
 
-/// A grid-active section snaps the content box up to the next pitch
-/// multiple.
+/// An active grid centers the content in the next whole number of rows.
 #[test]
 fn grid_active_section_snaps_line_height_up() {
     let v = measure_with(
@@ -3561,8 +3560,11 @@ fn grid_active_section_snaps_line_height_up() {
         24.0,
         "snapped totalHeight",
     );
-    // Ascent/descent stay put; the snap slack lands below the descent.
-    approx(v["lines"][0]["ascent"].as_f64().unwrap(), ASC, "ascent");
+    approx(
+        v["lines"][0]["ascent"].as_f64().unwrap(),
+        ASC + (24.0 - LH) / 2.0,
+        "ascent",
+    );
     approx(v["lines"][0]["descent"].as_f64().unwrap(), DESC, "descent");
 }
 
