@@ -85,6 +85,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -137,6 +143,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -208,6 +220,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -265,6 +283,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -322,6 +346,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -379,6 +409,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -431,6 +467,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -671,6 +713,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -723,6 +771,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -861,6 +915,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -918,6 +978,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -975,6 +1041,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -1032,6 +1104,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -1536,6 +1614,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -1588,6 +1672,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -1659,6 +1749,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -1716,6 +1812,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -1773,6 +1875,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -1830,6 +1938,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -1882,6 +1996,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -2122,6 +2242,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -2174,6 +2300,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -2312,6 +2444,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -2369,6 +2507,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -2426,6 +2570,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -2483,6 +2633,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -2904,6 +3060,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -2956,6 +3118,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -3027,6 +3195,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -3084,6 +3258,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -3141,6 +3321,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -3198,6 +3384,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -3250,6 +3442,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -3490,6 +3688,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -3542,6 +3746,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -3680,6 +3890,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -3737,6 +3953,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -3794,6 +4016,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -3851,6 +4079,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -10587,6 +10821,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -10639,6 +10879,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -10710,6 +10956,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -10767,6 +11019,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -10824,6 +11082,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -10881,6 +11145,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -10933,6 +11203,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -11173,6 +11449,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -11225,6 +11507,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -11363,6 +11651,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -11420,6 +11714,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -11477,6 +11777,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -11534,6 +11840,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -11955,6 +12267,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -12007,6 +12325,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -12078,6 +12402,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -12135,6 +12465,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -12192,6 +12528,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -12249,6 +12591,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -12301,6 +12649,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -12541,6 +12895,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -12593,6 +12953,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -12731,6 +13097,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -12788,6 +13160,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -12845,6 +13223,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -12902,6 +13286,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -13386,6 +13776,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:1:0",
@@ -13438,6 +13834,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:2:0",
@@ -13509,6 +13911,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:3:0",
@@ -13588,6 +13996,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:4:0",
@@ -13645,6 +14059,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:5:0",
@@ -13702,6 +14122,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:6:0",
@@ -13754,6 +14180,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:0:256:shape:7:0",
@@ -13994,6 +14426,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.6:0",
@@ -14046,6 +14484,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.7:0",
@@ -14184,6 +14628,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.10:0",
@@ -14241,6 +14691,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.11:0",
@@ -14298,6 +14754,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.12:0",
@@ -14355,6 +14817,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:0:256:shape:8.13:0",
@@ -14845,6 +15313,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 3,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:1:0",
@@ -14897,6 +15371,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 4,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:2:0",
@@ -14968,6 +15448,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 5,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:3:0",
@@ -15047,6 +15533,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 6,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:4:0",
@@ -15104,6 +15596,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 7,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:5:0",
@@ -15161,6 +15659,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 8,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:6:0",
@@ -15213,6 +15717,12 @@
               "resolvedOutlineColor": null,
               "rotationDeg": 0,
               "sourceId": 9,
+              "textInsets": {
+                "bottom": 91440,
+                "left": 152400,
+                "right": 152400,
+                "top": 91440
+              },
               "textStories": [
                 {
                   "id": "story:slide:4242:2:shape:7:0",
@@ -15453,6 +15963,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 17,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.6:0",
@@ -15505,6 +16021,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 18,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.7:0",
@@ -15643,6 +16165,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 21,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.10:0",
@@ -15700,6 +16228,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 22,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.11:0",
@@ -15757,6 +16291,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 23,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.12:0",
@@ -15814,6 +16354,12 @@
                   "resolvedOutlineColor": null,
                   "rotationDeg": 0,
                   "sourceId": 24,
+                  "textInsets": {
+                    "bottom": 91440,
+                    "left": 152400,
+                    "right": 152400,
+                    "top": 91440
+                  },
                   "textStories": [
                     {
                       "id": "story:slide:4242:2:shape:8.13:0",

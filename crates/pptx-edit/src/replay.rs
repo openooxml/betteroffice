@@ -276,6 +276,7 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                         )?,
                         "rect" => fields(value, &["x", "y", "width", "height"])?,
                         "stroke" => fields(value, &["color", "widthPt"])?,
+                        "textInsets" => fields(value, &["left", "top", "right", "bottom"])?,
                         _ => {}
                     }
                 }
@@ -321,9 +322,10 @@ impl WireOp {
                     "baselinePct",
                 ],
             )?,
-            "addTextBox" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "rect", "text", "style"])?
-            }
+            "addTextBox" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &["name", "rect", "text", "style", "autofit", "textInsets"],
+            )?,
             "addShape" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
             }
@@ -1453,5 +1455,87 @@ mod tests {
             assert_eq!(result["outcome"]["applied"], false);
         }
         assert_eq!(worker.replay_diagnostics(), before);
+    }
+
+    #[test]
+    fn proposal_replay_rejects_unknown_text_inset_fields() {
+        let (worker, _) = pair();
+        let slide = &worker.slide_ids().unwrap()[0];
+        let input = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "propose",
+                "args": ["agent", null, [{
+                    "type": "addTextBox",
+                    "slideId": slide,
+                    "draft": {
+                        "name": "Box",
+                        "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                        "text": "Hi",
+                        "style": {},
+                        "textInsets": {"left": 0, "lIns": 0},
+                    }
+                }]]
+            }
+        });
+        assert!(
+            matches!(worker.replay_json(&input.to_string()), Err(error) if error.code == "arguments")
+        );
+    }
+
+    #[test]
+    fn add_text_box_replay_accepts_autofit_and_insets_and_rejects_unknown_inset_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let rect = json!({"x": 100, "y": 200, "width": 300_000, "height": 400_000});
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addTextBox",
+                "args": [slide, {
+                    "name": "Bad",
+                    "rect": rect,
+                    "text": "Box",
+                    "style": {},
+                    "textInsets": {"left": 0, "unknown": 1}
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addTextBox",
+                "args": [slide, {
+                    "name": "Fitted",
+                    "rect": rect,
+                    "text": "Box",
+                    "style": {},
+                    "autofit": "normal",
+                    "textInsets": {"left": 0, "top": 0, "right": 0, "bottom": 0}
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(shape.autofit, Some(crate::TextAutofitMode::Normal));
+        assert_eq!(
+            shape.text_insets,
+            Some(crate::TextInsets {
+                left: Some(0),
+                top: Some(0),
+                right: Some(0),
+                bottom: Some(0),
+            })
+        );
     }
 }
