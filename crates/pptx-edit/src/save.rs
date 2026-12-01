@@ -203,7 +203,7 @@ fn deck_write(
                 shapes: slide
                     .shapes
                     .iter()
-                    .map(|shape| shape_add(shape, &context, east_asian_fonts))
+                    .map(|shape| shape_add(shape, autofit, &context, east_asian_fonts))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
             },
@@ -603,7 +603,12 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => ShapeWrite::Add(Box::new(shape_add(shape, context, east_asian_fonts)?)),
+            None => ShapeWrite::Add(Box::new(shape_add(
+                shape,
+                autofit,
+                context,
+                east_asian_fonts,
+            )?)),
         };
         writes.push(write);
     }
@@ -961,6 +966,7 @@ fn inherits_shape_properties(shape: &ShapeSnapshot, context: &SlideContext<'_>) 
 
 fn shape_add(
     shape: &ShapeSnapshot,
+    autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     east_asian_fonts: &EastAsianFonts,
 ) -> EditResult<ShapeAdd> {
@@ -984,6 +990,21 @@ fn shape_add(
             )
         })
         .transpose()?;
+    let story_autofit = shape
+        .text_stories
+        .first()
+        .and_then(|story| autofit.get(&story.id))
+        .copied();
+    let resolved_autofit = match shape.autofit {
+        Some(crate::TextAutofitMode::Normal) => {
+            Some(story_autofit.unwrap_or(TextAutofit::Normal {
+                font_scale: None,
+                line_space_reduction: None,
+            }))
+        }
+        Some(crate::TextAutofitMode::None) => Some(TextAutofit::None),
+        None => None,
+    };
     Ok(ShapeAdd {
         name: shape.name.clone(),
         geometry: if inherits_shape_properties(shape, context) {
@@ -1003,6 +1024,11 @@ fn shape_add(
         fill: shape.fill.clone(),
         outline: shape.outline.clone(),
         placeholder: shape.placeholder.clone(),
+        autofit: resolved_autofit,
+        inset_left: shape.text_insets.and_then(|insets| insets.left),
+        inset_top: shape.text_insets.and_then(|insets| insets.top),
+        inset_right: shape.text_insets.and_then(|insets| insets.right),
+        inset_bottom: shape.text_insets.and_then(|insets| insets.bottom),
         paragraphs,
         picture: None,
     })
@@ -1033,6 +1059,11 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         fill: None,
         outline: None,
         placeholder: None,
+        autofit: None,
+        inset_left: None,
+        inset_top: None,
+        inset_right: None,
+        inset_bottom: None,
         paragraphs: None,
         picture: Some(PictureAdd {
             media_bytes,

@@ -994,7 +994,7 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
       if (!font || !validText(font.family) || !font.family || !(font.bytes instanceof ArrayBuffer) ||
-        font.bytes.byteLength === 0 || font.bytes.byteLength > 32 * 1024 * 1024 ||
+        font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
       return { kind: 'font', font, fallback: fallback ?? false };
@@ -1023,9 +1023,25 @@ export function registerPresentationCommandHandlers(
       if (!draft || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
       if (command.kind === 'insertTextBox') {
         const textDraft = command.payload.draft;
-        return validText(textDraft.text) && validStyle(textDraft.style)
-          ? { kind: 'insertion', slideId, draft: textDraft }
-          : 'invalid-payload';
+        if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
+        if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
+          return 'invalid-payload';
+        }
+        const insets = textDraft.textInsets;
+        if (insets != null) {
+          if (typeof insets !== 'object' || Array.isArray(insets)) return 'invalid-payload';
+          const prototype = Object.getPrototypeOf(insets);
+          if (prototype !== Object.prototype && prototype !== null) return 'invalid-payload';
+          for (const [side, value] of Object.entries(insets)) {
+            if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') {
+              return 'invalid-payload';
+            }
+            if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
+              return 'invalid-payload';
+            }
+          }
+        }
+        return { kind: 'insertion', slideId, draft: textDraft };
       }
       if (command.kind === 'insertShape') {
         const draft = command.payload.draft;

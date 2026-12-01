@@ -303,13 +303,20 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
+fn center_grid_line(mut line: wm::LineBox, grid_surplus: f32) -> wm::LineBox {
+    let shift = (grid_surplus / 2.0).min(line.leading).max(0.0);
+    line.ascent += shift;
+    line.leading -= shift;
+    line
+}
+
 /// Measures an empty or whitespace-only paragraph as one zero-width line at
 /// the ruled height of `font` at `size_pt`, floored at
 /// [`WORD_SINGLE_LINE_FLOOR`] × the font size under every rule but `exact`.
 /// When `snap_pitch_px` is set and the rule is `auto`, the content box is
 /// first rounded up to a whole number of grid rows, so the rule's multiple
 /// scales the quantized pitch (a pinned `exact`/`atLeast` height never
-/// snaps).
+/// snaps). After spacing, the baseline shifts by up to half the grid surplus.
 ///
 /// `floats` carries the zone list and the paragraph's absolute Y. The line has
 /// no width to narrow, so only a `fullWidthBlock` band moves it, and it drops
@@ -332,15 +339,19 @@ pub(super) fn empty_paragraph_extent(
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
     let auto_rule = matches!(rule, wm::LineSpacingRule::Auto { .. });
-    let content = match snap_pitch_px.filter(|_| auto_rule) {
+    let snapped = match snap_pitch_px.filter(|_| auto_rule) {
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
-    let ruled = wm::apply_spacing_rule(content, &rule);
-    let mut line_height = ruled.height();
-    if floor_applies(&rule) {
-        line_height = line_height.max(size_px * WORD_SINGLE_LINE_FLOOR);
-    }
+    let mut ruled = wm::apply_spacing_rule(snapped, &rule);
+    let ruled_height = ruled.height();
+    let line_height = if floor_applies(&rule) {
+        ruled_height.max(size_px * WORD_SINGLE_LINE_FLOOR)
+    } else {
+        ruled_height
+    };
+    ruled.leading += line_height - ruled_height;
+    let ruled = center_grid_line(ruled, snapped.height() - content.height());
 
     let (zones, paragraph_y_offset) = floats;
     // Space-before is part of the box Word tests, and is spent again below.
@@ -878,11 +889,12 @@ impl Filler<'_> {
         if self.cur.math_depth_px > content.descent {
             content.descent = self.cur.math_depth_px;
         }
-        let content = self.snap_content_box(content);
-        let ruled = wm::apply_spacing_rule(content, &self.rule);
+        let snapped = self.snap_content_box(content);
+        let ruled = wm::apply_spacing_rule(snapped, &self.rule);
+        let text_line_height = ruled.height();
+        let ruled = center_grid_line(ruled, snapped.height() - content.height());
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
-        let text_line_height = ruled.height();
         let mut line_height = text_line_height;
 
         // An image dictates the whole box, so it buffers from the content
@@ -905,7 +917,7 @@ impl Filler<'_> {
                 // image: the paragraph mark buys no descent under it, only the
                 // room a multiple (`auto`) rule adds to the mark's line, below.
                 let added = if matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
-                    (text_line_height - content.height()).max(0.0)
+                    (text_line_height - snapped.height()).max(0.0)
                 } else {
                     0.0
                 };

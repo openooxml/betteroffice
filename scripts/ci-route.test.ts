@@ -1,20 +1,26 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BATCH_RUNS, LABEL, ROUTER, allocate, busyHosted, hostedJobs, parseGroups, route, share } from './ci-route.mjs';
+import { BATCH_RUNS, LABEL, ROUTER, allocate, parseGroups, route, share } from './ci-route.mjs';
 
 const script = fileURLToPath(new URL('./ci-route.mjs', import.meta.url));
 const REPOSITORY = 'openooxml/betteroffice';
+const CI_GROUPS = 'packages python native_viewer package_tests:2:self rust:self';
+const E2E_GROUPS = 'browser:4:self corpus:self';
+const NOW = Date.parse('2026-11-30T12:00:00Z');
 
 const job = (status: string, label: string) => ({ status, labels: [label] });
+const queuedFor = (seconds: number, label = 'kyora-8x8') => ({
+  ...job('queued', label),
+  created_at: new Date(NOW - seconds * 1000).toISOString(),
+});
 
 // A fake Actions API: runs maps a run id to its jobs; ids listed in queued come back as queued runs.
 function actions(
   runs: Record<number, object[]>,
-  { queued = [] as number[], failWith = 0, queuedTotal = 0, jobsTotal = 0 } = {}
+  { queued = [] as number[], failWith = 0, queuedTotal = 0, jobsTotal = {} as Record<number, number> } = {}
 ) {
   const calls: string[] = [];
   const fetchImpl = async (url: string) => {
@@ -31,7 +37,8 @@ function actions(
       });
     }
     const run = Number(path.match(/\/runs\/(\d+)\/jobs/)?.[1]);
-    return Response.json({ ...(jobsTotal ? { total_count: jobsTotal } : {}), jobs: runs[run] ?? [] });
+    const jobs = runs[run] ?? [];
+    return Response.json({ total_count: jobsTotal[run] ?? jobs.length, jobs });
   };
   return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
 }
@@ -40,17 +47,20 @@ const env = (extra: Record<string, string> = {}) => ({
   ROUTE_GROUPS: 'packages python package_tests:2 rust',
   GITHUB_REPOSITORY: REPOSITORY,
   GH_TOKEN: 'token',
+  BO_CI_RUNNER: '',
+  BO_CI_SPILL: '',
   ...extra,
 });
 
 describe('runner routing', () => {
   test('groups parse in order with their slot counts and reject malformed entries', () => {
-    expect(parseGroups(' packages  package_tests:2\nrust ')).toEqual([
-      { name: 'packages', slots: 1 },
-      { name: 'package_tests', slots: 2 },
-      { name: 'rust', slots: 1 },
+    expect(parseGroups(' packages  package_tests:2\nbrowser:4:self corpus:self ')).toEqual([
+      { name: 'packages', slots: 1, selfHostedFirst: false },
+      { name: 'package_tests', slots: 2, selfHostedFirst: false },
+      { name: 'browser', slots: 4, selfHostedFirst: true },
+      { name: 'corpus', slots: 1, selfHostedFirst: true },
     ]);
-    for (const bad of ['rust:0', 'rust:x', 'Rust', 'package-tests', 'a:1:2']) {
+    for (const bad of ['rust:0', 'rust:x', 'rust:1.5:self', 'rust:-1', 'rust::self', 'Rust', 'package-tests', 'a:1:2', 'a:1:self:extra']) {
       expect(() => parseGroups(bad), bad).toThrow('invalid route group');
     }
   });
@@ -62,9 +72,37 @@ describe('runner routing', () => {
     expect(allocate(groups, 0)).toEqual({ packages: '', python: '', package_tests: '', rust: '' });
   });
 
-  test('only queued and running jobs on a single GitHub-hosted label count, routers excepted', () => {
-    expect(
-      hostedJobs([
+  test('self-hosted-first groups can claim slots after hosted-first groups when saturated', () => {
+    const groups = parseGroups('browser:4:self packages corpus:self python');
+    expect(allocate(groups, 6)).toEqual({ browser: '', packages: LABEL, corpus: '', python: LABEL });
+    expect(allocate(groups, 5, true)).toEqual({ browser: '', packages: LABEL, corpus: LABEL, python: LABEL });
+    expect(allocate(groups, 6, true)).toEqual({ browser: LABEL, packages: LABEL, corpus: '', python: LABEL });
+  });
+
+  test('decision table', async () => {
+    const selfHosted = { packages: '', python: '', native_viewer: '', package_tests: '', rust: '' };
+    const hostedFirst = { ...selfHosted, packages: LABEL, python: LABEL, native_viewer: LABEL };
+    const cases = [
+      [0, false, hostedFirst],
+      [0, true, { ...hostedFirst, package_tests: LABEL, rust: LABEL }],
+      [14, false, hostedFirst],
+      [14, true, { ...hostedFirst, rust: LABEL }],
+      [18, false, selfHosted],
+      [18, true, selfHosted],
+    ] as const;
+    for (const [busy, saturated, routes] of cases) {
+      const jobs = Array.from({ length: busy }, () => job('in_progress', LABEL));
+      const { fetchImpl } = actions({ 1: saturated ? [...jobs, queuedFor(180)] : jobs });
+      const result = await route(env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_GROUPS: '' }), fetchImpl, undefined, NOW);
+      expect(result.busy).toBe(busy);
+      expect(result.selfHostedSaturated).toBe(saturated);
+      expect(result.routes, `busy=${busy}, saturated=${saturated}`).toEqual(routes);
+    }
+  });
+
+  test('only queued and running jobs on a single GitHub-hosted label count, routers excepted', async () => {
+    const { fetchImpl } = actions({
+      1: [
         job('queued', 'ubuntu-latest'),
         job('in_progress', 'ubuntu-24.04'),
         job('in_progress', 'macos-15'),
@@ -74,8 +112,9 @@ describe('runner routing', () => {
         { status: 'queued' },
         { name: ROUTER, status: 'in_progress', labels: ['ubuntu-latest'] },
         { name: ROUTER, status: 'queued', labels: ['ubuntu-latest'] },
-      ])
-    ).toBe(3);
+      ],
+    });
+    expect((await route(env(), fetchImpl)).busy).toBe(3);
   });
 
   test('the count takes every GitHub-hosted job, routed or not', async () => {
@@ -85,8 +124,7 @@ describe('runner routing', () => {
       3: [job('in_progress', 'ubuntu-latest')],
     };
     const { fetchImpl } = actions(runs, { queued: [3] });
-    const api = async (path: string) => (await fetchImpl(`https://api.github.com${path}`)).json();
-    expect(await busyHosted(api, REPOSITORY, 18)).toBe(4);
+    expect((await route(env(), fetchImpl)).busy).toBe(4);
   });
 
   test('runs past the first batches still count when earlier runs hold only kyora jobs', async () => {
@@ -106,7 +144,7 @@ describe('runner routing', () => {
     const runs: Record<number, object[]> = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, []]));
     runs[1] = Array(18).fill(job('in_progress', 'ubuntu-latest'));
     const { calls, fetchImpl } = actions(runs);
-    expect(await route(env(), fetchImpl)).toEqual({
+    expect(await route(env(), fetchImpl)).toMatchObject({
       busy: 18,
       routes: { packages: '', python: '', package_tests: '', rust: '' },
     });
@@ -121,7 +159,7 @@ describe('runner routing', () => {
       ])
     );
     const { calls, fetchImpl } = actions(runs);
-    expect(await route(env(), fetchImpl)).toEqual({
+    expect(await route(env(), fetchImpl)).toMatchObject({
       busy: 20,
       routes: { packages: '', python: '', package_tests: '', rust: '' },
     });
@@ -136,14 +174,64 @@ describe('runner routing', () => {
     expect(calls.filter((url) => url.includes('/jobs'))).toHaveLength(25);
   });
 
-  test('truncated runs or jobs listings treat the GitHub-hosted pool as full', async () => {
+  test('with self-hosted-first groups, counting continues in one pass after the hosted cap', async () => {
+    const runs: Record<number, object[]> = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [i + 1, []]));
+    runs[1] = Array(18).fill(job('in_progress', LABEL));
+    runs[11] = [queuedFor(180)];
+    const { calls, fetchImpl } = actions(runs);
+    const result = await route(env({ ROUTE_GROUPS: 'packages rust:self' }), fetchImpl, undefined, NOW);
+    expect(result).toMatchObject({ busy: 18, selfHostedSaturated: true, routes: { packages: '', rust: '' } });
+    expect(calls.filter((url) => url.includes('/jobs'))).toHaveLength(11);
+  });
+
+  test('a queued self-hosted job reaches the default stall threshold at 180 seconds', async () => {
+    for (const [seconds, saturated] of [[179, false], [180, true]] as const) {
+      const { fetchImpl } = actions({ 1: [queuedFor(seconds)] }, { queued: [1] });
+      const result = await route(env({ ROUTE_GROUPS: 'rust:self' }), fetchImpl, undefined, NOW);
+      expect(result.selfHostedSaturated).toBe(saturated);
+      expect(result.routes).toEqual({ rust: saturated ? LABEL : '' });
+    }
+    const { fetchImpl } = actions({ 1: [queuedFor(60)] });
+    const result = await route(env({ ROUTE_GROUPS: 'rust:self', BO_CI_SH_STALL_S: '60' }), fetchImpl, undefined, NOW);
+    expect(result.selfHostedReason).toContain('at least 60s');
+    expect(result.routes).toEqual({ rust: LABEL });
+  });
+
+  test('BO_CI_SH_LIMIT counts queued and running self-hosted jobs on one label, routers excepted', async () => {
+    const { fetchImpl } = actions({
+      1: [
+        queuedFor(1),
+        { ...queuedFor(200), status: 'in_progress' },
+        { ...queuedFor(200), status: 'completed' },
+        { ...queuedFor(200), name: ROUTER },
+        { ...job('in_progress', 'kyora-4x8'), name: ROUTER },
+        { ...queuedFor(200), labels: ['self-hosted', 'linux'] },
+        { status: 'queued', created_at: queuedFor(200).created_at },
+        queuedFor(200, LABEL),
+      ],
+    });
+    for (const [limit, saturated] of [['', false], ['3', false], ['2', true]] as const) {
+      const result = await route(env({ ROUTE_GROUPS: 'rust:self', BO_CI_SH_LIMIT: limit }), fetchImpl, undefined, NOW);
+      expect(result.busy).toBe(1);
+      expect(result.selfHostedSaturated, `limit=${limit}`).toBe(saturated);
+      expect(result.routes).toEqual({ rust: saturated ? LABEL : '' });
+      if (saturated) expect(result.selfHostedReason).toContain('2 active jobs reached the limit of 2');
+    }
+  });
+
+  test('truncated runs or jobs listings treat the GitHub-hosted pool as full and self-hosted as unsaturated', async () => {
+    const runs = { 1: [queuedFor(180)], 2: [job('queued', LABEL)] };
     for (const { fetchImpl } of [
-      actions({ 1: [job('queued', 'ubuntu-latest')], 2: [job('queued', 'ubuntu-latest')] }, { queued: [1, 2], queuedTotal: 150 }),
-      actions({ 1: [job('in_progress', 'ubuntu-latest')] }, { jobsTotal: 120 }),
+      actions(runs, { queued: [1, 2], queuedTotal: 150 }),
+      actions(runs, { jobsTotal: { 2: 120 } }),
     ]) {
-      const result = await route(env(), fetchImpl);
-      expect(result.busy).toBeGreaterThanOrEqual(18);
-      expect(result.routes).toEqual({ packages: '', python: '', package_tests: '', rust: '' });
+      const result = await route(env({ ROUTE_GROUPS: 'packages rust:self', BO_CI_SH_LIMIT: '1' }), fetchImpl, undefined, NOW);
+      expect(result).toEqual({
+        busy: 18,
+        selfHostedSaturated: false,
+        selfHostedReason: 'Actions listing was truncated',
+        routes: { packages: '', rust: '' },
+      });
     }
   });
 
@@ -159,19 +247,52 @@ describe('runner routing', () => {
     }
   });
 
-  test('ROUTE_PEER_SLOTS scales free slots down to this workflow share', async () => {
+  test('ROUTE_PEER_GROUPS scales free slots down to this workflow share', async () => {
     const runs = { 1: Array(15).fill(job('in_progress', 'ubuntu-latest')) };
     const { fetchImpl } = actions(runs);
-    expect(await route(env({ ROUTE_PEER_SLOTS: '3' }), fetchImpl)).toEqual({
+    expect(await route(env({ ROUTE_PEER_GROUPS: 'browser:2 corpus' }), fetchImpl)).toMatchObject({
       busy: 15,
       routes: { packages: LABEL, python: '', package_tests: '', rust: '' },
     });
   });
 
+  test('the workflow share includes self-hosted-first demand only when saturated', async () => {
+    const jobs = Array.from({ length: 13 }, () => job('in_progress', LABEL));
+    const settings = env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_GROUPS: E2E_GROUPS });
+    const available = actions({ 1: jobs });
+    const saturated = actions({ 1: [...jobs, queuedFor(180)] });
+    expect((await route(settings, available.fetchImpl, undefined, NOW)).routes).toEqual({
+      packages: LABEL, python: LABEL, native_viewer: LABEL, package_tests: '', rust: '',
+    });
+    expect((await route(settings, saturated.fetchImpl, undefined, NOW)).routes).toEqual({
+      packages: LABEL, python: LABEL, native_viewer: '', package_tests: '', rust: '',
+    });
+  });
+
+  test('CI and E2E together stay within the free hosted slots on the same snapshot', async () => {
+    const groupSpecs = [[CI_GROUPS, E2E_GROUPS], [E2E_GROUPS, CI_GROUPS]] as const;
+    for (let busy = 0; busy <= 18; busy++) {
+      for (const saturated of [false, true]) {
+        const jobs = Array.from({ length: busy }, () => job('in_progress', LABEL));
+        const { fetchImpl } = actions({ 1: saturated ? [...jobs, queuedFor(180)] : jobs });
+        let claimed = 0;
+        for (const [spec, peerSpec] of groupSpecs) {
+          const settings = env({ ROUTE_GROUPS: spec, ROUTE_PEER_GROUPS: peerSpec });
+          const { routes, selfHostedSaturated } = await route(settings, fetchImpl, undefined, NOW);
+          expect(selfHostedSaturated).toBe(saturated);
+          for (const { name, slots } of parseGroups(spec)) {
+            if (routes[name] === LABEL) claimed += slots;
+          }
+        }
+        expect(claimed, `busy=${busy}, saturated=${saturated}`).toBeLessThanOrEqual(18 - busy);
+      }
+    }
+  });
+
   test('free slots are the limit less the reserve less the busy jobs', async () => {
     const runs = { 1: Array(15).fill(job('in_progress', 'ubuntu-latest')) };
     const { fetchImpl } = actions(runs);
-    expect(await route(env(), fetchImpl)).toEqual({
+    expect(await route(env(), fetchImpl)).toMatchObject({
       busy: 15,
       routes: { packages: LABEL, python: LABEL, package_tests: '', rust: LABEL },
     });
@@ -194,7 +315,7 @@ describe('runner routing', () => {
 
   test('an API error rejects so the caller falls back to kyora', async () => {
     const { fetchImpl } = actions({}, { failWith: 403 });
-    await expect(route(env(), fetchImpl)).rejects.toThrow('GitHub answered 403');
+    await expect(route(env({ ROUTE_GROUPS: 'packages rust:self' }), fetchImpl)).rejects.toThrow('GitHub answered 403');
   });
 
   test('the deadline aborts requests that never answer and the command still exits cleanly with empty outputs', async () => {
@@ -205,7 +326,11 @@ describe('runner routing', () => {
       const command = Bun.spawn(['node', script], {
         env: {
           ...process.env,
-          ...env({ GITHUB_API_URL: `http://127.0.0.1:${server.port}`, BO_CI_ROUTE_DEADLINE_MS: '300' }),
+          ...env({
+            ROUTE_GROUPS: 'packages rust:self',
+            GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+            BO_CI_ROUTE_DEADLINE_MS: '300',
+          }),
           GITHUB_OUTPUT: output,
         },
         stdout: 'pipe',
@@ -214,25 +339,34 @@ describe('runner routing', () => {
       const stdout = await new Response(command.stdout).text();
       expect(stdout).toContain('fell back to kyora');
       expect(stdout).toContain('routing deadline');
-      expect(readFileSync(output, 'utf8')).toBe('packages=\npython=\npackage_tests=\nrust=\n');
+      expect(readFileSync(output, 'utf8')).toBe('packages=\nrust=\n');
     } finally {
       server.stop(true);
       rmSync(directory, { recursive: true, force: true });
     }
   }, 30_000);
 
-  test('the command writes every group, empty when routing fails, and exits cleanly', () => {
+  test('the command writes every group empty and exits cleanly when the API returns an error', async () => {
+    const server = Bun.serve({ port: 0, fetch: () => new Response('', { status: 403 }) });
     const directory = mkdtempSync(join(tmpdir(), 'ci-route-'));
     try {
       const output = join(directory, 'output');
-      const result = spawnSync('node', [script], {
-        encoding: 'utf8',
-        env: { ...process.env, ...env({ GITHUB_API_URL: 'http://127.0.0.1:9' }), GITHUB_OUTPUT: output },
+      const command = Bun.spawn(['node', script], {
+        env: {
+          ...process.env,
+          ...env({ ROUTE_GROUPS: 'packages rust:self', GITHUB_API_URL: `http://127.0.0.1:${server.port}` }),
+          GITHUB_OUTPUT: output,
+        },
+        stdout: 'pipe',
       });
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain('fell back to kyora');
-      expect(readFileSync(output, 'utf8')).toBe('packages=\npython=\npackage_tests=\nrust=\n');
+      expect(await command.exited).toBe(0);
+      const stdout = await new Response(command.stdout).text();
+      expect(stdout).toContain('fell back to kyora: GitHub answered 403');
+      expect(stdout).toContain('GitHub-hosted jobs busy: not counted');
+      expect(stdout).toContain('Self-hosted runners saturated: no (runner counting failed)');
+      expect(readFileSync(output, 'utf8')).toBe('packages=\nrust=\n');
     } finally {
+      server.stop(true);
       rmSync(directory, { recursive: true, force: true });
     }
   }, 30_000);

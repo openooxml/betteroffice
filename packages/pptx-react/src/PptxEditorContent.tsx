@@ -34,7 +34,8 @@ import type {
 import { EditorToolbar } from './components/EditorToolbar';
 import { PresentButton } from './components/PresentButton';
 import { ProposalsButton } from './components/ProposalsButton';
-import { EditorChromeContext } from './components/EditorToolbarContext';
+import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from './components/EditorToolbarContext';
+import { useToolbarButtonRef } from './components/useToolbarButtonRef';
 import type {
   PptxEditorTool,
   PptxShapePreset,
@@ -376,6 +377,7 @@ export function PptxEditorContent({
   readOnly = false,
   toolbar,
   showToolbar = true,
+  hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
   i18n,
@@ -553,7 +555,9 @@ export function PptxEditorContent({
   }, []);
   const [proposals, setProposals, proposalsRef] = useSyncedState<Proposal[]>([]);
   const [proposalsOpen, setProposalsOpen, proposalsOpenRef] = useSyncedState(false);
-  const proposalButtonRef = useRef<HTMLButtonElement>(null);
+  const focusEditor = () => stageRef.current?.focus();
+  const [, setPresentButtonRef] = useToolbarButtonRef(focusEditor);
+  const [proposalButtonRef, setProposalButtonRef] = useToolbarButtonRef(focusEditor);
   const canvasReview = useProposalCanvas(
     backend ? null : handleRef.current,
     readOnly || backend ? [] : proposals,
@@ -2756,6 +2760,7 @@ export function PptxEditorContent({
         ? 'loading'
         : 'empty';
   const proposalsAvailable = Boolean((!backend || worker?.hydrated) && handleRef.current?.isProposalsAvailable());
+  const hiddenCommands = useHiddenToolbarCommands(hiddenToolbarCommands);
   const liveGate = usePptxCommandBinding(commands, {
     handle: handleRef.current,
     handleRef,
@@ -2810,7 +2815,7 @@ export function PptxEditorContent({
       acceptProposal,
       rejectProposal,
       reportError,
-      focusEditor: () => stageRef.current?.focus(),
+      focusEditor,
     },
     stamp: [
       model,
@@ -2829,27 +2834,32 @@ export function PptxEditorContent({
       proposalsAvailable,
       t,
       i18n,
+      hiddenCommands,
     ],
-  });
+  }, hiddenCommands);
   const presentingRef = useRef(presenting);
   presentingRef.current = presenting;
   useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,
     shortcuts, onShortcutIssue, unsupported: CLIPBOARD_IDS });
 
+  const showPresent = toolbar === undefined && !hiddenCommands.has('slideshow');
+  const hasToolbarContent = toolbar !== undefined || !readOnly || remotePeers.length > 0 || showPresent;
   const toolbarRegion =
-    !showToolbar || toolbar === null ? null : (
+    !showToolbar || toolbar === null || !hasToolbarContent ? null : (
       <div style={styles.toolbarShell}>
         <EditorChromeContext.Provider value>
-          {toolbar !== undefined ? (
-            <div style={styles.toolbar}>{toolbar}</div>
-          ) : !readOnly ? (
-            <>
-              <EditorToolbar mode="commands" style={styles.toolbar} />
-              {proposalsAvailable && (
-                <ProposalsButton buttonRef={proposalButtonRef} count={proposals.length} />
-              )}
-            </>
-          ) : null}
+          <HiddenToolbarCommandsContext.Provider value={hiddenCommands}>
+            {toolbar !== undefined ? (
+              <div style={styles.toolbar}>{toolbar}</div>
+            ) : !readOnly ? (
+              <>
+                <EditorToolbar mode="commands" style={styles.toolbar} />
+                {proposalsAvailable && !hiddenCommands.has('proposalsPanel') && (
+                  <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />
+                )}
+              </>
+            ) : null}
+          </HiddenToolbarCommandsContext.Provider>
         </EditorChromeContext.Provider>
         {remotePeers.length > 0 ? (
           <div style={styles.presenceStrip} role="list" aria-label={t('presence.label')}>
@@ -2879,7 +2889,7 @@ export function PptxEditorContent({
             ) : null}
           </div>
         ) : null}
-        {toolbar === undefined && <PresentButton />}
+        {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
       </div>
     );
 
@@ -3180,7 +3190,7 @@ export function PptxEditorContent({
             visualDisabledReason={backend ? t('worker.disabled') : undefined}
             resolveImage={resolveSlideImage}
             onNavigate={navigateProposalTarget}
-            onClose={() => proposalButtonRef.current?.focus()} />
+            onClose={() => (proposalButtonRef.current ?? stageRef.current)?.focus()} />
         )}
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
@@ -3215,7 +3225,10 @@ export function PptxEditorContent({
           exitLabel={t('presentation.exit')}
           previousLabel={t('presentation.previousSlide')}
           nextLabel={t('presentation.nextSlide')}
-          onExit={() => setPresenting(false)}
+          onExit={(focusStage) => {
+            setPresenting(false);
+            if (focusStage) stageRef.current?.focus();
+          }}
           onError={reportError}
         />
       ) : null}

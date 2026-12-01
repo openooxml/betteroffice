@@ -68,7 +68,7 @@ const SCRIPT_SIZE_RATIO: f32 = 0.58;
 const BACKGROUND_FILL_BASE: u32 = 1_001;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
-const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
@@ -1098,13 +1098,18 @@ fn collect_autofit_edited_shapes(
                 .master
                 .and_then(|master| find_placeholder(&master.shapes, placeholder))
         });
-        if matches!(
-            [original, layout, master]
-                .into_iter()
-                .flatten()
-                .find_map(|node| node_text(node)?.autofit.as_ref()),
-            Some(TextAutofit::Normal { .. })
-        ) {
+        let has_normal_autofit = match (shape.source_id, shape.autofit) {
+            (0, Some(pptx_edit::TextAutofitMode::Normal)) => true,
+            (0, Some(pptx_edit::TextAutofitMode::None)) => false,
+            _ => matches!(
+                [original, layout, master]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|node| node_text(node)?.autofit.as_ref()),
+                Some(TextAutofit::Normal { .. })
+            ),
+        };
+        if has_normal_autofit {
             edited.insert(shape.id.clone());
             has_edits = true;
         }
@@ -1329,6 +1334,8 @@ impl<'a> TextScope<'a> {
     {
         BodyCascade {
             fit_to_box,
+            autofit_override: None,
+            insets_override: None,
             primary: nodes[0].and_then(node_text),
             layout: nodes[1].and_then(node_text),
             master: nodes[2].and_then(node_text),
@@ -2289,11 +2296,21 @@ impl<'a> LayoutBuilder<'a> {
                 ShapeKind::Group => unreachable!(),
             }
         }
-        let body_cascade = text_scope.cascade(
+        let mut body_cascade = text_scope.cascade(
             [original, layout_node, master_node],
             shape.placeholder.as_ref(),
             false,
         );
+        if shape.source_id == 0 {
+            body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
+                pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
+                    font_scale: None,
+                    line_space_reduction: None,
+                },
+                pptx_edit::TextAutofitMode::None => TextAutofit::None,
+            });
+            body_cascade.insets_override = shape.text_insets;
+        }
         let text = match shape.kind {
             ShapeKind::GraphicFrame => None,
             ShapeKind::Shape | ShapeKind::Picture | ShapeKind::Group => {
@@ -2308,9 +2325,11 @@ impl<'a> LayoutBuilder<'a> {
                     );
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
-                            && body_cascade.primary.is_some_and(|body| {
-                                self.renderer.story_edited(story, body, self.theme)
-                            });
+                            && body_cascade
+                                .primary
+                                .map_or(body_cascade.autofit_override.is_some(), |body| {
+                                    self.renderer.story_edited(story, body, self.theme)
+                                });
                     content
                 })
             }
@@ -2550,6 +2569,8 @@ impl<'a> LayoutBuilder<'a> {
                 content,
                 BodyCascade {
                     fit_to_box: fit_text,
+                    autofit_override: None,
+                    insets_override: None,
                     primary: Some(body),
                     layout: None,
                     master: None,
@@ -3488,10 +3509,9 @@ impl<'a> LayoutBuilder<'a> {
                 .fold(1.0_f32, f32::max);
             let minimum_scale = 1.0 / largest_font;
             while laid_out.total_height > content_rect.h
-                || laid_out
-                    .lines
-                    .iter()
-                    .any(|line| line.x + line.width > content_rect.x + content_rect.w)
+                || laid_out.lines.iter().any(|line| {
+                    line.x + line.width > content_rect.x + content_rect.w + FIT_EPSILON_PX
+                })
             {
                 let next_scale = (scale * 0.8).max(minimum_scale);
                 if next_scale >= scale {
@@ -3733,6 +3753,8 @@ fn direct_cell_style(cell: &TableCell) -> TableCellStyle {
 fn cell_cascade<'a>(text: &'a TextBody, inherited: &'a TextBody) -> BodyCascade<'a> {
     BodyCascade {
         fit_to_box: false,
+        autofit_override: None,
+        insets_override: None,
         primary: Some(text),
         layout: None,
         master: Some(inherited),
@@ -3912,6 +3934,8 @@ fn text_transform(shape: Transform, flow: TextFlow) -> Transform {
 #[derive(Clone, Copy)]
 struct BodyCascade<'a> {
     fit_to_box: bool,
+    autofit_override: Option<TextAutofit>,
+    insets_override: Option<pptx_edit::TextInsets>,
     primary: Option<&'a TextBody>,
     layout: Option<&'a TextBody>,
     master: Option<&'a TextBody>,
@@ -4014,35 +4038,51 @@ impl<'a> BodyCascade<'a> {
         cascade_value(self.primary, self.layout, self.master, |body| body.wrap).unwrap_or(true)
     }
 
-    fn autofit(&self) -> Option<&TextAutofit> {
-        self.primary
-            .and_then(|body| body.autofit.as_ref())
-            .or_else(|| self.layout.and_then(|body| body.autofit.as_ref()))
-            .or_else(|| self.master.and_then(|body| body.autofit.as_ref()))
+    fn autofit(&self) -> Option<TextAutofit> {
+        self.autofit_override
+            .or_else(|| self.primary.and_then(|body| body.autofit))
+            .or_else(|| self.layout.and_then(|body| body.autofit))
+            .or_else(|| self.master.and_then(|body| body.autofit))
     }
 
     fn inset_left(&self) -> Option<i64> {
-        cascade_value(self.primary, self.layout, self.master, |body| {
-            body.inset_left
-        })
+        self.insets_override
+            .and_then(|insets| insets.left)
+            .or_else(|| {
+                cascade_value(self.primary, self.layout, self.master, |body| {
+                    body.inset_left
+                })
+            })
     }
 
     fn inset_top(&self) -> Option<i64> {
-        cascade_value(self.primary, self.layout, self.master, |body| {
-            body.inset_top
-        })
+        self.insets_override
+            .and_then(|insets| insets.top)
+            .or_else(|| {
+                cascade_value(self.primary, self.layout, self.master, |body| {
+                    body.inset_top
+                })
+            })
     }
 
     fn inset_right(&self) -> Option<i64> {
-        cascade_value(self.primary, self.layout, self.master, |body| {
-            body.inset_right
-        })
+        self.insets_override
+            .and_then(|insets| insets.right)
+            .or_else(|| {
+                cascade_value(self.primary, self.layout, self.master, |body| {
+                    body.inset_right
+                })
+            })
     }
 
     fn inset_bottom(&self) -> Option<i64> {
-        cascade_value(self.primary, self.layout, self.master, |body| {
-            body.inset_bottom
-        })
+        self.insets_override
+            .and_then(|insets| insets.bottom)
+            .or_else(|| {
+                cascade_value(self.primary, self.layout, self.master, |body| {
+                    body.inset_bottom
+                })
+            })
     }
 
     /// `a:endParaRPr`: what PowerPoint sizes a paragraph by when it carries no
@@ -5216,11 +5256,7 @@ fn resolve_style(
         .as_deref()
         .filter(|color| valid_color(color))
         .map(str::to_owned)
-        .or_else(|| {
-            fallback.and_then(|value| {
-                resolve_color_value_to_hex_with_theme(value.color.as_ref(), Some(theme))
-            })
-        })
+        .or_else(|| fallback.and_then(|value| resolve_paint_color(value.color.as_ref(), theme)))
         .unwrap_or_else(|| "#000000".to_owned());
     let font_size_pt = direct
         .font_size_pt
@@ -6631,7 +6667,7 @@ fn wrap_clusters(
             if cluster.text != "\n"
                 && !cluster.tab
                 && !cluster.text.chars().all(char::is_whitespace)
-                && line_width + cluster.width - cluster.tracking > width
+                && line_width + cluster.width - cluster.tracking > width + FIT_EPSILON_PX / 2.0
                 && cursor > start
             {
                 end = last_break
@@ -6921,7 +6957,7 @@ fn autofit_size_pt(size_pt: f32, scale: f32) -> f32 {
 
 /// `a:normAutofit/@fontScale`, applied verbatim: PowerPoint stores the scale it
 /// computed when the text last changed and re-fits only on edit, never on render.
-fn autofit_font_scale(autofit: Option<&TextAutofit>) -> f32 {
+fn autofit_font_scale(autofit: Option<TextAutofit>) -> f32 {
     match autofit {
         Some(TextAutofit::Normal { font_scale, .. }) => {
             font_scale.unwrap_or(1.0).clamp(0.1, 1.0) as f32
@@ -6931,7 +6967,7 @@ fn autofit_font_scale(autofit: Option<&TextAutofit>) -> f32 {
 }
 
 /// `a:normAutofit/@lnSpcReduction`, subtracted from percentage line spacing.
-fn autofit_line_space_reduction(autofit: Option<&TextAutofit>) -> f32 {
+fn autofit_line_space_reduction(autofit: Option<TextAutofit>) -> f32 {
     match autofit {
         Some(TextAutofit::Normal {
             line_space_reduction,
@@ -7503,7 +7539,7 @@ fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle
         bold: properties.bold,
         italic: properties.italic,
         font_size_pt: properties.font_size_pt,
-        color: resolve_color_value_to_hex_with_theme(properties.color.as_ref(), Some(theme))
+        color: resolve_paint_color(properties.color.as_ref(), theme)
             .or_else(|| linked.then(|| format!("#{}", get_theme_color(Some(theme), "hlink")))),
         font_family: properties.font_family.clone(),
         underline: properties
@@ -8294,8 +8330,9 @@ fn normalize_family(value: &str) -> String {
 }
 
 fn valid_color(value: &str) -> bool {
-    let value = value.strip_prefix('#').unwrap_or(value);
-    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    (hex.len() == 6 || hex.len() == 8 && value.starts_with('#'))
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn points_to_px(value: f32) -> f32 {
@@ -13600,6 +13637,8 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
+            autofit: None,
+            text_insets: None,
         };
         let make_shapes = |count: u32| {
             let baseline: Vec<_> = (0..count)
@@ -13786,8 +13825,7 @@ mod tests {
                     let plain_bytes = plain.part_bytes(part).unwrap().to_vec();
                     let plain_autofit = node_text(find_node(&plain.slides[0].shapes, 2).unwrap())
                         .unwrap()
-                        .autofit
-                        .clone();
+                        .autofit;
                     contexts.push((session, plain_bytes, plain_autofit));
                 }
             }
@@ -13905,6 +13943,251 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn inserted_placeholder_keeps_its_inherited_autofit_scale() {
+        let cases = [
+            (
+                r#"<a:normAutofit fontScale="80000"/>"#,
+                "Short".to_owned(),
+                19.0,
+            ),
+            ("<a:normAutofit/>", "Overflowing words ".repeat(20), 24.0),
+        ];
+        let renderer = renderer();
+        for (autofit, text, size) in cases {
+            let mut package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+            let layout_path = package.slides[0].layout_part_path.clone().unwrap();
+            let layout = format!(
+                r#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" type="title">
+<p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="476250" y="476250"/><a:ext cx="1905000" cy="952500"/></a:xfrm></p:spPr>
+<p:txBody><a:bodyPr>{autofit}</a:bodyPr><a:lstStyle/><a:p/></p:txBody></p:sp></p:spTree></p:cSld></p:sldLayout>"#
+            );
+            assert!(package.replace_part(&layout_path, layout.into_bytes()));
+            let bytes = pptx_parse::write_pptx(&package).unwrap();
+            let session = DeckSession::open(&bytes, 8_035).unwrap();
+            let context = pptx_edit::EditCtx::local("test");
+            session
+                .insert_slide_with_placeholders(&context, 1, Some(&layout_path))
+                .unwrap();
+            let snapshot = session.snapshot().unwrap();
+            let story = &snapshot.slides[1].shapes[0].text_stories[0];
+            session
+                .insert_text(
+                    &context,
+                    &story.id,
+                    0,
+                    &text,
+                    &pptx_edit::TextStyle {
+                        font_family: Some("Arial".to_owned()),
+                        font_size_pt: Some(24.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let saved = renderer.save(&session).unwrap();
+            let reopened = DeckSession::open(&saved, 8_036).unwrap();
+            for deck in [&session, &reopened] {
+                let snapshot = deck.snapshot().unwrap();
+                let shape = &snapshot.slides[1].shapes[0];
+                let layout = renderer.layout_slide(deck.package(), &snapshot, 1).unwrap();
+                assert!(layout.autofit.is_empty(), "{autofit}");
+                let font_size =
+                    layout
+                        .display_list
+                        .primitives
+                        .iter()
+                        .find_map(|primitive| match primitive {
+                            Primitive::TextBox {
+                                shape_id: Some(id),
+                                paragraphs,
+                                ..
+                            } if id == &shape.id => Some(paragraphs[0].runs[0].font_size_pt),
+                            _ => None,
+                        });
+                assert_eq!(font_size, Some(size), "{autofit}");
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_source_ids_keep_the_existing_body_lookup() {
+        let renderer = renderer();
+        for source_id in [0, 2] {
+            let mut package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+            let shape = |name: &str, body: &str| {
+                format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="{source_id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="476250" y="476250"/><a:ext cx="1905000" cy="952500"/></a:xfrm></p:spPr>
+<p:txBody>{body}<a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp>"#
+                )
+            };
+            let first = if source_id == 0 {
+                String::new()
+            } else {
+                shape("First", "<a:bodyPr/>")
+            };
+            let target = shape(
+                "Target",
+                r#"<a:bodyPr lIns="0"><a:normAutofit fontScale="70000"/></a:bodyPr>"#,
+            );
+            let slide = format!(
+                r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>{first}{target}</p:spTree></p:cSld></p:sld>"#
+            );
+            let path = package.slides[0].part_path.clone();
+            assert!(package.replace_part(&path, slide.into_bytes()));
+            let bytes = pptx_parse::write_pptx(&package).unwrap();
+            let session = DeckSession::open(&bytes, 8_037).unwrap();
+            let snapshot = session.snapshot().unwrap();
+            let target = snapshot.slides[0].shapes.last().unwrap();
+            let story = &target.text_stories[0];
+            let layout = renderer
+                .layout_slide(session.package(), &snapshot, 0)
+                .unwrap();
+            session
+                .insert_text(
+                    &pptx_edit::EditCtx::local("test"),
+                    &story.id,
+                    story.length - 1,
+                    " and more",
+                    &pptx_edit::TextStyle::default(),
+                )
+                .unwrap();
+            let plain = pptx_parse::parse_pptx(&session.save().unwrap()).unwrap();
+            let fitted = pptx_parse::parse_pptx(&renderer.save(&session).unwrap()).unwrap();
+
+            assert_eq!(target.autofit, None, "source ID {source_id}");
+            assert_eq!(target.text_insets, None, "source ID {source_id}");
+            assert!(layout.autofit.is_empty(), "source ID {source_id}");
+            assert_eq!(fitted.part_bytes(&path), plain.part_bytes(&path));
+        }
+    }
+
+    #[test]
+    fn added_text_box_autofit_shrinks_live_and_persists_font_scale_with_custom_insets() {
+        let (session, _) = edited_autofit_session("Untouched", false, false);
+        let ctx = pptx_edit::EditCtx::local("autofit-added");
+        let new_slide = session.insert_slide(&ctx, 1, None).unwrap();
+
+        let hero = session
+            .add_text_box(
+                &ctx,
+                &new_slide.slide_id,
+                &pptx_edit::ShapeDraft {
+                    name: "Hero 62".to_owned(),
+                    rect: pptx_edit::ShapeRect {
+                        x: 104 * 9_525,
+                        y: 274 * 9_525,
+                        width: 404 * 9_525,
+                        height: 96 * 9_525,
+                    },
+                    text: "62%".to_owned(),
+                    style: pptx_edit::TextStyle {
+                        font_family: Some("Liberation Sans".to_owned()),
+                        font_size_pt: Some(88.0),
+                        bold: Some(true),
+                        ..pptx_edit::TextStyle::default()
+                    },
+                    autofit: Some(pptx_edit::TextAutofitMode::Normal),
+                    text_insets: Some(pptx_edit::TextInsets {
+                        left: Some(0),
+                        top: Some(0),
+                        right: Some(0),
+                        bottom: Some(0),
+                    }),
+                },
+            )
+            .unwrap();
+
+        let narrow = session
+            .add_text_box(
+                &ctx,
+                &new_slide.slide_id,
+                &pptx_edit::ShapeDraft {
+                    name: "Narrow Badge".to_owned(),
+                    rect: pptx_edit::ShapeRect {
+                        x: 600 * 9_525,
+                        y: 274 * 9_525,
+                        width: 40 * 9_525,
+                        height: 32 * 9_525,
+                    },
+                    text: "02".to_owned(),
+                    style: pptx_edit::TextStyle {
+                        font_family: Some("Liberation Sans".to_owned()),
+                        font_size_pt: Some(14.0),
+                        ..pptx_edit::TextStyle::default()
+                    },
+                    autofit: Some(pptx_edit::TextAutofitMode::None),
+                    text_insets: Some(pptx_edit::TextInsets {
+                        left: Some(0),
+                        top: Some(0),
+                        right: Some(0),
+                        bottom: Some(0),
+                    }),
+                },
+            )
+            .unwrap();
+
+        let renderer = renderer();
+        let snapshot = session.snapshot().unwrap();
+        let rendered = renderer
+            .layout_slide(session.package(), &snapshot, 1)
+            .unwrap();
+        let hero_story_id = format!("story:{}:0", hero.shape_id);
+        let expected_autofit = rendered.autofit.get(&hero_story_id).copied().unwrap();
+        assert!(
+            matches!(
+                expected_autofit,
+                TextAutofit::Normal {
+                    font_scale: Some(scale),
+                    ..
+                } if scale < 1.0
+            ),
+            "expected overflowing 88pt text in 96px box to shrink, got {expected_autofit:?}"
+        );
+
+        let narrow_lines: usize = rendered
+            .display_list
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::TextBox {
+                    shape_id, lines, ..
+                } if shape_id.as_deref() == Some(narrow.shape_id.as_str()) => Some(lines.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(narrow_lines, 1);
+
+        let saved = renderer.save(&session).unwrap();
+        let reopened = pptx_parse::parse_pptx(&saved).unwrap();
+        let hero_body = reopened.slides[1]
+            .shapes
+            .iter()
+            .find_map(|node| match node {
+                ShapeNode::Shape(shape) if shape.base.name == "Hero 62" => shape.text.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(hero_body.autofit, Some(expected_autofit));
+        assert_eq!(hero_body.inset_left, Some(0));
+        assert_eq!(hero_body.inset_top, Some(0));
+        assert_eq!(hero_body.inset_right, Some(0));
+        assert_eq!(hero_body.inset_bottom, Some(0));
+
+        let narrow_body = reopened.slides[1]
+            .shapes
+            .iter()
+            .find_map(|node| match node {
+                ShapeNode::Shape(shape) if shape.base.name == "Narrow Badge" => shape.text.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(narrow_body.autofit, Some(TextAutofit::None));
+        assert_eq!(narrow_body.inset_left, Some(0));
+        assert_eq!(narrow_body.inset_right, Some(0));
     }
 
     #[test]
@@ -14940,6 +15223,8 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
+            autofit: None,
+            text_insets: None,
         };
         let layout_shape = ShapeNode::Shape(pptx_parse::Shape {
             has_preset_geometry: true,
@@ -16111,6 +16396,559 @@ mod tests {
             ooxml_opc::unzip_parts(&saved).unwrap(),
             ooxml_opc::unzip_parts(&deck).unwrap()
         );
+    }
+
+    #[test]
+    fn resolve_style_preserves_alpha_in_text_color() {
+        assert!(valid_color("#112233"));
+        assert!(valid_color("112233"));
+        assert!(valid_color("#11223380"));
+        assert!(!valid_color("#11223"));
+        assert!(!valid_color("#1122334455"));
+
+        let renderer = renderer();
+        let theme = Theme::default();
+        let mut substitutions = SubstitutionLog::default();
+
+        let direct = TextStyle {
+            color: Some("#11223380".to_owned()),
+            ..TextStyle::default()
+        };
+        let resolved = resolve_style(&renderer, &theme, &direct, None, &mut substitutions).unwrap();
+        assert_eq!(resolved.color, "#11223380");
+
+        let fallback = RunProperties {
+            color: Some(ColorValue {
+                rgb: Some("112233".to_owned()),
+                transforms: vec![ooxml_drawingml::ColorTransform::Alpha(0.5)],
+                ..ColorValue::default()
+            }),
+            ..RunProperties::default()
+        };
+        let resolved_fallback = resolve_style(
+            &renderer,
+            &theme,
+            &TextStyle::default(),
+            Some(&fallback),
+            &mut substitutions,
+        )
+        .unwrap();
+        assert_eq!(resolved_fallback.color, "#11223380");
+        assert_eq!(
+            style_from_properties(&fallback, &theme).color.as_deref(),
+            Some("#11223380")
+        );
+
+        let body_with_alpha = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![pptx_parse::TextRun {
+                    text: "MasterAlpha".to_owned(),
+                    properties: fallback,
+                    line_break: false,
+                    field_type: None,
+                    field_id: None,
+                }],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let master_content = content_from_body("master", &body_with_alpha, &theme, 1, None);
+        let resolved_master = resolve_content(
+            &renderer,
+            &theme,
+            &master_content,
+            BodyCascade {
+                primary: None,
+                ..cell_cascade(&body_with_alpha, &body_with_alpha)
+            },
+            &mut substitutions,
+        )
+        .unwrap();
+        let master_runs: Vec<_> = resolved_master.paragraphs[0]
+            .runs
+            .iter()
+            .map(|run| (run.text.as_str(), run.style.color.as_str()))
+            .collect();
+        assert_eq!(master_runs, [("MasterAlpha", "#11223380")]);
+    }
+
+    fn source_color_run(text: &str, alpha: Option<f64>) -> pptx_parse::TextRun {
+        pptx_parse::TextRun {
+            text: text.to_owned(),
+            properties: RunProperties {
+                color: Some(ColorValue {
+                    rgb: Some("112233".to_owned()),
+                    alpha,
+                    ..ColorValue::default()
+                }),
+                ..RunProperties::default()
+            },
+            field_id: None,
+            field_type: None,
+            line_break: false,
+        }
+    }
+
+    fn resolved_story_colors(body: &TextBody, story: &StorySnapshot) -> Vec<Vec<String>> {
+        let theme = Theme::default();
+        let content = content_from_story(story, Some(body), 1, &theme, false, None);
+        resolve_content(
+            &renderer(),
+            &theme,
+            &content,
+            cell_cascade(body, body),
+            &mut SubstitutionLog::default(),
+        )
+        .unwrap()
+        .paragraphs
+        .into_iter()
+        .map(|paragraph| {
+            paragraph
+                .runs
+                .into_iter()
+                .map(|run| run.style.color)
+                .collect()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn story_runs_stay_opaque_after_paragraph_insert_or_delete() {
+        let text = "Same";
+        let paragraph_length = utf16_len(text) + 1;
+        let body = TextBody {
+            paragraphs: [Some(0.5), None]
+                .into_iter()
+                .map(|alpha| pptx_parse::TextParagraph {
+                    runs: vec![source_color_run(text, alpha)],
+                    ..pptx_parse::TextParagraph::default()
+                })
+                .collect(),
+            ..TextBody::default()
+        };
+        let story = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        let mut removed = story.clone();
+        removed.paragraphs.remove(0);
+        removed.length -= paragraph_length;
+        assert_eq!(
+            resolved_story_colors(&body, &removed),
+            vec![vec!["#112233"]]
+        );
+
+        let mut inserted = story;
+        let mut new_paragraph = inserted.paragraphs[1].clone();
+        new_paragraph.id = "inserted".to_owned();
+        inserted.paragraphs.insert(0, new_paragraph);
+        inserted.length += paragraph_length;
+        assert_eq!(
+            resolved_story_colors(&body, &inserted),
+            vec![vec!["#112233"], vec!["#112233"], vec!["#112233"]]
+        );
+    }
+
+    #[test]
+    fn story_runs_stay_opaque_when_an_empty_run_is_omitted() {
+        let mut opaque = source_color_run("Same", None);
+        opaque.properties.bold = Some(true);
+        let body = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![
+                    source_color_run("", None),
+                    source_color_run("Same", Some(0.5)),
+                    opaque,
+                ],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let story = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        assert_eq!(
+            resolved_story_colors(&body, &story),
+            vec![vec!["#112233", "#112233"]]
+        );
+    }
+
+    #[test]
+    fn source_alpha_drops_when_runs_merge_or_split() {
+        let mut middle = source_color_run("Sec", None);
+        middle.properties.bold = Some(true);
+        let mut last = middle.clone();
+        last.text = "ond".to_owned();
+        let mut body = TextBody {
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![source_color_run("First", Some(0.5)), middle, last],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let merged = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        assert_eq!(
+            resolved_story_colors(&body, &merged),
+            vec![vec!["#112233", "#112233"]]
+        );
+
+        body.paragraphs[0].runs.truncate(2);
+        let mut split = pptx_edit::baseline_story("alpha", &body, None).unwrap();
+        let runs = &mut split.paragraphs[0].runs;
+        let mut tail = runs[1].clone();
+        tail.text = runs[1].text.split_off(1);
+        tail.style.italic = Some(true);
+        runs.push(tail);
+        assert_eq!(
+            resolved_story_colors(&body, &split),
+            vec![vec!["#112233", "#112233", "#112233"]]
+        );
+    }
+
+    #[test]
+    fn resolve_style_rejects_unprefixed_eight_digit_color() {
+        assert!(!valid_color("11223380"));
+
+        let direct = TextStyle {
+            color: Some("11223380".to_owned()),
+            ..TextStyle::default()
+        };
+        let resolved = resolve_style(
+            &renderer(),
+            &Theme::default(),
+            &direct,
+            None,
+            &mut SubstitutionLog::default(),
+        )
+        .unwrap();
+        assert_eq!(resolved.color, "#000000");
+    }
+
+    #[test]
+    fn wrap_clusters_tolerates_fit_epsilon_without_spurious_wrap() {
+        let renderer = renderer();
+        let mut substitutions = SubstitutionLog::default();
+        let style = resolve_style(
+            &renderer,
+            &Theme::default(),
+            &TextStyle::default(),
+            None,
+            &mut substitutions,
+        )
+        .unwrap();
+        let make_cluster = |text: &str, width: f32, break_after: bool| ShapedCluster {
+            text: text.to_owned(),
+            start: 0,
+            end: 1,
+            width,
+            tracking: 0.0,
+            run_index: 0,
+            style: style.clone(),
+            glyphs: Vec::new(),
+            break_after,
+            mandatory: false,
+            tab: false,
+        };
+
+        let mut within_epsilon = vec![
+            make_cluster("a", 50.0, true),
+            make_cluster("b", 50.004, false),
+        ];
+        assert_eq!(
+            wrap_clusters(&mut within_epsilon, 100.0, 0.0, 0.0, &[], 48.0),
+            vec![(0, 2)]
+        );
+
+        let mut over_epsilon = vec![
+            make_cluster("a", 50.0, true),
+            make_cluster("b", 50.0 + FIT_EPSILON_PX * 2.0, false),
+        ];
+        assert_eq!(
+            wrap_clusters(&mut over_epsilon, 100.0, 0.0, 0.0, &[], 48.0),
+            vec![(0, 1), (1, 2)]
+        );
+    }
+
+    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
+        let renderer = SlideRenderer::new();
+        let package = PptxPackage::default();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = LayoutBuilder {
+            renderer: &renderer,
+            slide_part_paths: &[],
+            package: &package,
+            theme: &theme,
+            format_scheme: &format_scheme,
+            theme_part_path: None,
+            master: None,
+            master_other_style_levels: None,
+            layout: None,
+            parsed_slide: None,
+            shape_filter: None,
+            primitives: Vec::new(),
+            alt_text: BTreeMap::new(),
+            alt_scope: AltScope::default(),
+            title_shape: None,
+            hit_regions: Vec::new(),
+            autofit: HashMap::new(),
+            substitutions: SubstitutionLog::default(),
+            shape_count: 0,
+            line_count: 0,
+            chart_budget: 0,
+            link_budget: LinkBudget::default(),
+            metafile_budget: 0,
+            metafile_bytes: 0,
+            metafiles: HashMap::new(),
+            media_parts: None,
+            chart_parts: None,
+            slide_number: 1,
+            slide_width: 400.0,
+            slide_height: 400.0,
+            background_paint: None,
+            background_picture: None,
+        };
+        let metrics = family_metrics("aptos", false, false).unwrap();
+        let body = TextBody {
+            inset_left: Some(0),
+            inset_top: Some(0),
+            inset_right: Some(0),
+            inset_bottom: Some(0),
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: [("a", 50.0), ("b", second_width)]
+                    .into_iter()
+                    .map(|(text, width)| {
+                        let advance = f64::from(family_cluster_advance(metrics, text).unwrap());
+                        pptx_parse::TextRun {
+                            text: text.to_owned(),
+                            properties: RunProperties {
+                                font_size_pt: Some(width / (advance * CSS_PIXELS_PER_POINT)),
+                                font_family: Some("Aptos".to_owned()),
+                                ..RunProperties::default()
+                            },
+                            field_id: None,
+                            field_type: None,
+                            line_break: false,
+                        }
+                    })
+                    .collect(),
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let mut content = content_from_body("fit", &body, &theme, 1, None);
+        content.refit_autofit = refit_autofit;
+        let rect = PxRect {
+            x: 100.0,
+            y: 0.0,
+            w: 100.0,
+            h: 300.0,
+        };
+        let lines = builder
+            .render_text_box(
+                1,
+                "fit",
+                rect,
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content,
+                BodyCascade {
+                    fit_to_box: !refit_autofit,
+                    ..cell_cascade(&body, &body)
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .lines;
+        if refit_autofit {
+            assert_eq!(
+                builder.autofit.get("inherited:fit"),
+                Some(&TextAutofit::Normal {
+                    font_scale: Some(1.0),
+                    line_space_reduction: Some(0.0),
+                })
+            );
+        }
+        lines
+    }
+
+    #[test]
+    fn smartart_fit_accepts_a_line_within_the_wrap_tolerance() {
+        let lines = layout_near_fit_boundary(50.004, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].x, 100.0);
+        assert!((lines[0].width - 100.004).abs() < 0.0001);
+    }
+
+    #[test]
+    fn normal_autofit_accepts_a_line_within_the_wrap_tolerance() {
+        let lines = layout_near_fit_boundary(50.004, true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].x, 100.0);
+        assert!((lines[0].width - 100.004).abs() < 0.0001);
+        assert_eq!(layout_near_fit_boundary(50.006, true).len(), 2);
+    }
+
+    #[test]
+    fn fit_to_box_respects_fit_epsilon_without_shrinking_font() {
+        let renderer = renderer();
+        let package = pptx_parse::parse_pptx(FIXTURE).unwrap();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let body = TextBody {
+            wrap: Some(false),
+            inset_left: Some(0),
+            inset_right: Some(0),
+            inset_top: Some(0),
+            inset_bottom: Some(0),
+            paragraphs: vec![pptx_parse::TextParagraph {
+                runs: vec![pptx_parse::TextRun {
+                    text: "ExactWidth".to_owned(),
+                    properties: RunProperties {
+                        font_size_pt: Some(18.0),
+                        ..RunProperties::default()
+                    },
+                    line_break: false,
+                    field_type: None,
+                    field_id: None,
+                }],
+                ..pptx_parse::TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let cascade = BodyCascade {
+            fit_to_box: true,
+            autofit_override: None,
+            insets_override: None,
+            primary: Some(&body),
+            layout: None,
+            master: None,
+            master_slide: None,
+            default_style: &[],
+            default_paragraph: None,
+            placeholder: None,
+            has_custom_prompt: false,
+            style_color: None,
+        };
+        let make_builder = || LayoutBuilder {
+            renderer: &renderer,
+            slide_part_paths: &[],
+            package: &package,
+            theme: &theme,
+            format_scheme: &format_scheme,
+            theme_part_path: None,
+            master: None,
+            master_other_style_levels: None,
+            layout: None,
+            parsed_slide: Some(&package.slides[0]),
+            shape_filter: None,
+            primitives: Vec::new(),
+            alt_text: BTreeMap::new(),
+            alt_scope: AltScope::default(),
+            title_shape: None,
+            hit_regions: Vec::new(),
+            autofit: HashMap::new(),
+            substitutions: SubstitutionLog::default(),
+            shape_count: 0,
+            line_count: 0,
+            chart_budget: MAX_CHART_PRIMITIVES,
+            link_budget: LinkBudget::default(),
+            metafile_budget: MAX_METAFILE_PRIMITIVES,
+            metafile_bytes: 32 * 1024 * 1024,
+            metafiles: HashMap::new(),
+            media_parts: None,
+            chart_parts: None,
+            slide_number: 1,
+            slide_width: 960.0,
+            slide_height: 540.0,
+            background_paint: None,
+            background_picture: None,
+        };
+        let content = content_from_body("fit-test", &body, &theme, 1, None);
+        let mut substitutions = SubstitutionLog::default();
+        let resolved =
+            resolve_content(&renderer, &theme, &content, cascade, &mut substitutions).unwrap();
+        let wide_rect = PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 200.0,
+        };
+        let wide_builder = make_builder();
+        let measured = wide_builder
+            .layout_text_columns(&resolved, wide_rect, cascade, 1.0)
+            .unwrap();
+        let line_width = measured.lines[0].width;
+
+        let mut within_builder = make_builder();
+        within_builder
+            .render_text_box(
+                1,
+                "fit-within",
+                PxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: line_width - FIT_EPSILON_PX * 0.5,
+                    h: 200.0,
+                },
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content_from_body("fit-within", &body, &theme, 1, None),
+                cascade,
+            )
+            .unwrap();
+        let Some(Primitive::TextBox {
+            paragraphs, lines, ..
+        }) = within_builder.primitives.pop()
+        else {
+            panic!("expected TextBox");
+        };
+        assert_eq!(lines.len(), 1);
+        assert!((paragraphs[0].runs[0].font_size_pt - 18.0).abs() < 0.01);
+
+        let mut over_builder = make_builder();
+        over_builder
+            .render_text_box(
+                2,
+                "fit-over",
+                PxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: line_width - FIT_EPSILON_PX * 2.0,
+                    h: 200.0,
+                },
+                Transform::default(),
+                Space::root(),
+                (0.0, 0.0),
+                content_from_body("fit-over", &body, &theme, 1, None),
+                cascade,
+            )
+            .unwrap();
+        let Some(Primitive::TextBox { paragraphs, .. }) = over_builder.primitives.pop() else {
+            panic!("expected TextBox");
+        };
+        assert!(paragraphs[0].runs[0].font_size_pt < 18.0);
+    }
+
+    #[test]
+    fn font_limit_allows_up_to_64mb_and_rejects_above() {
+        assert_eq!(MAX_FONT_BYTES, 64 * 1024 * 1024);
+        let mut renderer = SlideRenderer::new();
+        let bytes = vec![0u8; MAX_FONT_BYTES + 1];
+        let at_limit = &bytes[..MAX_FONT_BYTES];
+        assert!(matches!(
+            renderer.register_font("Boundary", false, false, at_limit),
+            Err(RenderError::Font(_))
+        ));
+        assert!(matches!(
+            renderer.register_fallback_font("Boundary", false, false, at_limit),
+            Err(RenderError::Font(_))
+        ));
+        assert!(matches!(
+            renderer.register_font("Oversized", false, false, bytes.as_slice()),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(matches!(
+            renderer.register_fallback_font("Oversized", false, false, bytes.as_slice()),
+            Err(RenderError::ResourceLimit(_))
+        ));
     }
 }
 

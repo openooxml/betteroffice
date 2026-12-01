@@ -24,15 +24,17 @@ defaults:
     shell: bash
 
 jobs:
-  # The router fills the account's free GitHub-hosted runners first; a job that does not fit, or every job when
-  # the router cannot count, runs on a fresh self-hosted runner of the leanest class that fits. The router itself
-  # runs GitHub-hosted, so it never queues behind the self-hosted job cap, and does not count itself as busy.
-  # Security audit, Native gate and Native panic hooks are never routed and stay GitHub-hosted. Fork pull requests stay GitHub-hosted,
-  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, and
-  # BO_CI_GH_LIMIT/BO_CI_GH_RESERVE size the GitHub share.
+  # Routing picks GitHub-hosted or self-hosted runners per job group; fork pull requests bypass routing.
+  # Package tests and the Rust gate prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
+  # Native gate is not routed: self-hosted 8x16, never spilled, and GitHub-hosted for fork pull requests.
+  # Security audit and Native panic hooks are never routed and stay GitHub-hosted.
+  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
+  # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
   route:
     name: Route runners
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'ubuntu-latest' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted during a self-hosted outage.
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -50,16 +52,22 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
+      - uses: actions/setup-node@v7.1.0
+        continue-on-error: true
+        with:
+          node-version: "24"
+
       - name: Route the jobs
         id: route
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: packages python package_tests:2 rust native_viewer
-          ROUTE_PEER_SLOTS: 5
+          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:self
+          ROUTE_PEER_GROUPS: browser:4:self corpus:self
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
+          BO_CI_SH_LIMIT: ${{ vars.BO_CI_SH_LIMIT }}
+          BO_CI_SH_STALL_S: ${{ vars.BO_CI_SH_STALL_S }}
           BO_CI_SPILL: ${{ vars.BO_CI_SPILL }}
           BO_CI_RUNNER: ${{ vars.BO_CI_RUNNER }}
         run: node scripts/ci-route.mjs
@@ -77,13 +85,14 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -262,13 +271,14 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -332,7 +342,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
-    timeout-minutes: 90
+    timeout-minutes: 115
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
@@ -347,13 +357,15 @@ jobs:
         id: ws
         run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.ws.outputs.present == 'true'
         with:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         if: steps.ws.outputs.present == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.ws.outputs.present == 'true'
@@ -515,7 +527,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- apps/native-viewer crates Cargo.lock .github/workflows/ci.yml; then
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- apps/native-viewer crates Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -525,7 +537,7 @@ jobs:
         if: steps.changes.outputs.run == 'true' && runner.environment == 'github-hosted'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.changes.outputs.run == 'true'
         with:
           components: clippy, rustfmt
@@ -534,6 +546,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         with:
           workspaces: apps/native-viewer -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.changes.outputs.run == 'true'
@@ -548,7 +561,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.python || 'kyora-4x8' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -556,11 +569,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and install the extensions
         env:
@@ -588,7 +602,7 @@ jobs:
 
   native:
     name: Native gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 90
     env:
       DENO_VERSION: "2.9.0"
@@ -599,7 +613,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
@@ -609,6 +623,7 @@ jobs:
             .
             bindings
           key: native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -633,7 +648,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}
-          key: deno-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}
+          key: deno-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}
 
       - uses: denoland/setup-deno@v2
         with:
@@ -814,12 +829,13 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings
           key: native-hooks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7.1.0
         with:

@@ -18,7 +18,7 @@ import { frameImages } from './sessionPaint';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor: waitForCondition } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, within, waitFor: waitForCondition } = await import('@testing-library/react');
 const waitFor = budgetedWaitFor(waitForCondition);
 const it = budgetedTest();
 const file = new Uint8Array([1, 2, 3]);
@@ -407,6 +407,34 @@ describe('session viewer', () => {
     expect(requested).toHaveBeenCalledTimes(1);
     await act(async () => { await api.commands.execute('zoom', { scale: 1.5 }); });
     await waitFor(() => expect(painted[painted.length - 1]?.scale).toBe(1.5));
+  });
+
+  it('hides viewer toolbar commands in the rail and More', async () => {
+    open(session().viewer);
+    const fonts = [] as const;
+    const toolbar = <EditorToolbar mode="commands" />;
+    const ui = (hideBold: boolean) => (
+      <PptxEditor legacySyncApi file={file} fonts={fonts} readOnly experimentalWorkerOpen
+        toolbar={toolbar} hiddenToolbarCommands={hideBold ? ['bold'] : undefined} />
+    );
+    const view = render(ui(false));
+    await waitFor(() => expect((view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement).value).toBe('Notes 0'));
+    const rail = view.getByTestId('pptx-formatting-toolbar');
+    expect(within(rail).getByTestId('pptx-bold')).toBeDefined();
+    Object.defineProperty(rail, 'getBoundingClientRect', { value: () => ({ width: 40 }) });
+    for (const unit of rail.querySelector('[data-toolbar-items]')!.children) {
+      Object.defineProperty(unit, 'getBoundingClientRect', { value: () => ({ width: 48 }) });
+    }
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    fireEvent.click(within(rail).getByTestId('pptx-toolbar-more'));
+    const menu = await within(rail).findByRole('menu', { name: 'More' });
+    expect(within(menu).getByText('Bold')).toBeDefined();
+
+    view.rerender(ui(true));
+    expect(within(rail).queryByTestId('pptx-bold')).toBeNull();
+    expect(within(rail).getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(within(menu).queryByText('Bold')).toBeNull();
+    expect(within(menu).getByText('Italic')).toBeDefined();
   });
 
   it('bounds cached frames while retaining the active frame', async () => {
