@@ -37,11 +37,13 @@ function jumpIndex(index: number, length: number, jump: SlideJump): number {
     : jump === 'first' ? 0 : length - 1;
 }
 
-export function peerlessSlideKeyJump(event: KeyboardEvent<HTMLElement>): SlideJump | null {
+export function peerlessSlideKeyJump(event: KeyboardEvent<HTMLElement>, orientation: 'vertical' | 'horizontal' = 'vertical'): SlideJump | null {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return null;
   switch (event.key) {
     case 'ArrowUp': case 'PageUp': return 'previous';
     case 'ArrowDown': case 'PageDown': return 'next';
+    case 'ArrowLeft': return orientation === 'horizontal' ? 'previous' : null;
+    case 'ArrowRight': return orientation === 'horizontal' ? 'next' : null;
     case 'Home': return 'first';
     case 'End': return 'last';
     default: return null;
