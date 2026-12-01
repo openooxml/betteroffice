@@ -107,6 +107,7 @@ function setHidden(element: HTMLElement, hidden: boolean): void {
 
 /** Scrolls `row` by the least amount that shows `target`, leaving other scrollers alone. */
 function reveal(row: HTMLElement, target: Element): void {
+  if (row.contains(target.closest('[data-toolbar-popup]'))) return;
   const bounds = row.getBoundingClientRect();
   const box = target.getBoundingClientRect();
   if (box.left < bounds.left) row.scrollLeft -= bounds.left - box.left;

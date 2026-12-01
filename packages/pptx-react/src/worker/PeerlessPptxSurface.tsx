@@ -47,6 +47,7 @@ import { usePeerlessPresentation, type PeerlessPresentation } from './usePeerles
 import { createPeerlessEditorApi, notifyingSaveApi, type PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import { usePeerlessTextSelection } from './usePeerlessTextSelection';
 import { PeerlessResizeHandles, PeerlessShapeOverlay } from './PeerlessShapeOverlay';
+import { PlaceholderGuides } from '../components/PlaceholderGuides';
 import { usePeerlessShapeGestures, type PeerlessShapePreviewStore } from './usePeerlessShapeGestures';
 import { usePeerlessContextMenu } from './usePeerlessContextMenu';
 import { PeerlessShapeResizePreview } from './PeerlessShapeResizePreview';
@@ -103,7 +104,20 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
   return { fit, previewFit, current };
 }
 
-function Overlays({ run, commands, inputRef, preview, insertion, editor, onError }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void }) {
+function PeerlessPlaceholderGuides({ displayList, scale, preview, selectedShapeId, editingShapeId }: {
+  displayList: Parameters<typeof PlaceholderGuides>[0]['displayList'];
+  scale: number;
+  preview: PeerlessShapePreviewStore;
+  selectedShapeId: string | null;
+  editingShapeId: string | null;
+}) {
+  const activePreview = useSyncExternalStore(preview.subscribe, preview.getSnapshot, preview.getSnapshot);
+  return <PlaceholderGuides displayList={displayList} scale={scale}
+    selectedShapeId={selectedShapeId} editingShapeId={editingShapeId}
+    hiddenShapeId={activePreview ? selectedShapeId : null} />;
+}
+
+function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor, onError }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; canvas: RefObject<HTMLCanvasElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void }) {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(run.subscribeVisual, run.getVisualSnapshot, run.getVisualSnapshot);
   const isComposing = () => Boolean(run.store.getSnapshot().composition);
@@ -147,9 +161,13 @@ function Overlays({ run, commands, inputRef, preview, insertion, editor, onError
     <div style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none',
       width: confirmed.displayList.width, height: confirmed.displayList.height,
       transform: `scale(${fit.scale})`, transformOrigin: '0 0' }}>
-      <PeerlessCaret store={run.visual} />
+      <PeerlessCaret store={run.visual} canvas={canvas} scale={fit.scale} />
     </div>
     <PeerlessShapeResizePreview run={run} preview={preview} scale={fit.scale} />
+    {!view.editState.readOnly && <PeerlessPlaceholderGuides displayList={confirmed.displayList} scale={fit.scale}
+      preview={preview}
+      selectedShapeId={onSlide?.kind === 'object' ? onSlide.shapeId : null}
+      editingShapeId={onSlide && onSlide.kind !== 'object' ? onSlide.shapeId : null} />}
     {!insertion && view.selection?.kind === 'object' && <PeerlessShapeOverlay selection={view.selection} preview={preview}
       scale={fit.scale} readOnly={view.editState.readOnly || composing} />}
     {!composing && !insertion && edited && selected && selected.kind !== 'object' &&
@@ -410,7 +428,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           width: insertion.preview.width * insertionScale, height: insertion.preview.height * insertionScale, border: '1px dashed #2563eb' }} />}
         {plugins.managed && <PluginOverlays host={plugins.host} activations={plugins.activations} layerRef={plugins.layerRef} claimPointerEvents />}
         {presentation && !failure && props.collaboration?.presence && <PeerlessPresence run={presentation} presence={props.collaboration.presence} />}
-        {presentation && !review.diff && <Overlays run={presentation} commands={commands} inputRef={inputRef} preview={shapes.preview}
+        {presentation && !review.diff && <Overlays run={presentation} commands={commands} inputRef={inputRef} canvas={canvas} preview={shapes.preview}
           insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} />}
         </div>
       </div>

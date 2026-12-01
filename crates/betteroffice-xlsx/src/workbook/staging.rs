@@ -154,6 +154,13 @@ impl Workbook {
                 let mut model = std::mem::take(&mut authority.model);
                 retain_formula_caches(&self.model, &mut model);
                 retain_array_formulas(&self.model, &mut model);
+                if self.needs_alternate_preview() {
+                    self.preview_replica_hidden_sizes(
+                        &mut model,
+                        &authority.structure,
+                        Some(std::mem::take(&mut authority.hidden_sizes)),
+                    );
+                }
                 model
             }
             WorkbookMode::Standalone => staged.model,
@@ -203,6 +210,25 @@ impl Workbook {
             }
             _ => None,
         };
+        let alternate_preview = self.needs_alternate_preview();
+        if alternate_preview {
+            let mut preserved = self.preserved.clone();
+            for op in &ops {
+                match *op {
+                    Op::AddSheet { index, .. } => preserved.insert(index),
+                    Op::RemoveSheet { index } => preserved.remove(index),
+                    Op::MoveSheet { from, to } => preserved.move_sheet(from, to),
+                    Op::InsertRows { sheet, .. }
+                    | Op::DeleteRows { sheet, .. }
+                    | Op::InsertCols { sheet, .. }
+                    | Op::DeleteCols { sheet, .. }
+                    | Op::MoveRows { sheet, .. }
+                    | Op::MoveCols { sheet, .. } => preserved.shift(sheet, op),
+                    _ => {}
+                }
+            }
+            self.validate_alternate_preview(&model, &preserved)?;
+        }
         let recorded = history == CommitHistory::Separate;
         let hidden_sizes = match &mut authority {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
@@ -255,7 +281,7 @@ impl Workbook {
         if self.authority.built.get().is_some() {
             self.authority.deferred = None;
         }
-        if let Some(structure) = &new_structure {
+        if !alternate_preview && let Some(structure) = &new_structure {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
         self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;
