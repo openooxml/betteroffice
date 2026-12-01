@@ -14728,6 +14728,106 @@ fn calibri_print_metrics() -> betteroffice_xlsx::PrintMetrics {
     }
 }
 
+fn assert_synthetic_print_heights(parts: &[(String, Vec<u8>)], expected: &[(&str, f64)]) {
+    let workbook = Workbook::open(&ooxml_opc::rezip_parts(parts).unwrap()).unwrap();
+    let metrics = betteroffice_xlsx::PrintMetrics {
+        default_row_height_pt: 12.0,
+        ..calibri_print_metrics()
+    };
+    for &(address, points) in expected {
+        let list = workbook
+            .print_display_list(
+                SheetId(0),
+                CellRange::parse_a1(address).unwrap(),
+                &metrics,
+                false,
+            )
+            .unwrap();
+        let expected = xlsx_render::geometry::row_pt_to_px(points);
+        assert!(
+            (list.height - expected).abs() < 0.01,
+            "{address}: expected {expected}px ({points}pt), got {}px",
+            list.height
+        );
+    }
+}
+
+fn sheet_with_print_heights(sheet_pr: &str, page_setup: &str) -> String {
+    format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{sheet_pr}<sheetFormatPr defaultRowHeight="12"/><sheetData><row r="1" ht="99.95" customHeight="1"/></sheetData>{page_setup}</worksheet>"#
+    )
+}
+
+#[test]
+fn print_keeps_row_heights_without_a_normal_style() {
+    let mut parts = synthetic_print_parts("Calibri", 11.0, &sheet_with_print_heights("", ""));
+    let (_, styles) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/styles.xml")
+        .unwrap();
+    *styles = String::from_utf8(std::mem::take(styles))
+        .unwrap()
+        .replace(r#"<cellStyle name="Normal" xfId="0" builtinId="0"/>"#, "")
+        .into_bytes();
+    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+}
+
+#[test]
+fn print_keeps_row_heights_without_a_styles_part() {
+    let mut parts = synthetic_print_parts("Calibri", 11.0, &sheet_with_print_heights("", ""));
+    parts.retain(|(path, _)| path != "xl/styles.xml");
+    let (_, rels) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/_rels/workbook.xml.rels")
+        .unwrap();
+    *rels = String::from_utf8(std::mem::take(rels))
+        .unwrap()
+        .replace(
+            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+            "",
+        )
+        .into_bytes();
+    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+}
+
+#[test]
+fn print_keeps_row_heights_with_arial_normal_and_calibri_metrics() {
+    let parts = synthetic_print_parts("Arial", 10.0, &sheet_with_print_heights("", ""));
+    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+}
+
+#[test]
+fn print_uses_spreadsheet_namespaces_for_custom_height() {
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:other"><sheetFormatPr defaultRowHeight="12"/><sheetData><row r="1" ht="99.95" x:customHeight="1"/><x:row r="2" ht="99.95" customHeight="1"/></sheetData></worksheet>"#;
+    let parts = synthetic_print_parts("Calibri", 11.0, xml);
+    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 99.0)]);
+
+    let xml = r#"<s:worksheet xmlns:s="http://purl.oclc.org/ooxml/spreadsheetml/main"><s:sheetFormatPr defaultRowHeight="12"/><s:sheetData><s:row r="1" ht="99.95" s:customHeight="1"/></s:sheetData><s:pageSetup scale="100"/></s:worksheet>"#;
+    let parts = synthetic_print_parts("Calibri", 11.0, xml);
+    assert_synthetic_print_heights(&parts, &[("A1", 93.0), ("A2", 11.0)]);
+}
+
+#[test]
+fn print_keeps_row_heights_with_duplicate_print_settings() {
+    for xml in [
+        sheet_with_print_heights(
+            "",
+            r#"<pageSetup scale="100"/><pageSetup scale="85"/>"#,
+        ),
+        sheet_with_print_heights(
+            r#"<sheetPr><pageSetUpPr fitToPage="0"/></sheetPr><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+            "",
+        ),
+        sheet_with_print_heights(
+            r#"<sheetPr><pageSetUpPr fitToPage="0"/><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+            "",
+        ),
+    ] {
+        let parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+    }
+}
+
 #[test]
 fn print_display_list_shrinks_custom_rows_only_at_default_scale_with_calibri_normal() {
     let print = |case: &str, parts: &[(String, Vec<u8>)], expected| {

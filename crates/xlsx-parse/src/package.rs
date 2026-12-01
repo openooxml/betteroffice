@@ -219,13 +219,12 @@ impl PreservedPackage {
     #[doc(hidden)]
     pub fn source_print_custom_rows(&self, origin: usize) -> Option<BTreeSet<RowId>> {
         let sheet = self.sheets.get(origin).filter(|sheet| sheet.is_worksheet())?;
-        let data = &sheet.template.child("sheetData")?.bytes;
         if !has_default_print_scaling(&sheet.template).ok()?
             || !uses_calibri_11_normal(&self.parts)?
         {
             return None;
         }
-        read_custom_rows(data).ok()
+        read_custom_rows(self.part_bytes(&sheet.path)?).ok()
     }
 
     /// Returns retained bytes for a package part.
@@ -931,25 +930,41 @@ const DRAWING: &[&str] = &[
 ];
 
 fn has_default_print_scaling(sheet: &XmlTemplate) -> Result<bool, ParseError> {
-    sheet.require_unwrapped_child("pageSetup")?;
-    sheet.require_unwrapped_child("sheetPr")?;
-    if let Some(setup) = sheet.child("pageSetup")
+    if let Some(setup) = single_print_child(sheet, "pageSetup")?
         && attributes_from_fragment(&setup.bytes)?.iter().any(|attr| {
             attr.name == "scale" && attr.value.trim().parse::<u32>().ok() != Some(100)
         })
     {
         return Ok(false);
     }
-    if let Some(properties) = sheet.child("sheetPr") {
+    if let Some(properties) = single_print_child(sheet, "sheetPr")? {
         let properties = sheet.capture_child(properties)?;
-        properties.require_unwrapped_child("pageSetUpPr")?;
-        if let Some(setup) = properties.child("pageSetUpPr") {
+        if let Some(setup) = single_print_child(&properties, "pageSetUpPr")? {
             return Ok(attributes_from_fragment(&setup.bytes)?.iter().all(|attr| {
                 attr.name != "fitToPage" || matches!(attr.value.trim(), "0" | "false" | "off")
             }));
         }
     }
     Ok(true)
+}
+
+fn single_print_child<'a>(
+    template: &'a XmlTemplate,
+    name: &str,
+) -> Result<Option<&'a XmlChild>, ParseError> {
+    template.require_unwrapped_child(name)?;
+    let mut matching = template.children.iter().filter(|child| {
+        child.local_name == name
+            && child
+                .namespace
+                .as_deref()
+                .is_some_and(|namespace| SPREADSHEET.contains(&namespace))
+    });
+    let first = matching.next();
+    if matching.next().is_some() {
+        return Err(ParseError::Malformed(format!("multiple {name} elements")));
+    }
+    Ok(first)
 }
 
 fn uses_calibri_11_normal(parts: &[(String, Vec<u8>)]) -> Option<bool> {
@@ -1014,19 +1029,35 @@ fn uses_calibri_11_normal(parts: &[(String, Vec<u8>)]) -> Option<bool> {
 
 fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     let mut rows = BTreeSet::new();
-    let mut reader = reader(data);
-    let mut buf = Vec::new();
-    let mut depth = 0;
+    let mut reader = NsReader::from_reader(&data[utf8_bom_len(data)..]);
+    reader.config_mut().expand_empty_elements = true;
+    let mut depth = 0_usize;
+    let mut in_sheet_data = false;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
-            Event::Start(e) if depth == 2 && e.local_name().as_ref() == b"row" => {
-                if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+        match reader.read_event().map_err(xml_err)? {
+            Event::Start(e) => {
+                if depth == 1 {
+                    in_sheet_data = e.local_name().as_ref() == b"sheetData"
+                        && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0);
+                } else if depth == 2
+                    && in_sheet_data
+                    && e.local_name().as_ref() == b"row"
+                    && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0)
+                    && attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok())
+                {
                     let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
-                    if attr(&e, b"customHeight")?.is_some_and(|value| is_truthy(value.trim())) {
+                    if has_custom_height(&reader, &e)? {
                         rows.insert(row);
                     } else {
                         rows.remove(&row);
                     }
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 1 && in_sheet_data {
+                    return Ok(rows);
                 }
             }
             Event::Eof => return Ok(rows),
@@ -1035,10 +1066,32 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     }
 }
 
+fn has_custom_height(reader: &NsReader<&[u8]>, row: &BytesStart<'_>) -> Result<bool, ParseError> {
+    for attribute in row.attributes() {
+        let attribute = attribute.map_err(xml_err)?;
+        let (namespace, name) = reader.resolver().resolve_attribute(attribute.key);
+        if name.as_ref() == b"customHeight"
+            && (matches!(namespace, ResolveResult::Unbound) || is_spreadsheet_namespace(namespace))
+        {
+            let value = attribute
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_err(xml_err)?;
+            return Ok(is_truthy(value.trim()));
+        }
+    }
+    Ok(false)
+}
+
+fn is_spreadsheet_namespace(namespace: ResolveResult<'_>) -> bool {
+    matches!(namespace, ResolveResult::Bound(ns) if SPREADSHEET.iter().any(|main| ns.as_ref() == main.as_bytes()))
+}
+
 #[test]
 fn page_setup_trims_print_scale() {
     for (scale, expected) in [(" 85 ", false), (" 100 ", true)] {
-        let xml = format!(r#"<worksheet><pageSetup scale="{scale}"/></worksheet>"#);
+        let xml = format!(
+            r#"<worksheet xmlns="{NS_MAIN}"><pageSetup scale="{scale}"/></worksheet>"#
+        );
         let template = XmlTemplate::capture(xml.as_bytes()).unwrap();
         assert_eq!(has_default_print_scaling(&template).unwrap(), expected);
     }

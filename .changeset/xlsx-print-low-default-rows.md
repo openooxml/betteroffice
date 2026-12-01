@@ -3,4 +3,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Printed sheets in Calibri 11 whose default row height is well below the font's height now lay out unsized rows at the height Excel prints them, so these pages fit as many rows as Excel's.
+Printing worksheets at default scale with fit-to-page off and an 11 pt Calibri Normal style now matches Excel's row heights for custom rows and rows with low unpinned default heights.

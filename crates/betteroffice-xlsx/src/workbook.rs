@@ -3898,13 +3898,19 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let index = sheet.0 as usize;
-        let axes = self.preserved.axes.get(index).and_then(Option::as_ref);
-        let custom_rows = match (
+        let shrink_custom_row = match (
             self.source_package.as_ref(),
             self.preserved.origins.get(index).copied().flatten(),
+            self.preserved.axes.get(index).and_then(Option::as_ref),
         ) {
-            (Some(PackageSlot::Present(package)), Some(origin)) if axes.is_some() => {
-                package.source_print_custom_rows(origin)
+            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => {
+                package.source_print_custom_rows(origin).map(|rows| {
+                    move |row| {
+                        axes.rows
+                            .source(row)
+                            .is_some_and(|source| rows.contains(&source))
+                    }
+                })
             }
             _ => None,
         };
@@ -3912,12 +3918,7 @@ impl Workbook {
             sheet_ref,
             &self.model.styles,
             metrics,
-            |row| {
-                custom_rows.as_ref().is_some_and(|rows| {
-                    axes.and_then(|axes| axes.rows.source(row))
-                        .is_some_and(|source| rows.contains(&source))
-                })
-            },
+            shrink_custom_row,
         );
         let viewport = Viewport {
             x: geometry.col_x(range.start.col),

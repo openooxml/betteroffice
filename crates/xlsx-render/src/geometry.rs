@@ -164,14 +164,15 @@ impl RowFit {
         }
     }
 
-    /// the height of a row nothing sizes. in print a declared default within a
-    /// point of the normal font's height is the cached fit of another
-    /// platform's font metrics, which excel recomputes; one further off is an
-    /// authored height it keeps, on the device grid; under a calibri 11 normal
-    /// one more than a point below it shrinks like its font, to the nearest
-    /// device pixel, ties down. a sheet that declares none takes the host's
-    /// `defaultRowHeightPt`.
-    fn default_row(self, sheet: &Sheet, declared: f64, normal: NormalFace<'_>) -> f64 {
+    /// in print, excel refits cached defaults within a point of the natural
+    /// height and shrinks lower defaults when the source row rules apply.
+    fn default_row(
+        self,
+        sheet: &Sheet,
+        declared: f64,
+        normal: NormalFace<'_>,
+        use_source_row_rules: bool,
+    ) -> f64 {
         let Self::Print { dpi } = self else {
             return declared;
         };
@@ -180,7 +181,7 @@ impl RowFit {
         let stored = self.stored(declared, None);
         if unpinned && (declared - natural).abs() <= 1.0 + 1e-9 {
             natural
-        } else if unpinned && declared < natural - 1.0 && normal.is_calibri_11() {
+        } else if use_source_row_rules && unpinned && declared < natural - 1.0 {
             let units = declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0;
             let shrunk = (units - 0.5 - 1e-9).ceil() * 72.0 / dpi;
             if shrunk < stored { shrunk } else { stored }
@@ -236,13 +237,6 @@ impl<'a> NormalFace<'a> {
                 .unwrap_or(DEFAULT_FONT_SIZE_PT),
             family: Some(metrics.font_family.as_str()),
         }
-    }
-
-    fn is_calibri_11(self) -> bool {
-        self.size_pt == 11.0
-            && self
-                .family
-                .is_some_and(|name| name.trim().eq_ignore_ascii_case("calibri"))
     }
 }
 
@@ -968,12 +962,12 @@ impl GridGeometry {
             normal,
             scale,
             RowFit::Screen,
-            |_| false,
+            None,
         )
     }
 
     pub fn for_print(sheet: &Sheet, styles: &Stylesheet, metrics: &PrintMetrics) -> Self {
-        Self::for_print_with_custom_rows(sheet, styles, metrics, |_| false)
+        Self::for_print_with_custom_rows(sheet, styles, metrics, None::<fn(RowId) -> bool>)
     }
 
     #[doc(hidden)]
@@ -981,7 +975,7 @@ impl GridGeometry {
         sheet: &Sheet,
         styles: &Stylesheet,
         metrics: &PrintMetrics,
-        shrink_custom_row: impl Fn(RowId) -> bool,
+        shrink_custom_row: Option<impl Fn(RowId) -> bool>,
     ) -> Self {
         Self::with_sizes(
             sheet,
@@ -997,7 +991,9 @@ impl GridGeometry {
             RowFit::Print {
                 dpi: metrics.dpi as f64,
             },
-            shrink_custom_row,
+            shrink_custom_row
+                .as_ref()
+                .map(|shrink| shrink as &dyn Fn(RowId) -> bool),
         )
     }
 
@@ -1010,12 +1006,13 @@ impl GridGeometry {
         normal: NormalFace<'_>,
         column_scale: ColumnScale,
         fit: RowFit,
-        shrink_custom_row: impl Fn(RowId) -> bool,
+        shrink_custom_row: Option<&dyn Fn(RowId) -> bool>,
     ) -> Self {
         let inset = TextInset::of(fit, normal);
         #[cfg(feature = "test-counters")]
         GEOMETRY_CONSTRUCTIONS.set(GEOMETRY_CONSTRUCTIONS.get().wrapping_add(1));
-        let default_row_pt = fit.default_row(sheet, declared_row_pt, normal);
+        let default_row_pt =
+            fit.default_row(sheet, declared_row_pt, normal, shrink_custom_row.is_some());
         let default_row_px = if sheet.format.zero_height {
             0.0
         } else {
@@ -1066,7 +1063,7 @@ impl GridGeometry {
         let rows: Vec<_> = sized
             .into_iter()
             .filter_map(|row| {
-                if shrink_custom_row(row)
+                if shrink_custom_row.is_some_and(|shrink| shrink(row))
                     && let Some(&height) = sheet.row_heights.get(&row)
                     && !sheet.row_hidden(row)
                 {
@@ -1407,7 +1404,7 @@ mod tests {
                 NormalFace::from_styles(&styles()),
                 ColumnScale::DEFAULT,
                 RowFit::Screen,
-                |_| false,
+                None,
             );
             for col in 0..xlsx_model::MAX_COLS {
                 assert_eq!(grid.col_at_x(grid.col_x(col)), col, "default {default_pt}");
@@ -1709,7 +1706,7 @@ mod tests {
             &workbook.sheets[0],
             &workbook.styles,
             &metrics,
-            |row| rows.contains(&row),
+            Some(|row| rows.contains(&row)),
         );
         for (row, expected_pt) in [(0, 14.0), (1, 22.0)] {
             let actual = grid.row_y(row + 1) - grid.row_y(row);
@@ -2048,7 +2045,7 @@ mod tests {
             NormalFace::from_styles(&styles()),
             ColumnScale::DEFAULT,
             RowFit::Screen,
-            |_| false,
+            None,
         );
         let first_width = col_chars_to_px(12.0);
         let total_width = first_width + col_chars_to_px(10.0);
