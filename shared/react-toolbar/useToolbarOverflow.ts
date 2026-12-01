@@ -200,7 +200,13 @@ export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOver
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => measure());
     const observe = () => {
       if (!observer) return;
-      for (const element of [row, row.parentElement, ...Array.from(row.children)]) {
+      const rail = row.parentElement;
+      for (const element of observed) {
+        if (element === row || element === rail || element.parentElement === row) continue;
+        observer.unobserve(element);
+        observed.delete(element);
+      }
+      for (const element of [row, rail, ...Array.from(row.children)]) {
         if (element && !observed.has(element)) {
           observed.add(element);
           observer.observe(element);
