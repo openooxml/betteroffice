@@ -179,6 +179,7 @@ const resolved = (runners: Record<string, Record<string, string[]>>) =>
 const kyoraJobs = jobs.filter(({ runners }) =>
   resolved(runners).some((labels) => labels[0] !== REUSABLE && !githubHosted(labels))
 );
+const routedJobs = kyoraJobs.filter(({ id, name }) => id !== 'route' && name !== 'ci.yml native');
 const routers = jobs.filter(({ id }) => id === 'route');
 const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
 const groupsOf = (router: (typeof jobs)[number]) => parseGroups(routingEnv(router).ROUTE_GROUPS);
@@ -186,13 +187,14 @@ const everyGroup = Object.fromEntries(routers.flatMap((router) => groupsOf(route
 const runSteps = (job: any): string[] => (job.steps ?? []).map((step: any) => String(step.run ?? '')).filter(Boolean);
 
 describe('CI runner routing', () => {
-  test('CI and End-to-end default to their kyora classes except for the audit, native gates and timings upload', () => {
+  test('CI and End-to-end default to their kyora classes except for the audit, native panic hooks and timings upload', () => {
     expect(Object.fromEntries(kyoraJobs.map(({ name, runners }) => [name, runners['push to main'].unset]))).toEqual({
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
       'ci.yml rust': ['kyora-8x16'],
       'ci.yml native-viewer': ['kyora-8x16'],
       'ci.yml python': ['kyora-4x8'],
+      'ci.yml native': ['kyora-8x16'],
       'ci.yml route': ['kyora-4x8'],
       'e2e.yml route': ['kyora-4x8'],
       'e2e.yml corpus': ['kyora-8x8'],
@@ -200,7 +202,7 @@ describe('CI runner routing', () => {
       'e2e.yml browser': ['kyora-8x8'],
     });
     const hosted = jobs.filter((entry) => /^(ci|e2e)\.yml /.test(entry.name) && !kyoraJobs.includes(entry));
-    expect(hosted.map(({ name }) => name).sort()).toEqual(['ci.yml audit', 'ci.yml native', 'ci.yml native-hooks', 'e2e.yml publish']);
+    expect(hosted.map(({ name }) => name).sort()).toEqual(['ci.yml audit', 'ci.yml native-hooks', 'e2e.yml publish']);
     for (const { name, runners } of kyoraJobs) {
       for (const event of TRUSTED) {
         expect(runners[event].unset, `${name}: ${event}`).toEqual(runners['push to main'].unset);
@@ -210,6 +212,12 @@ describe('CI runner routing', () => {
         expect(githubHosted(labels) || (labels.length === 1 && KYORA_CLASSES.includes(labels[0])), name).toBe(true);
       }
     }
+  });
+
+  test('Native gate selects its runner without routing or spill', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml native')!;
+    expect(job['runs-on']).toBe(`\${{ ${FORK_PR} && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}`);
+    expect(job.needs).toBeUndefined();
   });
 
   test('fork pull requests and BO_CI_RUNNER=ubuntu-latest keep eligible jobs GitHub-hosted', () => {
@@ -261,7 +269,7 @@ describe('CI runner routing', () => {
       expect(job.outputs, name).toEqual(
         Object.fromEntries(groups.map((group) => [group.name, `\${{ steps.route.outputs.${group.name} }}`]))
       );
-      const routed = kyoraJobs.filter((entry) => entry.file === file && entry.id !== 'route');
+      const routed = routedJobs.filter((entry) => entry.file === file);
       const readers = new Map<string, string[]>();
       for (const group of groups) {
         const moved = routed.filter((entry) => githubHosted(entry.runsOn(EVENTS['push to main'], {}, { [group.name]: LABEL })));
@@ -304,7 +312,7 @@ describe('CI runner routing', () => {
   });
 
   test('route outputs select GitHub-hosted runners and the fork path and overrides take priority', () => {
-    for (const entry of kyoraJobs.filter(({ id }) => id !== 'route')) {
+    for (const entry of routedJobs) {
       for (const event of TRUSTED) {
         expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual([LABEL]);
         expect(entry.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], entry.name).toEqual(entry.runners[event].unset);
