@@ -25,7 +25,7 @@ defaults:
 
 jobs:
   # Routing picks GitHub-hosted or self-hosted runners per job group; fork pull requests bypass routing.
-  # Package tests and the Rust gate prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
+  # Package tests and the Rust jobs prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
   # Native gate is not routed: self-hosted 8x16, never spilled, and GitHub-hosted for fork pull requests.
   # Security audit and Native panic hooks are never routed and stay GitHub-hosted.
   # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
@@ -62,7 +62,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:self
+          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:2:self
           ROUTE_PEER_GROUPS: browser:4:self corpus:self
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
@@ -336,11 +336,11 @@ jobs:
         run: bun audit --audit-level=high --ignore=GHSA-5p4m-2wfm-xmqj --ignore=GHSA-vfj7-8cjw-p6xm --ignore=GHSA-fc5q-39xc-vjpf
 
   rust:
-    name: Rust gate
+    name: Rust tests
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
-    timeout-minutes: 115
+    timeout-minutes: 90
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
@@ -370,21 +370,6 @@ jobs:
       - name: Clippy
         if: steps.ws.outputs.present == 'true'
         run: cargo clippy --all-targets -- -D warnings
-
-      - name: Clippy optional features
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          cargo clippy -p betteroffice-drawingml --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-metafile --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings
-          cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings
-          cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
-          cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
 
       - name: Lint standalone Rust bindings
         if: steps.ws.outputs.present == 'true'
@@ -445,44 +430,6 @@ jobs:
           cargo test --locked -p betteroffice-docx-parse --lib nesting::tests
           cargo test --locked -p betteroffice-docx-parse -p betteroffice-docx-edit --test deep_nesting --test deep_nesting_session
 
-      - name: Remove the workspace test binaries
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          if ! command -v jq >/dev/null; then
-            echo "::error::jq is required to list the test binaries and is not on this runner"; exit 1; fi
-          set -euo pipefail
-          json="${RUNNER_TEMP:-/tmp}/test-artifacts.jsonl"
-          cargo test --no-run --message-format=json > "$json"
-          jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' "$json" \
-            | sort -u > "$json.bins"
-          mapfile -t bins < "$json.bins"
-          [ "${#bins[@]}" -gt 0 ] || { echo "::error::cargo listed no test binaries"; exit 1; }
-          mb=$(du -cm "${bins[@]}" | tail -n 1 | cut -f 1)
-          rm -f "${bins[@]}"
-          echo "Removed ${#bins[@]} test binaries, ${mb} MB"
-
-      # Optional features are only unified into `cargo test` while some other
-      # workspace member enables them.
-      - name: Test optional features
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          cargo test -p betteroffice-drawingml --all-features
-          cargo test -p betteroffice-metafile --all-features
-          cargo test -p betteroffice-docx-parse --features tiff,metafile
-          cargo test -p betteroffice-docx --all-features
-          cargo test -p betteroffice-pptx --all-features
-          cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
-          cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
-          cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
-          cargo test -p betteroffice-vsdx-edit --features wasm
-          cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
-          cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin
-          cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
-          cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
-          cargo test -p betteroffice-fonts --features build
-          cargo test -p betteroffice-fonts --features manager
-          cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
-
       - name: Package publishable crates
         if: steps.ws.outputs.present == 'true'
         run: node scripts/publish-crates.mjs --dry-run
@@ -506,6 +453,85 @@ jobs:
         run: |
           df -h .
           du -sh target
+
+  rust-features:
+    name: Rust optional features
+    needs: route
+    if: ${{ !cancelled() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Detect Rust workspace
+        id: ws
+        run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/rust-toolchain
+        if: steps.ws.outputs.present == 'true'
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          key: features
+
+      - name: Clippy optional features
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          cargo clippy -p betteroffice-drawingml --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-metafile --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings
+          cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings
+          cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
+          cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
+
+      # Optional features are only unified into `cargo test` while some other
+      # workspace member enables them.
+      - name: Test optional features
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          cargo test -p betteroffice-drawingml --all-features
+          cargo test -p betteroffice-metafile --all-features
+          cargo test -p betteroffice-docx-parse --features tiff,metafile
+          cargo test -p betteroffice-docx --all-features
+          cargo test -p betteroffice-pptx --all-features
+          cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
+          cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
+          cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
+          cargo test -p betteroffice-vsdx-edit --features wasm
+          cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
+          cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin
+          cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
+          cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
+          cargo test -p betteroffice-fonts --features build
+          cargo test -p betteroffice-fonts --features manager
+          cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+  rust-gate:
+    name: Rust gate
+    needs: [rust, rust-features]
+    if: ${{ always() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check Rust job results
+        env:
+          RUST_RESULT: ${{ needs.rust.result }}
+          RUST_FEATURES_RESULT: ${{ needs.rust-features.result }}
+        run: '[[ "$RUST_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" ]]'
 
   native-viewer:
     name: Native viewer lint
