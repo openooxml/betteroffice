@@ -3111,7 +3111,10 @@ fn a_windowed_edit_builds_split_table_continuations_for_the_caret() {
     let unbuilt = |engine: &EngineSession| {
         engine
             .with_display_list(|list| {
-                list.pages.iter().map(|page| page.unbuilt).collect::<Vec<_>>()
+                list.pages
+                    .iter()
+                    .map(|page| page.unbuilt)
+                    .collect::<Vec<_>>()
             })
             .unwrap()
     };
@@ -3146,7 +3149,8 @@ fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
         r#"<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden</w:t></w:r>"#,
     );
     let next = fixed_line_paragraph("0000D004", 14, "", &run("Visible"));
-    let body = split_table_display_body(13, &run("Lead"), &format!("{hidden}{next}"), &run("After"));
+    let body =
+        split_table_display_body(13, &run("Lead"), &format!("{hidden}{next}"), &run("After"));
     let bytes = Package::new(&body).bytes();
     let client = 28043;
     let engine = seeded_engine(client, &bytes);
@@ -3173,7 +3177,7 @@ fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
         crate::RawOp::Insert {
             index: paragraph_start(&engine, "0000D003") + 2,
             text: "abcdefghij".to_owned(),
-            attrs: Attrs::from([("hidden".to_owned(), Any::Bool(true))]),
+            attrs: Attrs::from([("hidden".into(), Any::Bool(true))]),
         },
         crate::RawOp::Insert {
             index: paragraph_start(&engine, "0000D001") + 2,
@@ -3239,7 +3243,9 @@ fn setting_a_window_after_split_table_display_reuse_demotes_trailing_pages() {
     };
     window(&engine);
     let epoch = engine.display.borrow().binary_frame_epoch;
-    engine.build_display_list_frame(&host.extras, epoch).unwrap();
+    engine
+        .build_display_list_frame(&host.extras, epoch)
+        .unwrap();
     let cold = cold_session(&engine, client, Some((client, &bytes)));
     window(&cold);
     assert_split_table_display_matches_fresh(&host, &cold);
