@@ -2211,6 +2211,10 @@ struct ImageRunIn {
     #[serde(default)]
     inline_chart: Option<Value>,
     #[serde(default)]
+    inline_math: Option<ooxml_text::math::MathLayout>,
+    #[serde(default)]
+    baseline_depth: Option<f64>,
+    #[serde(default)]
     is_insertion: Option<bool>,
     #[serde(default)]
     is_deletion: Option<bool>,
@@ -8595,6 +8599,16 @@ fn emit_line<'a>(
                 } else {
                     baseline - layout_height
                 };
+                if let Some(math) = imr.inline_math.as_ref() {
+                    let mut math_attrs = block_ref.attrs();
+                    math_attrs.doc_start = *pm_start;
+                    math_attrs.doc_end = *pm_end;
+                    math_attrs.logical_order = *logical_order;
+                    math_attrs.bidi_level = logical_order.map(|_| *level);
+                    emit_math(prims, math, pen_x, baseline, &math_attrs);
+                    pen_x += math.width as f64;
+                    continue;
+                }
                 if let Some(inline_value) = imr.inline_shape.as_ref()
                     && let Some(shape_block) =
                         serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
@@ -10200,6 +10214,82 @@ fn page_border_primitive(
         bottom: page_border_side(pb.bottom.as_ref()),
         left: page_border_side(pb.left.as_ref()),
     })
+}
+
+/// Paints a laid-out equation as text runs and rule bars around `baseline`.
+fn emit_math(
+    prims: &mut Vec<Primitive>,
+    math: &ooxml_text::math::MathLayout,
+    x: f64,
+    baseline: f64,
+    attrs: &DocAttrs,
+) {
+    use ooxml_text::math::MathItem;
+    for item in &math.items {
+        match item {
+            MathItem::Glyph {
+                text,
+                x: gx,
+                y: gy,
+                size,
+                width,
+                italic,
+                bold,
+            } => {
+                let fmt = RunFormattingIn {
+                    font_family: Some("Cambria Math".to_string()),
+                    font_size: Some(f64::from(*size) * 0.75),
+                    italic: Some(*italic),
+                    bold: Some(*bold),
+                    ..RunFormattingIn::default()
+                };
+                prims.push(Primitive::Text(TextRunPrimitive {
+                    text: text.clone(),
+                    paint_text: None,
+                    x: px(x + f64::from(*gx)),
+                    baseline_y: px(baseline + f64::from(*gy)),
+                    width: px(f64::from(*width)),
+                    paint_clip: None,
+                    font: css_font(&fmt),
+                    scripts: None,
+                    color: "#000000".to_string(),
+                    letter_spacing: None,
+                    word_spacing: None,
+                    rtl: None,
+                    opacity: None,
+                    rotation_deg: None,
+                    horizontal_scale: None,
+                    substitute_scale: None,
+                    all_caps: false,
+                    small_caps: false,
+                    hidden: false,
+                    text_shadow: None,
+                    text_outline: false,
+                    emphasis_mark: None,
+                    text_effect: None,
+                    attrs: attrs.clone(),
+                }));
+            }
+            MathItem::Rule { x: rx, y: ry, w, h } => {
+                let y = baseline + f64::from(*ry) + f64::from(*h) / 2.0;
+                prims.push(Primitive::Line(LinePrimitive {
+                    x1: px(x + f64::from(*rx)),
+                    y1: px(y),
+                    x2: px(x + f64::from(*rx) + f64::from(*w)),
+                    y2: px(y),
+                    stroke_width: px(f64::from(*h)),
+                    color: "#000000".to_string(),
+                    dash: None,
+                    role: None,
+                    border_style: None,
+                    secondary_color: None,
+                    opacity: None,
+                    border_owner: None,
+                    attrs: DocAttrs::default(),
+                }));
+            }
+        }
+    }
 }
 
 fn emit_horizontal_rule(
@@ -14877,6 +14967,8 @@ fn refresh_paragraph_positions(
                 if let crate::types::Run::Image(source) = source {
                     run.inline_shape = transcoder.convert(&source.inline_shape)?;
                     run.inline_chart = transcoder.convert(&source.inline_chart)?;
+                    run.inline_math = source.inline_math.as_deref().cloned();
+                    run.baseline_depth = source.baseline_depth;
                 }
             }
             RunIn::LineBreak(run) => (run.pm_start, run.pm_end) = (start, end),

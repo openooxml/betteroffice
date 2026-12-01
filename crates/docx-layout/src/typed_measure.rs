@@ -349,6 +349,7 @@ fn bare_run(kind: &str) -> RunIn {
         wrap_type: None,
         display_mode: None,
         position: None,
+        baseline_depth: None,
     }
 }
 
@@ -362,6 +363,7 @@ fn image_run(image: &ImageRun) -> Option<RunIn> {
     out.wrap_type = image.wrap_type.clone();
     out.display_mode = image.display_mode.clone();
     out.position = image.position.as_ref().map(|_| serde::de::IgnoredAny);
+    out.baseline_depth = image.baseline_depth.and_then(finite);
     Some(out)
 }
 
