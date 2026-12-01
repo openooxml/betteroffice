@@ -2918,6 +2918,7 @@ struct PaginationState {
     rebuilt_page_ranges: Vec<std::ops::Range<usize>>,
     display_rebuilt_pages: BTreeSet<usize>,
     display_layout_pending: bool,
+    display_reuse_pending: bool,
     display_uses_region_path: bool,
     display_full_rebuild: bool,
     position_deltas: HashMap<String, i64>,
@@ -3095,6 +3096,7 @@ impl PaginationState {
         self.position_deltas.clear();
         self.display_rebuilt_pages.clear();
         self.display_layout_pending = false;
+        self.display_reuse_pending = false;
         self.display_full_rebuild = false;
         self.note_changed_pages.clear();
         self.restamped_pages = Some(BTreeSet::new());
@@ -11341,6 +11343,7 @@ impl EngineSession {
                 match attempted {
                     Ok(run) => {
                         incremental = true;
+                        previous.display_reuse_pending |= reuse_display;
                         run
                     }
                     Err(docx_layout::LayoutError::Unsupported(_)) => full_pass(&mut input)?,
@@ -13413,7 +13416,12 @@ impl EngineSession {
 
     /// Limit full builds to `window` and previously built pages; `None` builds all.
     pub fn set_display_window(&self, window: Option<std::ops::Range<usize>>) {
-        self.display.borrow_mut().window = window;
+        let mut display = self.display.borrow_mut();
+        if display.window.is_none() && window.is_some() {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.display_full_rebuild |= pagination.display_reuse_pending;
+        }
+        display.window = window;
     }
 
     /// While set, windowed builds keep every page the previous list had built,

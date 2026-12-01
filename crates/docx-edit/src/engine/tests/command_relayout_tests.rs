@@ -3165,6 +3165,8 @@ fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
             .unwrap()
     };
     window(&engine);
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
     let mut host = CommandHost::open(&engine, font);
     let [start, end] = span(&engine);
     let edits = vec![
@@ -3193,4 +3195,52 @@ fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
     window(&cold);
     assert_split_table_display_matches_fresh(&host, &cold);
     assert_eq!(span(&engine), [start + 1, end + 11]);
+}
+
+#[test]
+fn setting_a_window_after_split_table_display_reuse_demotes_trailing_pages() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = split_table_display_body(22, &run("Lead"), "", &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28044;
+    let engine = seeded_engine(client, &bytes);
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
+    let host = CommandHost::open(&engine, font);
+    let at = paragraph_start(&engine, "0000D001") + 2;
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .insert_text(
+                &crate::EditCtx::local("", ""),
+                crate::Position::new("body", at),
+                "x",
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+    }
+    engine
+        .layout_document_with_regions_after_edit(&host.request, None)
+        .unwrap();
+    {
+        let pagination = engine.pagination.borrow();
+        assert!(pagination.last_incremental);
+        assert!(pagination.display_reuse_pending);
+        assert!(!pagination.display_full_rebuild);
+        assert!(!pagination.pending_display_pages().any(|page| page == 1));
+    }
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    window(&engine);
+    let epoch = engine.display.borrow().binary_frame_epoch;
+    engine.build_display_list_frame(&host.extras, epoch).unwrap();
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    assert_split_table_display_matches_fresh(&host, &cold);
 }
