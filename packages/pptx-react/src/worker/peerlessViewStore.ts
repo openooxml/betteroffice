@@ -587,10 +587,14 @@ export function createPeerlessViewStore(
     if (intent.kind === 'insertText' && input.chunks.length) {
       intent = { ...intent, payload: { ...intent.payload, text: intent.payload.text + input.chunks.join('') } };
     }
-    if (intent.kind === 'selectAtPoint' && !input.after && intent.payload.at?.source === 'afterSeq' && intent.payload.at.seq === 0) {
-      const { at: _unsent, ...payload } = intent.payload;
-      const confirmed = confirmedReference();
-      intent = { ...intent, payload: confirmed ? { ...payload, at: confirmed } : { ...payload, extend: false } };
+    if (intent.kind === 'selectAtPoint') {
+      const selectable = allowsSelection();
+      if (!selectable || !input.after && intent.payload.at?.source === 'afterSeq' && intent.payload.at.seq === 0) {
+        const { at: _unsent, ...payload } = intent.payload;
+        const confirmed = selectable ? confirmedReference() : null;
+        intent = { ...intent, payload: confirmed ? { ...payload, at: confirmed } : { ...payload, extend: false } };
+        if (!selectable) input.after = undefined;
+      }
     }
     let operation: Promise<PresentationCommandAck> | undefined;
     if (sharedInput) {

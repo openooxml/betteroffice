@@ -327,7 +327,7 @@ test('a click queued behind a refused invoke after selection turns off sends no 
     const notes = store.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes', args: ['slide', 'n'],
       inputTime: 1, undoGroup: 'notes' } });
     const at = peerlessInputReference(store, true)!;
-    expect(at).toEqual({ source: 'afterSeq', seq: 0 });
+    expect(at).toEqual({ source: 'confirmed', selection: client.state.selection });
     const selected = store.dispatch({ kind: 'selectAtPoint', payload: { at, frame: client.state.frame,
       x: 25, y: 45, extend: false, inputTime: 2, undoGroup: 'pointer-1' } });
     expect(client.envelopes).toHaveLength(1);
