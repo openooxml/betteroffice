@@ -12,7 +12,7 @@ async function openWithStore(options: Partial<PptxAsyncEditorProps>) {
   const factory = spyOn(peerlessViewStoreFactory, 'create');
   try {
     const value = await open(options);
-    return { ...value, store: factory.mock.results.at(-1)!.value as PeerlessViewStore };
+    return { ...value, store: factory.mock.results[factory.mock.results.length - 1]!.value as PeerlessViewStore };
   } finally { factory.mockRestore(); }
 }
 
