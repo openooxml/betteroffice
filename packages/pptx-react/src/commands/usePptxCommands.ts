@@ -299,10 +299,13 @@ function targetKey(inputs: PptxCommandInputs, id: PptxCommandId): string | null 
 /** Binds an editor's command store to its live state; returns the live gate. */
 export function usePptxCommandBinding(
   controller: PptxCommandController,
-  inputs: PptxCommandInputs
+  inputs: PptxCommandInputs,
+  hiddenCommands: ReadonlySet<PptxCommandId>
 ): <K extends PptxCommandId>(id: K, args?: PptxCommandArgs[K]) => PptxCommandState<K> {
   const latest = useRef(inputs);
   latest.current = inputs;
+  const latestHiddenCommands = useRef(hiddenCommands);
+  latestHiddenCommands.current = hiddenCommands;
 
   const binding = useMemo<PptxCommandBinding>(() => {
     const environment = (executing: boolean): PptxCommandEnvironment => {
@@ -549,7 +552,7 @@ export function usePptxCommandBinding(
         if (id !== 'tool' && !IMMEDIATE.has(id) && current.gestureActive()) return 'gesture-active';
         return null;
       },
-      chrome: () => ({ i18n: latest.current.i18n }),
+      chrome: () => ({ i18n: latest.current.i18n, hiddenToolbarCommands: latestHiddenCommands.current }),
       focusEditor: () => latest.current.actions.focusEditor(),
     };
   }, []);

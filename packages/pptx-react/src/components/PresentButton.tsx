@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, Ref } from 'react';
 import {
   TOOLBAR_DISABLED_OPACITY,
   toolbarFocusStyle,
@@ -9,7 +9,7 @@ import { usePptxCommands, usePptxCommandState } from '../commands/hooks';
 import { useTranslation } from '../i18n';
 import { useDisabledDescription } from './ui/ToolbarPrimitives';
 
-export function PresentButton() {
+export function PresentButton({ buttonRef }: { buttonRef: Ref<HTMLButtonElement> }) {
   const store = usePptxCommands();
   const state = usePptxCommandState('slideshow');
   const { t } = useTranslation();
@@ -21,6 +21,7 @@ export function PresentButton() {
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         onClick={() => {
           if (state.enabled) void store.execute('slideshow', null);
