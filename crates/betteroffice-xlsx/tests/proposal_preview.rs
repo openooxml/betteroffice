@@ -224,3 +224,155 @@ fn render_proposal_matches_the_accepted_sheet() {
         proposed
     );
 }
+
+fn propose_at(workbook: &mut Workbook, at: &str, input: &str) -> String {
+    workbook
+        .propose(
+            ProposalRequest {
+                agent_id: "agent".into(),
+                note: None,
+                edits: vec![ProposalEditInput {
+                    sheet: SheetId(0),
+                    cell: cell(at),
+                    input: input.into(),
+                    number_format: None,
+                }],
+            },
+            CalculationOptions::default(),
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn preview_recalculates_only_what_accepting_does() {
+    let mut model = WorkbookModel::default();
+    let mut sheet = Sheet::new("Data");
+    sheet.set_cell(
+        cell("B1"),
+        betteroffice_xlsx::Cell {
+            formula: Some("1+1".into()),
+            value: number(999.0),
+            ..Default::default()
+        },
+    );
+    model.sheets.push(sheet);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    assert_eq!(value(&workbook, "B1"), number(999.0));
+    for input in ["5", ""] {
+        let id = propose_at(&mut workbook, "A1", input);
+        let preview = workbook
+            .preview_proposal(&id, CalculationOptions::default())
+            .unwrap();
+        assert_eq!(preview.recalculated, []);
+        workbook
+            .accept_proposal(&id, false, CalculationOptions::default())
+            .unwrap();
+        assert_eq!(value(&workbook, "B1"), number(999.0));
+    }
+}
+
+#[test]
+fn a_proposal_whose_results_moved_is_refused_and_kept() {
+    let mut workbook = workbook(false);
+    workbook
+        .edit_cell(
+            SheetId(0),
+            cell("E1"),
+            "=A1+F1",
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let id = propose_at(&mut workbook, "A1", "5");
+    workbook
+        .edit_cell(SheetId(0), cell("F1"), "1", CalculationOptions::default())
+        .unwrap();
+    let pending = workbook.proposals().to_vec();
+
+    assert!(matches!(
+        workbook.preview_proposal(&id, CalculationOptions::default()),
+        Err(Error::StaleProposal(_))
+    ));
+    #[cfg(feature = "raster")]
+    assert!(matches!(
+        workbook.render_proposal(
+            &id,
+            SheetId(0),
+            &Default::default(),
+            CalculationOptions::default()
+        ),
+        Err(Error::StaleProposal(_))
+    ));
+    assert_eq!(workbook.proposals(), pending);
+    assert!(matches!(
+        workbook.accept_proposal(&id, false, CalculationOptions::default()),
+        Err(Error::StaleProposal(_))
+    ));
+}
+
+/// A1 holds a shared string with a bold run, under a rule whose format sets a font color.
+#[cfg(feature = "raster")]
+fn rich_book() -> Workbook {
+    let model = WorkbookModel {
+        sheets: vec![Sheet::new("Sheet1")],
+        ..WorkbookModel::default()
+    };
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule></conditionalFormatting></worksheet>"#;
+    let strings = r#"<sst><si><r><rPr><b/></rPr><t>Rich</t></r><r><t>text</t></r></si></sst>"#;
+    let styles = r#"<styleSheet><cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><font><color rgb="FF9C0006"/></font></dxf></dxfs></styleSheet>"#;
+    for (path, xml) in [
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/sharedStrings.xml", strings),
+        ("xl/styles.xml", styles),
+    ] {
+        match parts.iter_mut().find(|(part, _)| part == path) {
+            Some(part) => part.1 = xml.as_bytes().to_vec(),
+            None => parts.push((path.into(), xml.as_bytes().to_vec())),
+        }
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn rendered_rich_text_follows_the_cells_accepting_writes() {
+    for (input, number_format) in [
+        ("Richtext", None),
+        (
+            "Richtext",
+            Some(betteroffice_xlsx::NumberFormatMutation::PlainText),
+        ),
+        ("Other", None),
+    ] {
+        let mut workbook = rich_book();
+        let id = workbook
+            .propose(
+                ProposalRequest {
+                    agent_id: "agent".into(),
+                    note: None,
+                    edits: vec![ProposalEditInput {
+                        sheet: SheetId(0),
+                        cell: cell("A1"),
+                        input: input.into(),
+                        number_format: number_format.clone(),
+                    }],
+                },
+                CalculationOptions::default(),
+            )
+            .unwrap()
+            .id;
+        let options = betteroffice_xlsx::RenderOptions::default();
+        let proposed = workbook
+            .render_proposal(&id, SheetId(0), &options, CalculationOptions::default())
+            .unwrap();
+        workbook
+            .accept_proposal(&id, false, CalculationOptions::default())
+            .unwrap();
+        assert_eq!(
+            workbook.render_sheet(SheetId(0), &options).unwrap(),
+            proposed,
+            "{input} {number_format:?}"
+        );
+    }
+}

@@ -39,18 +39,23 @@ enum PreparedAuthority {
     },
 }
 
+/// Whether ops with these inverses rewrote formulas or names that refer to a table.
+pub(super) fn rewrites_table_references(inverse: &[Op]) -> bool {
+    inverse.iter().any(|op| {
+        matches!(
+            op,
+            Op::RestoreTableColumn {
+                formulas,
+                defined_names,
+                ..
+            } if !formulas.is_empty() || !defined_names.is_empty()
+        )
+    })
+}
+
 impl PreparedCommit {
     pub(super) fn table_references_rewritten(&self) -> bool {
-        self.inverse.iter().any(|op| {
-            matches!(
-                op,
-                Op::RestoreTableColumn {
-                    formulas,
-                    defined_names,
-                    ..
-                } if !formulas.is_empty() || !defined_names.is_empty()
-            )
-        })
+        rewrites_table_references(&self.inverse)
     }
 
     pub(super) fn rewritten_table_cells(&self) -> impl Iterator<Item = (SheetId, CellRef)> + '_ {

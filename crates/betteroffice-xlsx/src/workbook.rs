@@ -35,7 +35,7 @@ use self::hidden_sizes::{
     AuthoredDimensions, HiddenSizes, LocalDimensions, adopt_authored_sizes,
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
 };
-use self::proposals::{StagedProposal, proposal_edit_is_stale};
+use self::proposals::{StagedProposal, proposal_edit_is_stale, proposal_targets};
 use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
@@ -3732,30 +3732,10 @@ impl Workbook {
                 mutation: MutationResult::default(),
             });
         }
-        if !force {
-            let mut review = preview.clone();
-            rebuild_and_recalc_all_with_seed(&mut review, options.now_serial, self.rand_seed);
-            let mut refreshed = proposal.clone();
-            for edit in &mut refreshed.edits {
-                edit.new_text = display_text_at(
-                    &review,
-                    SheetId(edit.sheet),
-                    CellRef::new(edit.row, edit.col),
-                )?;
-            }
-            refreshed.ghosts = proposal_ghosts(&self.model, &review, &refreshed.edits)?;
-            if refreshed.ghosts != proposal.ghosts {
-                let targets = refreshed
-                    .edits
-                    .iter()
-                    .map(|edit| CellAddress {
-                        sheet: SheetId(edit.sheet),
-                        cell: CellRef::new(edit.row, edit.col),
-                    })
-                    .collect();
-                *self.proposals.get_mut(id).expect("proposal exists") = refreshed;
-                return Err(Error::StaleProposal(targets));
-            }
+        if !force && let Some(refreshed) = self.moved_results(&proposal, &preview, options)? {
+            let targets = proposal_targets(&refreshed);
+            *self.proposals.get_mut(id).expect("proposal exists") = refreshed;
+            return Err(Error::StaleProposal(targets));
         }
         let mut inverse = Vec::new();
         for chunk in per_op.into_iter().rev() {

@@ -1,10 +1,12 @@
 use xlsx_model::CellRange;
 use xlsx_parse::DefinedFunctionNames;
 
+use xlsx_calc::rebuild_and_recalc_all_with_seed;
+
 use super::{
     CellRef, Op, Proposal, ProposedEdit, SheetId, Workbook, WorkbookModel, cell_write_is_unchanged,
-    current_cell_state, edit_cell_state, entered_formula, rename_sheet_view,
-    validate_cell_input_state,
+    current_cell_state, display_text_at, edit_cell_state, entered_formula, proposal_ghosts,
+    rename_sheet_view, validate_cell_input_state,
 };
 use crate::{CalculationOptions, CellAddress, Error, ProtectedSheets, Result};
 
@@ -13,6 +15,17 @@ pub(super) struct StagedProposal {
     pub(super) touched: Vec<(SheetId, CellRef, Option<String>)>,
     pub(super) ops: Vec<Op>,
     pub(super) inverses: Vec<Vec<Op>>,
+}
+
+pub(super) fn proposal_targets(proposal: &Proposal) -> Vec<CellAddress> {
+    proposal
+        .edits
+        .iter()
+        .map(|edit| CellAddress {
+            sheet: SheetId(edit.sheet),
+            cell: CellRef::new(edit.row, edit.col),
+        })
+        .collect()
 }
 
 pub(super) fn proposal_edit_is_stale(model: &WorkbookModel, edit: &ProposedEdit) -> bool {
@@ -148,6 +161,28 @@ impl Workbook {
         } else {
             Err(Error::StaleProposal(stale))
         }
+    }
+
+    /// `proposal` with the result texts and ghosts `staged` calculates, when they moved since it
+    /// was proposed; a plain accept refuses it then.
+    pub(super) fn moved_results(
+        &self,
+        proposal: &Proposal,
+        staged: &WorkbookModel,
+        options: CalculationOptions,
+    ) -> Result<Option<Proposal>> {
+        let mut review = staged.clone();
+        rebuild_and_recalc_all_with_seed(&mut review, options.now_serial, self.rand_seed);
+        let mut refreshed = proposal.clone();
+        for edit in &mut refreshed.edits {
+            edit.new_text = display_text_at(
+                &review,
+                SheetId(edit.sheet),
+                CellRef::new(edit.row, edit.col),
+            )?;
+        }
+        refreshed.ghosts = proposal_ghosts(&self.model, &review, &refreshed.edits)?;
+        Ok((refreshed.ghosts != proposal.ghosts).then_some(refreshed))
     }
 
     pub(super) fn stage_proposal(

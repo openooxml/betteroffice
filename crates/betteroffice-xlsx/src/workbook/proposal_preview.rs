@@ -19,16 +19,22 @@ use xlsx_calc::{RecalcResult, rebuild_and_recalc_all_with_seed};
 use xlsx_ops::Proposal;
 use xlsx_parse::DefinedFunctionNames;
 
-use super::{CellRef, CellValue, SheetId, Workbook, WorkbookModel, shown_input};
+use super::proposals::proposal_targets;
+use super::staging::rewrites_table_references;
+use super::{
+    CellRef, CellValue, SheetId, Workbook, WorkbookModel, models_semantically_equal, shown_input,
+    with_shared_model,
+};
 #[cfg(feature = "raster")]
 use super::{png_viewport, validate_range};
+use crate::Error;
 #[cfg(feature = "raster")]
 use crate::conditional::Budget;
 use crate::{
     CalculationOptions, CellAddress, ProposalPreview, ProposedCellChange, RecalculatedCell, Result,
 };
 #[cfg(feature = "raster")]
-use crate::{Error, RenderOptions, RenderedPng};
+use crate::{RenderOptions, RenderedPng};
 
 impl Workbook {
     /// What accepting proposal `id` would change. The workbook and the proposal stay as they are.
@@ -37,7 +43,12 @@ impl Workbook {
         id: &str,
         options: CalculationOptions,
     ) -> Result<ProposalPreview> {
-        let (proposal, after, recalc) = self.proposal_outcome(id, options)?;
+        let Outcome {
+            proposal,
+            model: after,
+            recalc,
+            ..
+        } = self.proposal_outcome(id, options)?;
         let before_names = DefinedFunctionNames::new(&self.model.defined_names);
         let after_names = DefinedFunctionNames::new(&after.defined_names);
         let edited: HashSet<_> = proposal
@@ -74,7 +85,8 @@ impl Workbook {
             })
             .collect();
         let mut recalculated: Vec<_> = recalc
-            .changed
+            .map(|recalc| recalc.changed)
+            .unwrap_or_default()
             .into_iter()
             .filter(|at| !edited.contains(at))
             .filter_map(|(sheet, cell)| {
@@ -114,26 +126,25 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
-        let (proposal, after, recalc) = self.proposal_outcome(id, calculation)?;
+        let Outcome {
+            model: after,
+            written,
+            recalc,
+            ..
+        } = self.proposal_outcome(id, calculation)?;
         let sheet_ref = after.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
         let geometry = GridGeometry::new(sheet_ref, &after.styles);
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
-        let edited: HashSet<_> = proposal
-            .edits
-            .iter()
-            .filter(|edit| edit.sheet == sheet.0)
-            .map(|edit| CellRef::new(edit.row, edit.col))
-            .collect();
         let runs = |at: CellRef| {
-            if edited.contains(&at) {
+            if written.contains(&(sheet, at)) {
                 None
             } else {
                 self.painted_text_runs(sheet, at)
             }
         };
         let limited: Vec<_> = recalc
-            .limited_cells
             .iter()
+            .flat_map(|recalc| &recalc.limited_cells)
             .map(|&(sheet, cell)| CellAddress { sheet, cell })
             .collect();
         let owner = sheet_ref.name.clone();
@@ -157,7 +168,7 @@ impl Workbook {
                     cols,
                     Budget::Complete,
                 );
-                self.keep_rich_text_fonts(sheet, &mut formats);
+                self.keep_fonts_under_runs(&mut formats, &runs);
                 formats
             },
         )?;
@@ -214,20 +225,56 @@ impl Workbook {
             .ok_or_else(failed)
     }
 
-    /// The pending proposal `id`, the model accepting it leaves, and that model's recalculation.
-    fn proposal_outcome(
-        &self,
-        id: &str,
-        options: CalculationOptions,
-    ) -> Result<(Proposal, WorkbookModel, RecalcResult)> {
+    /// What accepting proposal `id` without force leaves, by the rules `accept_proposal` follows.
+    fn proposal_outcome(&self, id: &str, options: CalculationOptions) -> Result<Outcome> {
         let proposal = self.pending_proposal(id)?;
         self.refuse_stale_proposal(&proposal, false)?;
-        let mut after = self.model.clone();
-        self.stage_proposal(&proposal, &mut after, options)?;
-        let (_, recalc) =
-            rebuild_and_recalc_all_with_seed(&mut after, options.now_serial, self.rand_seed);
-        Ok((proposal, after, recalc))
+        let mut before = self.model.clone();
+        if self.is_collaborative() {
+            before = with_shared_model(&mut before, WorkbookModel::clone);
+        }
+        let mut after = before.clone();
+        let staged = self.stage_proposal(&proposal, &mut after, options)?;
+        if staged.ops.is_empty() || models_semantically_equal(&after, &before) {
+            return Ok(Outcome {
+                proposal,
+                model: before,
+                written: HashSet::new(),
+                recalc: None,
+            });
+        }
+        if let Some(refreshed) = self.moved_results(&proposal, &after, options)? {
+            return Err(Error::StaleProposal(proposal_targets(&refreshed)));
+        }
+        let inverse: Vec<_> = staged.inverses.iter().rev().flatten().cloned().collect();
+        let seeds: Vec<_> = staged
+            .touched
+            .iter()
+            .map(|(sheet, cell, _)| (*sheet, *cell))
+            .collect();
+        let recalc = if rewrites_table_references(&inverse) || self.model.tables != after.tables {
+            rebuild_and_recalc_all_with_seed(&mut after, options.now_serial, self.rand_seed).1
+        } else {
+            self.calculate_standalone_cell_preview(&mut after, &staged.touched, &seeds, options)
+                .1
+        };
+        Ok(Outcome {
+            proposal,
+            model: after,
+            written: seeds.into_iter().collect(),
+            recalc: Some(recalc),
+        })
     }
+}
+
+/// A proposal and the model accepting it leaves: the cells it writes and their recalculation,
+/// with no recalculation for a proposal that changes nothing.
+struct Outcome {
+    proposal: Proposal,
+    model: WorkbookModel,
+    #[cfg_attr(not(feature = "raster"), expect(dead_code))]
+    written: HashSet<(SheetId, CellRef)>,
+    recalc: Option<RecalcResult>,
 }
 
 fn value_at(model: &WorkbookModel, sheet: SheetId, cell: CellRef) -> CellValue {
