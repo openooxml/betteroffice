@@ -1323,8 +1323,8 @@ test('touch presses allow native panning without selecting or focusing the input
   const editor = await mount();
   const { host, capture } = pointerHost(editor.container);
   const surface = editor.canvas.parentElement!;
-  expect(host.style.touchAction).toBe('pan-x pan-y');
-  expect(surface.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
+  expect(surface.style.touchAction).toBe('manipulation');
   const down = new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', isPrimary: true,
     button: 0, buttons: 1, clientX: 50, clientY: 10, bubbles: true, cancelable: true });
   fireEvent(surface, down);
@@ -1362,7 +1362,7 @@ for (const end of ['up', 'cancel', 'lost-capture'] as const) {
     act(() => { jest.advanceTimersByTime(499); });
     expect(editor.binding.admission.getSnapshot().originalUnackedIntents).toBe(0);
     expect(capture).not.toHaveBeenCalled();
-    expect(host.style.touchAction).toBe('pan-x pan-y');
+    expect(host.style.touchAction).toBe('manipulation');
     act(() => { jest.advanceTimersByTime(1); });
     expect(capture).toHaveBeenCalledWith(1);
     expect(host.style.touchAction).toBe('none');
@@ -1374,7 +1374,7 @@ for (const end of ['up', 'cancel', 'lost-capture'] as const) {
     else if (end === 'cancel') fireEvent.pointerCancel(host, point);
     else fireEvent.lostPointerCapture(host, point);
     expect(release).toHaveBeenCalledWith(1);
-    expect(host.style.touchAction).toBe('pan-x pan-y');
+    expect(host.style.touchAction).toBe('manipulation');
     fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 90 });
     jest.useRealTimers();
     await waitFor(() => expect(editor.commands).toHaveLength(2));
@@ -1398,7 +1398,7 @@ test('a touch long press keeps selecting when capture transfers from the canvas 
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 80 });
   fireEvent.pointerUp(host, { ...point, clientX: 80 });
   expect(release).toHaveBeenCalledWith(1);
-  expect(host.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 90 });
   jest.useRealTimers();
   await waitFor(() => expect(editor.commands).toHaveLength(2));
@@ -1420,7 +1420,7 @@ test('a touch swipe cancels long press and keeps native scrolling', async () => 
   expect(move.defaultPrevented).toBe(false);
   fireEvent.pointerUp(host, { ...point, clientX: 80 });
   expect(capture).not.toHaveBeenCalled();
-  expect(host.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
   expect(editor.binding.admission.getSnapshot().originalUnackedIntents).toBe(0);
   expect(editor.commands).toEqual([]);
 });

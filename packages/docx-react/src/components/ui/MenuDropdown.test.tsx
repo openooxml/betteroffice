@@ -59,8 +59,34 @@ function mount() {
   );
   const trigger = view.getByRole('menuitem', { name: 'Insert' });
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const menu = view.getByRole('menu', { name: 'Insert' });
+  menu.getBoundingClientRect = () => new DOMRect(0, 0, 200, 160);
+  Object.defineProperty(menu, 'clientHeight', { value: 160 });
+  Array.from(menu.children).forEach((row, index) => {
+    row.getBoundingClientRect = () => new DOMRect(0, index * 30, 200, 30);
+  });
   return { ...view, trigger, activated: () => activated };
 }
+
+test('keeps a right flyout open across a fractional row edge and closes it on a sibling', () => {
+  const view = mount();
+  const menu = view.getByRole('menu', { name: 'Insert' });
+  const table = within(menu).getByRole('menuitem', { name: 'Table' });
+  const image = within(menu).getByRole('menuitem', { name: 'Image' });
+  const row = new DOMRect(81.75, 90, 199, 30);
+  table.parentElement!.getBoundingClientRect = () => row;
+  menu.getBoundingClientRect = () => new DOMRect(80.75, 0, 201, 160);
+
+  fireEvent.mouseOver(table);
+  const flyout = view.getByRole('dialog', { name: 'Table' });
+  flyout.getBoundingClientRect = () => new DOMRect(parseFloat(flyout.style.left), 86, 140, 70);
+  fireEvent.mouseOut(table, { relatedTarget: menu, clientX: Math.floor(row.right) });
+  expect(table.getAttribute('aria-expanded')).toBe('true');
+
+  fireEvent.mouseOut(menu, { relatedTarget: image });
+  expect(table.getAttribute('aria-expanded')).toBe('false');
+  expect(flyout.isConnected).toBe(false);
+});
 
 describe('MenuDropdown keyboard interaction', () => {
   test('opens with keyboard focus and navigates disabled items and separators', () => {

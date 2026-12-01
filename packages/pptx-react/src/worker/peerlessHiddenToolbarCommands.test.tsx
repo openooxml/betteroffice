@@ -247,7 +247,7 @@ test('the worker read-only editor refits the slide when Present is toggled witho
     const stage = view.getByRole('application');
     const canvas = view.getByTestId('pptx-slide-canvas');
     const editor = view.getByTestId('pptx-worker-editor');
-    expect(editor.firstElementChild).toBe(stage.parentElement);
+    expect(editor.firstElementChild?.contains(stage)).toBe(true);
     expect(canvas.style.height).toBe('540px');
 
     Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 310 });
@@ -259,7 +259,7 @@ test('the worker read-only editor refits the slide when Present is toggled witho
     Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 580 });
     view.rerender(ui(['slideshow']));
     expect(present.isConnected).toBe(false);
-    expect(editor.firstElementChild).toBe(stage.parentElement);
+    expect(editor.firstElementChild?.contains(stage)).toBe(true);
     await waitFor(() => expect(canvas.style.height).toBe('540px'));
     expect(ready).toHaveBeenCalledTimes(1);
   } finally {

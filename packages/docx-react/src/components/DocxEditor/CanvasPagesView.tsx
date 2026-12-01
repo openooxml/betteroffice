@@ -51,6 +51,7 @@ export function CanvasPagedArea({
   a11y,
   sidebarOpen = false,
   zoom = 1,
+  fitToWidth = false,
   interactive = false,
   fontFamilies,
   children,
@@ -64,6 +65,7 @@ export function CanvasPagedArea({
   sidebarOpen?: boolean;
   /** zoom level (1 = 100%); the canvas re-rasters at `zoom * DPR` so text stays crisp */
   zoom?: number;
+  fitToWidth?: boolean;
   /** mounts the focusable content-control (SDT) overlay above each page; off in read-only mode */
   interactive?: boolean;
   children: ReactNode;
@@ -79,6 +81,7 @@ export function CanvasPagedArea({
           hostRef={renderer.canvasHostRef}
           sidebarOpen={sidebarOpen}
           zoom={zoom}
+          fitToWidth={fitToWidth}
           interactive={interactive}
           glyphOutlineProvider={renderer.glyphOutlineProvider}
           fontFamilies={fontFamilies}
@@ -149,6 +152,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
   noteAnchorRevision,
   pageKey,
   zoom,
+  fitToWidth,
   interactive,
   chrome,
   inWindow,
@@ -165,6 +169,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
   noteAnchorRevision: number;
   pageKey: string;
   zoom: number;
+  fitToWidth: boolean;
   interactive: boolean;
   chrome: boolean;
   inWindow: boolean;
@@ -201,6 +206,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
       <CanvasPageMirror
         page={page}
         zoom={zoom}
+        fitToWidth={fitToWidth}
         active={chrome}
         defer={deferChrome}
         visible={inWindow}
@@ -211,6 +217,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
         <CanvasInteractiveOverlay
           page={page}
           zoom={zoom}
+          fitToWidth={fitToWidth}
           active={chrome}
           defer={deferChrome}
           register={registerOverlay}
@@ -227,6 +234,7 @@ export function CanvasPagesView({
   hostRef,
   sidebarOpen = false,
   zoom = 1,
+  fitToWidth = false,
   interactive = false,
   glyphOutlineProvider,
   fontFamilies,
@@ -251,6 +259,7 @@ export function CanvasPagesView({
    * over the enlarged canvas.
    */
   zoom?: number;
+  fitToWidth?: boolean;
   /**
    * Mounts the interactive content-control overlay (focusable SDT widgets)
    * above each page. The a11y mirror stays pointer-inert; this separate layer
@@ -601,9 +610,9 @@ export function CanvasPagesView({
     const outlines = glyphOutlineProvider;
     if (outlines) {
       glyphCacheRef.current = new GlyphCache({
-        provider: (fontId, glyphId) => {
+        provider: (fontId, glyphId, syntheticBold) => {
           if (cancelled) throw new Error('The glyph outlines belong to a released engine');
-          return outlines(fontId, glyphId);
+          return outlines(fontId, glyphId, syntheticBold);
         },
       });
       return () => {
@@ -829,7 +838,7 @@ export function CanvasPagesView({
           flexDirection: 'column',
           alignItems: 'center',
           gap: CANVAS_PAGE_GAP_PX,
-          padding: CANVAS_PAGES_PADDING_PX,
+          padding: fitToWidth ? `${CANVAS_PAGES_PADDING_PX}px 0` : CANVAS_PAGES_PADDING_PX,
           transform: sidebarOpen ? `translateX(-${SIDEBAR_DOCUMENT_SHIFT}px)` : undefined,
           transition: 'transform 0.2s ease',
         }}
@@ -852,6 +861,7 @@ export function CanvasPagesView({
               noteAnchorRevision={displayPageNoteAnchorRevision(page)}
               pageKey={pageKey}
               zoom={zoom}
+              fitToWidth={fitToWidth}
               interactive={interactive}
               chrome={
                 chromeInWindow(i) ||

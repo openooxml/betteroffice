@@ -2937,7 +2937,9 @@ describe('peerless stage fit', () => {
       override(HTMLElement.prototype, dimension === 'width' ? 'clientWidth' : 'clientHeight', {
         get(this: HTMLElement) {
           if (this.getAttribute('role') !== 'application') return 0;
-          if (dimension === 'width' && beforeChromeWidth !== undefined && !this.parentElement?.querySelector('aside')) {
+          let layout = this.parentElement;
+          while (layout?.style.display === 'contents') layout = layout.parentElement;
+          if (dimension === 'width' && beforeChromeWidth !== undefined && !layout?.querySelector('aside')) {
             return beforeChromeWidth;
           }
           return stageSize[dimension];
