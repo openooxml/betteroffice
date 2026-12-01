@@ -429,7 +429,10 @@ fn snapshot_print_keeps_main_row_heights_and_leaves_source_deferred() {
             } else if path == "xl/worksheets/sheet1.xml" {
                 *bytes = String::from_utf8(std::mem::take(bytes))
                     .unwrap()
-                    .replace(r#"<row r="1">"#, r#"<row r="1" ht="99.95" customHeight="1">"#)
+                    .replace(
+                        r#"<row r="1">"#,
+                        r#"<row r="1" ht="99.95" customHeight="1">"#,
+                    )
                     .replace(r#"defaultRowHeight="15""#, r#"defaultRowHeight="12""#)
                     .replace("</worksheet>", &format!("{page_setup}</worksheet>"))
                     .into_bytes();
@@ -440,13 +443,20 @@ fn snapshot_print_keeps_main_row_heights_and_leaves_source_deferred() {
         let parses = crate::snapshot::package::rebuild_count();
         let viewport = rich_text_viewport();
         let screen = peer.display_list_for(sheet, &viewport).unwrap();
-        let png = peer.range_png_display_list_for(sheet, &png_options).unwrap();
+        let png = peer
+            .range_png_display_list_for(sheet, &png_options)
+            .unwrap();
         assert!(!screen.commands.iter().any(paints_runs));
         let ordinary = workbook
             .print_display_list(sheet, range, &metrics, false)
             .unwrap();
-        let deferred = peer.print_display_list(sheet, range, &metrics, false).unwrap();
-        assert_eq!(ordinary.height, xlsx_render::geometry::row_pt_to_px(custom_pt));
+        let deferred = peer
+            .print_display_list(sheet, range, &metrics, false)
+            .unwrap();
+        assert_eq!(
+            ordinary.height,
+            xlsx_render::geometry::row_pt_to_px(custom_pt)
+        );
         assert_eq!(deferred.height, xlsx_render::geometry::row_pt_to_px(99.0));
         for (workbook, points) in [(&workbook, default_pt), (&peer, 12.0)] {
             let list = workbook
@@ -457,7 +467,8 @@ fn snapshot_print_keeps_main_row_heights_and_leaves_source_deferred() {
         assert!(!deferred.commands.iter().any(paints_runs));
         assert_eq!(peer.display_list_for(sheet, &viewport).unwrap(), screen);
         assert_eq!(
-            peer.range_png_display_list_for(sheet, &png_options).unwrap(),
+            peer.range_png_display_list_for(sheet, &png_options)
+                .unwrap(),
             png
         );
         assert!(peer.source_package_is_unmaterialized_for_test());

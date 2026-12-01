@@ -8,8 +8,8 @@ use xlsx_model::sort::sort_by_shared;
 use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
 
 use crate::read::{
-    IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy, parse_index,
-    typed_part, unescape_name,
+    IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
+    parse_index, typed_part, unescape_name,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
@@ -218,7 +218,10 @@ impl PreservedPackage {
 
     #[doc(hidden)]
     pub fn source_print_custom_rows(&self, origin: usize) -> Option<BTreeSet<RowId>> {
-        let sheet = self.sheets.get(origin).filter(|sheet| sheet.is_worksheet())?;
+        let sheet = self
+            .sheets
+            .get(origin)
+            .filter(|sheet| sheet.is_worksheet())?;
         if !has_default_print_scaling(&sheet.template).ok()?
             || !uses_calibri_11_normal(&self.parts)?
         {
@@ -931,9 +934,9 @@ const DRAWING: &[&str] = &[
 
 fn has_default_print_scaling(sheet: &XmlTemplate) -> Result<bool, ParseError> {
     if let Some(setup) = single_print_child(sheet, "pageSetup")?
-        && attributes_from_fragment(&setup.bytes)?.iter().any(|attr| {
-            attr.name == "scale" && attr.value.trim().parse::<u32>().ok() != Some(100)
-        })
+        && attributes_from_fragment(&setup.bytes)?
+            .iter()
+            .any(|attr| attr.name == "scale" && attr.value.trim().parse::<u32>().ok() != Some(100))
     {
         return Ok(false);
     }
@@ -1089,9 +1092,8 @@ fn is_spreadsheet_namespace(namespace: ResolveResult<'_>) -> bool {
 #[test]
 fn page_setup_trims_print_scale() {
     for (scale, expected) in [(" 85 ", false), (" 100 ", true)] {
-        let xml = format!(
-            r#"<worksheet xmlns="{NS_MAIN}"><pageSetup scale="{scale}"/></worksheet>"#
-        );
+        let xml =
+            format!(r#"<worksheet xmlns="{NS_MAIN}"><pageSetup scale="{scale}"/></worksheet>"#);
         let template = XmlTemplate::capture(xml.as_bytes()).unwrap();
         assert_eq!(has_default_print_scaling(&template).unwrap(), expected);
     }

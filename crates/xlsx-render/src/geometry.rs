@@ -1642,8 +1642,12 @@ mod tests {
         normal_size_pt: f64,
         sheet_xml: &str,
     ) -> xlsx_model::Workbook {
-        xlsx_parse::parse_workbook(&synthetic_print_parts(normal_family, normal_size_pt, sheet_xml))
-            .unwrap()
+        xlsx_parse::parse_workbook(&synthetic_print_parts(
+            normal_family,
+            normal_size_pt,
+            sheet_xml,
+        ))
+        .unwrap()
     }
 
     #[test]

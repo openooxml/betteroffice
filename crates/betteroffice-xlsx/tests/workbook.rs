@@ -14810,10 +14810,7 @@ fn print_uses_spreadsheet_namespaces_for_custom_height() {
 #[test]
 fn print_keeps_row_heights_with_duplicate_print_settings() {
     for xml in [
-        sheet_with_print_heights(
-            "",
-            r#"<pageSetup scale="100"/><pageSetup scale="85"/>"#,
-        ),
+        sheet_with_print_heights("", r#"<pageSetup scale="100"/><pageSetup scale="85"/>"#),
         sheet_with_print_heights(
             r#"<sheetPr><pageSetUpPr fitToPage="0"/></sheetPr><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
             "",
@@ -14864,9 +14861,7 @@ fn print_display_list_shrinks_custom_rows_only_at_default_scale_with_calibri_nor
         print(scale.unwrap_or("absent scale"), &parts, expected);
     }
     for (fit, expected) in [("0", 93.0), ("1", 99.0), ("true", 99.0)] {
-        let xml = format!(
-            r#"<sheetPr><pageSetUpPr fitToPage="{fit}"/></sheetPr>"#
-        );
+        let xml = format!(r#"<sheetPr><pageSetUpPr fitToPage="{fit}"/></sheetPr>"#);
         let parts = synthetic_print_parts("Calibri", 11.0, &sheet(&xml, ""));
         print(fit, &parts, expected);
     }
