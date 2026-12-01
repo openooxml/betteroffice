@@ -14729,17 +14729,25 @@ fn calibri_print_metrics() -> betteroffice_xlsx::PrintMetrics {
 }
 
 fn assert_synthetic_print_heights(parts: &[(String, Vec<u8>)], expected: &[(&str, f64)]) {
-    let workbook = Workbook::open(&ooxml_opc::rezip_parts(parts).unwrap()).unwrap();
     let metrics = betteroffice_xlsx::PrintMetrics {
         default_row_height_pt: 12.0,
         ..calibri_print_metrics()
     };
+    assert_synthetic_print_heights_with_metrics(parts, &metrics, expected);
+}
+
+fn assert_synthetic_print_heights_with_metrics(
+    parts: &[(String, Vec<u8>)],
+    metrics: &betteroffice_xlsx::PrintMetrics,
+    expected: &[(&str, f64)],
+) {
+    let workbook = Workbook::open(&ooxml_opc::rezip_parts(parts).unwrap()).unwrap();
     for &(address, points) in expected {
         let list = workbook
             .print_display_list(
                 SheetId(0),
                 CellRange::parse_a1(address).unwrap(),
-                &metrics,
+                metrics,
                 false,
             )
             .unwrap();
@@ -14823,6 +14831,95 @@ fn print_keeps_row_heights_with_duplicate_print_settings() {
         let parts = synthetic_print_parts("Calibri", 11.0, &xml);
         assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
     }
+}
+
+#[test]
+fn print_keeps_row_heights_with_alternate_print_settings() {
+    let xml = sheet_with_print_heights(
+        "",
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><mc:Choice Requires="x"><x:pageSetup scale="85"/></mc:Choice><mc:Fallback><x:pageSetup scale="85"/></mc:Fallback></mc:AlternateContent>"#,
+    );
+    let strict = xml.replacen(
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "http://purl.oclc.org/ooxml/spreadsheetml/main",
+        1,
+    );
+    for xml in [xml, strict] {
+        let parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+    }
+}
+
+#[test]
+fn print_keeps_row_heights_with_external_or_unresolved_relationships() {
+    let xml = sheet_with_print_heights("", "");
+    let mut parts = synthetic_print_parts("Calibri", 11.0, &xml);
+    parts.push(("xl/worksheets/linked.xml".into(), xml.into_bytes()));
+    parts.push((
+        "xl/theme/print.xml".into(),
+        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#.to_vec(),
+    ));
+    let (_, styles) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/styles.xml")
+        .unwrap();
+    *styles = String::from_utf8(std::mem::take(styles))
+        .unwrap()
+        .replace("</font>", r#"<scheme val="minor"/></font>"#)
+        .into_bytes();
+    let rels_template = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/linked.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/print.xml"/></Relationships>"#;
+    for (from, to) in [
+        (
+            r#" Target="worksheets/linked.xml""#,
+            r#" Target="worksheets/linked.xml" TargetMode="External""#,
+        ),
+        (
+            r#" Target="styles.xml""#,
+            r#" Target="styles.xml" TargetMode="External""#,
+        ),
+        (
+            r#" Target="theme/print.xml""#,
+            r#" Target="theme/print.xml" TargetMode="External""#,
+        ),
+        (r#" Target="styles.xml""#, ""),
+    ] {
+        let (_, rels) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/_rels/workbook.xml.rels")
+            .unwrap();
+        *rels = rels_template.replace(from, to).into_bytes();
+        assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+    }
+}
+
+#[test]
+fn print_keeps_default_rows_when_only_the_caller_supplies_a_low_height() {
+    for sheet_format in [r#"<sheetFormatPr defaultRowHeight="15"/>"#, ""] {
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{sheet_format}<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+        );
+        let parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        assert_synthetic_print_heights(&parts, &[("A1", 12.0), ("A2", 12.0)]);
+    }
+}
+
+#[test]
+fn print_preserves_custom_rows_when_shrinking_would_collapse_the_viewport() {
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1" ht="0.5" customHeight="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+    let parts = synthetic_print_parts("Calibri", 11.0, xml);
+    let metrics = betteroffice_xlsx::PrintMetrics {
+        dpi: 144.0,
+        ..calibri_print_metrics()
+    };
+    assert_synthetic_print_heights_with_metrics(&parts, &metrics, &[("A1", 0.5)]);
+
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1048576" ht="2" customHeight="1"/></sheetData></worksheet>"#;
+    let parts = synthetic_print_parts("Calibri", 11.0, xml);
+    let metrics = betteroffice_xlsx::PrintMetrics {
+        default_row_height_pt: 36.0,
+        ..calibri_print_metrics()
+    };
+    assert_synthetic_print_heights_with_metrics(&parts, &metrics, &[("A1048576", 3.0)]);
 }
 
 #[test]

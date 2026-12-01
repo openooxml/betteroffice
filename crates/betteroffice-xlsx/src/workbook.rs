@@ -3914,24 +3914,37 @@ impl Workbook {
             }
             _ => None,
         };
-        let geometry = GridGeometry::for_print_with_custom_rows(
+        let use_source_row_rules = shrink_custom_row.is_some();
+        let mut geometry = GridGeometry::for_print_with_custom_rows(
             sheet_ref,
             &self.model.styles,
             metrics,
             shrink_custom_row,
         );
-        let viewport = Viewport {
-            x: geometry.col_x(range.start.col),
-            y: geometry.row_y(range.start.row),
-            width: geometry.col_x(range.end.col + 1) - geometry.col_x(range.start.col),
-            height: geometry.row_y(range.end.row + 1) - geometry.row_y(range.start.row),
+        let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
+            let x = geometry.col_x(range.start.col);
+            let y = geometry.row_y(range.start.row);
+            let viewport = Viewport {
+                x,
+                y,
+                width: geometry.col_x(range.end.col + 1) - x,
+                height: geometry.row_y(range.end.row + 1) - y,
+            };
+            validate_viewport(&viewport)?;
+            let (rows, columns) = geometry.viewport_range(&viewport);
+            validate_display_cells(
+                visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
+                visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
+            )?;
+            Ok(viewport)
         };
-        validate_viewport(&viewport)?;
-        let (rows, columns) = geometry.viewport_range(&viewport);
-        validate_display_cells(
-            visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
-            visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
-        )?;
+        let viewport = match print_viewport(&geometry) {
+            Err(_) if use_source_row_rules => {
+                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
+                print_viewport(&geometry)?
+            }
+            result => result?,
+        };
         let mut frame = build_print_display_list_with_geometry(
             &self.model,
             sheet,

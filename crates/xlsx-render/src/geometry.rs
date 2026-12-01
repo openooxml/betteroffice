@@ -169,24 +169,32 @@ impl RowFit {
     fn default_row(
         self,
         sheet: &Sheet,
-        declared: f64,
+        default_pt: f64,
         normal: NormalFace<'_>,
         use_source_row_rules: bool,
     ) -> f64 {
         let Self::Print { dpi } = self else {
-            return declared;
+            return default_pt;
         };
         let natural = self.natural(normal.size_pt);
-        let unpinned = sheet.format.default_row_height_pt.is_some() && !sheet.format.custom_height;
-        let stored = self.stored(declared, None);
-        if unpinned && (declared - natural).abs() <= 1.0 + 1e-9 {
+        let unpinned = sheet
+            .format
+            .default_row_height_pt
+            .filter(|_| !sheet.format.custom_height);
+        let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
             natural
-        } else if use_source_row_rules && unpinned && declared < natural - 1.0 {
+        } else {
+            self.stored(default_pt, None)
+        };
+        if use_source_row_rules
+            && let Some(declared) = unpinned
+            && natural - declared > 1.0 + 1e-9
+        {
             let units = declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0;
             let shrunk = (units - 0.5 - 1e-9).ceil() * 72.0 / dpi;
-            if shrunk < stored { shrunk } else { stored }
+            height.min(shrunk)
         } else {
-            stored
+            height
         }
     }
 }
@@ -1067,7 +1075,10 @@ impl GridGeometry {
                     && let Some(&height) = sheet.row_heights.get(&row)
                     && !sheet.row_hidden(row)
                 {
-                    return Some((row, row_pt_to_px((height * 14.0 / 15.0 + 0.1).floor())));
+                    let shrunk = (height * 14.0 / 15.0 + 0.1).floor();
+                    if shrunk >= 1.0 {
+                        return Some((row, row_pt_to_px(shrunk)));
+                    }
                 }
                 row_size(
                     sheet,

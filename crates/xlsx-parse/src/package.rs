@@ -9,7 +9,7 @@ use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, typed_part, unescape_name,
+    parse_index, unescape_name, workbook_style_and_string_paths,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
@@ -222,9 +222,19 @@ impl PreservedPackage {
             .sheets
             .get(origin)
             .filter(|sheet| sheet.is_worksheet())?;
-        if !has_default_print_scaling(&sheet.template).ok()?
-            || !uses_calibri_11_normal(&self.parts)?
-        {
+        if let Some(id) = sheet.relationship_id.as_deref() {
+            let relationship = self
+                .workbook_relationships
+                .iter()
+                .rev()
+                .find(|relationship| {
+                    relationship.id() == Some(id) && relationship.target().is_some()
+                })?;
+            if !relationship.is_internal() {
+                return None;
+            }
+        }
+        if !has_default_print_scaling(&sheet.template).ok()? || !uses_calibri_11_normal(self)? {
             return None;
         }
         read_custom_rows(self.part_bytes(&sheet.path)?).ok()
@@ -955,6 +965,15 @@ fn single_print_child<'a>(
     template: &'a XmlTemplate,
     name: &str,
 ) -> Result<Option<&'a XmlChild>, ParseError> {
+    if template.children.iter().any(|child| {
+        child.local_name == "AlternateContent"
+            && child.namespace.as_deref()
+                == Some("http://schemas.openxmlformats.org/markup-compatibility/2006")
+    }) {
+        return Err(ParseError::UnsupportedEdit(format!(
+            "{name} may be inside an mc:AlternateContent branch"
+        )));
+    }
     template.require_unwrapped_child(name)?;
     let mut matching = template.children.iter().filter(|child| {
         child.local_name == name
@@ -970,10 +989,26 @@ fn single_print_child<'a>(
     Ok(first)
 }
 
-fn uses_calibri_11_normal(parts: &[(String, Vec<u8>)]) -> Option<bool> {
-    let rels = find_part(parts, "xl/_rels/workbook.xml.rels");
-    let styles = typed_part(parts, rels, "styles", "xl/styles.xml").ok()??;
-    let styles = Part::decode(styles).ok()?.tree().ok()?;
+fn uses_calibri_11_normal(package: &PreservedPackage) -> Option<bool> {
+    let rels = package.part_bytes("xl/_rels/workbook.xml.rels");
+    let [_, styles_path, theme_path] = workbook_style_and_string_paths(rels).ok()?;
+    let styles = package.part_bytes(&styles_path);
+    let theme = package.part_bytes(&theme_path);
+    for (suffix, part) in [("/styles", styles), ("/theme", theme)] {
+        if package
+            .workbook_relationships
+            .iter()
+            .find(|relationship| {
+                relationship
+                    .attribute("Type")
+                    .is_some_and(|kind| kind.ends_with(suffix))
+            })
+            .is_some_and(|relationship| !relationship.is_internal() || part.is_none())
+        {
+            return None;
+        }
+    }
+    let styles = Part::decode(styles?).ok()?.tree().ok()?;
     let normal = styles
         .children_in(SPREADSHEET, "cellStyles")
         .next()?
@@ -1016,8 +1051,7 @@ fn uses_calibri_11_normal(parts: &[(String, Vec<u8>)]) -> Option<bool> {
         Some(Some("minor")) => "minorFont",
         _ => return None,
     };
-    let theme = typed_part(parts, rels, "theme", "xl/theme/theme1.xml").ok()??;
-    let theme = Part::decode(theme).ok()?.tree().ok()?;
+    let theme = Part::decode(theme?).ok()?.tree().ok()?;
     let latin = theme
         .children_in(DRAWING, "themeElements")
         .next()?
@@ -1117,6 +1151,10 @@ impl Relationship {
 
     pub(crate) fn target(&self) -> Option<&str> {
         self.attribute("Target")
+    }
+
+    fn is_internal(&self) -> bool {
+        self.target().is_some() && matches!(self.attribute("TargetMode"), None | Some("Internal"))
     }
 
     pub(crate) fn is_hyperlink(&self) -> bool {
