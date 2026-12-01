@@ -5,10 +5,14 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRange, CellRef, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
 
-use crate::read::{IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts};
+use crate::read::{
+    IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy, parse_index,
+    typed_part, unescape_name,
+};
 use crate::reference::UnpatchableReference;
+use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
     PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_part_name,
@@ -210,6 +214,18 @@ impl PreservedPackage {
             text_runs: Arc::new(OnceLock::new()),
             holds_text_runs,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn source_print_custom_rows(&self, origin: usize) -> Option<BTreeSet<RowId>> {
+        let sheet = self.sheets.get(origin).filter(|sheet| sheet.is_worksheet())?;
+        let data = &sheet.template.child("sheetData")?.bytes;
+        if !has_default_print_scaling(&sheet.template).ok()?
+            || !uses_calibri_11_normal(&self.parts)?
+        {
+            return None;
+        }
+        read_custom_rows(data).ok()
     }
 
     /// Returns retained bytes for a package part.
@@ -905,6 +921,126 @@ impl PreservedSheet {
             .as_deref()
             .and_then(|relationship_type| relationship_type.rsplit('/').next())
             .is_none_or(|kind| kind == "worksheet")
+    }
+}
+
+const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
+const DRAWING: &[&str] = &[
+    "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "http://purl.oclc.org/ooxml/drawingml/main",
+];
+
+fn has_default_print_scaling(sheet: &XmlTemplate) -> Result<bool, ParseError> {
+    sheet.require_unwrapped_child("pageSetup")?;
+    sheet.require_unwrapped_child("sheetPr")?;
+    if let Some(setup) = sheet.child("pageSetup")
+        && attributes_from_fragment(&setup.bytes)?.iter().any(|attr| {
+            attr.name == "scale" && attr.value.trim().parse::<u32>().ok() != Some(100)
+        })
+    {
+        return Ok(false);
+    }
+    if let Some(properties) = sheet.child("sheetPr") {
+        let properties = sheet.capture_child(properties)?;
+        properties.require_unwrapped_child("pageSetUpPr")?;
+        if let Some(setup) = properties.child("pageSetUpPr") {
+            return Ok(attributes_from_fragment(&setup.bytes)?.iter().all(|attr| {
+                attr.name != "fitToPage" || matches!(attr.value.trim(), "0" | "false" | "off")
+            }));
+        }
+    }
+    Ok(true)
+}
+
+fn uses_calibri_11_normal(parts: &[(String, Vec<u8>)]) -> Option<bool> {
+    let rels = find_part(parts, "xl/_rels/workbook.xml.rels");
+    let styles = typed_part(parts, rels, "styles", "xl/styles.xml").ok()??;
+    let styles = Part::decode(styles).ok()?.tree().ok()?;
+    let normal = styles
+        .children_in(SPREADSHEET, "cellStyles")
+        .next()?
+        .children_in(SPREADSHEET, "cellStyle")
+        .find(|style| {
+            style
+                .attribute(None, "builtinId")
+                .and_then(|id| id.trim().parse::<u32>().ok())
+                == Some(0)
+        })?;
+    let xf_index = normal.attribute(None, "xfId")?.trim().parse().ok()?;
+    let xf = styles
+        .children_in(SPREADSHEET, "cellStyleXfs")
+        .next()?
+        .children_in(SPREADSHEET, "xf")
+        .nth(xf_index)?;
+    let font_index = xf.attribute(None, "fontId")?.trim().parse().ok()?;
+    let font = styles
+        .children_in(SPREADSHEET, "fonts")
+        .next()?
+        .children_in(SPREADSHEET, "font")
+        .nth(font_index)?;
+    let size = font
+        .children_in(SPREADSHEET, "sz")
+        .next()?
+        .attribute(None, "val")?;
+    if size.trim().parse::<f64>().ok() != Some(11.0) {
+        return Some(false);
+    }
+    let scheme = font.children_in(SPREADSHEET, "scheme").next();
+    let group = match scheme.map(|scheme| scheme.attribute(None, "val")) {
+        None | Some(Some("none")) => {
+            let name = font
+                .children_in(SPREADSHEET, "name")
+                .next()?
+                .attribute(None, "val")?;
+            return Some(unescape_name(name) == "Calibri");
+        }
+        Some(Some("major")) => "majorFont",
+        Some(Some("minor")) => "minorFont",
+        _ => return None,
+    };
+    let theme = typed_part(parts, rels, "theme", "xl/theme/theme1.xml").ok()??;
+    let theme = Part::decode(theme).ok()?.tree().ok()?;
+    let latin = theme
+        .children_in(DRAWING, "themeElements")
+        .next()?
+        .children_in(DRAWING, "fontScheme")
+        .next()?
+        .children_in(DRAWING, group)
+        .next()?
+        .children_in(DRAWING, "latin")
+        .next()?;
+    Some(latin.attribute(None, "typeface")? == "Calibri")
+}
+
+fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
+    let mut rows = BTreeSet::new();
+    let mut reader = reader(data);
+    let mut buf = Vec::new();
+    let mut depth = 0;
+    loop {
+        match next_event(&mut reader, &mut buf, &mut depth)? {
+            Event::Start(e) if depth == 2 && e.local_name().as_ref() == b"row" => {
+                if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+                    let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
+                    if attr(&e, b"customHeight")?.is_some_and(|value| is_truthy(value.trim())) {
+                        rows.insert(row);
+                    } else {
+                        rows.remove(&row);
+                    }
+                }
+            }
+            Event::Eof => return Ok(rows),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn page_setup_trims_print_scale() {
+    for (scale, expected) in [(" 85 ", false), (" 100 ", true)] {
+        let xml = format!(r#"<worksheet><pageSetup scale="{scale}"/></worksheet>"#);
+        let template = XmlTemplate::capture(xml.as_bytes()).unwrap();
+        assert_eq!(has_default_print_scaling(&template).unwrap(), expected);
     }
 }
 

@@ -14693,11 +14693,15 @@ fn a_batch_holding_a_visibility_range_is_refused_whole() {
     }
 }
 
-fn synthetic_print_xlsx(normal_family: &str, normal_size_pt: f64, sheet_xml: &str) -> Vec<u8> {
+fn synthetic_print_parts(
+    normal_family: &str,
+    normal_size_pt: f64,
+    sheet_xml: &str,
+) -> Vec<(String, Vec<u8>)> {
     let styles = format!(
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="{normal_size_pt}"/><name val="{normal_family}"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="{normal_size_pt}"/><name val="{normal_family}"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="1" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     );
-    let parts = vec![
+    vec![
         (
             "xl/workbook.xml".to_owned(),
             br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec(),
@@ -14708,8 +14712,155 @@ fn synthetic_print_xlsx(normal_family: &str, normal_size_pt: f64, sheet_xml: &st
         ),
         ("xl/styles.xml".to_owned(), styles.into_bytes()),
         ("xl/worksheets/sheet1.xml".to_owned(), sheet_xml.as_bytes().to_vec()),
-    ];
-    ooxml_opc::rezip_parts(&parts).unwrap()
+    ]
+}
+
+fn calibri_print_metrics() -> betteroffice_xlsx::PrintMetrics {
+    betteroffice_xlsx::PrintMetrics {
+        dpi: 72.0,
+        max_digit_width: 6.0,
+        default_row_height_pt: 12.75,
+        default_column_width: None,
+        font_size_pt: 11.0,
+        font_family: "Calibri".into(),
+        font_ascent: 10.0,
+        font_descent: 3.0,
+    }
+}
+
+#[test]
+fn print_display_list_shrinks_custom_rows_only_at_default_scale_with_calibri_normal() {
+    let print = |case: &str, parts: &[(String, Vec<u8>)], expected| {
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(parts).unwrap()).unwrap();
+        let list = workbook
+            .print_display_list(
+                SheetId(0),
+                CellRange::parse_a1("A1").unwrap(),
+                &calibri_print_metrics(),
+                false,
+            )
+            .unwrap();
+        let expected_height = xlsx_render::geometry::row_pt_to_px(expected);
+        assert!(
+            (list.height - expected_height).abs() < 0.01,
+            "{case}: expected {expected_height}px, got {}px",
+            list.height
+        );
+    };
+    let sheet = |sheet_pr: &str, page_setup: &str| {
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{sheet_pr}<sheetFormatPr defaultRowHeight="12.75"/><sheetData><row r="1" ht="99.95" customHeight="1"/></sheetData>{page_setup}</worksheet>"#
+        )
+    };
+    for (scale, expected) in [
+        (None, 93.0),
+        (Some(" 85 "), 99.0),
+        (Some(" 100 "), 93.0),
+        (Some("bad"), 99.0),
+    ] {
+        let setup = scale.map(|scale| format!(r#"<pageSetup scale="{scale}"/>"#));
+        let xml = sheet("", setup.as_deref().unwrap_or(""));
+        let parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        print(scale.unwrap_or("absent scale"), &parts, expected);
+    }
+    for (fit, expected) in [("0", 93.0), ("1", 99.0), ("true", 99.0)] {
+        let xml = format!(
+            r#"<sheetPr><pageSetUpPr fitToPage="{fit}"/></sheetPr>"#
+        );
+        let parts = synthetic_print_parts("Calibri", 11.0, &sheet(&xml, ""));
+        print(fit, &parts, expected);
+    }
+    let xml = sheet("", "");
+    for (name, size) in [("Arial", 11.0), ("Calibri", 12.0), ("calibri", 11.0)] {
+        print(name, &synthetic_print_parts(name, size, &xml), 99.0);
+    }
+    for (from, to) in [
+        (r#"<cellStyle name="Normal" xfId="0" builtinId="0"/>"#, ""),
+        (r#" builtinId="0""#, ""),
+        (r#"fontId="1""#, r#"fontId="2""#),
+        (r#"xfId="0" builtinId="0""#, r#"xfId="1" builtinId="0""#),
+    ] {
+        let mut parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        let (_, styles) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/styles.xml")
+            .unwrap();
+        *styles = String::from_utf8(std::mem::take(styles))
+            .unwrap()
+            .replace(from, to)
+            .into_bytes();
+        print(from, &parts, 99.0);
+    }
+    for (theme_face, expected) in [("Arial", 99.0), ("Calibri", 93.0)] {
+        let mut parts = synthetic_print_parts("Calibri", 11.0, &xml);
+        let (_, styles) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/styles.xml")
+            .unwrap();
+        *styles = String::from_utf8(std::mem::take(styles))
+            .unwrap()
+            .replace("</font>", r#"<scheme val="minor"/></font>"#)
+            .into_bytes();
+        parts.push((
+            "xl/theme/theme1.xml".into(),
+            format!(
+                r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="{theme_face}"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#
+            )
+            .into_bytes(),
+        ));
+        print(theme_face, &parts, expected);
+    }
+}
+
+#[test]
+fn print_follows_reordered_source_sheets() {
+    let sheet = |scale| {
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1" ht="99.95" customHeight="1"/></sheetData><pageSetup scale="{scale}"/></worksheet>"#
+        )
+    };
+    let mut parts = synthetic_print_parts("Calibri", 11.0, &sheet(85));
+    for (path, bytes) in &mut parts {
+        let (before, second) = match path.as_str() {
+            "xl/workbook.xml" => (
+                "</sheets>",
+                r#"<sheet name="Unscaled" sheetId="2" r:id="rId3"/>"#,
+            ),
+            "xl/_rels/workbook.xml.rels" => (
+                "</Relationships>",
+                r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>"#,
+            ),
+            _ => continue,
+        };
+        *bytes = String::from_utf8(std::mem::take(bytes))
+            .unwrap()
+            .replace(before, &format!("{second}{before}"))
+            .into_bytes();
+    }
+    parts.push(("xl/worksheets/sheet2.xml".into(), sheet(100).into_bytes()));
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    assert!(
+        workbook
+            .apply_ops(
+                vec![Op::MoveSheet { from: 0, to: 1 }],
+                CalculationOptions::default(),
+            )
+            .unwrap()
+            .applied
+    );
+    assert_eq!(workbook.sheet_id("Unscaled"), Some(SheetId(0)));
+    assert_eq!(workbook.sheet_id("Data"), Some(SheetId(1)));
+    for (index, points) in [(0, 93.0), (1, 99.0)] {
+        let list = workbook
+            .print_display_list(
+                SheetId(index),
+                CellRange::parse_a1("A1").unwrap(),
+                &calibri_print_metrics(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(list.height, xlsx_render::geometry::row_pt_to_px(points));
+    }
 }
 
 #[test]
@@ -14724,31 +14875,22 @@ fn print_display_list_does_not_scale_stored_ht_up_when_calibri_default_is_below_
     let sheet_xml = format!(
         r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="4" width="10" customWidth="1"/></cols><sheetData>{rows}</sheetData></worksheet>"#
     );
-    let bytes = synthetic_print_xlsx("Calibri", 11.0, &sheet_xml);
+    let parts = synthetic_print_parts("Calibri", 11.0, &sheet_xml);
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
     let workbook = Workbook::open(&bytes).unwrap();
-    let metrics = betteroffice_xlsx::PrintMetrics {
-        dpi: 72.0,
-        max_digit_width: 6.0,
-        default_row_height_pt: 12.75,
-        default_column_width: None,
-        font_size_pt: 11.0,
-        font_family: "Calibri".into(),
-        font_ascent: 10.0,
-        font_descent: 3.0,
-    };
     let list = workbook
         .print_display_list(
             SheetId(0),
             CellRange::parse_a1("A1:D55").unwrap(),
-            &metrics,
+            &calibri_print_metrics(),
             false,
         )
         .unwrap();
-    let expected_height = xlsx_render::geometry::row_pt_to_px(50.0 * 13.0 + 5.0 * 15.0);
+    let expected_height = xlsx_render::geometry::row_pt_to_px(50.0 * 12.0 + 5.0 * 14.0);
     let actual_height = list.height;
     assert!(
         (actual_height - expected_height).abs() < 0.01,
-        "expected {expected_height}px (725pt), got {actual_height}px"
+        "expected {expected_height}px (670pt), got {actual_height}px"
     );
     let actual_width = list.width;
     assert!(

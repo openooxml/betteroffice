@@ -1,6 +1,6 @@
 use xlsx_model::styles::{Font, Xf};
 use xlsx_model::workbook::{Cell, Sheet};
-use xlsx_model::{CellRef, CellValue, Stylesheet};
+use xlsx_model::{CellRef, CellValue, Stylesheet, Workbook};
 use xlsx_render::{GridGeometry, PrintMetrics};
 
 const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -93,6 +93,39 @@ fn print_keeps_an_authored_default_row_height_far_from_the_font() {
 }
 
 #[test]
+fn print_shrinks_a_calibri_default_row_well_below_the_font() {
+    for (declared, printed) in [(11.25, 10.0), (12.0, 11.0), (12.5, 12.0), (12.75, 12.0)] {
+        let styles = styles("Calibri", &[11.0]);
+        let mut sheet = sheet(declared);
+        number(&mut sheet, 0, None);
+        let grid =
+            GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, declared as f32));
+        assert_pt(row_pt(&grid, 0), printed);
+        assert_pt(row_pt(&grid, 1), printed);
+    }
+
+    let styles = styles("Calibri", &[11.0]);
+    let mut sheet = sheet(2.75);
+    number(&mut sheet, 0, None);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 2.75));
+    assert_pt(row_pt(&grid, 1), 2.0);
+
+    let mut sheet = self::sheet(11.25);
+    number(&mut sheet, 0, None);
+    let coarse = PrintMetrics {
+        dpi: 36.0,
+        ..metrics("Calibri", 11.0, 11.25)
+    };
+    let grid = GridGeometry::for_print(&sheet, &styles, &coarse);
+    assert_pt(row_pt(&grid, 1), 10.0);
+
+    let mut sheet = self::sheet(11.25);
+    sheet.format.custom_height = true;
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 11.25));
+    assert_pt(row_pt(&grid, 0), 11.0);
+}
+
+#[test]
 fn print_rows_grow_to_a_larger_font() {
     let styles = styles("Arial", &[10.0, 16.0]);
     let mut sheet = sheet(12.75);
@@ -110,6 +143,80 @@ fn print_row_heights_land_on_whole_device_pixels() {
     let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Arial", 10.0, 12.75));
     assert_pt(row_pt(&grid, 0), 13.0);
     assert_pt(row_pt(&grid, 1), 20.0);
+}
+
+fn calibri_print_grid(sheet_pr: &str, page_setup: &str, metrics: &PrintMetrics) -> GridGeometry {
+    let workbook = Workbook {
+        sheets: vec![sheet(12.75)],
+        styles: styles("Calibri", &[11.0]),
+        ..Workbook::default()
+    };
+    let mut parts = xlsx_parse::serialize_workbook(&workbook).unwrap();
+    let (_, styles_xml) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/styles.xml")
+        .unwrap();
+    *styles_xml = String::from_utf8(std::mem::take(styles_xml))
+        .unwrap()
+        .replace(
+            "<cellXfs",
+            r#"<cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs><cellXfs"#,
+        )
+        .replace(
+            "</styleSheet>",
+            r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
+        )
+        .into_bytes();
+    let (_, sheet_xml) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *sheet_xml = format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            {sheet_pr}<sheetFormatPr defaultRowHeight="12.75"/><sheetData>
+                <row r="1" ht="99.95" customHeight="1"/>
+                <row r="2" ht="11.25" customHeight="1"/>
+                <row r="3" ht="15.75" customHeight="1"/>
+                <row r="4" ht="20.25"/>
+                <row r="5" ht="99.95" customHeight="1" hidden="1"/>
+            </sheetData>{page_setup}
+        </worksheet>"#
+    )
+    .into_bytes();
+    let parsed = xlsx_parse::parse_workbook_with_owned_package(parts).unwrap();
+    let rows = parsed.package.source_print_custom_rows(0);
+    GridGeometry::for_print_with_custom_rows(
+        &parsed.workbook.sheets[0],
+        &parsed.workbook.styles,
+        metrics,
+        |row| rows.as_ref().is_some_and(|rows| rows.contains(&row)),
+    )
+}
+
+#[test]
+fn print_shrinks_only_custom_calibri_rows_at_default_scale() {
+    let metrics = metrics("Calibri", 11.0, 12.75);
+    for page_setup in ["", r#"<pageSetup scale="100"/>"#] {
+        let grid = calibri_print_grid("", page_setup, &metrics);
+        assert_pt(row_pt(&grid, 0), 93.0);
+        assert_pt(row_pt(&grid, 1), 10.0);
+        assert_pt(row_pt(&grid, 2), 14.0);
+        assert_pt(row_pt(&grid, 3), 20.0);
+        assert_pt(row_pt(&grid, 4), 0.0);
+    }
+}
+
+#[test]
+fn print_keeps_custom_calibri_rows_with_scale_or_fit_to_page() {
+    let metrics = metrics("Calibri", 11.0, 12.75);
+    for (sheet_pr, page_setup, expected) in [
+        ("", "", 93.0),
+        ("", r#"<pageSetup scale="85"/>"#, 99.0),
+        (r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#, "", 99.0),
+    ] {
+        let grid = calibri_print_grid(sheet_pr, page_setup, &metrics);
+        assert_pt(row_pt(&grid, 0), expected);
+    }
 }
 
 #[test]

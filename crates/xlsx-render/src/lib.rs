@@ -837,6 +837,38 @@ where
     )
 }
 
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_display_list_with_geometry<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    build_frame_with_geometry(
+        wb,
+        sheet,
+        viewport,
+        &[],
+        pictures,
+        resolver,
+        Some((metrics, gridlines)),
+        Some(geometry),
+        None,
+        text_runs,
+        |_, _| CellFormats::new(),
+    )
+}
+
 fn build_frame<F, R>(
     wb: &Workbook,
     sheet: SheetId,

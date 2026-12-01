@@ -74,10 +74,9 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry_and_formats,
-    build_print_display_list_with_text_runs, chart_at_point, display_text,
-    display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
-    visible_merged_ranges_with_geometry,
+    Viewport, build_display_list_with_geometry_and_formats, build_print_display_list_with_geometry,
+    chart_at_point, display_text, display_viewport_with_geometry, moved_chart_anchor,
+    resized_chart_anchor, resolve_chart_anchor, visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -3898,7 +3897,28 @@ impl Workbook {
             return Err(Error::InvalidViewport);
         }
         let sheet_ref = self.sheet(sheet)?;
-        let geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
+        let index = sheet.0 as usize;
+        let axes = self.preserved.axes.get(index).and_then(Option::as_ref);
+        let custom_rows = match (
+            self.source_package.as_ref(),
+            self.preserved.origins.get(index).copied().flatten(),
+        ) {
+            (Some(PackageSlot::Present(package)), Some(origin)) if axes.is_some() => {
+                package.source_print_custom_rows(origin)
+            }
+            _ => None,
+        };
+        let geometry = GridGeometry::for_print_with_custom_rows(
+            sheet_ref,
+            &self.model.styles,
+            metrics,
+            |row| {
+                custom_rows.as_ref().is_some_and(|rows| {
+                    axes.and_then(|axes| axes.rows.source(row))
+                        .is_some_and(|source| rows.contains(&source))
+                })
+            },
+        );
         let viewport = Viewport {
             x: geometry.col_x(range.start.col),
             y: geometry.row_y(range.start.row),
@@ -3911,10 +3931,11 @@ impl Workbook {
             visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
             visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
         )?;
-        let mut frame = build_print_display_list_with_text_runs(
+        let mut frame = build_print_display_list_with_geometry(
             &self.model,
             sheet,
             &viewport,
+            &geometry,
             metrics,
             gridlines,
             &self.sheet_pictures(sheet),
