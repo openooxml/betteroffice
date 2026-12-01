@@ -69,6 +69,7 @@ const otherDocxEdits = [
   }).strict(),
   z.object({ op: z.literal('delete_comment'), comment: ref.describe("Comment ID from office_outline story 'comments'.") }).strict(),
   z.object({ op: z.literal('delete_paragraph'), paragraph: ref }).strict(),
+  z.object({ op: z.literal('insert_table'), after: ref.describe('Insert after this body paragraph.'), rows: z.array(z.array(text).min(1).max(64)).min(1).max(100).describe('Cell texts per row; the widest row sets the column count and shorter rows get empty cells.'), style: z.string().min(1).max(256).optional().describe('Table style ID or name defined in the document; without it, cells get single borders.') }).strict(),
   z.object({ op: z.literal('insert_table_row'), row: ref.describe('Ref of any paragraph in the anchor row.'), position: z.enum(['before', 'after']), cells: z.array(text).min(1).max(64).describe('One text per table column.') }).strict(),
   z.object({ op: z.literal('delete_table_row'), row: ref.describe('Ref of any paragraph in the row.') }).strict(),
   z.object({ op: z.literal('merge_cells'), from: ref.describe('Ref of any paragraph in one corner cell.'), to: ref.describe('Ref of any paragraph in the opposite corner cell of the same table.') }).strict(),
