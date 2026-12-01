@@ -67,6 +67,7 @@ import { decodeSvgMedia, type SvgMediaDecode } from './svgMedia';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
 import { useWorkerComments, WorkerCommentButton } from './useWorkerComments';
 import { useControllableBoolean } from '../hooks/useControllableBoolean';
+import { useInitialPageFit } from '../hooks/useInitialPageFit';
 import { useWorkerNavigation } from './useWorkerNavigation';
 import { MirrorLinkRouteContext, useMirrorLinkRoute } from '../mirrorLinkRoute';
 import { createWorkerSearch } from './workerSearch';
@@ -127,7 +128,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const reportRecoverableError = useCallback((error: Error) => { errorHandler.current?.(error, { recoverable: true }); }, []);
   const recoverableProps = { ...props, onError: reportRecoverableError };
   const {
-  initialZoom = 1,
+  initialZoom,
   readOnly = false,
   className,
   style,
@@ -176,7 +177,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const releaseResident = useRef<(() => void) | null>(null);
   const openContext = useRef<{ signal: AbortSignal; getRasterScale?: () => number } | null>(null);
   const sourceComments = useRef<NonNullable<DocxEditorProps['comments']>>([]);
-  const [zoom, setZoom] = useState(() => clampZoom(initialZoom));
+  const [zoom, setZoom] = useState(() => clampZoom(initialZoom ?? 1));
   const { t } = useTranslation();
   const [tableGridlines, setTableGridlines] = useState(props.showTableGridlines === true);
   const [dragSelecting, setDragSelecting] = useState(false);
@@ -1470,8 +1471,13 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (unresolved.length) throw new Error(`Accept all could not resolve revisions ${unresolved.map(item => item.review!.change.revisionId).join(', ')}`);
     })().catch(reportRecoverableError);
   }, [reviewItems, controller, reportRecoverableError]);
-  const outlineWidth = navigation.showOutline ? OUTLINE_RESERVED_SPACE : props.showOutlineButton !== false ? OUTLINE_BUTTON_RESERVED_SPACE : 20;
-  const minLayoutWidth = pageWidth * zoom + 2 * outlineWidth + sidebarWidth;
+  const showOutlineButton = props.showOutlineButton ?? true;
+  const outlineWidth = navigation.showOutline ? OUTLINE_RESERVED_SPACE : showOutlineButton ? OUTLINE_BUTTON_RESERVED_SPACE : 20;
+  const fitted = useInitialPageFit(scroller, initialZoom,
+    documentReady && pages.length ? pageWidth : 0,
+    { showOutlineButton, reserveRuler: !!props.showRuler && (showOutlineButton || !readOnly) }, zoom, setZoom);
+  const pageFitInsets = navigation.showOutline ? undefined : fitted;
+  const minLayoutWidth = pageWidth * zoom + (pageFitInsets ? pageFitInsets.left + pageFitInsets.right : 2 * outlineWidth) + sidebarWidth;
   useLayoutEffect(() => { pluginHost.geometryChanged(); }, [pluginHost, minLayoutWidth, documentShift, outlineWidth, zoom]);
   return <DocxCommandProvider commands={controller.commands.store}>
     <DocxEditorShell i18n={props.i18n} isDark={isDark} onEditorError={reportShellError}
@@ -1479,8 +1485,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       className={className} containerStyle={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0, minWidth: 0, backgroundColor: 'var(--doc-bg)', ...style }}
       mainContentStyle={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
       editorContainerStyle={{ flex: 1, minHeight: 0, minWidth: 0, overflowX: 'auto', overflowY: 'auto', overscrollBehavior: 'contain', position: 'relative', overflowAnchor: 'none' }}
-      showRuler={props.showRuler ?? false} readOnlyProp={readOnly} showOutline={navigation.showOutline} showOutlineButton={props.showOutlineButton ?? true}
-      sidebarOpen={sidebarOpen} documentShift={documentShift} minLayoutWidth={minLayoutWidth} editorScrollLeft={navigation.pageInfo.scrollLeft} expandedSidebarItem={expandedSidebarItem}
+      showRuler={props.showRuler ?? false} readOnlyProp={readOnly} showOutline={navigation.showOutline} showOutlineButton={showOutlineButton}
+      sidebarOpen={sidebarOpen} documentShift={documentShift} minLayoutWidth={minLayoutWidth} pageFitInsets={pageFitInsets} editorScrollLeft={navigation.pageInfo.scrollLeft} expandedSidebarItem={expandedSidebarItem}
       trackedChanges={trackedChanges?.entries ?? []} onScrollContainerMouseDown={ignore} onEditorBgMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault(); focus();
@@ -1552,7 +1558,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         onEdit={(displayText, href) => { void propertyDialogs.applyPopupLink(displayText, href, hyperlinkPopup?.tooltip).then(applied => { if (applied) setHyperlinkPopup(null); }); }}
         onRemove={() => { void propertyDialogs.removeLinkAtCaret().then(applied => { if (applied) { setHyperlinkPopup(null); toast(t('editor.linkRemoved')); } }); }} />
       {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
-        <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
+        <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
           displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>{partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} /></>} /></MirrorLinkRouteContext.Provider>
