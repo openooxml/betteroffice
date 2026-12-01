@@ -609,6 +609,34 @@ impl SourceMetadata {
             })
     }
 
+    pub(crate) fn is_seeded_paragraph<T: ReadTxn>(
+        &self,
+        txn: &T,
+        story: &TextRef,
+        story_id: &str,
+        pilcrow: u32,
+    ) -> bool {
+        let Some(&(clock, len)) = self.structure.seeded_content.get(story_id) else {
+            return false;
+        };
+        let BranchID::Nested(origin) = AsRef::<yrs::branch::Branch>::as_ref(story).id() else {
+            return false;
+        };
+        if origin.clock >= clock {
+            return false;
+        }
+        let Some(end) = clock.checked_add(len) else {
+            return false;
+        };
+        let Some(mark) = story
+            .sticky_index(txn, pilcrow, Assoc::After)
+            .and_then(|index| index.id().copied())
+        else {
+            return false;
+        };
+        mark.client == origin.client && mark.clock >= clock && mark.clock < end
+    }
+
     pub(crate) fn restyle_run_boundaries(&self, story: &str, para_id: &str) -> Option<Any> {
         let runs = self
             .structure

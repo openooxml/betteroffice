@@ -25,7 +25,7 @@ import type {
 import type { PptxEditorApi, PptxEditorProps, PptxInThreadEditorProps, PptxWorkerViewerApi } from './PptxEditor';
 import { PptxEditor, pptxLegacyEditorLoader } from './PptxEditor';
 import { paintSelection, SelectionOverlay } from './PptxEditorContent';
-import { EditorToolbar, PptxCommandProvider, ToolbarCommandButton } from './index';
+import { EditorToolbar, PptxCommandProvider, ToolbarCommand, ToolbarCommandButton } from './index';
 import { isMacPlatform } from './commands/descriptors';
 import { matchesChord } from '../../../shared/keyboard/match';
 import * as presenceRendering from './presence-rendering';
@@ -2453,6 +2453,28 @@ describe('PptxEditor commands', () => {
     expect(view.getByTestId('pptx-present')).toBeDefined();
   }, 60_000);
 
+  it('hides built-in commands in a host replacement toolbar', async () => {
+    const replacement = <EditorToolbar mode="commands" className="host-toolbar" />;
+    const fonts = faces();
+    const { view } = await open({ toolbar: replacement, fonts });
+    const toolbar = view.getByTestId('pptx-editor-toolbar');
+    expect(toolbar.classList.contains('host-toolbar')).toBe(true);
+    resizeToolbar(within(toolbar).getByTestId('pptx-formatting-toolbar'), 40);
+    fireEvent.click(within(toolbar).getByTestId('pptx-toolbar-more'));
+    const menu = await within(document.body).findByRole('menu', { name: 'More' });
+    expect(within(menu).getByText('Bold')).toBeDefined();
+
+    view.rerender(
+      <PptxEditor legacySyncApi experimentalWorkerOpen={false} file={fixture} fonts={fonts}
+        toolbar={replacement} hiddenToolbarCommands={['bold']} />
+    );
+    expect(within(toolbar).queryByTestId('pptx-bold')).toBeNull();
+    expect(within(toolbar).getByTestId('pptx-italic')).toBeDefined();
+    expect(within(document.body).getByRole('menu', { name: 'More' })).toBe(menu);
+    expect(within(menu).getByText('Italic')).toBeDefined();
+    expect(within(menu).queryByText('Bold')).toBeNull();
+  }, 60_000);
+
   it('drives an external toolbar and owns shortcuts pressed inside it', async () => {
     const { view, api, shape, story } = await open({ toolbar: null });
     await act(async () => {
@@ -2481,6 +2503,50 @@ describe('PptxEditor commands', () => {
     await waitFor(() => expect(api.handle.snapshot()).toEqual(before));
     outside.unmount();
   }, 60_000);
+
+  it.each(['row', 'More'] as const)('hides explicitly composed built-in commands in the %s', async (location) => {
+    const toolbar = (
+      <EditorToolbar mode="commands">
+        <EditorToolbar.Toolbar>
+          <ToolbarCommand id="bold" />
+          <ToolbarCommandButton id="italic" />
+        </EditorToolbar.Toolbar>
+      </EditorToolbar>
+    );
+    const fonts = faces();
+    const { view } = await open({ toolbar, fonts });
+    const rail = view.getByTestId('pptx-formatting-toolbar');
+    resizeToolbar(rail, location === 'More' ? 40 : 1000);
+    let menu: HTMLElement | undefined;
+    if (location === 'More') {
+      fireEvent.click(within(rail).getByTestId('pptx-toolbar-more'));
+      menu = await within(document.body).findByRole('menu', { name: 'More' });
+    }
+    const bold = () => menu
+      ? within(menu).queryByText('Bold')
+      : within(rail).queryByRole('button', { name: 'Bold' });
+    expect(bold()).not.toBeNull();
+
+    view.rerender(
+      <PptxEditor legacySyncApi experimentalWorkerOpen={false} file={fixture} fonts={fonts}
+        toolbar={toolbar} hiddenToolbarCommands={['bold']} />
+    );
+    expect(bold()).toBeNull();
+    if (menu) {
+      expect(within(document.body).getByRole('menu', { name: 'More' })).toBe(menu);
+      expect(within(menu).getByText('Italic')).toBeDefined();
+    } else {
+      expect(within(rail).getByRole('button', { name: 'Italic' })).toBeDefined();
+    }
+  }, 60_000);
+
+  function resizeToolbar(rail: HTMLElement, width: number) {
+    Object.defineProperty(rail, 'getBoundingClientRect', { value: () => ({ width }) });
+    for (const unit of rail.querySelector('[data-toolbar-items]')!.children) {
+      Object.defineProperty(unit, 'getBoundingClientRect', { value: () => ({ width: 48 }) });
+    }
+    act(() => { window.dispatchEvent(new Event('resize')); });
+  }
 });
 
 describe('PptxEditor edit batches', () => {

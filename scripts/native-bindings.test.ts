@@ -818,7 +818,10 @@ describe('native package release wiring', () => {
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
     const job = ci.jobs.native;
     expect(job.name).toBe('Native gate');
-    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['runs-on']).toBe(
+      "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}"
+    );
+    expect(job.needs).toBeUndefined();
     expect(job['timeout-minutes']).toBe(90);
     expect(job.strategy).toBeUndefined();
     expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
@@ -827,7 +830,11 @@ describe('native package release wiring', () => {
     const toolchain = job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
     const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(cache.with).toEqual({ workspaces: '.\nbindings\n', key: 'native' });
+    expect(cache.with).toEqual({
+      workspaces: '.\nbindings\n',
+      key: 'native',
+      'save-if': "${{ github.ref == 'refs/heads/main' }}"
+    });
     expect(job.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(job.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
     const wasmCache = job.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
@@ -841,7 +848,7 @@ describe('native package release wiring', () => {
     expect(denoCache.uses).toBe('actions/cache@v6.1.0');
     expect(denoCache.with).toEqual({
       path: '${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}',
-      key: 'deno-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
+      key: 'deno-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
     });
     expect(job.steps.indexOf(denoCache)).toBe(job.steps.indexOf(deno) - 1);
     expect(job.steps.some((step: any) => step.run === 'bun install --frozen-lockfile')).toBe(true);
@@ -1136,7 +1143,11 @@ describe('native package public names', () => {
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBeUndefined();
     expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
-      .toEqual({ workspaces: 'bindings', key: 'native-hooks' });
+      .toEqual({
+        workspaces: 'bindings',
+        key: 'native-hooks',
+        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+      });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');
     expect(panics.run).toContain('bunx napi build --cwd "$package" --platform --profile hooks --features test-hooks -- --locked');

@@ -41,8 +41,8 @@ use docx_layout::regions::{
 };
 use docx_layout::types::{
     BlockExtent, BlockId, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput, Layout,
-    LayoutBlock, MeasuredBlock, NoteAreaContract, ParagraphExtent, Run, SectionBreakType,
-    SectionPageMargins,
+    LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent, Run,
+    SectionBreakType, SectionPageMargins,
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
@@ -1147,6 +1147,7 @@ fn cut_exact_prefix(pagination: &mut PaginationState, pages: usize) -> bool {
         .display_rebuilt_pages
         .retain(|&page| page < pages);
     pagination.note_changed_pages.retain(|&page| page < pages);
+    pagination.note_anchor_pages.retain(|&page| page < pages);
     if let Some(restamped) = &mut pagination.restamped_pages {
         restamped.retain(|&page| page < pages);
     }
@@ -1462,8 +1463,9 @@ type NoteItemContent = (Vec<serde_json::Value>, Vec<serde_json::Value>);
 
 /// [`attach_note_areas`] for a layout whose pages carry no note areas yet, which takes each
 /// item's blocks and measures from `previous` when they were made from the content of the
-/// same serial, `serials` giving each of `contents`' own. Returns the pages whose note areas
-/// differ from those `previous` held at the same index, and the serials the items now carry.
+/// same serial, `serials` giving each of `contents`' own. Returns, against the note areas
+/// `previous` held at the same index, the pages whose note areas differ and those whose notes'
+/// references alone moved (see [`note_area_changes`]), and the serials the items now carry.
 fn attach_note_areas_reusing(
     layout: &mut Layout,
     page_note_map: &OrderedMap<u32, Vec<i64>>,
@@ -1472,7 +1474,7 @@ fn attach_note_areas_reusing(
     separator_heights: &NoteSeparatorHeights,
     regions: &DocumentRegions,
     previous: PreviousNoteAreas,
-) -> (Vec<usize>, HashMap<i64, u64>) {
+) -> ((Vec<usize>, Vec<usize>), HashMap<i64, u64>) {
     let PreviousNoteAreas {
         pages: mut previous_pages,
         serials: previous_serials,
@@ -1538,6 +1540,7 @@ fn attach_note_areas_reusing(
         }
     };
     let mut changed = Vec::new();
+    let mut moved_anchors = Vec::new();
     let mut occurrences: HashMap<i64, usize> = HashMap::new();
     for (index, page) in layout.pages.iter().enumerate() {
         let new_items = page
@@ -1548,11 +1551,16 @@ fn attach_note_areas_reusing(
         for map_id in new_items.flatten() {
             *occurrences.entry(map_id).or_default() += 1;
         }
-        let same =
-            previous_pages.get(index).is_some_and(|areas| {
-                *areas == page.note_areas
-                    && page
-                        .note_areas
+        // The outlines carry no content: compare them, then the content apart.
+        let outlines = previous_pages
+            .get(index)
+            .map_or(NoteAreasChange::Changed, |areas| {
+                note_areas_change(areas, &page.note_areas)
+            });
+        let same_content =
+            outlines != NoteAreasChange::Changed
+                && previous_pages.get(index).is_some_and(|_| {
+                    page.note_areas
                         .iter()
                         .flatten()
                         .zip(&previous_content[index])
@@ -1569,9 +1577,12 @@ fn attach_note_areas_reusing(
                                 },
                             )
                         })
-            });
-        if !same {
-            changed.push(index);
+                });
+        match outlines {
+            _ if !same_content => changed.push(index),
+            NoteAreasChange::Same => {}
+            NoteAreasChange::AnchorsMoved => moved_anchors.push(index),
+            NoteAreasChange::Changed => changed.push(index),
         }
     }
     let mut previous_by_id: HashMap<i64, NoteItemContent> = HashMap::new();
@@ -1614,7 +1625,147 @@ fn attach_note_areas_reusing(
         item.blocks = Some(blocks);
         item.measures = Some(measures);
     }
-    (changed, current)
+    ((changed, moved_anchors), current)
+}
+
+/// How a page's note areas changed between two layouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteAreasChange {
+    Same,
+    /// Only where the notes' references sit: the same areas, notes, content, labels,
+    /// windows and heights, each anchor present in both or neither. The display builds such
+    /// areas alike but for the backlink anchors, which
+    /// [`docx_layout::display_list::refresh_note_region_anchors`] rewrites in place.
+    AnchorsMoved,
+    Changed,
+}
+
+fn note_areas_change(
+    previous: &Option<Vec<NoteAreaContract>>,
+    next: &Option<Vec<NoteAreaContract>>,
+) -> NoteAreasChange {
+    /// Whether two notes match but for their anchors, and if so whether those moved.
+    fn note_change(
+        previous: &NoteLayoutItemContract,
+        next: &NoteLayoutItemContract,
+    ) -> Option<bool> {
+        let NoteLayoutItemContract {
+            kind,
+            id,
+            display_label,
+            blocks,
+            measures,
+            height,
+            anchor_doc_start,
+            anchor_doc_end,
+            custom_mark_follows,
+            block_start,
+            line_start,
+            block_end,
+            line_end,
+        } = previous;
+        (*kind == next.kind
+            && *id == next.id
+            && *display_label == next.display_label
+            && *height == next.height
+            && anchor_doc_start.is_some() == next.anchor_doc_start.is_some()
+            && anchor_doc_end.is_some() == next.anchor_doc_end.is_some()
+            && *custom_mark_follows == next.custom_mark_follows
+            && *block_start == next.block_start
+            && *line_start == next.line_start
+            && *block_end == next.block_end
+            && *line_end == next.line_end
+            && *blocks == next.blocks
+            && *measures == next.measures)
+            .then(|| {
+                *anchor_doc_start != next.anchor_doc_start || *anchor_doc_end != next.anchor_doc_end
+            })
+    }
+    fn area_change(previous: &NoteAreaContract, next: &NoteAreaContract) -> Option<bool> {
+        let NoteAreaContract {
+            page_index,
+            section_id,
+            kind,
+            placement,
+            y,
+            height,
+            columns,
+            separator,
+            notes,
+            continuation,
+            x,
+            width,
+        } = previous;
+        let same_frame = *page_index == next.page_index
+            && *section_id == next.section_id
+            && *kind == next.kind
+            && *placement == next.placement
+            && *y == next.y
+            && *height == next.height
+            && *columns == next.columns
+            && *continuation == next.continuation
+            && *x == next.x
+            && *width == next.width
+            && *separator == next.separator;
+        match (notes, &next.notes) {
+            _ if !same_frame => None,
+            (Some(previous), Some(next)) if previous.len() == next.len() => previous
+                .iter()
+                .zip(next)
+                .try_fold(false, |moved, (previous, next)| {
+                    Some(note_change(previous, next)? | moved)
+                }),
+            (None, None) => Some(false),
+            _ => None,
+        }
+    }
+    let moved = match (previous, next) {
+        (None, None) => Some(false),
+        (Some(previous), Some(next)) if previous.len() == next.len() => previous
+            .iter()
+            .zip(next)
+            .try_fold(false, |moved, (previous, next)| {
+                Some(area_change(previous, next)? | moved)
+            }),
+        _ => None,
+    };
+    match moved {
+        Some(false) => NoteAreasChange::Same,
+        Some(true) => NoteAreasChange::AnchorsMoved,
+        None => NoteAreasChange::Changed,
+    }
+}
+
+/// Of `pages` pages, given how each one's note areas changed, those the display rebuilds,
+/// and those whose notes' references alone moved, whose regions take the new anchors in place.
+fn note_area_changes(
+    pages: usize,
+    change: impl Fn(usize) -> NoteAreasChange,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut changed = Vec::new();
+    let mut moved_anchors = Vec::new();
+    for index in 0..pages {
+        match change(index) {
+            NoteAreasChange::Same => {}
+            NoteAreasChange::AnchorsMoved => moved_anchors.push(index),
+            NoteAreasChange::Changed => changed.push(index),
+        }
+    }
+    (changed, moved_anchors)
+}
+
+/// [`note_area_changes`] between two pages' lists of note areas, by index.
+fn note_area_changes_between(
+    previous: &[Option<Vec<NoteAreaContract>>],
+    next: &[Option<Vec<NoteAreaContract>>],
+) -> (Vec<usize>, Vec<usize>) {
+    note_area_changes(next.len(), |index| {
+        previous
+            .get(index)
+            .map_or(NoteAreasChange::Changed, |areas| {
+                note_areas_change(areas, &next[index])
+            })
+    })
 }
 
 fn note_page_keys(layout: Option<&Layout>) -> Vec<(f64, Option<Vec<NoteAreaContract>>)> {
@@ -2901,6 +3052,9 @@ struct PaginationState {
     /// The serial of the measured content each note's item in the retained layout carries, by
     /// note map id, and the layout epoch they describe.
     note_item_serials: Option<(u64, HashMap<i64, u64>)>,
+    /// Pages whose note areas, since the last display build, changed only in where their
+    /// notes' references sit; the display rewrites their backlink anchors in place.
+    note_anchor_pages: Vec<usize>,
     layout: Option<Layout>,
     checkpoints: Vec<LayoutCheckpoint>,
     region_placements: Vec<RegionPlacementState>,
@@ -3078,6 +3232,7 @@ impl PaginationState {
             || !self.display_rebuilt_pages.is_empty()
             || !self.position_deltas.is_empty()
             || !self.note_changed_pages.is_empty()
+            || !self.note_anchor_pages.is_empty()
             || self
                 .restamped_pages
                 .as_ref()
@@ -3100,6 +3255,7 @@ impl PaginationState {
         self.display_layout_pending = false;
         self.display_full_rebuild = false;
         self.note_changed_pages.clear();
+        self.note_anchor_pages.clear();
         self.restamped_pages = Some(BTreeSet::new());
     }
 }
@@ -3550,6 +3706,87 @@ fn window_build_pages(
         }
     }
     Some(pages)
+}
+
+/// Rewrites the note backlink anchors of the retained display pages in `anchor_pages`
+/// that are neither in `first` nor in `note_pages`, from `layout`, and returns, ascending,
+/// those whose anchors changed. A page whose regions do not list its layout page's notes
+/// joins `note_pages` to be rebuilt instead.
+fn refresh_moved_note_anchors(
+    list: Option<&mut docx_layout::display_list::DisplayList>,
+    layout: &Layout,
+    anchor_pages: &[usize],
+    first: &std::ops::Range<usize>,
+    note_pages: &mut Vec<usize>,
+) -> Vec<usize> {
+    // A list of another length is rebuilt whole.
+    let Some(list) = list.filter(|list| list.pages.len() == layout.pages.len()) else {
+        return Vec::new();
+    };
+    let mut moved = Vec::new();
+    let mut unmatched = false;
+    for &index in anchor_pages {
+        if index >= layout.pages.len()
+            || first.contains(&index)
+            || note_pages.binary_search(&index).is_ok()
+        {
+            continue;
+        }
+        match docx_layout::display_list::refresh_note_region_anchors(
+            &mut list.pages[index],
+            &layout.pages[index],
+        ) {
+            Some(true) => moved.push(index),
+            Some(false) => {}
+            None => {
+                note_pages.push(index);
+                unmatched = true;
+            }
+        }
+    }
+    if unmatched {
+        note_pages.sort_unstable();
+    }
+    moved.sort_unstable();
+    moved
+}
+
+/// Takes `pages` (ascending) out of the uniform shift runs and into the pages compared
+/// position by position: a uniform shift carries no note anchors.
+fn compare_pages_by_position(
+    shifts: &mut docx_layout::display_list::IncrementalDisplayShifts,
+    pages: &[usize],
+) {
+    if pages.is_empty() {
+        return;
+    }
+    let mut runs = Vec::with_capacity(shifts.runs.len() + pages.len());
+    for run in shifts.runs.drain(..) {
+        let mut start = run.start;
+        let inside = pages.partition_point(|&page| page < run.start)
+            ..pages.partition_point(|&page| page < run.end);
+        for &page in &pages[inside] {
+            if start < page {
+                runs.push(docx_layout::display_list::DisplayShiftRun {
+                    start,
+                    end: page,
+                    delta: run.delta,
+                });
+            }
+            start = page + 1;
+        }
+        if start < run.end {
+            runs.push(docx_layout::display_list::DisplayShiftRun {
+                start,
+                end: run.end,
+                delta: run.delta,
+            });
+        }
+    }
+    shifts.runs = runs;
+    shifts.mixed.extend_from_slice(pages);
+    shifts.mixed.sort_unstable();
+    shifts.mixed.dedup();
 }
 
 /// With windowed builds on, compile the window and a mapped caret's page,
@@ -9646,7 +9883,7 @@ impl EngineSession {
             && flow.is_empty()
             && note_serials.len() == notes.contents.len();
         let mut note_item_serials = None;
-        let note_changed_pages: Vec<usize> = if reuse_note_content {
+        let (note_changed_pages, note_anchor_pages) = if reuse_note_content {
             let (changed, serials) = attach_note_areas_reusing(
                 layout,
                 &page_note_map,
@@ -9667,12 +9904,7 @@ impl EngineSession {
                 &regions,
             );
             attach_flowed_endnote_areas(layout, &flow, &notes.contents, &separator_heights);
-            note_page_keys_plain(Some(layout))
-                .iter()
-                .enumerate()
-                .filter(|(index, keys)| previous_notes.pages.get(*index) != Some(*keys))
-                .map(|(index, _)| index)
-                .collect()
+            note_area_changes_between(&previous_notes.pages, &note_page_keys_plain(Some(layout)))
         };
         let flowed_fragments = take_flowed_fragments(layout, &flow);
         let note_settlement = if notes_converged {
@@ -9713,9 +9945,16 @@ impl EngineSession {
                     })
             })
             .transpose()?;
-        pagination.note_changed_pages = note_changed_pages;
         pagination.note_item_serials =
             note_item_serials.map(|serials| (pagination.layout_epoch, serials));
+        // Both accumulate until the display is built: a page whose notes changed in an
+        // earlier pass and whose anchors alone moved in this one must still be rebuilt.
+        pagination.note_changed_pages.extend(note_changed_pages);
+        pagination.note_changed_pages.sort_unstable();
+        pagination.note_changed_pages.dedup();
+        pagination.note_anchor_pages.extend(note_anchor_pages);
+        pagination.note_anchor_pages.sort_unstable();
+        pagination.note_anchor_pages.dedup();
         pagination.keep_flowed_fragments(flowed_fragments);
         let page_count = certified.map_or(usize::MAX, |cut| cut.pages);
         restamped_pages.retain(|&page| page < page_count);
@@ -10301,12 +10540,15 @@ impl EngineSession {
                 None => NoteSettlement::Unsettled,
             }
         };
-        let note_changed_pages: Vec<usize> = note_page_keys(Some(layout))
-            .iter()
-            .enumerate()
-            .filter(|(index, keys)| previous_notes.get(*index) != Some(*keys))
-            .map(|(index, _)| index)
-            .collect();
+        let (note_changed_pages, note_anchor_pages) = {
+            let next = note_page_keys(Some(layout));
+            note_area_changes(next.len(), |index| match previous_notes.get(index) {
+                Some((reserved, areas)) if *reserved == next[index].0 => {
+                    note_areas_change(areas, &next[index].1)
+                }
+                _ => NoteAreasChange::Changed,
+            })
+        };
         let measured_value = measured_headers_footers
             .as_mut()
             .map(|payload| {
@@ -10327,6 +10569,9 @@ impl EngineSession {
         pagination.note_changed_pages.extend(note_changed_pages);
         pagination.note_changed_pages.sort_unstable();
         pagination.note_changed_pages.dedup();
+        pagination.note_anchor_pages.extend(note_anchor_pages);
+        pagination.note_anchor_pages.sort_unstable();
+        pagination.note_anchor_pages.dedup();
         if let Some(pages) = &mut pagination.restamped_pages {
             pages.extend(restamped_pages);
         }
@@ -11550,6 +11795,7 @@ impl EngineSession {
             pagination.display_full_rebuild |= pagination.display_layout_pending;
             pagination.position_deltas = deltas;
             pagination.note_changed_pages.clear();
+            pagination.note_anchor_pages.clear();
             pagination.display_rebuilt_pages.clear();
             pagination.limit_display_damage();
         }
@@ -13295,10 +13541,15 @@ impl EngineSession {
                         })
                         .unwrap_or_default(),
                 };
-                let note_pages: Vec<usize> = if pagination.display_uses_region_path {
+                let note_changed = pagination
+                    .note_changed_pages
+                    .iter()
+                    .copied()
+                    .filter(|&index| index < layout.pages.len());
+                let mut note_pages: Vec<usize> = if pagination.display_uses_region_path {
                     pagination
                         .pending_display_pages()
-                        .chain(pagination.note_changed_pages.iter().copied())
+                        .chain(note_changed)
                         .chain(restamped)
                         .filter(|&index| !first.contains(&index))
                         .collect::<BTreeSet<_>>()
@@ -13311,13 +13562,23 @@ impl EngineSession {
                         .filter(|_| pagination.display_layout_pending)
                         .skip(1)
                         .flat_map(Clone::clone)
-                        .chain(pagination.note_changed_pages.iter().copied())
+                        .chain(note_changed)
                         .chain(restamped)
                         .filter(|&index| !first.contains(&index))
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect()
                 };
+                // A page whose notes' references alone moved keeps its display page: its
+                // regions take the new anchors, and the frame compares it position by
+                // position. One whose regions do not match its notes is rebuilt.
+                let moved_anchor_pages = refresh_moved_note_anchors(
+                    display.list.as_mut(),
+                    layout,
+                    &pagination.note_anchor_pages,
+                    &first,
+                    &mut note_pages,
+                );
                 let rebuilt_pages: HashSet<usize> =
                     first.clone().chain(note_pages.iter().copied()).collect();
                 let mut build =
@@ -13353,6 +13614,10 @@ impl EngineSession {
                 } else {
                     None
                 };
+                let mut shifts = shifts;
+                if let Some(shifts) = &mut shifts {
+                    compare_pages_by_position(shifts, &moved_anchor_pages);
+                }
                 let incremental = shifts.is_some();
                 if !incremental {
                     let mut build = windowed_full_build_pages(&display, layout, caret);
@@ -14623,6 +14888,7 @@ mod tests {
 
     mod command_relayout_tests;
 
+    mod note_anchor_tests;
     mod note_keystroke_tests;
 
     #[test]
@@ -17803,7 +18069,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 })
                 .unwrap_or_default(),
         };
-        let extra_pages: Vec<_> = pagination
+        let mut extra_pages: Vec<_> = pagination
             .rebuilt_page_ranges
             .iter()
             .skip(1)
@@ -17818,7 +18084,14 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let shifts = if pagination.last_incremental {
+        let moved_anchor_pages = refresh_moved_note_anchors(
+            display.list.as_mut(),
+            layout,
+            &pagination.note_anchor_pages,
+            &first,
+            &mut extra_pages,
+        );
+        let mut shifts = if pagination.last_incremental {
             docx_layout::update_resident_display_list_incremental_partial_shifts_observed(
                 input,
                 layout,
@@ -17835,6 +18108,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         } else {
             None
         };
+        if let Some(shifts) = &mut shifts {
+            compare_pages_by_position(shifts, &moved_anchor_pages);
+        }
         let rebuilt_pages: BTreeSet<_> = first.chain(extra_pages).collect();
         let rebuilt_count = if pagination.last_incremental {
             rebuilt_pages.len()
