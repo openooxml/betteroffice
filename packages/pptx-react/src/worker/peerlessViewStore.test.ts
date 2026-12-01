@@ -351,6 +351,27 @@ test('a click queued behind a refused invoke after selection turns off sends no 
   } finally { store.dispose(); }
 });
 
+test('a shift-click queued behind a refused invoke is sent plain once selection is off before it clears', async () => {
+  const client = new FakeCommandClient();
+  client.state.selection = { ...selection(), focus: 2 };
+  let selectable = true;
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} }, {}, () => selectable);
+  try {
+    const notes = store.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes', args: ['slide', 'n'],
+      inputTime: 1, undoGroup: 'notes' } });
+    const at = peerlessInputReference(store, true)!;
+    void store.dispatch({ kind: 'selectAtPoint', payload: { at, frame: client.state.frame,
+      x: 25, y: 45, extend: true, inputTime: 2, undoGroup: 'pointer-1' } }).catch(() => {});
+    selectable = false;
+    client.ack(1, { version: 'v0', selection: client.state.selection, dirtySlideIds: [],
+      outcomes: [{ seq: 1, status: 'refused', reason: 'invalid-payload', committed: false }] });
+    await notes;
+    const click = client.envelopes[1];
+    expect(click).toMatchObject({ kind: 'selectAtPoint', payload: { extend: false } });
+    expect('at' in click.payload).toBe(false);
+  } finally { store.dispose(); }
+});
+
 test('a queued shift-click extends the selection from the preceding click', async () => {
   const state = { ...initial(), selection: null };
   const projection = createPresentationCommandProjection();
