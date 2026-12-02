@@ -98,7 +98,8 @@ fn a_slide_past_the_deck_is_refused() {
 #[test]
 fn text_without_a_registered_font_needs_one_for_layout_and_png() {
     let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
-    let Err(error) = presentation.render_slide(0) else {
+    let Err(error) = presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict)
+    else {
         panic!("slide text laid out without a registered font");
     };
     assert!(error.to_string().contains("no font"), "{error}");
@@ -184,7 +185,9 @@ fn nested_text_without_fonts_is_refused() {
         let bytes = text_container_deck(content);
         let mut presentation =
             Presentation::open_with_options(&bytes, &backstop_options()).unwrap();
-        let Err(error) = presentation.render_slide(0) else {
+        let Err(error) =
+            presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict)
+        else {
             panic!("nested text rendered without a registered font");
         };
         assert!(error.to_string().contains("no font"), "{error}");
@@ -538,7 +541,8 @@ fn strict_and_render_slide_still_refuse_after_a_fallback_png() {
         .unwrap();
     let error = presentation.render_png(target, &strict()).unwrap_err();
     assert!(error.to_string().contains("no font"), "{error}");
-    let Err(error) = presentation.render_slide(0) else {
+    let Err(error) = presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict)
+    else {
         panic!("render_slide drew with the built-in face");
     };
     assert!(error.to_string().contains("no font"), "{error}");
@@ -558,5 +562,9 @@ fn repeated_fallback_exports_register_the_built_in_faces_once() {
             .unwrap();
     }
     assert!(presentation.render_png(target, &strict()).is_err());
-    assert!(presentation.render_slide(0).is_err());
+    assert!(
+        presentation
+            .render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict)
+            .is_err()
+    );
 }

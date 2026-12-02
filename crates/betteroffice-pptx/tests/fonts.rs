@@ -349,7 +349,7 @@ fn nested_embedded_font_headers_are_skipped_without_failing_open() {
     font.extend_from_slice(APP_FONT);
     let presentation = Presentation::open_with_options(&fixture(Some(&font)), &backstop()).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
@@ -434,7 +434,7 @@ fn embedded_faces_win_over_registered_faces_and_the_source() {
 fn backstop_keeps_the_fontless_error() {
     let presentation = Presentation::open_with_options(&fixture(None), &backstop()).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
@@ -446,9 +446,45 @@ fn backstop_keeps_the_fontless_error() {
 fn open_without_pack_features_keeps_the_fontless_error() {
     let presentation = Presentation::open(&fixture(None)).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
     ));
+}
+
+#[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
+#[test]
+fn render_slide_without_fonts_falls_back_and_lists_its_substitutions() {
+    use betteroffice_pptx::{FontPolicy, SubstitutionReason, font_substitutions};
+    let presentation = Presentation::open_with_options(&fixture(None), &backstop()).unwrap();
+    let rendered = presentation.render_slide(0).unwrap();
+    assert!(rendered.display_list.has_glyphs());
+    let substitutions = font_substitutions(&rendered);
+    assert_eq!(substitutions.len(), 1);
+    assert_eq!(substitutions[0].requested, "Calibri");
+    assert_eq!(substitutions[0].used, "BetterOffice Base Latin");
+    assert_eq!(substitutions[0].reason, SubstitutionReason::Fallback);
+    assert_eq!(substitutions[0].runs, 2);
+    assert!(matches!(
+        presentation.render_slide_with_fonts(0, FontPolicy::Strict),
+        Err(betteroffice_pptx::Error::Render(
+            betteroffice_pptx::RenderError::NoFont
+        ))
+    ));
+}
+
+#[cfg(feature = "fonts-latin")]
+#[test]
+fn bundled_stand_ins_are_reported_as_metric_compatible() {
+    use betteroffice_pptx::{SubstitutionReason, font_substitutions};
+    let presentation = Presentation::open(&fixture(None)).unwrap();
+    let substitutions = font_substitutions(&presentation.render_slide(0).unwrap());
+    let calibri: Vec<_> = substitutions
+        .iter()
+        .filter(|entry| entry.requested == "Calibri")
+        .collect();
+    assert_eq!(calibri.len(), 1, "{substitutions:?}");
+    assert_eq!(calibri[0].used, "Carlito");
+    assert_eq!(calibri[0].reason, SubstitutionReason::MetricCompatible);
 }
