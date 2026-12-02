@@ -192,6 +192,46 @@ mod tests {
     }
 
     #[test]
+    fn a_table_edit_keeps_the_following_paragraph_fresh() {
+        let (session, ids) = session();
+        session
+            .insert_table("body", &ids[0], 5, 1, 2, None, None)
+            .unwrap();
+        let after = texts(&session, EditTextView::Accepted)[1].0.clone();
+        session
+            .propose(request(json!([append(&after, "After")])))
+            .unwrap();
+        session
+            .set_table_width(r#"{"story":"body","tableIndex":0}"#, 4000.0)
+            .unwrap();
+        assert!(session.proposals()[0].stale_targets.is_empty());
+        session.accept_proposal("p1", false, None).unwrap();
+        assert_eq!(texts(&session, EditTextView::Accepted)[1].1, "After");
+    }
+
+    #[test]
+    fn a_comment_elsewhere_keeps_a_commented_target_fresh() {
+        let (session, ids) = session();
+        let comment = |para_id: &str| {
+            let ranges = json!([{
+                "story": "body", "startPara": para_id, "startOffset": 0,
+                "endPara": para_id, "endOffset": 3,
+            }]);
+            session
+                .add_comment(&ranges.to_string(), "Reviewer", "2026-01-01", r#""Note""#)
+                .unwrap();
+        };
+        comment(&ids[1]);
+        session
+            .propose(request(json!([append(&ids[1], " more")])))
+            .unwrap();
+        comment(&ids[0]);
+        assert!(session.proposals()[0].stale_targets.is_empty());
+        comment(&ids[1]);
+        assert_eq!(session.proposals()[0].stale_targets.len(), 1);
+    }
+
+    #[test]
     fn a_tracked_acceptance_records_suggestions_by_the_author() {
         let (session, ids) = session();
         session

@@ -104,6 +104,10 @@ trait StorySink {
         comments: &[Vec<(u32, u32)>],
     );
     fn item(&mut self, item: CanonicalItem);
+    /// A block that stands between paragraphs, such as a table.
+    fn block(&mut self, item: CanonicalItem) {
+        self.item(item);
+    }
     /// Ends the paragraph whose session key is `para_id` with its mark.
     fn paragraph_end(&mut self, _para_id: Option<String>, mark: CanonicalItem) {
         self.item(mark);
@@ -181,13 +185,13 @@ fn visit_story(
                 unit += 1;
             }
             Out::YMap(map) if map_string(&map, &txn, KIND_KEY).as_deref() == Some("table") => {
-                items.item(canonical_table(&map, &txn));
+                items.block(canonical_table(&map, &txn));
                 unit += 1;
             }
             Out::YMap(map) if map_string(&map, &txn, KIND_KEY).as_deref() == Some("blockSdt") => {
                 // The child-story key is stable plumbing identity, not authored
                 // content (same rule as table-cell story references).
-                items.item(CanonicalItem::Embed {
+                items.block(CanonicalItem::Embed {
                     kind: "blockSdt".to_owned(),
                     payload: canonical_shared_map(&map, &txn, &[KIND_KEY, "story"]),
                 });
@@ -499,15 +503,15 @@ pub fn checksum(items: &[CanonicalItem]) -> u64 {
 /// memory stays flat in the story's length.
 struct ChecksumSink(Fnv);
 
-impl StorySink for ChecksumSink {
-    fn text(
+impl ChecksumSink {
+    fn chars(
         &mut self,
         text: &str,
-        marks: BTreeMap<String, Value>,
+        marks: &BTreeMap<String, Value>,
         mut unit: u32,
-        comments: &[Vec<(u32, u32)>],
+        mut comment_ids: impl FnMut(u32, u32) -> Vec<u64>,
     ) {
-        let marks = serde_json::to_vec(&canonical_map(&marks))
+        let marks = serde_json::to_vec(&canonical_map(marks))
             .expect("canonical marks contain only JSON values");
         let mut scalar = [0_u8; 4];
         for ch in text.chars() {
@@ -516,7 +520,7 @@ impl StorySink for ChecksumSink {
             write_bytes(out, b"{\"CharItem\":{\"ch\":");
             serde_json::to_writer(&mut *out, &*ch.encode_utf8(&mut scalar))
                 .expect("a scalar serializes to JSON");
-            let ids = covering_ordinals(comments, unit, width);
+            let ids = comment_ids(unit, width);
             if !ids.is_empty() {
                 write_bytes(out, b",\"commentIds\":");
                 serde_json::to_writer(&mut *out, &ids).expect("ordinals serialize to JSON");
@@ -527,19 +531,35 @@ impl StorySink for ChecksumSink {
             unit += width;
         }
     }
+}
+
+impl StorySink for ChecksumSink {
+    fn text(
+        &mut self,
+        text: &str,
+        marks: BTreeMap<String, Value>,
+        unit: u32,
+        comments: &[Vec<(u32, u32)>],
+    ) {
+        self.chars(text, &marks, unit, |unit, width| {
+            covering_ordinals(comments, unit, width)
+        });
+    }
 
     fn item(&mut self, item: CanonicalItem) {
         write_item(&mut self.0, &item);
     }
 }
 
-/// Each paragraph of a story by session key, with the checksum of its content and mark.
+/// Each paragraph of a story by session key, with the checksum of its own content and mark.
+/// Blocks between paragraphs are left out and comment ordinals are local to the paragraph.
 pub(crate) fn paragraph_checksums(
     doc: &EditingDoc,
     story_id: &str,
 ) -> Result<Vec<(String, u64)>, OpError> {
     struct Paragraphs {
         current: ChecksumSink,
+        comments: BTreeMap<u64, u64>,
         done: Vec<(String, u64)>,
     }
     impl StorySink for Paragraphs {
@@ -550,16 +570,30 @@ pub(crate) fn paragraph_checksums(
             unit: u32,
             comments: &[Vec<(u32, u32)>],
         ) {
-            self.current.text(text, marks, unit, comments);
+            let local = &mut self.comments;
+            self.current.chars(text, &marks, unit, |unit, width| {
+                let mut ids: Vec<u64> = covering_ordinals(comments, unit, width)
+                    .into_iter()
+                    .map(|ordinal| {
+                        let next = local.len() as u64;
+                        *local.entry(ordinal).or_insert(next)
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids
+            });
         }
 
         fn item(&mut self, item: CanonicalItem) {
             self.current.item(item);
         }
 
+        fn block(&mut self, _item: CanonicalItem) {}
+
         fn paragraph_end(&mut self, para_id: Option<String>, mark: CanonicalItem) {
             self.current.item(mark);
             let sum = std::mem::replace(&mut self.current, ChecksumSink(Fnv::new()));
+            self.comments.clear();
             if let Some(para_id) = para_id {
                 self.done.push((para_id, (sum.0).0));
             }
@@ -567,6 +601,7 @@ pub(crate) fn paragraph_checksums(
     }
     let mut sink = Paragraphs {
         current: ChecksumSink(Fnv::new()),
+        comments: BTreeMap::new(),
         done: Vec::new(),
     };
     visit_story(doc, story_id, &mut sink)?;
