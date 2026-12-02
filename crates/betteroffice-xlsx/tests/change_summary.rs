@@ -1,3 +1,4 @@
+use betteroffice_xlsx::{CalculationOptions, Op, SheetId};
 use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, ChangeItemKind, DocumentVersion, EditFailureCode,
     EditRequest, Sheet, SummaryOptions, Workbook, WorkbookModel,
@@ -260,4 +261,52 @@ fn a_collaborative_workbook_summarises_its_batches() {
     assert_eq!(summary.items.len(), 1);
     assert_eq!(summary.items[0].location, "Data!A1");
     assert_eq!(summary.items[0].after.as_deref(), Some("7"));
+}
+
+#[test]
+fn a_renamed_sheet_reports_the_rename_and_its_cell_edits() {
+    let mut workbook = standalone();
+    let before = workbook.version();
+    apply(
+        &mut workbook,
+        json!([inputs("sheet:0", "A1", json!([["1"]]))]),
+    );
+    workbook
+        .apply_ops(
+            vec![Op::RenameSheet {
+                sheet: SheetId(0),
+                name: "Budget".into(),
+            }],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    apply(
+        &mut workbook,
+        json!([inputs("sheet:0", "A2", json!([["3"]]))]),
+    );
+    let summary = workbook
+        .changes_since(&before, &SummaryOptions::default())
+        .unwrap()
+        .unwrap();
+    let locations: Vec<_> = summary
+        .items
+        .iter()
+        .map(|item| item.location.as_str())
+        .collect();
+    assert!(locations.contains(&"Sheet Budget"), "{locations:?}");
+    assert!(locations.contains(&"Budget!A1"), "{locations:?}");
+    assert!(locations.contains(&"Budget!A2"), "{locations:?}");
+    let rename = summary
+        .items
+        .iter()
+        .find(|item| item.location == "Sheet Budget")
+        .unwrap();
+    assert_eq!(rename.kind, ChangeItemKind::Modified);
+    assert_eq!(rename.before.as_deref(), Some("Data"));
+    assert!(
+        !summary
+            .items
+            .iter()
+            .any(|item| item.location == "Sheet Data")
+    );
 }

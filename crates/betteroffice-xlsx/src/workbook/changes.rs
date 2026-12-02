@@ -248,12 +248,21 @@ fn diff(
         .map(|sheet| (sheet.id.as_str(), sheet))
         .collect();
     let mut derived = 0;
-    for sheet in &after.sheets {
+    let after_ids: BTreeSet<&str> = after.sheets.iter().map(|sheet| sheet.id.as_str()).collect();
+    let mut paired: BTreeSet<&str> = BTreeSet::new();
+    for (index, sheet) in after.sheets.iter().enumerate() {
         let anchor = |cell: Option<String>| CellAnchor {
             sheet: sheet.key.clone(),
             cell,
         };
-        let Some(old) = old.get(sheet.id.as_str()) else {
+        let renamed = before
+            .sheets
+            .get(index)
+            .filter(|candidate| !after_ids.contains(candidate.id.as_str()));
+        if let Some(candidate) = renamed.filter(|_| !old.contains_key(sheet.id.as_str())) {
+            paired.insert(candidate.id.as_str());
+        }
+        let Some(old) = old.get(sheet.id.as_str()).copied().or(renamed) else {
             builder.push(ChangeItem {
                 kind: ChangeItemKind::Added,
                 anchor: anchor(None),
@@ -330,12 +339,9 @@ fn diff(
             });
         }
     }
-    let kept: BTreeSet<&str> = after.sheets.iter().map(|sheet| sheet.id.as_str()).collect();
-    for sheet in before
-        .sheets
-        .iter()
-        .filter(|sheet| !kept.contains(sheet.id.as_str()))
-    {
+    for sheet in before.sheets.iter().filter(|sheet| {
+        !after_ids.contains(sheet.id.as_str()) && !paired.contains(sheet.id.as_str())
+    }) {
         builder.push(ChangeItem {
             kind: ChangeItemKind::Removed,
             anchor: CellAnchor {
