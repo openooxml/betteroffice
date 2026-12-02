@@ -110,7 +110,7 @@ fn json_error(error: serde_json::Error) -> Error {
     Error::Render(error.to_string())
 }
 
-fn render_error(message: String) -> Error {
+pub(crate) fn render_error(message: String) -> Error {
     if let Some(part) = docx_parse::nesting::nesting_depth_part(&message) {
         docx_parse::ParseError::ResourceLimit {
             kind: "nestingDepth",
@@ -123,7 +123,7 @@ fn render_error(message: String) -> Error {
 }
 
 /// The package fields a region layout request reads, serialized as in the parsed package.
-fn layout_package(model: &DocumentModel) -> Result<Value> {
+pub(crate) fn layout_package(model: &DocumentModel) -> Result<Value> {
     let notes = |notes: &[Note]| -> Vec<Value> {
         notes
             .iter()
@@ -259,7 +259,7 @@ impl Document {
         MODEL_RENDERS.with(Cell::get)
     }
 
-    fn seeded_display_list<T>(
+    pub(crate) fn seeded_display_list<T>(
         &self,
         engine: &docx_edit::EngineSession,
         package: &Value,
@@ -338,7 +338,7 @@ impl Document {
         })
     }
 
-    fn render_display_list_scaled(
+    pub(crate) fn render_display_list_scaled(
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,
