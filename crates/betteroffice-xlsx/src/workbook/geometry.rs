@@ -233,7 +233,7 @@ impl Workbook {
             .clear();
     }
 
-    pub(super) fn sheet_geometry(&self, sheet: SheetId) -> Result<Arc<GridGeometry>> {
+    pub(crate) fn sheet_geometry(&self, sheet: SheetId) -> Result<Arc<GridGeometry>> {
         self.sheet_geometry_with_generation(sheet)
             .map(|(geometry, _)| geometry)
     }

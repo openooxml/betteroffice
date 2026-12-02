@@ -7,6 +7,8 @@ pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
+#[cfg(feature = "raster")]
+mod around;
 mod authority;
 mod conditional;
 mod error;
@@ -27,6 +29,8 @@ pub mod fuzzing {
     pub use crate::workbook::recovery::decode as recovery_decode;
 }
 
+#[cfg(feature = "raster")]
+pub use around::{Anchor, Margin, RenderAround, RenderedArea};
 #[doc(hidden)]
 pub use conditional::{
     CONDITIONAL_FRAME_BUDGET, CONDITIONAL_FRAME_MS, CONDITIONAL_RESULT_CAP, ConditionalStats,
