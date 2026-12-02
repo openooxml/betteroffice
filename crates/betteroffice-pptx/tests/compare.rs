@@ -137,7 +137,15 @@ fn accepting_every_proposal_reproduces_text_and_positions() {
             .unwrap();
     });
     let result = compare_pptx(DECK, &revised, &options()).unwrap();
-    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let third = &Presentation::open(DECK).unwrap().snapshot().unwrap().slides[2];
+    assert_eq!(
+        result.diagnostics,
+        [CompareDiagnostic::TextFormattingChanged {
+            slide: third.id.clone(),
+            shape: text_shape(&third.shapes, 0).id.clone(),
+        }],
+        "the rebuilt paragraphs set an explicit alignment where the revised one inherits it"
+    );
     assert_eq!(result.proposals.len(), 3);
     let pending = result.presentation.proposals().unwrap();
     assert!(pending.iter().all(|p| p.agent_id == "compare-agent"));
@@ -285,4 +293,79 @@ fn limits_and_options_refuse_before_registering_anything() {
             ..
         })
     ));
+}
+
+fn formatting_diagnosed(revised: &[u8]) -> bool {
+    let result = compare_pptx(DECK, revised, &options()).unwrap();
+    let snapshot = result.presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = text_shape(&slide.shapes, 0);
+    result
+        .diagnostics
+        .contains(&CompareDiagnostic::TextFormattingChanged {
+            slide: slide.id.clone(),
+            shape: shape.id.clone(),
+        })
+}
+
+#[test]
+fn text_and_bold_changes_report_the_formatting() {
+    let revised = edited(|presentation| {
+        let snapshot = presentation.snapshot().unwrap();
+        let story = &text_shape(&snapshot.slides[0].shapes, 0).text_stories[0];
+        presentation
+            .insert_text(&ctx(), &story.id, 0, "Now ", &Default::default())
+            .unwrap();
+        presentation
+            .format_text(
+                &ctx(),
+                &story.id,
+                0,
+                3,
+                &betteroffice_pptx::TextStylePatch {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    assert!(formatting_diagnosed(&revised));
+}
+
+#[test]
+fn bullet_only_changes_report_the_formatting() {
+    let revised = edited(|presentation| {
+        let snapshot = presentation.snapshot().unwrap();
+        let story = &text_shape(&snapshot.slides[0].shapes, 0).text_stories[0];
+        let paragraphs: Vec<_> = story
+            .paragraphs
+            .iter()
+            .map(|paragraph| betteroffice_pptx::TextParagraphDraft {
+                alignment: paragraph.alignment.clone(),
+                bullet: Some(true),
+                runs: paragraph
+                    .runs
+                    .iter()
+                    .map(|run| betteroffice_pptx::TextRunDraft {
+                        text: run.text.clone(),
+                        style: run.style.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        presentation
+            .set_story_paragraphs(&ctx(), &story.id, &paragraphs)
+            .unwrap();
+    });
+    let before = Presentation::open(DECK).unwrap().snapshot().unwrap();
+    let after = Presentation::open(&revised).unwrap().snapshot().unwrap();
+    let story = |snapshot: &betteroffice_pptx::DeckSnapshot| {
+        text_shape(&snapshot.slides[0].shapes, 0).text_stories[0].clone()
+    };
+    assert_eq!(story(&before).plain_text(), story(&after).plain_text());
+    assert_ne!(
+        story(&before).paragraphs[0].bullet_json,
+        story(&after).paragraphs[0].bullet_json
+    );
+    assert!(formatting_diagnosed(&revised));
 }

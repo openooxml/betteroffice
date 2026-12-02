@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use pptx_edit::{
     DeckSnapshot, EditFailureCode, ProposalEdit, ProposalRequest, ShapeKind, ShapeRect,
-    ShapeSnapshot, SlideSnapshot, StorySnapshot, TextParagraphDraft, TextRunDraft,
+    ShapeSnapshot, SlideSnapshot, StorySnapshot, TextParagraphDraft, TextRunDraft, TextStyle,
 };
 use serde::Serialize;
 
@@ -110,7 +110,7 @@ pub enum CompareDiagnostic {
         slide: String,
         shape: String,
     },
-    /// Same text with different run formatting, alignment or levels.
+    /// Run formatting, alignment, levels or bullets the text proposals do not reproduce.
     TextFormattingChanged {
         slide: String,
         shape: String,
@@ -157,6 +157,8 @@ struct Context<'a> {
     diagnostics: Vec<CompareDiagnostic>,
     dropped: usize,
     max_diagnostics: usize,
+    /// Revised stories whose text is proposed, by slide and original shape id.
+    text_checks: Vec<(String, String, StorySnapshot)>,
 }
 
 impl Context<'_> {
@@ -367,10 +369,30 @@ fn paragraph_edits(before: &StorySnapshot, after: &StorySnapshot) -> Option<Vec<
             start,
             end: start + utf16(&old[prefix..old.len() - suffix]),
             text: new[prefix..new.len() - suffix].to_owned(),
-            style: None,
+            style: run_style(&after.paragraphs[index], prefix, new.len() - suffix),
         });
     }
     Some(edits)
+}
+
+/// The style of the revised run holding the whole byte span, when one does.
+fn run_style(
+    paragraph: &pptx_edit::ParagraphSnapshot,
+    start: usize,
+    end: usize,
+) -> Option<TextStyle> {
+    if start == end {
+        return None;
+    }
+    let mut offset = 0;
+    for run in &paragraph.runs {
+        let next = offset + run.text.len();
+        if start >= offset && end <= next {
+            return Some(run.style.clone());
+        }
+        offset = next;
+    }
+    None
 }
 
 fn story_edits(before: &StorySnapshot, after: &StorySnapshot) -> Option<Vec<ProposalEdit>> {
@@ -499,7 +521,7 @@ fn shape_differences(
     }
     for (old, new) in before.text_stories.iter().zip(&after.text_stories) {
         if old.plain_text() == new.plain_text() {
-            if text_layout(old) != text_layout(new) {
+            if story_format(old) != story_format(new) {
                 context.diagnose(CompareDiagnostic::TextFormattingChanged {
                     slide: slide.to_owned(),
                     shape: shape(),
@@ -508,7 +530,12 @@ fn shape_differences(
             continue;
         }
         match story_edits(old, new) {
-            Some(story) => edits.extend(story),
+            Some(story) => {
+                edits.extend(story);
+                context
+                    .text_checks
+                    .push((slide.to_owned(), shape(), new.clone()));
+            }
             None => context.diagnose(CompareDiagnostic::TextStructureChanged {
                 slide: slide.to_owned(),
                 shape: shape(),
@@ -517,20 +544,74 @@ fn shape_differences(
     }
 }
 
-fn text_layout(
-    story: &StorySnapshot,
-) -> Vec<(&Option<String>, u32, &[pptx_edit::TextRunSnapshot])> {
+/// A paragraph's formatting without its text: alignment, level, bullet and run styles in order.
+type ParagraphFormat<'a> = (
+    &'a Option<String>,
+    u32,
+    &'a Option<String>,
+    Vec<&'a TextStyle>,
+);
+
+fn story_format(story: &StorySnapshot) -> Vec<ParagraphFormat<'_>> {
     story
         .paragraphs
         .iter()
         .map(|paragraph| {
+            let mut styles: Vec<&TextStyle> = Vec::new();
+            for run in paragraph.runs.iter().filter(|run| !run.text.is_empty()) {
+                if styles.last() != Some(&&run.style) {
+                    styles.push(&run.style);
+                }
+            }
             (
                 &paragraph.alignment,
                 paragraph.level,
-                paragraph.runs.as_slice(),
+                &paragraph.bullet_json,
+                styles,
             )
         })
         .collect()
+}
+
+fn find_story<'a>(shapes: &'a [ShapeSnapshot], id: &str) -> Option<&'a StorySnapshot> {
+    shapes.iter().find_map(|shape| {
+        shape
+            .text_stories
+            .iter()
+            .find(|story| story.id == id)
+            .or_else(|| find_story(&shape.children, id))
+    })
+}
+
+/// Reports the proposed stories on `slide` whose previewed formatting differs from the revised.
+fn check_text_format(
+    context: &mut Context<'_>,
+    presentation: &Presentation,
+    id: &str,
+    slide: &str,
+) {
+    let checks: Vec<_> = context
+        .text_checks
+        .iter()
+        .filter(|(on, ..)| on == slide)
+        .cloned()
+        .collect();
+    if checks.is_empty() {
+        return;
+    }
+    let Ok(preview) = presentation.preview_proposal(id) else {
+        return;
+    };
+    for (slide, shape, revised) in checks {
+        let previewed = preview
+            .snapshot
+            .slides
+            .iter()
+            .find_map(|candidate| find_story(&candidate.shapes, &revised.id));
+        if previewed.is_none_or(|story| story_format(story) != story_format(&revised)) {
+            context.diagnose(CompareDiagnostic::TextFormattingChanged { slide, shape });
+        }
+    }
 }
 
 fn match_shapes(before: &[ShapeSnapshot], after: &[ShapeSnapshot]) -> Vec<(usize, usize)> {
@@ -699,6 +780,7 @@ pub fn compare_pptx(
         diagnostics: Vec::new(),
         dropped: 0,
         max_diagnostics: limits.max_diagnostics,
+        text_checks: Vec::new(),
     };
     let mut pairs = pair(
         &before.slides,
@@ -786,7 +868,10 @@ pub fn compare_pptx(
                 continue;
             }
             match presentation.propose(request(accepted)) {
-                Ok(proposal) => proposals.push(proposal.id),
+                Ok(proposal) => {
+                    check_text_format(&mut context, &presentation, &proposal.id, &slide);
+                    proposals.push(proposal.id);
+                }
                 Err(error) => context.diagnose(CompareDiagnostic::EditRefused {
                     slide: slide.clone(),
                     message: error.to_string(),
