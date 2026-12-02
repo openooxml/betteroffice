@@ -2647,6 +2647,9 @@ pub fn text_paragraph_xml(
 /// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
 /// paragraph the source's paragraph properties but none of its runs, so new text takes no run
 /// properties (language, links) from text it never held.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
 pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
