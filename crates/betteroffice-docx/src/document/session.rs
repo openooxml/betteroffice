@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::{
@@ -18,8 +17,6 @@ use super::{
 };
 use crate::{Error, Result};
 
-static OPENED: AtomicU64 = AtomicU64::new(0);
-
 /// The Yrs client the source is seeded as, which every replica of it shares.
 const SEED_CLIENT_ID: u64 = 1;
 /// The largest client id a JavaScript peer encodes exactly.
@@ -35,10 +32,9 @@ pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
     Ok(())
 }
 
-/// A version-token nonce no other document opened by this process shares.
+/// A version-token nonce for one open of the source `seed` names.
 pub(super) fn version_nonce(seed: &str) -> u64 {
-    let digest = u64::from_str_radix(&seed[..16], 16).unwrap_or_default();
-    digest ^ OPENED.fetch_add(1, Ordering::Relaxed).rotate_left(32)
+    ooxml_edit::mint_nonce(0, u64::from_str_radix(&seed[..16], 16).unwrap_or_default())
 }
 
 /// An edit run on the editing session.
@@ -591,6 +587,28 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap()
+    }
+
+    /// Workers opening the same bytes in the same order share their open counts, so the nonces
+    /// must differ beyond them.
+    #[test]
+    fn versions_of_one_source_differ_beyond_the_open_count() {
+        let bytes = package();
+        let one = Document::open(&bytes).unwrap();
+        let mut two = Document::open(&bytes).unwrap();
+        assert_ne!((one.version_nonce ^ two.version_nonce) as u32, 0);
+        let mut request = match batch(json!([
+            { "op": "replaceText", "target": paragraph("1A000001"), "text": "Changed" },
+        ])) {
+            SessionOp::Batch(request) => request,
+            _ => unreachable!(),
+        };
+        request.expect_version = one.version();
+        let refusal = two.apply_edits(&request).unwrap().unwrap_err();
+        assert_eq!(
+            refusal.failure.code,
+            docx_edit::EditFailureCode::StaleVersion
+        );
     }
 
     fn batch(steps: Value) -> SessionOp {
