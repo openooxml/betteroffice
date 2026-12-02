@@ -349,3 +349,38 @@ fn strict_renders_the_embedded_carlito_face() {
     let rendered = render(&workbook, FontPolicy::Strict).unwrap();
     assert!(rendered.substitutions.is_empty());
 }
+
+#[cfg(feature = "fonts-cjk")]
+#[test]
+fn a_fallback_render_of_other_text_does_not_refuse_a_later_strict_render() {
+    use betteroffice_xlsx::fonts::{BundledFontOptions, FontPack};
+    let cjk_only = || {
+        let options = OpenOptions {
+            font_source: FontSource::Bundled(BundledFontOptions {
+                packs: vec![FontPack::Cjk],
+                base_url: None,
+            }),
+            ..OpenOptions::default()
+        };
+        Workbook::open_with_options(&workbook_bytes(), &options).unwrap()
+    };
+    let cell = |workbook: &Workbook, row, fonts| {
+        let at = CellRef::new(row, 0);
+        workbook.render_png(
+            PngTarget::Range {
+                sheet: SheetId(0),
+                range: betteroffice_xlsx::CellRange::new(at, at),
+            },
+            &RenderOptions {
+                fonts,
+                ..Default::default()
+            },
+        )
+    };
+    let fresh = cell(&cjk_only(), 3, FontPolicy::Strict).unwrap();
+    let workbook = cjk_only();
+    cell(&workbook, 2, FontPolicy::Fallback).unwrap();
+    let after = cell(&workbook, 3, FontPolicy::Strict).unwrap();
+    assert_eq!(after.substitutions, fresh.substitutions);
+    assert!(cell(&workbook, 2, FontPolicy::Strict).is_err());
+}

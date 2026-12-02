@@ -30,9 +30,12 @@ pub(crate) struct FontRegistry {
     application: Vec<ApplicationFont>,
     source: HashMap<(String, bool, bool), Arc<[u8]>>,
     resolved: HashSet<(String, bool, bool, Vec<String>)>,
-    stand_ins: HashMap<(String, bool, bool), StandIn>,
-    runs: BTreeMap<(String, bool, bool), u32>,
+    stand_ins: HashMap<RunKey, StandIn>,
+    runs: BTreeMap<RunKey, u32>,
 }
+
+/// A requested family, its style and the scripts its text needs.
+type RunKey = (String, bool, bool, Vec<String>);
 
 /// The family the raster draws a requested one with, when it is another.
 struct StandIn {
@@ -139,14 +142,16 @@ impl Workbook {
                 }
                 let family = font_family.as_deref().unwrap_or("Calibri");
                 let requested = primary_family(family);
-                if index > 0 || pieces.is_empty() {
-                    *registry
-                        .runs
-                        .entry((requested.trim().to_lowercase(), bold, italic))
-                        .or_insert(0) += 1;
-                }
                 let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
-                let stand_key = (requested.trim().to_lowercase(), bold, italic);
+                let stand_key = (
+                    requested.trim().to_lowercase(),
+                    bold,
+                    italic,
+                    scripts.clone(),
+                );
+                if index > 0 || pieces.is_empty() {
+                    *registry.runs.entry(stand_key.clone()).or_insert(0) += 1;
+                }
                 if policy == FontPolicy::Strict
                     && registry
                         .stand_ins
@@ -204,7 +209,7 @@ impl Workbook {
                     if let Some((used, reason, backstop)) = stand_in {
                         registry
                             .stand_ins
-                            .entry((requested.trim().to_lowercase(), bold, italic))
+                            .entry(stand_key)
                             .or_insert_with(|| StandIn {
                                 backstop,
                                 requested: requested.trim().to_owned(),
