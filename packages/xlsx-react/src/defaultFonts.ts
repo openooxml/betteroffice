@@ -237,7 +237,7 @@ export function createDefaultFontPainter(
     try {
       const success = await registration;
       if (!success && shared && retryShared && !disposed) return await loadHostFace(request, load, false);
-      if (!success && !shared && !disposed) hostMisses.add(key);
+      if (!success && !disposed) hostMisses.add(key);
       return success;
     } finally {
       if (owners) {
