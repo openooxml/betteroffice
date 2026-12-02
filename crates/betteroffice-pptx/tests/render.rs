@@ -103,12 +103,62 @@ fn text_without_a_registered_font_needs_one_for_layout_and_png() {
     };
     assert!(error.to_string().contains("no font"), "{error}");
     let error = presentation
+        .render_png(betteroffice_pptx::PngTarget { slide: 0 }, &strict())
+        .unwrap_err();
+    assert!(error.to_string().contains("no font"), "{error}");
+}
+
+fn strict() -> RenderOptions {
+    RenderOptions {
+        fonts: betteroffice_pptx::FontPolicy::Strict,
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_png_with_no_registered_font_falls_back_and_reports_each_family() {
+    use betteroffice_pptx::fonts::FontSubstitution;
+    let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+    let rendered = presentation
         .render_png(
             betteroffice_pptx::PngTarget { slide: 0 },
             &RenderOptions::default(),
         )
-        .unwrap_err();
-    assert!(error.to_string().contains("no font"), "{error}");
+        .unwrap();
+    assert_eq!(&rendered.bytes[..8], &PNG_MAGIC);
+    assert!(!rendered.substitutions.is_empty());
+    let requested: Vec<&str> = rendered
+        .substitutions
+        .iter()
+        .map(|entry: &FontSubstitution| entry.requested.as_str())
+        .collect();
+    let needs = presentation.fonts_used().unwrap();
+    for entry in &rendered.substitutions {
+        assert_eq!(entry.used, "BetterOffice Base Latin");
+        assert!(entry.runs > 0);
+        assert!(
+            needs
+                .iter()
+                .any(|need| need.family.eq_ignore_ascii_case(&entry.requested)),
+            "{requested:?} {needs:?}"
+        );
+    }
+}
+
+#[test]
+fn fonts_used_lists_the_families_the_deck_references() {
+    let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+    let needs = presentation.fonts_used().unwrap();
+    assert!(!needs.is_empty());
+    let mut sorted: Vec<_> = needs
+        .iter()
+        .map(|need| need.family.to_lowercase())
+        .collect();
+    let before = sorted.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted, before);
 }
 
 fn text_container_deck(content: &str) -> Vec<u8> {
@@ -139,10 +189,7 @@ fn nested_text_without_fonts_is_refused() {
         };
         assert!(error.to_string().contains("no font"), "{error}");
         let error = presentation
-            .render_png(
-                betteroffice_pptx::PngTarget { slide: 0 },
-                &RenderOptions::default(),
-            )
+            .render_png(betteroffice_pptx::PngTarget { slide: 0 }, &strict())
             .unwrap_err();
         assert!(error.to_string().contains("no font"), "{error}");
         presentation
