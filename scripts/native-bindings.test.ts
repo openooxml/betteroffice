@@ -829,11 +829,13 @@ describe('native package release wiring', () => {
     expect(bun.with['bun-version']).toBe('1.4.3');
     const toolchain = job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
-    const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
+    const cache = job.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd');
     expect(cache.with).toEqual({
-      workspaces: '.\nbindings\n',
-      key: 'native',
-      'save-if': "${{ github.ref == 'refs/heads/main' }}"
+      version: '1.31.0',
+      'github-cache-mode': 'objects',
+      'cache-links': false,
+      'isolate-objects-cache': "${{ runner.environment == 'github-hosted' }}",
+      'cache-generation': 'native-v1'
     });
     expect(job.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(job.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
@@ -1142,11 +1144,13 @@ describe('native package public names', () => {
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBeUndefined();
-    expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
+    expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
-        workspaces: 'bindings',
-        key: 'native-hooks',
-        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+        version: '1.31.0',
+        'github-cache-mode': 'objects',
+        'cache-links': false,
+        'isolate-objects-cache': "${{ runner.environment == 'github-hosted' }}",
+        'cache-generation': 'native-hooks-v1'
       });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');

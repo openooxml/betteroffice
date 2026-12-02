@@ -99,6 +99,47 @@ describe('workflow caches', () => {
     }
   });
 
+  test('migrated jobs cache through mbx and route Cargo through its shim', () => {
+    const migrated = /^(ci|e2e|visual-fidelity)\.yml |^release\.yml test$/;
+    const benchmark = 'rust-cache-benchmark.yml measure';
+    const isMbx = (step: any) => /^jdx\/mr-boxington-action@/i.test(step.uses ?? '');
+    expect(workflowSteps.filter(({ name, step }) => migrated.test(name) && /^Swatinem\/rust-cache@/i.test(step.uses ?? ''))).toEqual([]);
+    const mbxJobs = jobs.filter(({ job }) => (job.steps ?? []).some(isMbx));
+    expect(mbxJobs.map(({ name }) => name)).toContain(benchmark);
+    expect(new Set(mbxJobs.map(({ job }) => {
+      const step = job.steps.find(isMbx);
+      return `${step.uses} ${step.with?.version}`;
+    })).size).toBe(1);
+    for (const { name, job } of mbxJobs) {
+      const index = job.steps.findIndex(isMbx);
+      expect(job.steps.filter(isMbx), name).toHaveLength(1);
+      const step = job.steps[index];
+      expect(step.uses, name).toMatch(/^jdx\/mr-boxington-action@[0-9a-f]{40}$/);
+      expect(step.with?.version, name).toMatch(/^\d+\.\d+\.\d+$/);
+      if (name === benchmark) {
+        expect(step.with, name).toEqual({ version: step.with.version, backend: 'local' });
+      } else {
+        expect(name).toMatch(migrated);
+        expect(step.with?.backend, name).toBeUndefined();
+        expect(step.with?.['github-cache-mode'], name).toBe('objects');
+        expect(step.with?.['cache-links'], name).toBe(false);
+        expect(step.with?.['cache-generation'], name).toMatch(/-v1$/);
+        expect(step.with?.['save-on-pull-request'], name).toBeUndefined();
+        expect(step.with?.['save-on-protected-branch'], name).toBeUndefined();
+        expect([undefined, "${{ github.ref == 'refs/heads/main' }}"], name).toContain(step.with?.['save-on-workflow-dispatch']);
+      }
+      const route = job.steps[index + 1];
+      expect(route.name, name).toBe('Route Cargo through mbx');
+      expect(route.if, name).toBe(step.if);
+      expect(route.run, name).toContain('mbx setup --yes');
+      expect(route.run, name).toContain('>> "$GITHUB_PATH"');
+      expect(
+        job.steps.slice(0, index).some((s: any) => /rust-toolchain$/.test(s.uses ?? '')),
+        `${name}: toolchain before mbx`
+      ).toBe(true);
+    }
+  });
+
   test('both WOPI image builds restore the GitHub Actions cache and save only on main', () => {
     const steps = workflowSteps.filter(({ name, step }) =>
       name.startsWith('wopi-image.yml ') && /^docker\/build-push-action@/i.test(step.uses ?? '')

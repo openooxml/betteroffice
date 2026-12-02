@@ -427,7 +427,8 @@ describe('CI runner routing', () => {
       'Free disk space',
       'Detect Rust workspace',
       './.github/actions/rust-toolchain',
-      'Swatinem/rust-cache@v2',
+      'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd',
+      'Route Cargo through mbx',
     ];
     expect(rust.steps.map(stepLabel)).toEqual([
       ...setup,
