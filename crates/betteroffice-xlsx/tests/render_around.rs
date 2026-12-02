@@ -87,3 +87,33 @@ fn the_margin_stops_at_the_sheet_edge() {
             .is_err()
     );
 }
+
+#[test]
+fn a_capped_render_reports_what_it_drew() {
+    let workbook = Workbook::open_for_read(SHOWCASE).unwrap();
+    let range = CellRange {
+        start: at(0, 0),
+        end: at(2, 1),
+    };
+    let mut request = request(range, Margin { rows: 3, cols: 8 });
+    request.max_width = Some(150);
+    let area = workbook.render_around(&request).unwrap();
+    assert!(area.width <= 150);
+    assert!(f64::from(area.bounds.width) * f64::from(request.scale) <= 150.0 + 1.0);
+    assert!(area.range.end.col < 1 + 8);
+    let expected = workbook
+        .render_sheet(
+            SheetId(0),
+            &RenderOptions {
+                range: Some(CellRange {
+                    start: at(0, 0),
+                    end: at(5, 9),
+                }),
+                scale: request.scale,
+                max_width: Some(150),
+                max_height: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(area.png, expected.bytes);
+}

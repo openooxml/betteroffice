@@ -98,11 +98,35 @@ impl Workbook {
             },
         )?;
         let geometry = self.sheet_geometry(sheet)?;
+        let mut bounds = viewport_for_range_with_geometry(&geometry, widened);
+        bounds.width =
+            crate::workbook::capped_extent(bounds.width, request.max_width, request.scale);
+        bounds.height =
+            crate::workbook::capped_extent(bounds.height, request.max_height, request.scale);
+        let right = bounds.x + bounds.width;
+        let bottom = bounds.y + bounds.height;
+        let drawn = |start: u32, end: u32, edge: f32, offset: &dyn Fn(u32) -> f32| {
+            (start..=end)
+                .take_while(|index| *index == start || offset(*index) < edge)
+                .last()
+                .unwrap_or(start)
+        };
+        let widened = CellRange {
+            start: widened.start,
+            end: cell(
+                drawn(widened.start.row, widened.end.row, bottom, &|row| {
+                    geometry.row_y(row)
+                }),
+                drawn(widened.start.col, widened.end.col, right, &|col| {
+                    geometry.col_x(col)
+                }),
+            ),
+        };
         Ok(RenderedArea {
             png: rendered.bytes,
             page: Some(sheet.0),
             range: widened,
-            bounds: viewport_for_range_with_geometry(&geometry, widened),
+            bounds,
             anchor_bounds: vec![viewport_for_range_with_geometry(&geometry, range)],
             width: rendered.width,
             height: rendered.height,
