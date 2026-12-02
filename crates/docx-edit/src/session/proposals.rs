@@ -8,7 +8,7 @@ impl EditSessionCore {
     /// Stages `request` on a private fork and records it as pending without changing the document.
     pub fn propose(&self, request: ProposalRequest) -> Result<Proposal, ProposalError> {
         let doc = self.engine.doc();
-        let fork = doc.fork(&doc.encode_state_as_update_v1())?;
+        let fork = doc.fork_with_source()?;
         let mut store = self.proposals.borrow().clone();
         let proposal = store.propose(doc, &fork, request, |edit| stage(&fork, edit))?;
         *self.proposals.borrow_mut() = store;
@@ -21,7 +21,7 @@ impl EditSessionCore {
 
     pub fn preview_proposal(&self, id: &str) -> Result<ProposalPreview, ProposalError> {
         let doc = self.engine.doc();
-        let fork = doc.fork(&doc.encode_state_as_update_v1())?;
+        let fork = doc.fork_with_source()?;
         self.proposals
             .borrow()
             .preview(id, doc, &fork, |edit| stage(&fork, edit))
@@ -189,6 +189,55 @@ mod tests {
             texts(&session, EditTextView::Accepted)[0].1,
             "First meanwhile more"
         );
+    }
+
+    fn left_margin(twips: u32) -> Value {
+        json!({
+            "op": "setSectionProperties", "section": "final",
+            "properties": { "margins": { "left": twips } },
+        })
+    }
+
+    #[test]
+    fn a_changed_section_makes_its_proposal_stale() {
+        let document = concat!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+            r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>"#,
+            r#"<w:p w14:paraId="00000001"><w:r><w:t>Text</w:t></w:r></w:p>"#,
+            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#,
+        );
+        let bytes = ooxml_opc::rezip_parts(&[
+            (
+                "[Content_Types].xml".to_owned(),
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
+            ),
+            (
+                "_rels/.rels".to_owned(),
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+            ),
+            ("word/document.xml".to_owned(), document.as_bytes().to_vec()),
+        ])
+        .unwrap();
+        let session = EditSessionCore::new(1, Host::deterministic());
+        session.open_docx(&bytes, true, None, None).unwrap();
+        session
+            .propose(request(json!([left_margin(1800)])))
+            .unwrap();
+        apply(&session, json!([left_margin(2400)]));
+        let target = ParagraphTarget {
+            story: "body".to_owned(),
+            para_id: "final".to_owned(),
+        };
+        assert_eq!(session.proposals()[0].stale_targets, [target.clone()]);
+        match session.accept_proposal("p1", false, None) {
+            Err(ProposalError::Stale(targets)) => assert_eq!(targets, [target]),
+            other => panic!("{other:?}"),
+        }
+        let left =
+            || session.engine.doc().list_sections().unwrap()[0].authored["marginLeft"].as_f64();
+        assert_eq!(left(), Some(2400.0));
+        session.accept_proposal("p1", true, None).unwrap();
+        assert_eq!(left(), Some(1800.0));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use yrs::Transact;
 
 use crate::canonical::paragraph_checksums;
@@ -54,8 +55,8 @@ pub struct Proposal {
     pub note: Option<String>,
     pub edits: Vec<EditStep>,
     pub changes: Vec<ProposalChange>,
-    /// Target paragraphs changed or removed since the proposal was made, and paragraphs that
-    /// entered or left a span it deletes.
+    /// Target paragraphs changed or removed since the proposal was made, paragraphs that entered
+    /// or left a span it deletes, and changed sections by closing paragraph (`final` for the last).
     pub stale_targets: Vec<ParagraphTarget>,
 }
 
@@ -127,6 +128,8 @@ struct Baseline {
     checksums: BTreeMap<(String, String), u64>,
     /// Each deleted span's story and paragraphs in order.
     spans: Vec<(String, Vec<String>)>,
+    /// The authored properties of each section a step sets or splits, by closing paragraph.
+    sections: BTreeMap<String, Value>,
 }
 
 /// What a proposal's batch did to a state.
@@ -326,6 +329,17 @@ impl ProposalStore {
             }
             stale.extend(moved.into_iter().map(|id| (story.clone(), id.clone())));
         }
+        if !baseline.sections.is_empty() {
+            let now = doc.list_sections().unwrap_or_default();
+            for (id, authored) in &baseline.sections {
+                let section = now
+                    .iter()
+                    .find(|section| &section.closing_paragraph_id == id);
+                if section.map(|section| &section.authored) != Some(authored) {
+                    stale.insert(("body".to_owned(), id.clone()));
+                }
+            }
+        }
         stale
             .into_iter()
             .map(|(story, para_id)| ParagraphTarget { story, para_id })
@@ -399,6 +413,7 @@ fn stage_edits<E: From<ProposalError>>(
     edits: &[EditStep],
     stage: impl FnOnce(&EditRequest) -> Result<EditApplication, E>,
 ) -> Result<Staged, E> {
+    let sections = addressed_sections(doc, edits);
     let before: BTreeMap<String, StoryState> = story_ids(doc)
         .into_iter()
         .map(|story| {
@@ -476,12 +491,57 @@ fn stage_edits<E: From<ProposalError>>(
             _ => None,
         })
         .collect();
-    let baseline = Baseline { checksums, spans };
+    let baseline = Baseline {
+        checksums,
+        spans,
+        sections,
+    };
     Ok(Staged {
         changes,
         baseline,
         paragraphs,
     })
+}
+
+/// The authored properties of each section a step in `edits` sets or splits, by closing paragraph.
+fn addressed_sections(doc: &EditingDoc, edits: &[EditStep]) -> BTreeMap<String, Value> {
+    let addressed: Vec<&EditOperation> = edits
+        .iter()
+        .map(|step| &step.operation)
+        .filter(|operation| {
+            matches!(
+                operation,
+                EditOperation::SetSectionProperties { .. }
+                    | EditOperation::InsertSectionBreakAfter { .. }
+            )
+        })
+        .collect();
+    if addressed.is_empty() {
+        return BTreeMap::new();
+    }
+    let sections = doc.list_sections().unwrap_or_default();
+    let body = doc.paragraphs("body").unwrap_or_default();
+    addressed
+        .into_iter()
+        .filter_map(|operation| {
+            let section = match operation {
+                EditOperation::SetSectionProperties { section, .. } => sections
+                    .iter()
+                    .find(|entry| &entry.closing_paragraph_id == section),
+                EditOperation::InsertSectionBreakAfter { target, .. } => {
+                    let index = body
+                        .iter()
+                        .position(|paragraph| paragraph.para_id == target.para_id)?;
+                    sections.iter().find(|entry| entry.last_paragraph > index)
+                }
+                _ => None,
+            }?;
+            Some((
+                section.closing_paragraph_id.clone(),
+                section.authored.clone(),
+            ))
+        })
+        .collect()
 }
 
 /// The paragraphs a step names, as (story, session key).

@@ -389,6 +389,22 @@ fn insert_after(para_id: &str, text: &str) -> Value {
 }
 
 #[test]
+fn section_property_proposals_are_refused_up_front() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let margin = json!([{
+        "op": "setSectionProperties", "section": "final",
+        "properties": { "margins": { "left": 1800 } },
+    }]);
+    assert!(matches!(
+        document.propose(proposal(margin)),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+    ));
+    assert!(document.proposals().unwrap().is_empty());
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
 fn a_paragraph_inserted_into_a_deleted_span_makes_the_proposal_stale() {
     let mut document = Document::open(&package()).unwrap();
     let id = document.propose(proposal(delete_span())).unwrap().id;

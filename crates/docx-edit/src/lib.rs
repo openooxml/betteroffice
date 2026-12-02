@@ -2788,6 +2788,18 @@ impl EditingDoc {
         Ok(fork)
     }
 
+    /// [`Self::fork`] of the current state that shares this replica's opened source.
+    pub(crate) fn fork_with_source(&self) -> EditResult<Self> {
+        let fork = self.fork(&self.encode_state_as_update_v1())?;
+        if let Some(source) = self.source_metadata() {
+            let mut projection = fork.projection.lock().unwrap();
+            *fork.metadata.lock().unwrap() = Some(source);
+            projection.invalidate_stories();
+            fork.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(fork)
+    }
+
     /// Applies a v1 update using this replica's local transaction origin.
     ///
     /// This is reserved for a local worker replica executing an edit on behalf
