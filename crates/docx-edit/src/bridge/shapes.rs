@@ -1947,6 +1947,35 @@ mod tests {
     }
 
     #[test]
+    fn textbox_suppresses_only_first_paragraph_auto_before_spacing() {
+        let paragraph = json!({
+            "type": "paragraph",
+            "formatting": {"beforeAutospacing": true, "spaceBefore": 180},
+            "content": [{"type": "run", "content": [{"type": "text", "text": "Text"}]}]
+        });
+        let mut shape = json!({
+            "shapeType": "textBox",
+            "size": {"width": 914400, "height": 457200},
+            "textBody": {"content": [paragraph.clone(), paragraph]}
+        });
+        let env = RenderEnv::default();
+        let before = |shape: &Value| {
+            lower_shape_json(shape, 1, &env)
+                .unwrap()
+                .inner_text
+                .unwrap()
+                .into_iter()
+                .map(|paragraph| paragraph.attrs.unwrap().spacing.unwrap().before.unwrap())
+                .collect::<Vec<_>>()
+        };
+        let auto_before = super::super::twips_to_pixels(280.0);
+        assert_eq!(before(&shape), [0.0, auto_before]);
+
+        shape["textBody"]["content"][0]["formatting"] = json!({"spaceBefore": 180});
+        assert_eq!(before(&shape), [12.0, auto_before]);
+    }
+
+    #[test]
     fn shape_wrap_distances_lower_from_emu_to_pixels() {
         let shape = json!({"shapeType":"rect","wrap":{"type":"square","distT":45720,"distB":0,"distL":114300,"distR":114300}});
         let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();

@@ -3003,7 +3003,7 @@ struct ShapeFillIn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ShapeStrokeIn {
+pub(super) struct ShapeStrokeIn {
     #[serde(default)]
     color: Option<String>,
     #[serde(default)]
@@ -3026,6 +3026,14 @@ struct ShapeStrokeIn {
     head_end: Option<Value>,
     #[serde(default)]
     tail_end: Option<Value>,
+}
+
+impl ShapeStrokeIn {
+    fn painted(&self) -> Option<(&str, f64)> {
+        let color = self.color.as_deref()?;
+        let width = self.width.unwrap_or(1.0);
+        (width > 0.0).then_some((color, width))
+    }
 }
 
 #[derive(Deserialize)]
@@ -10767,6 +10775,23 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
     }
 }
 
+pub(super) fn shape_text_insets(
+    properties: Option<&Value>,
+    stroke: Option<&ShapeStrokeIn>,
+) -> [f64; 4] {
+    let margins = properties.and_then(|properties| properties.get("margins"));
+    let half_line = stroke
+        .and_then(ShapeStrokeIn::painted)
+        .map_or(0.0, |(_, width)| width / 2.0);
+    ["left", "right", "top", "bottom"].map(|side| {
+        margins
+            .and_then(|margins| margins.get(side))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            + half_line
+    })
+}
+
 fn emit_shape_fragment_with_clip(
     prims: &mut Vec<Primitive>,
     frag: &ShapeFragmentIn,
@@ -10814,7 +10839,11 @@ fn emit_shape_fragment_with_clip(
         .and_then(Value::as_str)
         .map(str::to_string);
     attrs.fill_paint = shape_fill_paint(block.fill.as_ref()).map(Box::new);
-    attrs.stroke_paint = shape_stroke_paint(block.stroke.as_ref()).map(Box::new);
+    let stroke = shape_stroke(block.stroke.as_ref());
+    attrs.stroke_paint = stroke
+        .as_ref()
+        .and_then(|_| shape_stroke_paint(block.stroke.as_ref()))
+        .map(Box::new);
     attrs.effects = block.effects.clone();
     attrs.effect_extent = block.effect_extent.clone().map(Box::new);
     attrs.drawing_scene = block.scene.clone().map(Box::new);
@@ -10836,35 +10865,15 @@ fn emit_shape_fragment_with_clip(
         h: px(frag.height),
         geometry_path: scale_shape_path(&block.geometry_path, frag),
         fill: shape_fill_color(block.fill.as_ref()),
-        stroke: shape_stroke(block.stroke.as_ref()),
+        stroke,
         transform: shape_transform(block.transform.as_ref()),
         decorative,
         attrs,
     }));
 
     if !block.inner_text.is_empty() {
-        let body_margins = block
-            .text_body_properties
-            .as_ref()
-            .and_then(|properties| properties.get("margins"));
-        let half_line = block
-            .stroke
-            .as_ref()
-            .and_then(|stroke| stroke.width)
-            .unwrap_or(0.0)
-            .max(0.0)
-            / 2.0;
-        let margin = |side: &str| {
-            body_margins
-                .and_then(|margins| margins.get(side))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                + half_line
-        };
-        let margin_left = margin("left");
-        let margin_right = margin("right");
-        let margin_top = margin("top");
-        let margin_bottom = margin("bottom");
+        let [margin_left, margin_right, margin_top, margin_bottom] =
+            shape_text_insets(block.text_body_properties.as_ref(), block.stroke.as_ref());
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -10908,11 +10917,11 @@ fn emit_shape_fragment_with_clip(
         let content_x = frag.x + margin_left + (body_width - content_width) / 2.0;
         let content_y = frag.y + margin_top + (body_height - available_height) / 2.0;
         let text_start = prims.len();
-        let auto_fit = properties
-            .and_then(|properties| properties.get("autoFit"))
-            .and_then(Value::as_str);
-        let bounded = (group_clip.is_some() || auto_fit == Some("none"))
-            && auto_fit != Some("shape")
+        let bounded = group_clip.is_some()
+            && properties
+                .and_then(|properties| properties.get("autoFit"))
+                .and_then(Value::as_str)
+                != Some("shape")
             && properties
                 .and_then(|properties| properties.get("verticalOverflow"))
                 .and_then(Value::as_str)
@@ -10924,7 +10933,7 @@ fn emit_shape_fragment_with_clip(
             let y_offset = anchor_offset + top;
             let para_y = content_y + y_offset;
             let mut line_y = y_offset;
-            let to_line = if bounded && group_clip.is_some() {
+            let to_line = if bounded {
                 pm.lines
                     .iter()
                     .take_while(|line| {
@@ -11197,15 +11206,9 @@ fn shape_stroke_paint(stroke: Option<&ShapeStrokeIn>) -> Option<Value> {
 
 fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> {
     let stroke = stroke?;
-    let width = stroke.width.unwrap_or(1.0);
-    if width <= 0.0 {
-        return None;
-    }
+    let (color, width) = stroke.painted()?;
     Some(ShapeStrokePrimitive {
-        color: stroke
-            .color
-            .clone()
-            .unwrap_or_else(|| "#000000".to_string()),
+        color: color.to_owned(),
         width: px(width),
         dash: stroke
             .dash
@@ -19144,6 +19147,73 @@ mod tests {
             ..Default::default()
         };
         assert!(plot_labels_from(None, Some(&series_only), None).is_none());
+    }
+
+    #[test]
+    fn textbox_outline_insets_match_measurement_and_paint() {
+        use crate::measure_blocks::{MeasurementConfig, measure_block};
+        use crate::types::LayoutBlock;
+
+        let render = |stroke: Value| {
+            let mut block: LayoutBlock = serde_json::from_value(json!({
+                "kind": "shape", "id": "box", "shapeType": "textBox",
+                "width": 41, "height": 64, "geometryPath": [], "children": [],
+                "stroke": stroke,
+                "textBodyProperties": {"margins": {"left": 3, "right": 5, "top": 7, "bottom": 9}},
+                "innerText": [{"id": "box-text", "runs": [{"kind": "text", "text": "AB", "fontSize": 12}]}]
+            }))
+            .unwrap();
+            let measure = measure_block(&mut block, 300.0, &MeasurementConfig::default()).unwrap();
+            let measure = serde_json::to_value(measure).unwrap();
+            let lines = measure["innerMeasures"][0]["lines"].as_array().unwrap().len();
+            let input = json!({
+                "measured": [{"block": block, "measure": measure}],
+                "options": {},
+                "layout": {"pages": [{
+                    "number": 1, "size": {"w": 300, "h": 400},
+                    "margins": {"left": 20, "right": 20, "top": 20, "bottom": 20},
+                    "fragments": [{"kind": "shape", "blockId": "box", "x": 20, "y": 30, "width": 41, "height": 64}]
+                }]}
+            });
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap()).unwrap();
+            let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+            let shape = primitives.iter().find(|prim| prim["kind"] == "shape").unwrap();
+            let text = primitives.iter().find(|prim| prim["kind"] == "text").unwrap();
+            (
+                lines,
+                text["x"].as_f64().unwrap(),
+                text["baselineY"].as_f64().unwrap(),
+                shape["stroke"]["width"].as_f64(),
+                !shape["strokePaint"].is_null(),
+            )
+        };
+
+        let baseline = render(Value::Null);
+        let (_, text_x, baseline_y, _, _) = baseline;
+        assert_eq!(baseline, (1, 23.0, baseline_y, None, false));
+        assert_eq!(render(json!({"width": 4})), baseline);
+        assert_eq!(render(json!({"color": "#000000", "width": 0})), baseline);
+        assert_eq!(
+            render(json!({"color": "#000000", "width": 4})),
+            (
+                2,
+                text_x + 2.0,
+                num_f64(&px(baseline_y + 2.0)),
+                Some(4.0),
+                true,
+            )
+        );
+        assert_eq!(
+            render(json!({"color": "#000000"})),
+            (
+                1,
+                text_x + 0.5,
+                num_f64(&px(baseline_y + 0.5)),
+                Some(1.0),
+                true,
+            )
+        );
     }
 
     #[test]
