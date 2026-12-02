@@ -10,14 +10,15 @@ use pptx_edit::structured::{
     PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
 };
 use pptx_edit::{
-    CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
-    DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
-    FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft, ReadOutcome,
-    ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeReceipt,
-    ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    CaretAnchor, Checkpoint, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot,
+    DeckSession, DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal,
+    EditRequest, FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft,
+    ReadOutcome, ReadRequest, RestoreOutcome, ShapeAdjustReceipt, ShapeDraft, ShapeFill,
+    ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
+    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
+    ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -1224,6 +1225,22 @@ impl Presentation {
 
     pub fn add_undo_boundary(&self) {
         self.add_undo_barrier();
+    }
+
+    /// Names the current history position. Checkpoints end with the session and do not survive a
+    /// reopen.
+    pub fn checkpoint(&mut self, name: &str) -> Result<Checkpoint> {
+        Ok(self.session.checkpoint(name)?)
+    }
+
+    /// Undoes only this session's own changes since `checkpoint`, as one redoable history step.
+    /// Collaborators' edits stay; `overlapped` reports whether any touched the same slides.
+    pub fn restore(&mut self, checkpoint: &Checkpoint) -> Result<RestoreOutcome> {
+        Ok(self.session.restore_checkpoint(checkpoint)?)
+    }
+
+    pub fn discard(&mut self, checkpoint: &Checkpoint) {
+        self.session.discard_checkpoint(checkpoint);
     }
 
     pub fn undo_capture_mode(&self) -> UndoCaptureMode {

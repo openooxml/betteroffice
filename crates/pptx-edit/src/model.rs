@@ -564,6 +564,8 @@ pub enum EditError {
     Json(String),
     #[error("could not write PPTX: {0}")]
     Write(String),
+    #[error(transparent)]
+    Checkpoint(#[from] ooxml_edit::CheckpointError),
 }
 
 pub type EditResult<T> = Result<T, EditError>;

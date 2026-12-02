@@ -15,6 +15,8 @@ use yrs::{
 };
 
 mod batch;
+#[cfg(any(feature = "engine", test))]
+mod checkpoint;
 mod comments;
 mod deck;
 mod effects;
@@ -56,6 +58,7 @@ pub use deck::baseline_snapshot;
 pub use metafile::MetafileSvgCache;
 pub use model::*;
 pub use ooxml_drawingml::{ColorValue, GradientFill, GradientStop, ShapeFill};
+pub use ooxml_edit::{Checkpoint, CheckpointError, RestoreOutcome};
 #[doc(hidden)]
 pub use peer::{PeerError, PeerFont};
 pub use proposal_diff::*;
@@ -112,6 +115,7 @@ pub struct DeckSession {
     id_counter: AtomicU64,
     package: Arc<PptxPackage>,
     undo: RefCell<DeckUndoManager>,
+    checkpoints: RefCell<std::collections::HashMap<u64, undo::HistoryMark>>,
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
@@ -237,6 +241,7 @@ impl DeckSession {
             id_counter: AtomicU64::new(id_counter),
             package,
             undo: RefCell::new(undo),
+            checkpoints: Default::default(),
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),

@@ -107,6 +107,12 @@ impl DeckSession {
     }
 }
 
+/// A position in the local undo stack.
+pub(crate) struct HistoryMark {
+    depth: usize,
+    top: Option<(IdSet, IdSet)>,
+}
+
 pub struct DeckUndoManager {
     clock: Arc<CaptureClock>,
     inner: yrs::undo::UndoManager<()>,
@@ -132,6 +138,33 @@ pub struct HistoryReceipt {
 struct HistoryState {
     owners: HashMap<String, String>,
     receipt: Option<HistoryReceipt>,
+    watchers: HashMap<u64, PeerTouch>,
+}
+
+#[cfg(any(feature = "engine", test))]
+#[derive(Default)]
+pub(crate) struct PeerTouch {
+    pub(crate) peer: Touched,
+    pub(crate) own: Touched,
+}
+
+#[cfg(any(feature = "engine", test))]
+impl PeerTouch {
+    fn side(&mut self, foreign: bool) -> &mut Touched {
+        if foreign {
+            &mut self.peer
+        } else {
+            &mut self.own
+        }
+    }
+}
+
+#[cfg(any(feature = "engine", test))]
+#[derive(Clone, Default)]
+pub(crate) struct Touched {
+    pub(crate) slides: BTreeSet<String>,
+    pub(crate) order: bool,
+    pub(crate) deck_size: bool,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -212,8 +245,11 @@ impl DeckSession {
         for root in [SLIDES, SHAPES, STORIES, COMMENTS, META] {
             let map = crate::deck::required_map(&txn, root)?;
             let state = state.clone();
+            let own = Origin::from(self.client_id);
             subscriptions.push(map.observe_deep(move |txn, events| {
                 let mut state = state.lock().unwrap();
+                let tracked = state.receipt.is_none();
+                let foreign = txn.origin() != Some(&own);
                 let mut keys = BTreeSet::new();
                 for event in events.iter() {
                     if let Some(PathSegment::Key(key)) = event.path().front() {
@@ -234,6 +270,23 @@ impl DeckSession {
                             .or_else(|| previous_owner.clone()),
                         _ => previous_owner.clone(),
                     };
+                    if tracked && !state.watchers.is_empty() {
+                        let touched: Vec<String> = if root == META {
+                            if key == "widthEmu" || key == "heightEmu" {
+                                for touch in state.watchers.values_mut() {
+                                    touch.side(foreign).deck_size = true;
+                                }
+                                Vec::new()
+                            } else {
+                                crate::deck::live_slide_ids(txn).unwrap_or_default()
+                            }
+                        } else {
+                            owner.iter().chain(previous_owner.iter()).cloned().collect()
+                        };
+                        for touch in state.watchers.values_mut() {
+                            touch.side(foreign).slides.extend(touched.iter().cloned());
+                        }
+                    }
                     if let Some(receipt) = &mut state.receipt {
                         if root == META {
                             if key == "widthEmu" || key == "heightEmu" {
@@ -271,9 +324,16 @@ impl DeckSession {
             .get_array(SLIDE_ORDER)
             .ok_or_else(|| EditError::InvalidState("missing slide order".to_owned()))?;
         let order_state = state.clone();
-        subscriptions.push(order.observe_deep(move |_, _| {
-            if let Some(receipt) = &mut order_state.lock().unwrap().receipt {
+        let own = Origin::from(self.client_id);
+        subscriptions.push(order.observe_deep(move |txn, _| {
+            let mut state = order_state.lock().unwrap();
+            if let Some(receipt) = &mut state.receipt {
                 receipt.slide_order_changed = true;
+            } else {
+                let foreign = txn.origin() != Some(&own);
+                for touch in state.watchers.values_mut() {
+                    touch.side(foreign).order = true;
+                }
             }
         }));
         undo.history = Some(HistoryObserver {
@@ -283,7 +343,43 @@ impl DeckSession {
         Ok(())
     }
 
+    fn with_watchers<T>(&self, run: impl FnOnce(&mut HashMap<u64, PeerTouch>) -> T) -> Option<T> {
+        let undo = self.undo.borrow();
+        let history = undo.history.as_ref()?;
+        let mut state = history.state.lock().unwrap();
+        Some(run(&mut state.watchers))
+    }
+
+    pub(crate) fn watch_peers(&self, id: u64) -> EditResult<()> {
+        self.enable_history_receipts()?;
+        self.with_watchers(|watchers| watchers.insert(id, PeerTouch::default()));
+        Ok(())
+    }
+
+    pub(crate) fn peer_touch(&self, id: u64) -> Option<PeerTouch> {
+        self.with_watchers(|watchers| {
+            watchers.get(&id).map(|touch| PeerTouch {
+                peer: touch.peer.clone(),
+                own: touch.own.clone(),
+            })
+        })
+        .flatten()
+    }
+
+    pub(crate) fn unwatch_peers(&self, id: u64) {
+        self.with_watchers(|watchers| watchers.remove(&id));
+    }
+
     pub fn history_step(&self, redo: bool) -> EditResult<HistoryReceipt> {
+        let mut receipt = self.history_step_unfiltered(redo)?;
+        let txn = self.doc.transact();
+        receipt
+            .changed_slide_ids
+            .retain(|id| crate::deck::slide_ref(&txn, id).is_ok());
+        Ok(receipt)
+    }
+
+    pub(crate) fn history_step_unfiltered(&self, redo: bool) -> EditResult<HistoryReceipt> {
         self.enable_history_receipts()?;
         let mut undo = self.undo.borrow_mut();
         let state = undo.history.as_ref().unwrap().state.clone();
@@ -291,10 +387,6 @@ impl DeckSession {
         let applied = if redo { undo.redo() } else { undo.undo() };
         let mut receipt = state.lock().unwrap().receipt.take().unwrap();
         receipt.applied = applied;
-        let txn = self.doc.transact();
-        receipt
-            .changed_slide_ids
-            .retain(|id| crate::deck::slide_ref(&txn, id).is_ok());
         Ok(receipt)
     }
 }
@@ -445,6 +537,45 @@ impl DeckUndoManager {
             capture(self.inner.undo_stack()),
             capture(self.inner.redo_stack()),
         )
+    }
+
+    pub(crate) fn mark(&mut self) -> HistoryMark {
+        self.inner.reset();
+        let stack = self.inner.undo_stack();
+        HistoryMark {
+            depth: stack.len(),
+            top: stack
+                .last()
+                .map(|item| (item.insertions().clone(), item.deletions().clone())),
+        }
+    }
+
+    pub(crate) fn steps_since(&self, mark: &HistoryMark) -> Option<usize> {
+        let stack = self.inner.undo_stack();
+        let intact = match (mark.depth, &mark.top) {
+            (0, _) => true,
+            (depth, Some((inserted, deleted))) => stack
+                .get(depth - 1)
+                .is_some_and(|item| item.insertions() == inserted && item.deletions() == deleted),
+            _ => false,
+        };
+        (stack.len() >= mark.depth && intact).then(|| stack.len() - mark.depth)
+    }
+
+    pub(crate) fn merge_redo(&mut self, doc: &Doc, count: usize) -> EditResult<()> {
+        if count < 2 {
+            return Ok(());
+        }
+        let undo = self.inner.undo_stack().to_vec();
+        let mut redo = self.inner.redo_stack().to_vec();
+        let mut merged = redo.split_off(redo.len() - count);
+        let mut first = merged.remove(0);
+        for item in merged {
+            first.merge(item, |_, _| {});
+        }
+        redo.push(first);
+        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        Ok(())
     }
 
     pub fn capture_mode(&self) -> UndoCaptureMode {
