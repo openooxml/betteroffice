@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use docx_parse::BlockContent;
 use docx_parse::inline::{InlineNode, Run, RunContent};
-use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use yrs::Any;
 
@@ -480,6 +480,47 @@ fn lower_items(
         let mut lowered = match &item.content {
             SegmentContent::Text(text) => {
                 let mark = runs::attributes(&item.attributes)?;
+                if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                    let end = items[index + 1..]
+                        .iter()
+                        .position(|next| {
+                            next.projected.is_some()
+                                || !matches!(next.segment.content, SegmentContent::Text(_))
+                                || next.segment.attributes != item.attributes
+                        })
+                        .map_or(items.len(), |count| index + 1 + count);
+                    let mut slices = mapped.slice(live_range(index, end));
+                    if slices.is_empty() {
+                        slices.push((
+                            text_items(&items[index..end])
+                                .into_iter()
+                                .map(|(text, _)| text)
+                                .collect(),
+                            None,
+                        ));
+                    }
+                    let runs = slices
+                        .into_iter()
+                        .map(|(text, source)| {
+                            runs::make_run(context, &story.state, attrs, &text, &mark, source)
+                                .map(InlineNode::Run)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    match content.last_mut() {
+                        Some(ParagraphContent::Tracked(previous))
+                            if previous.node_type == node_type && previous.info == info =>
+                        {
+                            previous.content.extend(runs);
+                        }
+                        _ => content.push(ParagraphContent::Tracked(TrackedInline {
+                            node_type: node_type.to_owned(),
+                            info,
+                            content: runs,
+                        })),
+                    }
+                    index = end;
+                    continue;
+                }
                 let kind = ["del", "ins", "hyperlink", "rPrChange"]
                     .into_iter()
                     .find(|kind| has_mark(item, kind));
@@ -583,6 +624,59 @@ fn lower_items(
     }
     story.state.offset = paragraph_end;
     Ok(content)
+}
+
+/// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
+/// a deletion inside an insertion is deferred.
+fn tracked_mark(
+    context: &ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    item: &StorySegment,
+) -> Option<(&'static str, TrackedChangeInfo)> {
+    let other = fields_dispatch::MARKS
+        .iter()
+        .chain(&["rPrChange"])
+        .any(|kind| has_mark(item, kind));
+    let (key, kind) = match (has_mark(item, "ins"), has_mark(item, "del")) {
+        _ if other => return None,
+        (true, deleted) => {
+            if deleted {
+                story.defer_here(ProjectionFamily::Markers, "del");
+            }
+            ("ins", "insertion")
+        }
+        (false, true) => ("del", "deletion"),
+        _ => return None,
+    };
+    let Some(Any::Map(value)) = item.attributes.get(key) else {
+        return None;
+    };
+    let present = |key| {
+        value
+            .get(key)
+            .filter(|value| !matches!(value, Any::Null | Any::Undefined))
+    };
+    let mapped = match present("revisionId").or_else(|| present("id")) {
+        Some(Any::String(id)) => context.input.revision_ids.get(id.as_ref()).and_then(|ids| {
+            if key == "ins" {
+                ids.insertion
+            } else {
+                ids.deletion
+            }
+        }),
+        _ => None,
+    };
+    let info = markers_dispatch::tracked_info(
+        item.attributes.get(key),
+        mapped,
+        &mut story.result.session_revision_placeholders,
+    )?;
+    let node_type = match (kind, value.get("isMovePair")) {
+        ("insertion", Some(Any::Bool(true))) => "moveTo",
+        ("deletion", Some(Any::Bool(true))) => "moveFrom",
+        _ => kind,
+    };
+    Some((node_type, info))
 }
 
 struct DeferredMarks<'a> {

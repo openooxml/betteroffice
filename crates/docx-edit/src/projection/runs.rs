@@ -4,7 +4,6 @@ use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{Hyperlink, InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::theme::{Theme, resolve_theme_font_ref};
-use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -979,17 +978,8 @@ fn source_spans(
     if sources.is_empty() {
         return Vec::new();
     }
-    let diff = diff_tokens(
-        original,
-        live,
-        DiffLimits::new(usize::MAX, 1 << 20, LimitFallback::ReplaceMiddle),
-    )
-    .expect("replace fallback handles the budget");
-    let mut matches = diff
-        .hunks
-        .iter()
-        .filter(|hunk| hunk.kind == DiffKind::Equal)
-        .peekable();
+    let regions = source_text_matches(original, live);
+    let mut matches = regions.iter().peekable();
     let mut original_end = 0;
     let mut live_end = 0;
     let mut mapped = |offset| {
@@ -1045,6 +1035,158 @@ fn source_spans(
         start = end;
     }
     spans
+}
+
+struct TextMatch {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs.
+fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
+    fn visit(
+        before: &[char],
+        after: &[char],
+        source: usize,
+        live: usize,
+        matches: &mut Vec<TextMatch>,
+    ) {
+        let shorter = before.len().min(after.len());
+        let prefix = before
+            .iter()
+            .zip(after)
+            .take_while(|(left, right)| left == right)
+            .count();
+        if prefix > 0 {
+            matches.push(TextMatch {
+                old: source..source + prefix,
+                new: live..live + prefix,
+            });
+        }
+        let suffix = before[prefix..]
+            .iter()
+            .rev()
+            .zip(after[prefix..].iter().rev())
+            .take(shorter - prefix)
+            .take_while(|(left, right)| left == right)
+            .count();
+        let old_middle = &before[prefix..before.len() - suffix];
+        let new_middle = &after[prefix..after.len() - suffix];
+        if !old_middle.is_empty()
+            && !new_middle.is_empty()
+            && let Some((x, y)) = edit_midpoint(old_middle, new_middle)
+            && (x > 0 || y > 0)
+            && (x < old_middle.len() || y < new_middle.len())
+        {
+            visit(
+                &old_middle[..x],
+                &new_middle[..y],
+                source + prefix,
+                live + prefix,
+                matches,
+            );
+            visit(
+                &old_middle[x..],
+                &new_middle[y..],
+                source + prefix + x,
+                live + prefix + y,
+                matches,
+            );
+        }
+        if suffix > 0 {
+            let (old_end, new_end) = (source + before.len(), live + after.len());
+            matches.push(TextMatch {
+                old: old_end - suffix..old_end,
+                new: new_end - suffix..new_end,
+            });
+        }
+    }
+
+    let mut matches = Vec::new();
+    visit(original, current, 0, 0, &mut matches);
+    matches
+}
+
+fn edit_midpoint(original: &[char], current: &[char]) -> Option<(usize, usize)> {
+    let (old_len, new_len) = (original.len() as isize, current.len() as isize);
+    let limit = (old_len + new_len + 1) / 2;
+    let offset = limit + 1;
+    let mut forward = vec![-1_isize; (2 * limit + 3) as usize];
+    let mut backward = forward.clone();
+    forward[(offset + 1) as usize] = 0;
+    backward[(offset + 1) as usize] = 0;
+    let delta = old_len - new_len;
+    let odd = delta % 2 != 0;
+    let at = |values: &[isize], index: isize| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| values.get(index).copied())
+    };
+    let (mut forward_start, mut forward_end, mut backward_start, mut backward_end) = (0, 0, 0, 0);
+    for distance in 0..=limit {
+        let mut diagonal = -distance + forward_start;
+        while diagonal <= distance - forward_end {
+            let index = (offset + diagonal) as usize;
+            let mut x = if diagonal == -distance
+                || (diagonal != distance && forward[index - 1] < forward[index + 1])
+            {
+                forward[index + 1]
+            } else {
+                forward[index - 1] + 1
+            };
+            let mut y = x - diagonal;
+            while x < old_len && y < new_len && original[x as usize] == current[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            forward[index] = x;
+            if x > old_len {
+                forward_end += 2;
+            } else if y > new_len {
+                forward_start += 2;
+            } else if odd
+                && let Some(reached) = at(&backward, offset + delta - diagonal)
+                && reached >= 0
+                && x >= old_len - reached
+            {
+                return Some((x as usize, y as usize));
+            }
+            diagonal += 2;
+        }
+        let mut diagonal = -distance + backward_start;
+        while diagonal <= distance - backward_end {
+            let index = (offset + diagonal) as usize;
+            let mut x = if diagonal == -distance
+                || (diagonal != distance && backward[index - 1] < backward[index + 1])
+            {
+                backward[index + 1]
+            } else {
+                backward[index - 1] + 1
+            };
+            let mut y = x - diagonal;
+            while x < old_len
+                && y < new_len
+                && original[(old_len - x - 1) as usize] == current[(new_len - y - 1) as usize]
+            {
+                x += 1;
+                y += 1;
+            }
+            backward[index] = x;
+            if x > old_len {
+                backward_end += 2;
+            } else if y > new_len {
+                backward_start += 2;
+            } else if !odd
+                && let Some(start) = at(&forward, offset + delta - diagonal)
+                && start >= 0
+                && start >= old_len - x
+            {
+                return Some((start as usize, (start - delta + diagonal) as usize));
+            }
+            diagonal += 2;
+        }
+    }
+    None
 }
 
 fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {

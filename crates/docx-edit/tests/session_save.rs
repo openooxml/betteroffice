@@ -21,6 +21,9 @@ const NS: &str = concat!(
 const ALTERNATE: &str = r#"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="7" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr/><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect style="width:72pt;height:36pt"/></w:pict></mc:Fallback></mc:AlternateContent></w:r>"#;
 const UNTOUCHED: &str = r#"<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>"#;
 const SECTION: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
+const TRACKED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#;
+const REVIEWER: &str = "Reviewer";
+const DATE: &str = "2026-01-01T00:00:00Z";
 const HEADER: &str = r#"<w:p w14:paraId="1A000009"><w:r><w:t>Header text</w:t></w:r></w:p>"#;
 
 fn body() -> String {
@@ -202,26 +205,6 @@ fn refuses_a_header_edit() {
             part: "word/header1.xml".to_owned()
         }
     );
-}
-
-#[test]
-fn refuses_a_tracked_insertion() {
-    let session = open(&package(&body()));
-    let alpha = key(&session, "body", "Alpha");
-    session
-        .insert_text(
-            "body",
-            &alpha,
-            0,
-            "Suggested ",
-            Some("Reviewer".to_owned()),
-            Some("2026-01-01T00:00:00Z".to_owned()),
-        )
-        .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "ins"
-    ));
 }
 
 #[test]
@@ -569,4 +552,194 @@ fn typing_after_a_body_level_bookmark_keeps_it() {
 
     assert!(xml.contains(&format!("{marker}<w:p")));
     assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
+}
+
+fn suggesting() -> (Option<String>, Option<String>) {
+    (Some(REVIEWER.to_owned()), Some(DATE.to_owned()))
+}
+
+fn revision_ids(bytes: &[u8]) -> Vec<(&'static str, u32)> {
+    let mut ids = Vec::new();
+    for xml in parts(bytes).into_values() {
+        let xml = String::from_utf8_lossy(&xml).into_owned();
+        for tag in ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "] {
+            for (start, _) in xml.match_indices(tag) {
+                let element = &xml[start..start + xml[start..].find('>').unwrap()];
+                let id = element.split(r#"w:id=""#).nth(1).unwrap();
+                ids.push((tag, id[..id.find('"').unwrap()].parse().unwrap()));
+            }
+        }
+    }
+    ids
+}
+
+fn assert_lossless_save(source: &[u8], saved: &[u8]) {
+    assert_save_losing(source, saved, &[]);
+}
+
+fn assert_save_losing(source: &[u8], saved: &[u8], resolved: &[&str]) {
+    let (before, after) = (parts(source), parts(saved));
+    for (name, bytes) in &before {
+        if name != "word/document.xml" {
+            assert_eq!(after.get(name), Some(bytes), "{name}");
+        }
+    }
+    let census = |parts: &BTreeMap<String, Vec<u8>>| {
+        element_census(&parts.clone().into_iter().collect::<Vec<_>>()).unwrap()
+    };
+    let lost: Vec<_> = losses(&census(&before), &census(&after))
+        .into_iter()
+        .filter(|loss| !resolved.contains(&loss.local.as_str()))
+        .collect();
+    assert_eq!(lost, vec![]);
+    let ids = revision_ids(saved);
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+}
+
+fn tracked_session(source: &[u8]) -> (EditSessionCore, String) {
+    let session = open(source);
+    let zeta = key(&session, "body", "Zeta");
+    (session, zeta)
+}
+
+fn change_range(paragraph: &str, start: u32, end: u32) -> String {
+    serde_json::json!({
+        "story": "body",
+        "startPara": paragraph,
+        "startOffset": start,
+        "endPara": paragraph,
+        "endOffset": end,
+    })
+    .to_string()
+}
+
+#[test]
+fn writes_a_suggested_insertion() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &epsilon, 8, "typed ", author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t xml:space="preserve">typed </w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert!(xml.contains(TRACKED));
+    assert!(xml.contains(UNTOUCHED));
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn writes_a_suggested_deletion() {
+    let source = package(&body());
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &epsilon, 0, &epsilon, 8, author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:del w:id="1" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText xml:space="preserve">Epsilon </w:delText></w:r></w:del>"#
+    )), "{xml}");
+    assert!(xml.contains("<w:t>plain</w:t>"), "{xml}");
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn writes_a_suggested_replacement() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .replace_range("body", &epsilon, 0, &epsilon, 7, "Omega", author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:del w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText>Epsilon</w:delText></w:r></w:del><w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert!(xml.contains(TRACKED));
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn keeps_source_revisions_in_an_edited_paragraph() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let (session, zeta) = tracked_session(&source);
+    session
+        .insert_text("body", &zeta, 0, "New ", None, None)
+        .unwrap();
+    let saved = save(&session);
+
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains("New Zeta "), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#), "{xml}");
+    assert!(xml.contains(r#"<w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#), "{xml}");
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn accepts_and_rejects_source_revisions() {
+    for (accept, range, expected) in [
+        (true, (5, 10), "Zeta added"),
+        (false, (5, 10), "Zeta "),
+        (true, (10, 17), "Zeta "),
+        (false, (10, 17), "removed"),
+    ] {
+        let source = package(&format!("{}{TRACKED}", body()));
+        let (session, zeta) = tracked_session(&source);
+        let target = change_range(&zeta, range.0, range.1);
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let saved = save(&session);
+
+        let xml = document_xml(&saved.bytes);
+        let paragraph = &xml[xml.find(r#"w14:paraId="1A000030""#).unwrap()..];
+        let paragraph = &paragraph[..paragraph.find("</w:p>").unwrap()];
+        let text: String = paragraph
+            .split("<w:t")
+            .skip(1)
+            .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
+            .collect();
+        assert!(text.contains(expected), "{accept} {range:?}: {paragraph}");
+        assert_eq!(
+            paragraph.contains("<w:ins "),
+            range == (10, 17),
+            "{accept} {range:?}: {paragraph}"
+        );
+        assert_eq!(
+            paragraph.contains("<w:del "),
+            range == (5, 10),
+            "{accept} {range:?}: {paragraph}"
+        );
+        assert_save_losing(&source, &saved.bytes, &["ins", "del", "r", "t", "delText"]);
+    }
+}
+
+#[test]
+fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
+    let field = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Nested </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r></w:p><w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let session = open(&package(&format!("{}{field}", body())));
+    let nested = key(&session, "body", "Nested");
+    session
+        .insert_text("body", &nested, 3, "Q9Z", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
+    ));
 }

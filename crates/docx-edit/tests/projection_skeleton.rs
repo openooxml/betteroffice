@@ -135,6 +135,60 @@ fn projection_after_edit_matches_freshly_opened_copy() {
 }
 
 #[test]
+fn projects_source_and_session_revisions_as_tracked_wrappers() {
+    let doc = seeded(
+        r#"<w:p w14:paraId="00000031"><w:r><w:t xml:space="preserve">A </w:t></w:r><w:ins w:id="7" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>B</w:t></w:r></w:ins><w:del w:id="8" w:author="Source"><w:r><w:delText>C</w:delText></w:r></w:del></w:p>"#,
+    );
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z").suggesting();
+    doc.insert_text(&ctx, Position::new("body", 0), "N", FormatPolicy::Inherit)
+        .unwrap();
+    let projection = doc.project_document(&ProjectionInput::default()).unwrap();
+
+    let tracked: Vec<_> = paragraph(&body(&projection)[0])
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ParagraphContent::Tracked(change) => Some((
+                change.node_type.as_str(),
+                change.info.id,
+                change.info.author.as_str(),
+                change.info.date.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let [session] = projection
+        .session_revision_placeholders
+        .iter()
+        .copied()
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one session revision");
+    };
+    assert_eq!(
+        tracked,
+        [
+            (
+                "insertion",
+                session as f64,
+                "Ada",
+                Some("2026-09-24T00:00:00Z")
+            ),
+            ("insertion", 7.0, "Source", Some("2025-01-01T00:00:00Z")),
+            ("deletion", 8.0, "Source", None),
+        ]
+    );
+    assert!(
+        projection
+            .deferred
+            .iter()
+            .all(|deferral| !matches!(deferral.kind.as_str(), "ins" | "del")),
+        "{:?}",
+        projection.deferred
+    );
+}
+
+#[test]
 fn restores_authored_run_properties_and_boundaries() {
     let doc = seeded(concat!(
         r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:i/><w:sz w:val="26"/><w:rFonts w:ascii="Arial" w:eastAsia="Yu Gothic"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr><w:t>First</w:t></w:r>"#,
