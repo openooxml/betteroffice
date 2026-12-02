@@ -98,7 +98,7 @@ pub enum Unsupported {
         kind: String,
         paragraph: usize,
     },
-    /// The body holds markers the native projection does not lower yet, such as tracked changes.
+    /// The body holds markers the native projection does not lower yet, such as move ranges.
     Story {
         family: ProjectionFamily,
         kind: String,
@@ -253,6 +253,7 @@ impl EditingDoc {
         let output = self.project_document(&ProjectionInput::default())?;
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written)?;
+        refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
@@ -480,6 +481,55 @@ fn refuse_deferrals(
         }
     }
     Ok(())
+}
+
+fn refuse_spanning_fields(
+    output: &ProjectionOutput,
+    keys: &[String],
+    written: &WrittenParagraphs,
+) -> Result<(), Unsupported> {
+    let paragraphs =
+        output
+            .document
+            .package
+            .document
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                BlockContent::Paragraph(paragraph) => Some(paragraph),
+                _ => None,
+            });
+    for (paragraph_index, (paragraph, key)) in paragraphs.zip(keys).enumerate() {
+        if written.writes(key) && paragraph.content.iter().any(holds_spanning_field) {
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Fields,
+                kind: "spanningField".to_owned(),
+                paragraph: paragraph_index,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn holds_spanning_field(content: &ParagraphContent) -> bool {
+    let loose = |node: &InlineNode| match node {
+        InlineNode::Run(run) => run.content.iter().any(|content| {
+            matches!(
+                content,
+                RunContent::FieldChar { .. } | RunContent::InstrText { .. }
+            )
+        }),
+        InlineNode::ComplexField(field) => [&field.structured_code, &field.structured_result]
+            .into_iter()
+            .flatten()
+            .any(|content| content.block_count.is_some()),
+        _ => false,
+    };
+    match content {
+        ParagraphContent::Inline(node) => loose(node),
+        ParagraphContent::Tracked(change) => change.content.iter().any(loose),
+        _ => false,
+    }
 }
 
 fn body_part(identities: &ParagraphIdentities) -> String {
