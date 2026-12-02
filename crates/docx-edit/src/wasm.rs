@@ -1022,6 +1022,14 @@ impl EditSession {
     }
 
     /// @internal
+    pub fn save_docx_native(&self) -> Result<Vec<u8>, JsValue> {
+        self.core
+            .save_docx(&crate::save::session::SessionSaveOptions::default())
+            .map(|save| save.bytes)
+            .map_err(js_err)
+    }
+
+    /// @internal
     pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
         self.core
             .engine

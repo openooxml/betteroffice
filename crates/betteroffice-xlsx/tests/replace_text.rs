@@ -882,6 +882,14 @@ fn assert_rich_text_cell_refused(workbook: &mut Workbook) {
     assert_eq!(refused[0].1, rich_text_refusal_reason());
 }
 
+fn assert_plain_text_cell_replaced(workbook: &mut Workbook) {
+    let outcome = apply(workbook, replace("A1:A2", "alpha", "omega", false)).unwrap();
+    let stats = outcome.receipts[0].replace.clone().unwrap();
+    assert_eq!(stored(workbook, "A1"), text("omega beta"));
+    assert_eq!(stored(workbook, "A2"), text("omega"));
+    assert_eq!((stats.matched, stats.replaced, stats.refused), (2, 2, 0));
+}
+
 #[test]
 fn replace_refuses_rich_text_cells_after_a_remote_replay() {
     let mut workbook = Workbook::open_collaborative(&rich_source(), 304).unwrap();
@@ -933,14 +941,15 @@ fn replace_refuses_rich_shared_string_cells_after_a_remote_replay() {
 }
 
 #[test]
-fn replace_refuses_plain_text_equal_to_a_rich_shared_string_after_a_remote_replay() {
+fn replace_rewrites_plain_text_equal_to_a_rich_shared_string_after_a_remote_replay() {
     let source = rich_shared_source(
         r#"<c r="A1" t="inlineStr"><is><t>alpha beta</t></is></c><c r="C1" t="s"><v>0</v></c>"#,
     );
     let mut workbook = Workbook::open_collaborative(&source, 309).unwrap();
     replay_a_peer_edit_from(&mut workbook, &source);
     assert_eq!(stored(&workbook, "C1"), text("alpha beta"));
-    assert_rich_text_cell_refused(&mut workbook);
+    assert_plain_text_cell_replaced(&mut workbook);
+    assert_eq!(stored(&workbook, "C1"), text("alpha beta"));
 }
 
 fn rich_runs(first: &str, second: &str) -> String {
@@ -976,8 +985,8 @@ fn two_rich_sheets_source(first: &str, second: &str, strings: Option<String>) ->
 }
 
 #[test]
-fn replace_refuses_plain_text_equal_to_a_rich_inline_string_on_another_sheet_after_a_remote_replay()
-{
+fn replace_rewrites_plain_text_equal_to_a_rich_inline_string_on_another_sheet_after_a_remote_replay()
+ {
     let rich = rich_runs("alpha", " beta");
     let source = two_rich_sheets_source(
         r#"<row r="1"><c r="A1" t="inlineStr"><is><t>alpha beta</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>alpha</t></is></c></row>"#,
@@ -987,7 +996,7 @@ fn replace_refuses_plain_text_equal_to_a_rich_inline_string_on_another_sheet_aft
     let mut workbook = Workbook::open_collaborative(&source, 310).unwrap();
     replay_a_peer_edit_from(&mut workbook, &source);
     assert_eq!(stored_on(&workbook, SheetId(1), "A1"), text("alpha beta"));
-    assert_rich_text_cell_refused(&mut workbook);
+    assert_plain_text_cell_replaced(&mut workbook);
     assert_eq!(stored_on(&workbook, SheetId(1), "A1"), text("alpha beta"));
 }
 
