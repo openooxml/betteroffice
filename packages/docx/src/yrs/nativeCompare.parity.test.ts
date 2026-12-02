@@ -57,7 +57,10 @@ function cases(): Case[] {
 function nativeCompare([original, revised]: ComparePair, options: DocxCompareOptions): DocxCompareResult {
   const { result, docx } = compare_docx_native(original, revised, JSON.stringify(options));
   const { noop, ...final } = JSON.parse(result) as DocxCompareResult & { noop?: boolean };
-  if (!final.ok) return final;
+  if (!final.ok) {
+    expect(docx).toBeUndefined();
+    return final;
+  }
   return { ...final, docx: noop ? original.slice() : docx! };
 }
 

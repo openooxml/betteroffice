@@ -249,3 +249,25 @@ fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
         diagnostics[0].message
     );
 }
+
+#[test]
+fn an_output_over_max_output_bytes_is_refused_without_a_document() {
+    let original = sample_docx();
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let mut tiny = options();
+    tiny.limits.max_output_bytes = 64;
+    assert_eq!(
+        refusal(compare_docx(&original, &revised, &tiny).unwrap()),
+        vec![CompareDiagnosticCode::LimitExceeded]
+    );
+
+    let json = serde_json::json!({
+        "author": AUTHOR,
+        "date": DATE,
+        "limits": { "maxOutputBytes": 64 },
+    });
+    let (result, docx) =
+        docx_edit::compare::compare_docx_json(&original, &revised, &json.to_string()).unwrap();
+    assert!(result.contains(r#""ok":false"#), "{result}");
+    assert!(docx.is_none());
+}

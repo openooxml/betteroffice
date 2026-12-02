@@ -1506,7 +1506,7 @@ pub fn compare_docx(
 }
 
 /// [`compare_docx`] with bridge JSON options, returning the final result as bridge JSON and the
-/// saved redline, if any. Malformed options are an `Err`.
+/// saved redline of an `ok` result. Malformed options are an `Err`.
 // Used by the native compare parity test; not part of the stable API.
 #[doc(hidden)]
 pub fn compare_docx_json(
@@ -1552,10 +1552,11 @@ fn settle_comparison(
         ),
         CompareOutcome::Applied(applied) => {
             return match save_applied(&doc, &applied) {
-                Ok(bytes) => Ok((
-                    applied.finish(&bytes, limits).map_err(internal)?,
-                    Some(bytes),
-                )),
+                Ok(bytes) => {
+                    let settled = applied.finish(&bytes, limits).map_err(internal)?;
+                    let saved = settled.ok.then_some(bytes);
+                    Ok((settled, saved))
+                }
                 Err(error) => Ok((
                     applied.fail(&error.to_string(), limits).map_err(internal)?,
                     None,
