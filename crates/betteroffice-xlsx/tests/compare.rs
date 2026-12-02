@@ -318,3 +318,69 @@ fn attributed_accepts_are_unsupported_and_change_nothing() {
         plain.workbook.save().unwrap()
     );
 }
+
+#[test]
+fn text_formatted_cells_take_the_revised_type() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut workbook = Workbook::from_model(model).unwrap();
+    workbook.edit_cell(SheetId(0), at("A1"), "7", CALC).unwrap();
+    workbook
+        .set_range_number_format(
+            SheetId(0),
+            CellRange::new(at("B1"), at("B2")),
+            betteroffice_xlsx::NumberFormatMutation::PlainText,
+            CALC,
+        )
+        .unwrap();
+    workbook.edit_cell(SheetId(0), at("B1"), "x", CALC).unwrap();
+    workbook.edit_cell(SheetId(0), at("B2"), "y", CALC).unwrap();
+    let before = workbook.save().unwrap();
+    let after = edited(&before, |workbook| {
+        workbook
+            .set_range_number_format(
+                SheetId(0),
+                CellRange::new(at("B1"), at("B2")),
+                betteroffice_xlsx::NumberFormatMutation::Automatic,
+                CALC,
+            )
+            .unwrap();
+        workbook
+            .edit_cell(SheetId(0), at("B1"), "=A1", CALC)
+            .unwrap();
+        workbook
+            .edit_cell(SheetId(0), at("B2"), "42", CALC)
+            .unwrap();
+    });
+    let mut result = compare_xlsx(&before, &after, &options()).unwrap();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    for id in result.proposals.clone() {
+        result.workbook.accept_proposal(&id, false, CALC).unwrap();
+    }
+    let reopened = Workbook::open(&result.workbook.save().unwrap()).unwrap();
+    let revised = Workbook::open(&after).unwrap();
+    for cell in ["B1", "B2"] {
+        let got = reopened.sheet(SheetId(0)).unwrap().cell(at(cell)).unwrap();
+        let want = revised.sheet(SheetId(0)).unwrap().cell(at(cell)).unwrap();
+        assert_eq!(
+            (&got.formula, &got.value),
+            (&want.formula, &want.value),
+            "{cell}"
+        );
+    }
+    assert_eq!(
+        reopened
+            .sheet(SheetId(0))
+            .unwrap()
+            .cell(at("B1"))
+            .unwrap()
+            .value,
+        betteroffice_xlsx::CellValue::Number { value: 7.0 }
+    );
+    assert!(
+        compare_xlsx(&result.workbook.save().unwrap(), &after, &options())
+            .unwrap()
+            .proposals
+            .is_empty()
+    );
+}

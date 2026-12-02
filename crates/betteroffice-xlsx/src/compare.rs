@@ -23,7 +23,7 @@ pub struct CompareLimits {
     pub max_input_bytes: usize,
     /// Stored cells of each input, every sheet counted.
     pub max_cells: usize,
-    /// Changed cells, which is also the number of proposal edits.
+    /// Changed cells.
     pub max_changes: usize,
     /// Proposals registered on the result.
     pub max_proposals: usize,
@@ -199,6 +199,24 @@ fn validate_author(author: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The code of the builtin Text number format, under which input stays text.
+const TEXT_FORMAT: &str = "@";
+
+/// Packs each cell's edits into proposals of at most [`MAX_PROPOSAL_EDITS`], never splitting a cell.
+fn pack(cells: Vec<Vec<ProposalEditInput>>) -> Vec<Vec<Vec<ProposalEditInput>>> {
+    let mut chunks: Vec<Vec<Vec<ProposalEditInput>>> = Vec::new();
+    let mut size = 0;
+    for cell in cells {
+        if chunks.is_empty() || size + cell.len() > MAX_PROPOSAL_EDITS {
+            chunks.push(Vec::new());
+            size = 0;
+        }
+        size += cell.len();
+        chunks.last_mut().expect("a chunk was pushed").push(cell);
+    }
+    chunks
 }
 
 /// One stored cell's comparable state.
@@ -486,8 +504,10 @@ fn sheet_structure(
 
 /// Opens `original`, compares every sheet `revised` has under the same name, and registers the
 /// cell input differences as proposals by `options.author`, at most
-/// [`MAX_PROPOSAL_EDITS`] cells each and one sheet per proposal. Differences cells cannot carry
-/// are diagnostics. Proposals that read each other's cells are accepted with `force`.
+/// [`MAX_PROPOSAL_EDITS`] edits each and one sheet per proposal. A cell whose input and number
+/// format both change sets the format first, unless the revised format is Text, so it keeps the
+/// revised type. Differences cells cannot carry are diagnostics. Proposals that read each
+/// other's cells are accepted with `force`.
 pub fn compare_xlsx(
     original: &[u8],
     revised: &[u8],
@@ -573,22 +593,31 @@ pub fn compare_xlsx(
                     format!("more than {} cells differ", limits.max_changes),
                 ));
             }
-            edits.push(ProposalEditInput {
+            let number_format =
+                format_changed.then(|| format_mutation(other.model(), pair.revised, cell));
+            let edit = |input: String, number_format| ProposalEditInput {
                 sheet: pair.original,
                 cell,
-                input: new.input,
-                number_format: format_changed
-                    .then(|| format_mutation(other.model(), pair.revised, cell)),
-            });
+                input,
+                number_format,
+            };
+            edits.push(
+                if format_changed && old.input != new.input && new.format != TEXT_FORMAT {
+                    vec![edit(old.input, number_format), edit(new.input, None)]
+                } else {
+                    vec![edit(new.input, number_format)]
+                },
+            );
         }
         if !edits.is_empty() {
             sheets.push((name, edits));
         }
     }
-    let proposal_count: usize = sheets
-        .iter()
-        .map(|(_, edits)| edits.len().div_ceil(MAX_PROPOSAL_EDITS))
-        .sum();
+    let sheets: Vec<_> = sheets
+        .into_iter()
+        .map(|(name, cells)| (name, pack(cells)))
+        .collect();
+    let proposal_count: usize = sheets.iter().map(|(_, chunks)| chunks.len()).sum();
     if proposal_count > limits.max_proposals {
         return Err(limit_exceeded(
             "maxProposals",
@@ -599,29 +628,32 @@ pub fn compare_xlsx(
         ));
     }
 
+    let request = |cells: &[Vec<ProposalEditInput>]| ProposalRequest {
+        agent_id: options.author.clone(),
+        note: options.note.clone(),
+        edits: cells.concat(),
+    };
     let mut proposals = Vec::new();
-    for (name, edits) in sheets {
-        for chunk in edits.chunks(MAX_PROPOSAL_EDITS) {
-            let request = |edits: Vec<ProposalEditInput>| ProposalRequest {
-                agent_id: options.author.clone(),
-                note: options.note.clone(),
-                edits,
+    for (name, chunks) in sheets {
+        for chunk in chunks {
+            let mut refused = |cell: &[ProposalEditInput], message: String| {
+                diagnostics.push(CompareDiagnostic::CellRefused {
+                    sheet: name.clone(),
+                    cell: cell[0].cell.to_a1(),
+                    message,
+                });
             };
-            let chunk = match workbook.staged_proposal(request(chunk.to_vec()), options.calculation)
-            {
-                Ok(_) => chunk.to_vec(),
+            let chunk = match workbook.staged_proposal(request(&chunk), options.calculation) {
+                Ok(_) => chunk,
                 Err(_) => {
                     let mut accepted = Vec::new();
-                    for edit in chunk {
-                        match workbook
-                            .staged_proposal(request(vec![edit.clone()]), options.calculation)
-                        {
-                            Ok(_) => accepted.push(edit.clone()),
-                            Err(error) => diagnostics.push(CompareDiagnostic::CellRefused {
-                                sheet: name.clone(),
-                                cell: edit.cell.to_a1(),
-                                message: error.to_string(),
-                            }),
+                    for cell in chunk {
+                        match workbook.staged_proposal(
+                            request(std::slice::from_ref(&cell)),
+                            options.calculation,
+                        ) {
+                            Ok(_) => accepted.push(cell),
+                            Err(error) => refused(&cell, error.to_string()),
                         }
                     }
                     accepted
@@ -630,15 +662,11 @@ pub fn compare_xlsx(
             if chunk.is_empty() {
                 continue;
             }
-            match workbook.propose(request(chunk.clone()), options.calculation) {
+            match workbook.propose(request(&chunk), options.calculation) {
                 Ok(proposal) => proposals.push(proposal.id),
                 Err(error) => {
-                    for edit in chunk {
-                        diagnostics.push(CompareDiagnostic::CellRefused {
-                            sheet: name.clone(),
-                            cell: edit.cell.to_a1(),
-                            message: error.to_string(),
-                        });
+                    for cell in &chunk {
+                        refused(cell, error.to_string());
                     }
                 }
             }
