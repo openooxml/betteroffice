@@ -2,6 +2,7 @@ import { fontCdnCacheKey, getFontCdnConfiguration } from '../../../shared/office
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../shared/fontCdnDiagnostics';
 import { importFonts } from '../../../shared/office-session/fontModules';
 import { nonCjkScriptUnicodeRange } from '../../../shared/office-session/textScripts';
+import { runPieces } from '../../../shared/office-session/xlsxTextRuns';
 import type { SessionFailure } from '../../../shared/office-session/types';
 import {
   cellFontKey, cellScriptFamilies, cellScriptFontKey, cellScriptFontRequests,
@@ -321,6 +322,15 @@ export function createDefaultFontPainter(
       if (command.numberFormat) face.characters.add('#');
       if (command.numberFormat?.general !== undefined) for (const character of '0123456789.-E+') face.characters.add(character);
       for (const part of command.numberFormat?.parts ?? []) for (const character of part.character) face.characters.add(character);
+      // Rich-text runs paint in their own family and style (`runPieces`), so request those faces too.
+      for (const piece of runPieces(command) ?? []) {
+        if (!piece.cmd.fontFamily) continue;
+        const run = { fontFamily: piece.cmd.fontFamily, bold: piece.cmd.bold === true, italic: piece.cmd.italic === true };
+        const runKey = `${cdn}\0${cellFontKey(run.fontFamily, run.bold, run.italic)}`;
+        let runFace = faces.get(runKey);
+        if (!runFace) faces.set(runKey, runFace = { ...run, characters: new Set() });
+        for (const character of piece.text) runFace.characters.add(character);
+      }
     }
     for (const face of faces.values()) {
       if (['\t', '\n', '\f', '\r'].some((character) => face.characters.has(character))) face.characters.add(' ');

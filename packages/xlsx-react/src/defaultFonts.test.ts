@@ -676,6 +676,20 @@ test('with a font face loader, preloading leaves the face to the loader when the
   fonts.dispose();
 });
 
+test('a font face loader serves the family and style of a rich-text run', async () => {
+  const { added } = browser();
+  provider();
+  const hosted = Uint8Array.of(9).buffer;
+  const loadFontFace = mock(async (request: FontFaceRequest) => request.family === 'Brand Sans' ? hosted : null);
+  const cell = { op: 'text', fontFamily: 'Calibri', bold: false, italic: false, text: 'Plain brand',
+    runs: [{ start: 6, end: 11, fontFamily: 'Brand Sans', bold: true }] } as unknown as TextCmd;
+  await createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace })
+    .load({ width: 200, height: 100, commands: [cell] });
+  expect(loadFontFace.mock.calls).toContainEqual([{ family: 'Brand Sans', bold: true, italic: false }]);
+  expect(added.map(({ family, descriptors }) => ({ family, ...descriptors }))).toContainEqual(
+    { family: 'Brand Sans', weight: '700', style: 'normal' });
+});
+
 test('a null from the font face loader falls back to bundled and remote faces', async () => {
   const { added } = browser();
   const { remoteLoads } = provider();
