@@ -1,9 +1,11 @@
 //! Edit versions, refusals, outcomes and proposal ids shared by the format editors.
 
+mod checkpoint;
 mod failure;
 mod proposal;
 mod version;
 
+pub use checkpoint::{Checkpoint, CheckpointError, RestoreOutcome};
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
