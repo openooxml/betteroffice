@@ -182,8 +182,9 @@ pub(crate) struct PreservedSheetState {
     pub(crate) origins: Vec<Option<usize>>,
     pub(crate) shared_string_cells: Arc<Vec<xlsx_parse::SharedStringCells>>,
     /// Where each sheet's source rows and columns sit after the row and column
-    /// edits made since the package was read. `None` once an identity-less
-    /// replay replaced the model wholesale, which reserializes edited sheets.
+    /// edits made since the package was read. `None` for a sheet with no source,
+    /// or once a replay changed the structure and replaced the model wholesale,
+    /// which reserializes edited sheets.
     pub(crate) axes: Vec<Option<xlsx_parse::SheetAxes>>,
     /// Whether each sheet was added in this session, so its properties are the
     /// defaults of a new sheet rather than unknown ones.
@@ -252,6 +253,25 @@ impl PreservedSheetState {
         Arc::make_mut(&mut self.shared_string_cells).resize_with(sheets, Default::default);
         self.axes.resize(sheets, None);
         self.created.resize(sheets, false);
+    }
+
+    /// Drops shared-string provenance after identity-less replay.
+    fn forget_shared_strings(&mut self) {
+        for cells in Arc::make_mut(&mut self.shared_string_cells) {
+            cells.clear();
+        }
+    }
+
+    /// Drops source-address tracking after identity-less replay.
+    fn forget_axes(&mut self) {
+        self.axes.fill(None);
+    }
+
+    fn forget_after_replay(&mut self, previous_generation: Option<i64>, generation: i64) {
+        if previous_generation != Some(generation) {
+            self.forget_shared_strings();
+            self.forget_axes();
+        }
     }
 
     fn insert(&mut self, index: usize) {
@@ -323,18 +343,6 @@ impl PreservedSheetState {
                 _ => {}
             }
         }
-    }
-
-    /// Drops shared-string provenance after identity-less replay.
-    fn forget_shared_strings(&mut self) {
-        for cells in Arc::make_mut(&mut self.shared_string_cells) {
-            cells.clear();
-        }
-    }
-
-    /// Drops source-address tracking after identity-less replay.
-    fn forget_axes(&mut self) {
-        self.axes.fill(None);
     }
 }
 
@@ -1393,6 +1401,7 @@ impl Workbook {
         let WorkbookMode::Collaborative { structure: frozen } = &self.mode else {
             return Ok(false);
         };
+        let previous_generation = frozen.generation();
         let frozen = frozen.clone();
         let candidate =
             match self
@@ -1444,6 +1453,8 @@ impl Workbook {
         }
         self.install_model(model)?;
         self.rebase_sheet_positions(&frozen.sheet_keys, &structure.sheet_keys);
+        self.preserved
+            .forget_after_replay(Some(previous_generation), structure.generation());
         self.invalidate_sheet_info();
         self.graph = Some(graph);
         self.mark_graph_current();
@@ -1456,8 +1467,6 @@ impl Workbook {
         self.undo.clear();
         self.preserved_undo.clear();
         self.preserved_redo.clear();
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         self.authority.get_mut()?.clear_history();
         self.proposals.clear();
         self.edited_since_open = true;
@@ -1716,6 +1725,10 @@ impl Workbook {
             return Ok(MutationResult::default());
         }
 
+        let previous_generation = match &self.mode {
+            WorkbookMode::Collaborative { structure } => Some(structure.generation()),
+            WorkbookMode::Standalone => None,
+        };
         let previous_keys = self.sheet_keys();
         let new_structure = staged.structure;
         let commit_update = staged.commit_update;
@@ -1741,6 +1754,8 @@ impl Workbook {
         }
         self.install_model(model)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
+        self.preserved
+            .forget_after_replay(previous_generation, new_structure.generation());
         self.mode = WorkbookMode::Collaborative {
             structure: Box::new(new_structure),
         };
@@ -1752,8 +1767,6 @@ impl Workbook {
         self.undo.clear();
         self.preserved_undo.clear();
         self.preserved_redo.clear();
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         self.authority.get_mut()?.clear_history();
         self.edited_since_open = true;
         self.committed_changes += 1;
@@ -3581,6 +3594,7 @@ impl Workbook {
         if !structure.allows_transition(&history.structure) {
             return Err(Error::CollaborativeStructureChanged);
         }
+        let previous_generation = structure.generation();
         let new_structure = history.structure;
         let previous_keys = structure.sheet_keys.clone();
         let before = self.with_staged_model(WorkbookModel::clone);
@@ -3606,13 +3620,13 @@ impl Workbook {
         }
         self.install_model(restored)?;
         self.rebase_sheet_positions(&previous_keys, &new_structure.sheet_keys);
+        self.preserved
+            .forget_after_replay(Some(previous_generation), new_structure.generation());
         self.mode = WorkbookMode::Collaborative {
             structure: Box::new(new_structure),
         };
         self.invalidate_sheet_info();
         self.edited_since_open = true;
-        self.preserved.forget_shared_strings();
-        self.preserved.forget_axes();
         let result = match staged_calculation {
             Some((graph, recalc)) => self.adopt_calculated_preview(graph, &recalc, options),
             None => self.rebuild_and_recalculate(options),
