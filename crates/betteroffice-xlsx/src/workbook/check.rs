@@ -387,7 +387,13 @@ impl Workbook {
                     }
                 }
             }
-            y += height;
+            y = display
+                .grid
+                .row_offsets
+                .last()
+                .map(|drawn| viewport.y + drawn)
+                .filter(|next| *next > y)
+                .unwrap_or(y + height);
         }
         Ok(())
     }

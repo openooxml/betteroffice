@@ -438,3 +438,49 @@ fn a_large_rich_text_run_is_measured_in_its_own_size() {
     assert_eq!(found[0].kind, ProblemKind::TextCutOff);
     assert_eq!(a1(&found[0].anchor), "A1");
 }
+
+#[test]
+fn a_cell_on_a_band_boundary_is_reported_once() {
+    for (first_row_pt, row) in [(15.0, "101"), (22.5, "100")] {
+        let label = format!("A{row}");
+        let neighbour = format!("B{row}");
+        let mut workbook = frozen(
+            0,
+            0,
+            &[
+                ("A1", "y"),
+                (&label, "A long label that cannot fit in one default column"),
+                (&neighbour, "x"),
+                ("A400", "y"),
+            ],
+        );
+        workbook
+            .apply_ops(
+                vec![Op::SetRowHeight {
+                    sheet: SheetId(0),
+                    row: 0,
+                    height: Some(first_row_pt),
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        let found = workbook.check(CheckScope::All).unwrap();
+        let cells: Vec<_> = found.iter().map(|problem| a1(&problem.anchor)).collect();
+        assert_eq!(cells, [label.as_str()], "{found:?}");
+    }
+}
+
+#[test]
+fn a_wide_sheet_checks_every_row_of_a_band() {
+    let mut cells = vec![
+        ("A80", "A long label that cannot fit in one default column"),
+        ("B80", "x"),
+        ("A150", "y"),
+    ];
+    let far = CellRef::new(0, 4000).to_a1();
+    cells.push((&far, "x"));
+    let workbook = frozen(0, 0, &cells);
+    let found = workbook.check(CheckScope::All).unwrap();
+    let cells: Vec<_> = found.iter().map(|problem| a1(&problem.anchor)).collect();
+    assert_eq!(cells, ["A80"], "{found:?}");
+}
