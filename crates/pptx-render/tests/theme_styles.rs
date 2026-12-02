@@ -49,6 +49,7 @@ fn matrix_stroke(color: &str) -> Stroke {
         color: color.to_owned(),
         width: 3.0,
         dashed: true,
+        dash_style: Some("dash".to_owned()),
         paint: None,
         join: Some("bevel".to_owned()),
         head_end: Some(StrokeEnd {
@@ -119,6 +120,7 @@ fn theme_matrix_renders_reference_colours_indices_and_explicit_line_defaults() {
                 color: "#464646".to_owned(),
                 width: 4.0,
                 dashed: false,
+                dash_style: None,
                 paint: None,
                 join: None,
                 head_end: None,
@@ -141,6 +143,7 @@ fn placeholder_properties_outrank_shape_and_layout_style_references() {
             color: "#667788".to_owned(),
             width: 8.0,
             dashed: true,
+            dash_style: Some("dash".to_owned()),
             paint: None,
             join: Some("bevel".to_owned()),
             head_end: Some(StrokeEnd {
@@ -190,6 +193,7 @@ fn master_shapes_render_theme_fills() {
             color: "#042433".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: Some("miter".to_owned()),
             head_end: None,
@@ -212,6 +216,7 @@ fn edited_outlines_override_the_resolved_style() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(1.5),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -221,6 +226,7 @@ fn edited_outlines_override_the_resolved_style() {
             color: "#000000".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: None,
             head_end: None,
@@ -235,6 +241,7 @@ fn edited_outlines_override_the_resolved_style() {
             &ShapeStroke {
                 color: Some("#FEDCBA".to_owned()),
                 width_pt: Some(1.5),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -245,6 +252,7 @@ fn edited_outlines_override_the_resolved_style() {
             color: "#FEDCBA".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: None,
             head_end: None,

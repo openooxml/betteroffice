@@ -2926,3 +2926,44 @@ describe('font coverage before text paints', () => {
     expect(chunks.includes('.font =')).toBe(false);
   });
 });
+
+test('maps OOXML preset dash styles to distinct canvas dash patterns and resets after stroke', async () => {
+  const dashesFor = async (stroke: { dashed?: boolean; dashStyle?: string }) => {
+    const applied: number[][] = [];
+    const ctx = new Proxy(
+      { setLineDash: (pattern: number[]) => applied.push([...pattern]) } as Record<string, unknown>,
+      {
+        get: (target, key) => target[key as string] ?? (() => undefined),
+        set: (target, key, value) => { target[key as string] = value; return true; },
+      }
+    ) as unknown as CanvasRenderingContext2D;
+    const list: SlideDisplayList = {
+      contractVersion: 1,
+      width: 240,
+      height: 80,
+      primitives: [{
+        kind: 'shape',
+        objectId: 1,
+        name: 'Line',
+        x: 20,
+        y: 40,
+        w: 200,
+        h: 0,
+        geometry: 'line',
+        path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 0 }],
+        stroke: { color: '#111827', width: 3, ...stroke },
+      }],
+    };
+    await paintSlide(ctx, list, 1);
+    return applied;
+  };
+
+  expect(await dashesFor({ dashed: false })).toEqual([[]]);
+  expect(await dashesFor({ dashed: true })).toEqual([[6, 3]]);
+  expect(await dashesFor({ dashed: true, dashStyle: 'dot' })).toEqual([[3, 6]]);
+  expect(await dashesFor({ dashed: true, dashStyle: 'dash' })).toEqual([[6, 3]]);
+  expect(await dashesFor({ dashed: true, dashStyle: 'lgDash' })).toEqual([[15, 6]]);
+  expect(await dashesFor({ dashed: true, dashStyle: 'dashDot' })).toEqual([[9, 4.5, 3, 4.5]]);
+  expect(await dashesFor({ dashed: true, dashStyle: 'lgDashDotDot' })).toEqual([[15, 4.5, 3, 4.5, 3, 4.5]]);
+  expect(await dashesFor({ dashed: false, dashStyle: 'solid' })).toEqual([[]]);
+});

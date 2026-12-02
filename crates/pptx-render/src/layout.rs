@@ -2758,6 +2758,7 @@ impl<'a> LayoutBuilder<'a> {
                     paint: None,
                     width: ((stroke.width * crop.2 * f64::from(rect.w)) as f32).max(1.0),
                     dashed: false,
+                    dash_style: None,
                     head_end: None,
                     tail_end: None,
                 }),
@@ -7808,14 +7809,17 @@ fn stroke(outline: &ShapeOutline, theme: &Theme) -> Option<Stroke> {
         .filter(|width| width.is_finite() && *width >= 0.0)
         .map(|width| width as f32 / EMU_PER_CSS_PIXEL)
         .unwrap_or(1.0);
+    let dash_style = outline
+        .style
+        .as_deref()
+        .filter(|style| *style != "solid")
+        .map(str::to_owned);
     Some(Stroke {
         join: outline.join.clone(),
         color,
         width,
-        dashed: outline
-            .style
-            .as_deref()
-            .is_some_and(|style| style != "solid"),
+        dashed: dash_style.is_some(),
+        dash_style,
         paint,
         head_end: line_end(outline.head_end.as_ref(), width),
         tail_end: line_end(outline.tail_end.as_ref(), width),

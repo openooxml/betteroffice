@@ -600,6 +600,42 @@ function buildPath(
   }
 }
 
+function strokeDashPattern(stroke: Stroke): number[] {
+  const style = stroke.dashStyle;
+  const w = stroke.width;
+  if (style === 'solid') return [];
+  switch (style) {
+    case 'dot':
+    case 'sysDot':
+      return [Math.max(1, w), Math.max(2, w * 2)];
+    case 'lgDash':
+      return [Math.max(6, w * 5), Math.max(2, w * 2)];
+    case 'dashDot':
+    case 'sysDashDot':
+      return [Math.max(3, w * 3), Math.max(2, w * 1.5), Math.max(1, w), Math.max(2, w * 1.5)];
+    case 'lgDashDot':
+      return [Math.max(6, w * 5), Math.max(2, w * 1.5), Math.max(1, w), Math.max(2, w * 1.5)];
+    case 'dashDotDot':
+    case 'sysDashDotDot':
+      return [
+        Math.max(3, w * 3), Math.max(2, w * 1.5),
+        Math.max(1, w), Math.max(2, w * 1.5),
+        Math.max(1, w), Math.max(2, w * 1.5),
+      ];
+    case 'lgDashDotDot':
+      return [
+        Math.max(6, w * 5), Math.max(2, w * 1.5),
+        Math.max(1, w), Math.max(2, w * 1.5),
+        Math.max(1, w), Math.max(2, w * 1.5),
+      ];
+    case 'dash':
+    case 'sysDash':
+      return [Math.max(3, w * 2), Math.max(2, w)];
+    default:
+      return stroke.dashed ? [Math.max(3, w * 2), Math.max(2, w)] : [];
+  }
+}
+
 function strokeCurrentPath(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -610,7 +646,7 @@ function strokeCurrentPath(
 ): void {
   ctx.strokeStyle = stroke.paint ? paintStyle(ctx, stroke.paint, x, y, width, height) : stroke.color;
   ctx.lineWidth = stroke.width;
-  ctx.setLineDash(stroke.dashed ? [Math.max(3, stroke.width * 2), Math.max(2, stroke.width)] : []);
+  ctx.setLineDash(strokeDashPattern(stroke));
   ctx.lineJoin = stroke.join ?? 'miter';
   ctx.stroke();
 }

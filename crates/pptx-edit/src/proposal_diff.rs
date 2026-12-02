@@ -49,6 +49,7 @@ fn proposal_shape_changes(proposal: &Proposal, slide_id: &str) -> Vec<ProposalSh
             edit,
             ProposalEdit::AddTextBox { .. }
                 | ProposalEdit::AddShape { .. }
+                | ProposalEdit::AddLine { .. }
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::RemoveShape { .. }
                 | ProposalEdit::ReorderShape { .. }
@@ -152,6 +153,7 @@ impl DeckSession {
                     | ProposalEdit::MoveSlide { .. }
                     | ProposalEdit::AddTextBox { .. }
                     | ProposalEdit::AddShape { .. }
+                    | ProposalEdit::AddLine { .. }
                     | ProposalEdit::AddPicture { .. }
                     | ProposalEdit::RemoveShape { .. }
                     | ProposalEdit::ReorderShape { .. }
