@@ -326,6 +326,7 @@ name = "betteroffice-pptx"
 version = "0.6.0"
 dependencies = [
  "betteroffice-fonts",
+ "betteroffice-ooxml-edit",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
