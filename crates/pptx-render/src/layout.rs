@@ -806,6 +806,7 @@ impl SlideRenderer {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -880,6 +881,7 @@ impl SlideRenderer {
             },
             font_substitutions: builder.substitutions.entries,
             hit_regions: builder.hit_regions,
+            groups: builder.groups,
             autofit: builder.autofit,
         })
     }
@@ -1185,6 +1187,7 @@ pub struct RenderedSlide {
     /// Families the slide asked for that no registered face matched.
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
 }
 
@@ -1237,31 +1240,38 @@ impl RenderedSlide {
     /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
     /// applied and text overflowing the frame included; `None` for an id the slide does not show.
     pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
-        let mut bounds: Option<[f32; 4]> = None;
+        self.bounds_of(shape_id, 0)
+    }
+
+    fn bounds_of(&self, shape_id: &str, depth: usize) -> Option<[f32; 4]> {
+        let mut frames: Vec<[f32; 4]> = Vec::new();
         for region in self
             .hit_regions
             .iter()
             .filter(|region| region.shape_id == shape_id)
         {
-            let overflow = region.text.as_ref().is_some_and(|text| text.overflow);
-            for rect in [Some(region.rect), overflow.then_some(region.hit_rect)]
-                .into_iter()
-                .flatten()
-            {
-                let frame = rotated_extent(rect, region.rect, region.transform);
-                bounds = Some(match bounds {
-                    None => frame,
-                    Some(known) => {
-                        let left = known[0].min(frame[0]);
-                        let top = known[1].min(frame[1]);
-                        let right = (known[0] + known[2]).max(frame[0] + frame[2]);
-                        let bottom = (known[1] + known[3]).max(frame[1] + frame[3]);
-                        [left, top, right - left, bottom - top]
-                    }
-                });
+            frames.push(rotated_extent(region.rect, region.rect, region.transform));
+            if let Some(text) = region.text.as_ref().filter(|text| text.overflow) {
+                frames.push(rotated_extent(region.hit_rect, text.rect, text.transform));
             }
         }
-        bounds
+        if frames.is_empty()
+            && depth < 64
+            && let Some(children) = self.groups.get(shape_id)
+        {
+            frames.extend(
+                children
+                    .iter()
+                    .filter_map(|child| self.bounds_of(child, depth + 1)),
+            );
+        }
+        frames.into_iter().reduce(|known, frame| {
+            let left = known[0].min(frame[0]);
+            let top = known[1].min(frame[1]);
+            let right = (known[0] + known[2]).max(frame[0] + frame[2]);
+            let bottom = (known[1] + known[3]).max(frame[1] + frame[3]);
+            [left, top, right - left, bottom - top]
+        })
     }
 
     /// The slide-pixel rectangles, one per laid-out line, covering the text of `story_id` from
@@ -1276,7 +1286,11 @@ impl RenderedSlide {
             .filter(|text| text.story_id == story_id)
         {
             for line in &text.lines {
-                if line.end <= start && !(start == end && line.end == start) || line.start > end {
+                let nonempty = start < end;
+                if (line.end <= start && !(start == end && line.end == start))
+                    || line.start > end
+                    || (nonempty && line.start == end)
+                {
                     continue;
                 }
                 let stop = |position: u32, fallback: f32| {
@@ -2046,6 +2060,7 @@ struct LayoutBuilder<'a> {
     alt_scope: AltScope,
     title_shape: Option<String>,
     hit_regions: Vec<HitRegion>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
     substitutions: SubstitutionLog,
     shape_count: usize,
@@ -2248,6 +2263,16 @@ impl<'a> LayoutBuilder<'a> {
             let child_space = group_transform
                 .map(|transform| space.for_group(rect, transform))
                 .unwrap_or(space);
+            if self.shape_filter.is_none() {
+                self.groups.insert(
+                    shape.id.clone(),
+                    shape
+                        .children
+                        .iter()
+                        .map(|child| child.id.clone())
+                        .collect(),
+                );
+            }
             for child in &shape.children {
                 self.render_snapshot_shape(child, child_space)?;
             }
@@ -2523,6 +2548,12 @@ impl<'a> LayoutBuilder<'a> {
         if let ShapeNode::Group(group) = shape {
             let rect = space.map_transform(&group.base.transform);
             let child_space = space.for_group(rect, &group.base.transform);
+            self.groups.insert(
+                stable_id.to_owned(),
+                (0..group.children.len())
+                    .map(|index| format!("{stable_id}:{index}"))
+                    .collect(),
+            );
             for (index, child) in group.children.iter().enumerate() {
                 self.render_parsed_shape(
                     child,
@@ -12184,6 +12215,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "rotated".to_owned(),
                 rect: PxRect {
@@ -12354,6 +12386,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "mirrored".to_owned(),
                 rect: PxRect {
@@ -12449,6 +12482,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "sideways".to_owned(),
                 hit_rect: rect,
@@ -16804,6 +16838,7 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -16961,6 +16996,7 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,

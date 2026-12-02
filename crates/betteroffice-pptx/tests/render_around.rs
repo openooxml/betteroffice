@@ -178,3 +178,124 @@ fn an_unknown_anchor_is_refused() {
     });
     assert!(presentation.locate(&gone).is_err());
 }
+
+fn deck_with(content: &str) -> Presentation {
+    let parts = [
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>"#.to_owned()),
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_owned()),
+        ("ppt/presentation.xml", r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="slide"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>"#.to_owned()),
+        ("ppt/_rels/presentation.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="slide" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#.to_owned()),
+        ("ppt/slides/slide1.xml", format!(r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{content}</p:spTree></p:cSld></p:sld>"#)),
+    ];
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+        .collect();
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut presentation = Presentation::open(&bytes).unwrap();
+    for bold in [false, true] {
+        presentation
+            .register_font("Arial", bold, false, FONT)
+            .unwrap();
+    }
+    presentation
+}
+
+fn textbox(id: u32, xfrm_attrs: &str, height: u32, paragraphs: &[&str]) -> String {
+    let body: String = paragraphs
+        .iter()
+        .map(|text| {
+            format!(r#"<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>{text}</a:t></a:r></a:p>"#)
+        })
+        .collect();
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Text{id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{xfrm_attrs}><a:off x="1000000" y="2000000"/><a:ext cx="3000000" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{body}</p:txBody></p:sp>"#
+    )
+}
+
+#[test]
+fn a_group_is_located_and_cropped_through_its_children() {
+    let group = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="4000000"/><a:chOff x="0" y="0"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm></p:grpSpPr>{}</p:grpSp>"#,
+        textbox(3, "", 600_000, &["Grouped"])
+    );
+    let presentation = deck_with(&group);
+    let snapshot = presentation.snapshot().unwrap();
+    let anchor = Anchor::Shape(ShapeTarget {
+        slide_id: snapshot.slides[0].id.clone(),
+        shape_id: snapshot.slides[0].shapes[0].id.clone(),
+    });
+    let hit = presentation.locate(&anchor).unwrap().remove(0);
+    assert!(hit.bounds.width > 100.0);
+    presentation
+        .render_around(&RenderAround {
+            anchor,
+            margin: Margin::Px(4.0),
+            scale: 1.0,
+            max_width: None,
+            max_height: None,
+        })
+        .unwrap();
+}
+
+fn lines_of(presentation: &Presentation) -> Vec<(u32, u32, f32)> {
+    let rendered = presentation.render_slide(0).unwrap();
+    let json = serde_json::to_value(&rendered.display_list).unwrap();
+    let mut lines = Vec::new();
+    for primitive in json["primitives"].as_array().unwrap() {
+        for line in primitive["lines"].as_array().into_iter().flatten() {
+            lines.push((
+                line["start"].as_u64().unwrap() as u32,
+                line["end"].as_u64().unwrap() as u32,
+                line["height"].as_f64().unwrap() as f32,
+            ));
+        }
+    }
+    lines
+}
+
+#[test]
+fn a_range_ending_at_a_line_start_stays_on_its_own_lines() {
+    let presentation = deck_with(&textbox(2, "", 2_000_000, &["Alpha", "Beta"]));
+    let story = presentation.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
+        .id
+        .clone();
+    let lines = lines_of(&presentation);
+    assert!(lines.len() >= 2, "{lines:?}");
+    let (second_start, height) = (lines[1].0, lines[0].2);
+    let rendered = presentation.render_slide(0).unwrap();
+    let rects = rendered.story_bounds(&story, 0, second_start);
+    assert_eq!(rects.len(), 1, "{rects:?}");
+    assert!(rects[0][3] <= height + 0.5);
+}
+
+#[test]
+fn overflowing_text_of_a_flipped_shape_stays_inside_its_bounds() {
+    let presentation = deck_with(&textbox(
+        2,
+        r#" flipV="1""#,
+        300_000,
+        &["One", "Two", "Three", "Four"],
+    ));
+    let snapshot = presentation.snapshot().unwrap();
+    let shape = &snapshot.slides[0].shapes[0];
+    let rendered = presentation.render_slide(0).unwrap();
+    let bounds = rendered.shape_bounds(&shape.id).unwrap();
+    let story = &shape.text_stories[0];
+    let rects = rendered.story_bounds(&story.id, 0, story.length);
+    assert!(!rects.is_empty());
+    for rect in rects {
+        assert!(
+            rect[0] >= bounds[0] - 0.5 && rect[1] >= bounds[1] - 0.5,
+            "{rect:?} {bounds:?}"
+        );
+        assert!(
+            rect[0] + rect[2] <= bounds[0] + bounds[2] + 0.5,
+            "{rect:?} {bounds:?}"
+        );
+        assert!(
+            rect[1] + rect[3] <= bounds[1] + bounds[3] + 0.5,
+            "{rect:?} {bounds:?}"
+        );
+    }
+}
