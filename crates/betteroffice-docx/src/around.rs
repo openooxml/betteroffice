@@ -1,6 +1,6 @@
 //! Where an anchor lies on the pages, and a crop of a page around it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use docx_edit::structured::{
     Anchor, DocxLayoutMap, FragmentSlice, PageExportOptions, PageFragment, RevisionView,
@@ -383,13 +383,12 @@ fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<&'a Page
             ));
         }
     };
-    let mut order: Vec<&str> = Vec::new();
+    let mut order: HashMap<&str, usize> = HashMap::new();
     for (_, id) in in_story(map, &range.story).filter_map(paragraph_of) {
-        if !order.contains(&id) {
-            order.push(id);
-        }
+        let next = order.len();
+        order.entry(id).or_insert(next);
     }
-    let position = |id: &str| order.iter().position(|known| *known == id);
+    let position = |id: &str| order.get(id).copied();
     let (Some(first), Some(last)) = (position(&range.start.para_id), position(&range.end.para_id))
     else {
         return Err(Error::ParagraphNotFound(range.start.para_id.clone()));
