@@ -175,12 +175,12 @@ impl Workbook {
                 });
                 if !supplied {
                     let stand_in = match faces.first() {
+                        None if requested.trim().eq_ignore_ascii_case(EMBEDDED_FAMILY) => None,
                         None if policy == FontPolicy::Strict => {
                             return Err(Error::FontUnavailable {
                                 family: requested.trim().to_owned(),
                             });
                         }
-                        None if requested.trim().eq_ignore_ascii_case(EMBEDDED_FAMILY) => None,
                         None => Some((
                             EMBEDDED_FAMILY.to_owned(),
                             SubstitutionReason::Fallback,

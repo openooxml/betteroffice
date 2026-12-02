@@ -341,3 +341,11 @@ fn a_registered_run_font_still_needs_an_uncovered_base_font() {
     let error = render(&workbook, FontPolicy::Strict).unwrap_err();
     assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
 }
+
+#[test]
+fn strict_renders_the_embedded_carlito_face() {
+    let workbook =
+        Workbook::open_with_options(&styled_bytes("Carlito", false), &backstop_options()).unwrap();
+    let rendered = render(&workbook, FontPolicy::Strict).unwrap();
+    assert!(rendered.substitutions.is_empty());
+}
