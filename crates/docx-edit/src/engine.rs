@@ -2490,7 +2490,8 @@ fn header_footer_descriptors(
         (
             HeaderFooterKind::Header,
             HeaderFooterType::Default,
-            refs.header_default.or_else(|| first_fallback?.header_first.clone()),
+            refs.header_default
+                .or_else(|| first_fallback?.header_first.clone()),
         ),
         (
             HeaderFooterKind::Header,
@@ -2505,7 +2506,8 @@ fn header_footer_descriptors(
         (
             HeaderFooterKind::Footer,
             HeaderFooterType::Default,
-            refs.footer_default.or_else(|| first_fallback?.footer_first.clone()),
+            refs.footer_default
+                .or_else(|| first_fallback?.footer_first.clone()),
         ),
         (
             HeaderFooterKind::Footer,
