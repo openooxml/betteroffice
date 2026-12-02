@@ -277,3 +277,46 @@ fn formatting_one_sheet_leaves_the_other_untouched() {
     let found = workbook.check(CheckScope::ChangedSince(before)).unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn moving_a_cell_to_another_used_style_reports_its_problem_again() {
+    let mut workbook = workbook();
+    hashed_money(&mut workbook, "B7", "12345678901");
+    let options = CalculationOptions::default();
+    for at in ["A1", "C1"] {
+        workbook
+            .edit_cell(SheetId(0), cell(at), "1", options)
+            .unwrap();
+    }
+    workbook
+        .patch_range_style(
+            SheetId(0),
+            CellRange::new(cell("C1"), cell("C1")),
+            betteroffice_xlsx::StylePatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+            options,
+        )
+        .unwrap();
+    let sheet = workbook.sheet(SheetId(0)).unwrap();
+    let a1_cell = betteroffice_xlsx::CellState {
+        style: sheet.cell(cell("C1")).unwrap().style,
+        ..sheet.cell(cell("A1")).unwrap().into()
+    };
+    let before = workbook.version();
+    assert_eq!(workbook.check(CheckScope::All).unwrap().len(), 1);
+    workbook
+        .apply_ops(
+            vec![Op::SetCell {
+                sheet: SheetId(0),
+                at: cell("A1"),
+                cell: a1_cell,
+            }],
+            options,
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::ChangedSince(before)).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].preexisting);
+}

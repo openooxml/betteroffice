@@ -119,7 +119,7 @@ impl Workbook {
             self.hash_used_styles(sheet, &mut hasher);
             for (at, cell) in sheet.iter_cells() {
                 (at.row, at.col).hash(&mut hasher);
-                format!("{:?}{:?}", cell.value, cell.formula).hash(&mut hasher);
+                format!("{:?}{:?}{:?}", cell.value, cell.formula, cell.style).hash(&mut hasher);
                 if let CellValue::Error { value } = &cell.value {
                     let code = value.as_str().to_owned();
                     problems.push(
