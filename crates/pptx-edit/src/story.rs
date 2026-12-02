@@ -242,6 +242,9 @@ pub(crate) fn import_source_numbering_restarts(
     Ok(())
 }
 
+/// A paragraph's own properties, kept on the pilcrow that ends it.
+const PARAGRAPH_PROPERTY_KEYS: [&str; 4] = ["alignment", "level", "bulletJson", "preservedXml"];
+
 fn append_pilcrow(
     story: &TextRef,
     txn: &mut TransactionMut<'_>,
@@ -1105,6 +1108,7 @@ impl DeckSession {
         index: u32,
     ) -> EditResult<TextReceipt> {
         let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
+        let source_xml = self.source_paragraph_xml(story_id)?;
         let (story, has_fields, inherited) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
@@ -1135,10 +1139,24 @@ impl DeckSession {
             } else {
                 let sources = serde_json::to_string(&sources)
                     .map_err(|error| EditError::Json(error.to_string()))?;
-                Some((marker, properties, sources))
+                Some((marker, properties.clone(), sources))
             };
-            (story, has_fields, inherited)
+            // The leading half saves with the paragraph's own XML, kept as a
+            // template rather than a source record, so it borrows no run
+            // languages: the XML of its first source, or of the original
+            // paragraph its id names.
+            let own_xml = map_string(&properties, &txn, "preservedXml")
+                .or_else(|| sources.first().and_then(|source| source.xml.clone()))
+                .or_else(|| {
+                    map_string(&properties, &txn, PARA_ID)?
+                        .strip_prefix(&format!("para:{story_id}:"))?
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| source_xml.get(index).cloned())
+                });
+            (story, has_fields, (properties, own_xml, inherited))
         };
+        let (properties, own_xml, inherited) = inherited;
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
         let pilcrow = story.insert_embed_with_attributes(
@@ -1153,9 +1171,19 @@ impl DeckSession {
         if has_fields {
             pilcrow.insert(&mut txn, "hasFields", true);
         }
+        // The new pilcrow ends the leading half: it takes the paragraph's own
+        // properties, as the marker keeps them for the trailing half.
+        for key in PARAGRAPH_PROPERTY_KEYS {
+            if let Some(Out::Any(value)) = properties.get(&txn, key) {
+                pilcrow.insert(&mut txn, key, value);
+            }
+        }
+        if let Some(xml) = own_xml {
+            pilcrow.insert(&mut txn, "preservedXml", xml);
+        }
         if let Some((marker, properties, sources)) = inherited {
             for target in [marker, pilcrow] {
-                for key in ["alignment", "level", "bulletJson", "preservedXml"] {
+                for key in PARAGRAPH_PROPERTY_KEYS {
                     match properties.get(&txn, key) {
                         Some(Out::Any(value)) => {
                             target.insert(&mut txn, key, value);

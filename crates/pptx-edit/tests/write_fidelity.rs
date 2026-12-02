@@ -736,6 +736,61 @@ fn splitting_a_joined_paragraph_keeps_current_properties() {
 }
 
 #[test]
+fn splitting_a_paragraph_keeps_its_properties_on_both_halves() {
+    let original = concat!(
+        r#"<a:p><a:pPr algn="ctr" lvl="1" marL="1234"><a:spcBef><a:spcPts val="1200"/></a:spcBef>"#,
+        r#"<a:buChar char="*"/></a:pPr><a:r><a:t>First</a:t></a:r></a:p>"#,
+    );
+    // In the middle, at the end as Enter at a bullet's end does, and at the
+    // end again, splitting the leading half of an earlier split.
+    for (splits, text) in [
+        (&[2][..], "Fi\nrst"),
+        (&[5], "First\n"),
+        (&[5, 5], "First\n\n"),
+    ] {
+        let at = splits[0];
+        let mut source = fixture_parts(256);
+        let slide = source
+            .iter_mut()
+            .find(|(path, _)| path == "ppt/slides/slide2.xml")
+            .unwrap();
+        slide.1 = slide
+            .1
+            .replace("<a:p><a:r><a:t>Second</a:t></a:r></a:p>", original);
+        let deck = DeckSession::open(&zip(source), 22).unwrap();
+        let story = replacement_story(&deck);
+        let before = story.paragraphs[0].clone();
+        assert_eq!(before.level, 1);
+
+        for &at in splits {
+            deck.insert_paragraph_break(&context(), &story.id, at)
+                .unwrap();
+        }
+
+        let split = replacement_story(&deck);
+        assert_eq!(split.plain_text(), text);
+        for paragraph in &split.paragraphs {
+            assert_eq!(paragraph.alignment, before.alignment, "split at {at}");
+            assert_eq!(paragraph.level, before.level, "split at {at}");
+            assert_eq!(paragraph.bullet_json, before.bullet_json, "split at {at}");
+        }
+        let saved = deck.save().unwrap();
+        let xml = part_text(&parts(&saved), "ppt/slides/slide2.xml");
+        let halves = splits.len() + 1;
+        assert_eq!(xml.matches(r#"marL="1234""#).count(), halves, "{xml}");
+        assert_eq!(
+            xml.matches(r#"<a:spcPts val="1200"/>"#).count(),
+            halves,
+            "{xml}"
+        );
+        let reopened = DeckSession::open(&saved, 23).unwrap();
+        for paragraph in &replacement_story(&reopened).paragraphs {
+            assert_eq!(paragraph.level, before.level, "reopened, split at {at}");
+        }
+    }
+}
+
+#[test]
 fn duplicating_a_joined_story_keeps_its_paragraph_properties_and_sources() {
     let deck = DeckSession::open(&replacement_source(&["First", "Second"]), 18).unwrap();
     let story = replacement_story(&deck);
