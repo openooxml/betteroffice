@@ -1,9 +1,13 @@
 //! Edit versions, refusals, outcomes and proposal ids shared by the format editors.
 
+mod dry_run;
 mod failure;
 mod proposal;
 mod version;
 
+pub use dry_run::{
+    Absent, DryRun, DryRunOptions, MAX_STEP_CHANGES, StepOutcome, TextChange, too_many_matches,
+};
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
