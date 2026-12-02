@@ -68,9 +68,10 @@
 //!
 //! # Tabs, fields, images, list markers
 //!
-//! Tab widths resolve against the 720-twip grid overlaid with the
-//! paragraph's declared stops; `end` and `center` stops subtract the width
-//! of the runs that follow the tab. Field runs measure their `fallback`
+//! Tab widths resolve against the `w:defaultTabStop` grid (defaulting to
+//! 720 twips) overlaid with the paragraph's declared stops; `end` and `center`
+//! stops subtract the width of the runs that follow the tab. Field runs measure
+//! their `fallback`
 //! text (`"1"` when absent or empty) at the run's family, size, bold and
 //! italic, with no caps and no letter spacing.
 //!
