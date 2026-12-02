@@ -759,8 +759,8 @@ struct Planned {
     /// Fills the copy of the step's control that another story reading its part holds; it
     /// has no preview or receipt of its own.
     companion: bool,
-    /// The text a text step replaces and the text it writes in its place.
-    text_change: Option<(String, String)>,
+    /// The text each place of the step replaces and the text it writes in its place.
+    text_changes: Vec<(String, String)>,
 }
 
 impl Planned {
@@ -1417,7 +1417,7 @@ fn plan_selection<T: ReadTxn>(
         }
     };
     Ok(Planned {
-        text_change: Some((replaced, written)),
+        text_changes: vec![(replaced, written)],
         index,
         story,
         target: resolved,
@@ -1524,7 +1524,10 @@ fn plan_insert_paragraphs<T: ReadTxn>(
     }
     let count = records.len() as u32;
     Ok(Planned {
-        text_change: None,
+        text_changes: records
+            .iter()
+            .map(|record| (String::new(), record.text.clone()))
+            .collect(),
         index,
         story: target.story.clone(),
         target: requested,
@@ -1821,7 +1824,10 @@ fn plan_delete_paragraphs<T: ReadTxn>(
         return Err(unsupported("a comment is anchored in the span", &requested));
     }
     Ok(Planned {
-        text_change: None,
+        text_changes: span
+            .iter()
+            .map(|paragraph| (paragraph.text.clone(), String::new()))
+            .collect(),
         index,
         story: story_id.to_owned(),
         target: requested,
@@ -1931,7 +1937,7 @@ fn plan_style<T: ReadTxn>(
     )
     .map_err(|message| unsupported(message, &requested))?;
     Ok(Planned {
-        text_change: None,
+        text_changes: Vec::new(),
         index,
         story: target.story.clone(),
         target: requested,
@@ -2257,6 +2263,10 @@ fn plan_control<T: ReadTxn>(
             resolved: resolved.clone(),
             source,
             unchanged,
+            before: match &target.control.value {
+                ControlValue::Text { text } => text.clone(),
+                ControlValue::Unavailable { .. } => String::new(),
+            },
             text: text.clone(),
             patch,
             drop_value: target
@@ -2286,6 +2296,8 @@ struct Fill<'a> {
     resolved: EditTarget,
     source: &'a SourceMetadata,
     text: String,
+    /// The control's text before the fill.
+    before: String,
     patch: Vec<(String, yrs::Any)>,
     unchanged: bool,
     drop_value: bool,
@@ -2310,6 +2322,14 @@ impl Fill<'_> {
 
     fn placeholder(&self) -> bool {
         self.record.control.metadata.showing_placeholder
+    }
+
+    fn text_changes(&self) -> Vec<(String, String)> {
+        if self.unchanged {
+            Vec::new()
+        } else {
+            vec![(self.before.clone(), self.text.clone())]
+        }
     }
 
     fn writable<T: ReadTxn>(
@@ -2379,6 +2399,7 @@ fn plan_inline_fill<T: ReadTxn>(
         Some(inline_content(&fill.text, &attrs))
     };
     let control = fill.resolved_control();
+    let text_changes = fill.text_changes();
     let effect = (content.is_some() || !fill.patch.is_empty() || fill.drop_value).then(|| {
         Effect::Control(ControlFill::Inline {
             raw,
@@ -2388,7 +2409,7 @@ fn plan_inline_fill<T: ReadTxn>(
         })
     });
     Ok(Planned {
-        text_change: None,
+        text_changes,
         index: fill.index,
         story,
         target: fill.resolved,
@@ -2553,6 +2574,7 @@ fn plan_block_fill<T: ReadTxn>(
         }
     }
     let control = fill.resolved_control();
+    let text_changes = fill.text_changes();
     let parent = fill.record.story.clone();
     let changes_content = !paragraphs.is_empty() || remove.is_some() || insert.is_some();
     let effect = (changes_content || !fill.patch.is_empty() || fill.drop_value).then(|| {
@@ -2568,7 +2590,7 @@ fn plan_block_fill<T: ReadTxn>(
         })
     });
     Ok(Planned {
-        text_change: None,
+        text_changes,
         index: fill.index,
         story: child.to_owned(),
         target: fill.resolved,
@@ -2654,7 +2676,7 @@ fn plan_section<T: ReadTxn>(
     let append = plan.append.is_some();
     let changed = !plan.paragraphs.is_empty() || plan.final_properties.is_some();
     Ok(Planned {
-        text_change: None,
+        text_changes: Vec::new(),
         index,
         story: "body".to_owned(),
         target: requested,
@@ -2849,7 +2871,7 @@ fn plan_format<T: ReadTxn>(
         ));
     }
     Ok(Planned {
-        text_change: None,
+        text_changes: Vec::new(),
         index,
         story,
         target: EditTarget::Range(selection.range()),
@@ -4335,7 +4357,7 @@ mod direct_tests {
             source: EditSource::Host,
             direct: true,
             steps: vec![Planned {
-                text_change: None,
+                text_changes: Vec::new(),
                 index: 0,
                 story: "body".to_owned(),
                 target: EditTarget::Range(text_range("body", "p", 0, "p", 5)),

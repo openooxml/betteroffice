@@ -13,6 +13,7 @@ fn package() -> Vec<u8> {
     let body = [
         r#"<w:p w14:paraId="1A000001" w14:textId="2B000001"><w:r><w:rPr><w:b/></w:rPr><w:t>Alpha bold</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="1A000005" w14:textId="2B000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000009" w14:textId="2B000009"><w:r><w:t>Zeta tail</w:t></w:r></w:p>"#,
     ]
     .concat();
     let parts = [
@@ -158,4 +159,74 @@ fn a_batch_that_changes_nothing_would_not_apply() {
     assert!(dry.steps[0].changes.is_empty());
     assert!(dry.affected.is_empty());
     assert_eq!(dry.save_report.unwrap().bytes, document.save().unwrap());
+}
+
+fn delete_first_two() -> Value {
+    json!({
+        "op": "deleteParagraphs",
+        "story": "body",
+        "firstParaId": "1A000001",
+        "lastParaId": "1A000005",
+    })
+}
+
+#[test]
+fn deleting_paragraphs_lists_each_removed_text() {
+    let document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([delete_first_two()]));
+    let dry = document
+        .dry_run(&batch, &DryRunOptions::default())
+        .unwrap()
+        .unwrap();
+    assert!(dry.would_apply);
+    let step = &dry.steps[0];
+    assert_eq!(step.matches, 2);
+    let changes: Vec<_> = step
+        .changes
+        .iter()
+        .map(|change| (change.before.as_str(), change.after.as_str()))
+        .collect();
+    assert_eq!(changes, [("Alpha bold", ""), ("Epsilon plain", "")]);
+    assert!(!step.truncated);
+}
+
+#[test]
+fn inserting_paragraphs_lists_each_new_text() {
+    let document = Document::open(&package()).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000005" },
+            "at": "end",
+            "paragraphs": [{ "text": "One" }, { "text": "Two" }],
+        }]),
+    );
+    let dry = document
+        .dry_run(&batch, &DryRunOptions::default())
+        .unwrap()
+        .unwrap();
+    let step = &dry.steps[0];
+    assert_eq!(step.matches, 2);
+    let changes: Vec<_> = step
+        .changes
+        .iter()
+        .map(|change| (change.before.as_str(), change.after.as_str()))
+        .collect();
+    assert_eq!(changes, [("", "One"), ("", "Two")]);
+}
+
+#[test]
+fn paragraph_changes_respect_max_changes() {
+    let document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([delete_first_two()]));
+    let options = DryRunOptions {
+        max_changes: 1,
+        ..DryRunOptions::default()
+    };
+    let dry = document.dry_run(&batch, &options).unwrap().unwrap();
+    let step = &dry.steps[0];
+    assert_eq!(step.matches, 2);
+    assert_eq!(step.changes.len(), 1);
+    assert!(step.truncated);
 }

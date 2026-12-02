@@ -37,8 +37,8 @@ impl EditingDoc {
             .iter()
             .filter(|planned| !planned.companion)
             .map(|planned| {
-                let changes = planned
-                    .text_change
+                let changes: Vec<_> = planned
+                    .text_changes
                     .iter()
                     .filter(|_| options.text && planned.effect.is_some())
                     .map(|(before, after)| TextChange {
@@ -47,12 +47,12 @@ impl EditingDoc {
                         after: after.clone(),
                     })
                     .collect();
-                StepOutcome::capped(
-                    planned.index,
-                    u32::from(changing(planned.index)),
-                    changes,
-                    options.change_cap(),
-                )
+                let matches = match planned.text_changes.len() {
+                    _ if planned.effect.is_none() => 0,
+                    0 => u32::from(changing(planned.index)),
+                    count => count as u32,
+                };
+                StepOutcome::capped(planned.index, matches, changes, options.change_cap())
             })
             .collect();
         let affected = plan
