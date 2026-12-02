@@ -656,6 +656,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "betteroffice-wasm-no-js-tests"
+version = "0.6.0"
+dependencies = [
+ "betteroffice-docx",
+ "betteroffice-docx-edit",
+ "betteroffice-opc",
+ "sha2",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "betteroffice-xlsx"
 version = "0.6.0"
 dependencies = [

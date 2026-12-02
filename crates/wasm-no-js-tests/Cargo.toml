@@ -1,0 +1,21 @@
+[package]
+name = "betteroffice-wasm-no-js-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+description = "Runs open, edit and save of every native facade where no JavaScript host exists."
+
+[lib]
+doc = false
+
+[dev-dependencies]
+betteroffice-docx = { workspace = true, default-features = false }
+docx-edit.workspace = true
+ooxml-opc.workspace = true
+sha2 = "0.10"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
