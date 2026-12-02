@@ -1,3 +1,5 @@
+#![cfg(feature = "fonts")]
+
 use betteroffice_docx::fonts::FontSubstitution;
 use betteroffice_docx::{
     Document, FontPolicy, OpenOptions, PngTarget, RenderOptions, RenderedPage, SubstitutionReason,
@@ -160,5 +162,126 @@ fn fonts_used_reports_the_scripts_of_each_family() {
             .iter()
             .any(|script| script.starts_with("cjk")),
         "{needs:?}"
+    );
+}
+
+#[test]
+fn strict_after_a_fallback_render_still_refuses() {
+    let document = no_fonts();
+    render(&document, FontPolicy::Fallback).unwrap();
+    let error = render(&document, FontPolicy::Strict).unwrap_err();
+    assert!(
+        error.to_string().starts_with("missing font chain for `"),
+        "{error}"
+    );
+    let again = render(&document, FontPolicy::Fallback).unwrap();
+    assert_eq!(again.substitutions.len(), 3);
+}
+
+fn east_asian_docx() -> Vec<u8> {
+    let parts = ooxml_opc::unzip_parts(&docx()).unwrap();
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|(name, bytes)| {
+            if name == "word/document.xml" {
+                let xml = String::from_utf8(bytes).unwrap();
+                let start = xml.find("<w:p ").unwrap();
+                let end = xml.rfind("</w:body>").unwrap();
+                let body = r#"<w:p w14:paraId="33333333"><w:r><w:rPr><w:rFonts w:hAnsi="Calibri" w:eastAsia="SimSun"/></w:rPr><w:t>日本語</w:t></w:r></w:p>"#;
+                (
+                    name,
+                    format!("{}{}{}", &xml[..start], body, &xml[end..]).into_bytes(),
+                )
+            } else {
+                (name, bytes)
+            }
+        })
+        .collect();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_run_counts_for_the_family_its_text_uses() {
+    let options = OpenOptions {
+        font_source: betteroffice_docx::fonts::FontSource::Backstop,
+        ..OpenOptions::default()
+    };
+    let document = Document::open_with_options(&east_asian_docx(), &options).unwrap();
+    let rendered = render(&document, FontPolicy::Fallback).unwrap();
+    let runs = |family: &str| {
+        rendered
+            .substitutions
+            .iter()
+            .find(|entry| entry.requested == family)
+            .map(|entry| entry.runs)
+    };
+    assert_eq!(runs("SimSun"), Some(1), "{:?}", rendered.substitutions);
+    assert_eq!(
+        runs("Calibri").unwrap_or(0),
+        0,
+        "{:?}",
+        rendered.substitutions
+    );
+}
+
+fn text_page(family: &str) -> betteroffice_docx::DisplayList {
+    serde_json::from_value(serde_json::json!({
+        "contractVersion": 1,
+        "pages": [{
+            "pageIndex": 0,
+            "width": 64,
+            "height": 32,
+            "primitives": [{
+                "kind": "text",
+                "text": "Ao",
+                "x": 2,
+                "baselineY": 20,
+                "width": 24,
+                "font": format!("400 16px {family}, sans-serif"),
+                "color": "#101010"
+            }]
+        }]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn concurrent_display_list_renders_report_their_own_substitutions() {
+    let document = no_fonts();
+    let options = RenderOptions::default();
+    std::thread::scope(|scope| {
+        for family in ["Alpha Face", "Beta Face"] {
+            let (document, options) = (&document, &options);
+            scope.spawn(move || {
+                let page = text_page(family);
+                for _ in 0..40 {
+                    let rendered = document
+                        .render_display_list_png_with_options(&page, 0, options)
+                        .unwrap();
+                    let listed: Vec<_> = rendered
+                        .substitutions
+                        .iter()
+                        .map(|entry| entry.requested.as_str())
+                        .collect();
+                    assert_eq!(listed, [family]);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_display_list_strict_after_fallback_refuses() {
+    let document = no_fonts();
+    let page = text_page("Alpha Face");
+    document.render_display_list_png(&page, 0).unwrap();
+    let strict = RenderOptions {
+        fonts: FontPolicy::Strict,
+        ..RenderOptions::default()
+    };
+    assert!(
+        document
+            .render_display_list_png_with_options(&page, 0, &strict)
+            .is_err()
     );
 }

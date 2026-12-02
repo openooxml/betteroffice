@@ -938,9 +938,11 @@ fn collect_paragraph_font_requirements(
         let mut characters: [FontCharacters; 4] =
             std::array::from_fn(|_| FontCharacters::default());
         let mut slot_use = FontSlotUse::default();
+        let mut slot_seen = [false; 4];
         for (ch, slot) in
             ooxml_text::font_slot_characters(content, complex_script && text.is_some(), hint)
         {
+            slot_seen[slot] = true;
             if text.is_some() {
                 slot_use.east_asia |= slot == 2;
                 slot_use.complex_script |= slot == 3;
@@ -1009,9 +1011,6 @@ fn collect_paragraph_font_requirements(
             run_family
         };
         collector.reach(unnamed, bold, italic, scripts);
-        if text.is_some() {
-            collector.count_run(unnamed, bold, italic);
-        }
         // An empty text run takes its metrics from the run's family alone.
         collector.reach(run_family, bold, italic, scripts);
         if slot_use.east_asia {
@@ -1056,6 +1055,28 @@ fn collect_paragraph_font_requirements(
                 (bold, italic)
             };
             collector.characters(family, bold, italic, characters);
+        }
+        if text.is_some() {
+            let mut drawn: Vec<(String, bool, bool)> = Vec::new();
+            for slot in (0..4).filter(|slot| slot_seen[*slot]) {
+                let selected = slots.and_then(|slots| match slot {
+                    0 => slots.ascii.as_deref(),
+                    1 => slots.h_ansi.as_deref(),
+                    2 => slots.east_asia.as_deref(),
+                    _ => slots.cs.as_deref(),
+                });
+                let family = selected.unwrap_or(text_unnamed);
+                let (bold, italic) = if slot == 3 {
+                    (cs_bold, cs_italic)
+                } else {
+                    (bold, italic)
+                };
+                let key = (family.to_lowercase(), bold, italic);
+                if !drawn.contains(&key) {
+                    collector.count_run(family, bold, italic);
+                    drawn.push(key);
+                }
+            }
         }
     }
     if let Some(attrs) = &paragraph.attrs
