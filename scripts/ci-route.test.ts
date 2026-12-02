@@ -7,8 +7,8 @@ import { BATCH_RUNS, LABEL, ROUTER, allocate, parseGroups, route, share } from '
 
 const script = fileURLToPath(new URL('./ci-route.mjs', import.meta.url));
 const REPOSITORY = 'openooxml/betteroffice';
-const CI_GROUPS = 'packages python native_viewer package_tests:4:self rust:2:self';
-const E2E_GROUPS = 'browser:6:self corpus:self';
+const CI_GROUPS = 'packages python native_viewer package_tests:2:self rust:self';
+const E2E_GROUPS = 'browser:4:self corpus:self';
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 
 const job = (status: string, label: string) => ({ status, labels: [label] });
@@ -44,7 +44,7 @@ function actions(
 }
 
 const env = (extra: Record<string, string> = {}) => ({
-  ROUTE_GROUPS: 'packages python package_tests:4 rust',
+  ROUTE_GROUPS: 'packages python package_tests:2 rust',
   GITHUB_REPOSITORY: REPOSITORY,
   GH_TOKEN: 'token',
   BO_CI_RUNNER: '',
@@ -54,10 +54,10 @@ const env = (extra: Record<string, string> = {}) => ({
 
 describe('runner routing', () => {
   test('groups parse in order with their slot counts and reject malformed entries', () => {
-    expect(parseGroups(' packages  package_tests:4\nbrowser:6:self corpus:self ')).toEqual([
+    expect(parseGroups(' packages  package_tests:2\nbrowser:4:self corpus:self ')).toEqual([
       { name: 'packages', slots: 1, selfHostedFirst: false },
-      { name: 'package_tests', slots: 4, selfHostedFirst: false },
-      { name: 'browser', slots: 5, selfHostedFirst: true },
+      { name: 'package_tests', slots: 2, selfHostedFirst: false },
+      { name: 'browser', slots: 4, selfHostedFirst: true },
       { name: 'corpus', slots: 1, selfHostedFirst: true },
     ]);
     for (const bad of ['rust:0', 'rust:x', 'rust:1.5:self', 'rust:-1', 'rust::self', 'Rust', 'package-tests', 'a:1:2', 'a:1:self:extra']) {
@@ -66,17 +66,17 @@ describe('runner routing', () => {
   });
 
   test('allocation fills free GitHub-hosted slots first fit, in order', () => {
-    const groups = parseGroups('packages python package_tests:4 rust');
-    expect(allocate(groups, 7)).toEqual({ packages: LABEL, python: LABEL, package_tests: LABEL, rust: LABEL });
+    const groups = parseGroups('packages python package_tests:2 rust');
+    expect(allocate(groups, 5)).toEqual({ packages: LABEL, python: LABEL, package_tests: LABEL, rust: LABEL });
     expect(allocate(groups, 3)).toEqual({ packages: LABEL, python: LABEL, package_tests: '', rust: LABEL });
     expect(allocate(groups, 0)).toEqual({ packages: '', python: '', package_tests: '', rust: '' });
   });
 
   test('self-hosted-first groups can claim slots after hosted-first groups when saturated', () => {
-    const groups = parseGroups('browser:6:self packages corpus:self python');
-    expect(allocate(groups, 7)).toEqual({ browser: '', packages: LABEL, corpus: '', python: LABEL });
-    expect(allocate(groups, 6, true)).toEqual({ browser: '', packages: LABEL, corpus: LABEL, python: LABEL });
-    expect(allocate(groups, 7, true)).toEqual({ browser: LABEL, packages: LABEL, corpus: '', python: LABEL });
+    const groups = parseGroups('browser:4:self packages corpus:self python');
+    expect(allocate(groups, 6)).toEqual({ browser: '', packages: LABEL, corpus: '', python: LABEL });
+    expect(allocate(groups, 5, true)).toEqual({ browser: '', packages: LABEL, corpus: LABEL, python: LABEL });
+    expect(allocate(groups, 6, true)).toEqual({ browser: LABEL, packages: LABEL, corpus: '', python: LABEL });
   });
 
   test('decision table', async () => {
@@ -85,10 +85,8 @@ describe('runner routing', () => {
     const cases = [
       [0, false, hostedFirst],
       [0, true, { ...hostedFirst, package_tests: LABEL, rust: LABEL }],
-      [11, true, { ...hostedFirst, package_tests: LABEL }],
-      [13, true, { ...hostedFirst, rust: LABEL }],
       [14, false, hostedFirst],
-      [14, true, hostedFirst],
+      [14, true, { ...hostedFirst, rust: LABEL }],
       [18, false, selfHosted],
       [18, true, selfHosted],
     ] as const;
@@ -252,14 +250,14 @@ describe('runner routing', () => {
   test('ROUTE_PEER_GROUPS scales free slots down to this workflow share', async () => {
     const runs = { 1: Array(15).fill(job('in_progress', 'ubuntu-latest')) };
     const { fetchImpl } = actions(runs);
-    expect(await route(env({ ROUTE_PEER_GROUPS: 'browser:6 corpus' }), fetchImpl)).toMatchObject({
+    expect(await route(env({ ROUTE_PEER_GROUPS: 'browser:2 corpus' }), fetchImpl)).toMatchObject({
       busy: 15,
       routes: { packages: LABEL, python: '', package_tests: '', rust: '' },
     });
   });
 
   test('the workflow share includes self-hosted-first demand only when saturated', async () => {
-    const jobs = Array.from({ length: 14 }, () => job('in_progress', LABEL));
+    const jobs = Array.from({ length: 13 }, () => job('in_progress', LABEL));
     const settings = env({ ROUTE_GROUPS: CI_GROUPS, ROUTE_PEER_GROUPS: E2E_GROUPS });
     const available = actions({ 1: jobs });
     const saturated = actions({ 1: [...jobs, queuedFor(180)] });
