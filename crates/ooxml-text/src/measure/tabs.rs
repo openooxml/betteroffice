@@ -33,6 +33,7 @@ use super::input::TabStopIn;
 pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
 /// Two positions closer than this count as the same stop.
 const STOP_COINCIDENCE_TWIPS: f32 = 20.0;
+const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 /// A pen this close to a stop rests *on* it: an `end` stop parks the pen exactly
 /// on itself, and the twips-px-twips round trip in f32 reads a whisker short.
 /// The observed error is 1e-4 twips and authored stops are whole twips apart,
@@ -177,6 +178,18 @@ pub(super) fn calculate_tab_width(
     else {
         return TabAdvance::start(default_grid_advance(current_x_px));
     };
+
+    let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
+    if matches!(kind, StopKind::End | StopKind::Decimal)
+        && overshoot_twips > 0.0
+        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS
+    {
+        let width = available_width_px - following_width_px;
+        return TabAdvance {
+            width: width.max(0.0),
+            reserves_following: width >= 0.0,
+        };
+    }
 
     let mut width = twips_to_px(pos) - current_x_px;
     match kind {

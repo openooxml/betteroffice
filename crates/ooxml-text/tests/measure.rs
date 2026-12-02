@@ -1812,6 +1812,74 @@ fn field_wraps_whole_and_anchors_after_tabs() {
     );
 }
 
+const TOC_LINE_WIDTH_TWIPS: u32 = 8788;
+const TOC_LINE_WIDTH_PX: f64 = TOC_LINE_WIDTH_TWIPS as f64 / 15.0;
+
+fn measure_tabbed_field(alignment: &str, overshoot_twips: u32) -> Value {
+    measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "field", "fallback": "0" }
+            ],
+            "attrs": { "tabs": [{ "val": alignment, "pos": TOC_LINE_WIDTH_TWIPS + overshoot_twips, "leader": "dot" }] }
+        }),
+        TOC_LINE_WIDTH_PX,
+    )
+    .unwrap()
+}
+
+#[test]
+fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
+    let right = measure_tabbed_field("right", 0);
+    assert_eq!(spans(&right), vec![(0, 0, 2, 1)]);
+    approx(
+        right["lines"][0]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX,
+        "right tab anchors the field at the edge",
+    );
+
+    let decimal = measure_tabbed_field("decimal", 0);
+    assert_eq!(spans(&decimal), vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]);
+    approx(
+        decimal["lines"][1]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX,
+        "decimal tab takes the full span to the edge",
+    );
+}
+
+#[test]
+fn right_tab_thirty_twips_past_the_line_edge_still_wraps_the_field() {
+    let v = measure_tabbed_field("right", 30);
+    assert_eq!(spans(&v), vec![(0, 0, 1, 1), (2, 0, 2, 1)]);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX + 30.0 / 15.0 - W0,
+        "right tab anchors against the authored stop",
+    );
+}
+
+#[test]
+fn tabs_just_past_the_line_edge_keep_the_field_on_the_line() {
+    for alignment in ["right", "end", "decimal"] {
+        for overshoot_twips in [1, 20] {
+            let v = measure_tabbed_field(alignment, overshoot_twips);
+            assert_eq!(
+                spans(&v),
+                vec![(0, 0, 2, 1)],
+                "{alignment} tab, {overshoot_twips} twips past the edge"
+            );
+            approx(
+                v["lines"][0]["width"].as_f64().unwrap(),
+                TOC_LINE_WIDTH_PX,
+                "tab and field reach the line edge",
+            );
+        }
+    }
+}
+
 // ---- list markers -------------------------------------------------------
 //
 // Marker footprints are hand-computed from the marker-width
