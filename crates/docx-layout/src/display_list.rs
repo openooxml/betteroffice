@@ -3030,9 +3030,11 @@ pub(super) struct ShapeStrokeIn {
 
 impl ShapeStrokeIn {
     fn painted(&self) -> Option<(&str, f64)> {
-        let color = self.color.as_deref()?;
         let width = self.width.unwrap_or(1.0);
-        (width > 0.0).then_some((color, width))
+        if width <= 0.0 {
+            return None;
+        }
+        Some((self.color.as_deref().unwrap_or("#000000"), width))
     }
 }
 
@@ -19185,25 +19187,28 @@ mod tests {
                 text["x"].as_f64().unwrap(),
                 text["baselineY"].as_f64().unwrap(),
                 shape["stroke"]["width"].as_f64(),
+                shape["stroke"]["color"].as_str().map(str::to_owned),
                 !shape["strokePaint"].is_null(),
             )
         };
 
         let baseline = render(Value::Null);
-        let (_, text_x, baseline_y, _, _) = baseline;
-        assert_eq!(baseline, (1, 23.0, baseline_y, None, false));
-        assert_eq!(render(json!({"width": 4})), baseline);
+        let (_, text_x, baseline_y, ..) = baseline;
+        assert_eq!(baseline, (1, 23.0, baseline_y, None, None, false));
         assert_eq!(render(json!({"color": "#000000", "width": 0})), baseline);
-        assert_eq!(
-            render(json!({"color": "#000000", "width": 4})),
-            (
-                2,
-                text_x + 2.0,
-                num_f64(&px(baseline_y + 2.0)),
-                Some(4.0),
-                true,
-            )
-        );
+        for stroke in [json!({"width": 4}), json!({"color": "#000000", "width": 4})] {
+            assert_eq!(
+                render(stroke),
+                (
+                    2,
+                    text_x + 2.0,
+                    num_f64(&px(baseline_y + 2.0)),
+                    Some(4.0),
+                    Some("#000000".to_owned()),
+                    true,
+                )
+            );
+        }
         assert_eq!(
             render(json!({"color": "#000000"})),
             (
@@ -19211,6 +19216,7 @@ mod tests {
                 text_x + 0.5,
                 num_f64(&px(baseline_y + 0.5)),
                 Some(1.0),
+                Some("#000000".to_owned()),
                 true,
             )
         );

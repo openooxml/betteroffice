@@ -3,4 +3,4 @@
 "@betteroffice/rust-crates": patch
 ---
 
-Fixes DOCX text boxes to suppress `beforeAuto` spacing on the first paragraph, inset text by half the outline width, and clip overflow when `autoFit` is `none`.
+DOCX text boxes suppress `beforeAuto` spacing on the first paragraph and inset text by half the width of any painted outline.
