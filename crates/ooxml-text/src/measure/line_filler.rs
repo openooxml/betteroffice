@@ -554,12 +554,24 @@ impl Filler<'_> {
                 0.0
             }
             + line_x;
-        tabs::calculate_tab_width(
+        let full_width = if is_first_line {
+            self.p.first_line_width
+        } else {
+            self.p.body_width
+        };
+        let line_edge_is_paragraph_edge = self.cur.left_offset == 0.0
+            && self.cur.right_offset == 0.0
+            && self.cur.available == full_width
+            && self.cur.segment_zones.as_deref().is_none_or(
+                |segments| matches!(segments, [segment] if segment.available_width == full_width),
+            );
+        tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
+            line_edge_is_paragraph_edge,
         )
     }
 

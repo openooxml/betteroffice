@@ -616,6 +616,13 @@ pub fn compute_list_rendering(
                 .unwrap_or_else(|| "decimal".to_owned()),
         );
     }
+    if level.is_lgl == Some(true) {
+        for format in &mut level_num_fmts {
+            if format != "none" && !format.starts_with("decimal") {
+                *format = "decimal".to_owned();
+            }
+        }
+    }
     let instance = numbering.get_instance(num_id);
     let level_override = instance
         .and_then(|instance| instance.level_overrides.as_deref())
@@ -849,6 +856,17 @@ mod tests {
             render_list_marker(&rendering.marker, &[2, 7], &rendering.level_num_fmts),
             "II.007"
         );
+    }
+
+    #[test]
+    fn legal_numbering_writes_every_level_in_arabic() {
+        let numbering = parse(
+            r#"<w:numbering><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="chineseCountingThousand"/><w:lvlText w:val="第%1章"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:isLgl/><w:lvlText w:val="%1.%2"/></w:lvl></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#,
+        );
+        let chapter = compute_list_rendering(Some(2.0), Some(0.0), &numbering).unwrap();
+        assert_eq!(chapter.level_num_fmts, ["chineseCountingThousand"]);
+        let section = compute_list_rendering(Some(2.0), Some(1.0), &numbering).unwrap();
+        assert_eq!(section.level_num_fmts, ["decimal", "decimal"]);
     }
 
     #[test]
