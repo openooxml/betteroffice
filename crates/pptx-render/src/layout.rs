@@ -1233,6 +1233,124 @@ impl RenderedSlide {
     }
 }
 
+impl RenderedSlide {
+    /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
+    /// applied and text overflowing the frame included; `None` for an id the slide does not show.
+    pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
+        let mut bounds: Option<[f32; 4]> = None;
+        for region in self
+            .hit_regions
+            .iter()
+            .filter(|region| region.shape_id == shape_id)
+        {
+            let overflow = region.text.as_ref().is_some_and(|text| text.overflow);
+            for rect in [Some(region.rect), overflow.then_some(region.hit_rect)]
+                .into_iter()
+                .flatten()
+            {
+                let frame = rotated_extent(rect, region.rect, region.transform);
+                bounds = Some(match bounds {
+                    None => frame,
+                    Some(known) => {
+                        let left = known[0].min(frame[0]);
+                        let top = known[1].min(frame[1]);
+                        let right = (known[0] + known[2]).max(frame[0] + frame[2]);
+                        let bottom = (known[1] + known[3]).max(frame[1] + frame[3]);
+                        [left, top, right - left, bottom - top]
+                    }
+                });
+            }
+        }
+        bounds
+    }
+
+    /// The slide-pixel rectangles, one per laid-out line, covering the text of `story_id` from
+    /// `start` to `end`, narrowed to the caret stops on the first and last line.
+    pub fn story_bounds(&self, story_id: &str, start: u32, end: u32) -> Vec<[f32; 4]> {
+        let (start, end) = (start.min(end), start.max(end));
+        let mut rects = Vec::new();
+        for text in self
+            .hit_regions
+            .iter()
+            .filter_map(|region| region.text.as_ref())
+            .filter(|text| text.story_id == story_id)
+        {
+            for line in &text.lines {
+                if line.end <= start && !(start == end && line.end == start) || line.start > end {
+                    continue;
+                }
+                let stop = |position: u32, fallback: f32| {
+                    line.caret_stops
+                        .iter()
+                        .find(|stop| stop.position == position)
+                        .map_or(fallback, |stop| stop.x)
+                };
+                let left = if start > line.start {
+                    stop(start, line.x)
+                } else {
+                    line.x
+                };
+                let right = if end < line.end {
+                    stop(end, line.x + line.width)
+                } else {
+                    line.x + line.width
+                };
+                let (left, right) = (left.min(right), left.max(right));
+                rects.push(rotated_extent(
+                    PxRect {
+                        x: left,
+                        y: line.y,
+                        w: right - left,
+                        h: line.height,
+                    },
+                    text.rect,
+                    text.transform,
+                ));
+            }
+        }
+        rects
+    }
+}
+
+/// The axis-aligned extent of `rect` turned by `transform` about its center.
+fn rotated_extent(rect: PxRect, pivot: PxRect, transform: Transform) -> [f32; 4] {
+    if transform.rotation_deg == 0.0 {
+        return [rect.x, rect.y, rect.w, rect.h];
+    }
+    let (center_x, center_y) = (pivot.x + pivot.w / 2.0, pivot.y + pivot.h / 2.0);
+    let (sin, cos) = fmath::sin_cosf(transform.rotation_deg.to_radians());
+    let corners = [
+        (rect.x, rect.y),
+        (rect.x + rect.w, rect.y),
+        (rect.x, rect.y + rect.h),
+        (rect.x + rect.w, rect.y + rect.h),
+    ]
+    .map(|(x, y)| {
+        let (dx, dy) = (x - center_x, y - center_y);
+        (
+            center_x + dx * cos - dy * sin,
+            center_y + dx * sin + dy * cos,
+        )
+    });
+    let left = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::INFINITY, f32::min);
+    let top = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::INFINITY, f32::min);
+    let right = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    [left, top, right - left, bottom - top]
+}
+
 fn slide_theme_part<'a>(
     package: &'a PptxPackage,
     master: Option<&SlideMaster>,
