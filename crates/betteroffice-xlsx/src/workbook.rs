@@ -3917,18 +3917,16 @@ impl Workbook {
             self.preserved.origins.get(index).copied().flatten(),
             self.preserved.axes.get(index).and_then(Option::as_ref),
         ) {
-            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => {
-                package
-                    .source_print_custom_rows(origin)
-                    .map(|(family, rows)| {
-                        let custom = move |row| {
-                            axes.rows
-                                .source(row)
-                                .is_some_and(|source| rows.contains(&source))
-                        };
-                        (family, custom)
-                    })
-            }
+            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => package
+                .source_print_custom_rows(origin)
+                .map(|(family, rows)| {
+                    let custom = move |row| {
+                        axes.rows
+                            .source(row)
+                            .is_some_and(|source| rows.contains(&source))
+                    };
+                    (family, custom)
+                }),
             _ => None,
         };
         let use_source_row_rules = source_row_rules.is_some();

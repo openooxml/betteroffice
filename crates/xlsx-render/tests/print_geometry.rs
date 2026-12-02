@@ -116,6 +116,34 @@ fn print_keeps_metrics_defaults_when_the_arial_10_rule_does_not_apply() {
 }
 
 #[test]
+fn print_default_row_heights_with_larger_fonts() {
+    for (family, size, stored, default_pt) in [
+        ("Calibri", 11.0, true, 13.0),
+        ("Calibri", 11.0, false, 15.0),
+        ("Arial", 12.0, false, 15.0),
+    ] {
+        let mut styles = styles("Arial", &[10.0, size]);
+        styles.fonts[1].name = Some(family.into());
+        let mut sheet = sheet(15.0);
+        number(&mut sheet, 0, Some(1));
+        number(&mut sheet, 2, Some(0));
+        if stored {
+            sheet.row_heights.insert(0, 20.0);
+        }
+
+        let grid = GridGeometry::for_print_with_custom_rows(
+            &sheet,
+            &styles,
+            &metrics("Arial", 10.0, 15.0),
+            Some(("Arial", |_| false)),
+        );
+        assert_pt(row_pt(&grid, 1), default_pt);
+        assert_pt(row_pt(&grid, 2), default_pt);
+        assert_pt(row_pt(&grid, 0), if stored { 20.0 } else { default_pt });
+    }
+}
+
+#[test]
 fn print_shrinks_a_calibri_default_row_well_below_the_font() {
     for (declared, printed) in [(11.25, 10.0), (12.0, 11.0), (12.5, 12.0), (12.75, 12.0)] {
         let styles = styles("Calibri", &[11.0]);

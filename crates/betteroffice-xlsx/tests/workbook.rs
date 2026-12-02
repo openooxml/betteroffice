@@ -15117,7 +15117,15 @@ fn print_display_list_refits_high_unpinned_arial_10_defaults() {
     for (family, size, declared, format_attrs, sheet_pr, page_setup, expected) in [
         ("Arial", 10.0, 15.0, "", "", "", 13.0),
         ("Arial", 10.0, 15.0, r#" customHeight="1""#, "", "", 15.0),
-        ("Arial", 10.0, 15.0, "", "", r#"<pageSetup scale="75"/>"#, 15.0),
+        (
+            "Arial",
+            10.0,
+            15.0,
+            "",
+            "",
+            r#"<pageSetup scale="75"/>"#,
+            15.0,
+        ),
         (
             "Arial",
             10.0,
@@ -15149,6 +15157,55 @@ fn print_display_list_refits_high_unpinned_arial_10_defaults() {
             &parts,
             &metrics,
             &[("A1", expected), ("A2", stored), ("A3", expected)],
+        );
+    }
+}
+
+#[test]
+fn print_display_list_default_row_heights_with_larger_fonts() {
+    let metrics = betteroffice_xlsx::PrintMetrics {
+        default_row_height_pt: 15.0,
+        font_size_pt: 10.0,
+        font_family: "Arial".into(),
+        ..calibri_print_metrics()
+    };
+    for (row_attrs, first_pt, default_pt) in [(r#" ht="20""#, 20.0, 13.0), ("", 15.0, 15.0)] {
+        let xml = format!(
+            concat!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+                r#"<sheetFormatPr defaultRowHeight="15"/><sheetData>"#,
+                r#"<row r="1"{}><c r="A1" s="1"><v>1</v></c></row>"#,
+                r#"<row r="2"/>"#,
+                r#"<row r="3"><c r="A3" s="0"><v>1</v></c></row>"#,
+                "</sheetData></worksheet>",
+            ),
+            row_attrs,
+        );
+        let mut parts = synthetic_print_parts("Arial", 10.0, &xml);
+        let (_, styles) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/styles.xml")
+            .unwrap();
+        *styles = String::from_utf8(std::mem::take(styles))
+            .unwrap()
+            .replace(
+                concat!(
+                    r#"<cellXfs count="1">"#,
+                    r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                    "</cellXfs>",
+                ),
+                concat!(
+                    r#"<cellXfs count="2">"#,
+                    r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/>"#,
+                    r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                    "</cellXfs>",
+                ),
+            )
+            .into_bytes();
+        assert_synthetic_print_heights_with_metrics(
+            &parts,
+            &metrics,
+            &[("A2", default_pt), ("A3", default_pt), ("A1", first_pt)],
         );
     }
 }

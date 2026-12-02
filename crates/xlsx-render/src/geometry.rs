@@ -172,29 +172,29 @@ impl RowFit {
         default_pt: f64,
         normal: NormalFace<'_>,
         source_normal_family: Option<&str>,
-    ) -> f64 {
+    ) -> (f64, Option<f64>) {
         let Self::Print { dpi } = self else {
-            return default_pt;
+            return (default_pt, None);
         };
         let unpinned = sheet
             .format
             .default_row_height_pt
             .filter(|_| !sheet.format.custom_height);
         let natural = self.natural(normal.size_pt);
+        let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
+            natural
+        } else {
+            self.stored(default_pt, None)
+        };
         if source_normal_family == Some("Arial")
             && normal.size_pt == 10.0
             && let Some(declared) = unpinned
             && declared - natural > 1.0 + 1e-9
             && default_pt - natural > 1.0 + 1e-9
         {
-            return natural;
+            return (height, Some(natural));
         }
-        let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
-            natural
-        } else {
-            self.stored(default_pt, None)
-        };
-        if source_normal_family == Some("Calibri")
+        let height = if source_normal_family == Some("Calibri")
             && let Some(declared) = unpinned
             && natural - declared > 1.0 + 1e-9
             && let shrunk = ((declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0) - 0.5 - 1e-9)
@@ -206,7 +206,8 @@ impl RowFit {
             height.min(shrunk)
         } else {
             height
-        }
+        };
+        (height, None)
     }
 }
 
@@ -353,23 +354,25 @@ fn stored_height_scale(sheet: &Sheet, normal: NormalFace<'_>, fit: RowFit) -> Op
     (fitted.is_finite() && fitted > 0.0 && scales).then_some(fitted / declared)
 }
 
+fn autofit_font_size(styles: &Stylesheet, style: Option<u32>, normal: NormalFace<'_>) -> f64 {
+    style
+        .and_then(|style| styles.font_for(style))
+        .and_then(|font| font.size_pt)
+        .filter(|pt| pt.is_finite() && *pt > 0.0)
+        .unwrap_or(normal.size_pt)
+}
+
 /// the height a cell's font contributes to row autofit, if any: a declared
 /// `defaultRowHeight` makes every styled cell count on screen, otherwise only
 /// fonts taller than the sheet default grow a row; in print only a font larger
 /// than the normal one does.
 fn autofit_height(
-    styles: &Stylesheet,
-    style: Option<u32>,
+    size: f64,
     default_pt: f64,
     cached_default: bool,
     normal: NormalFace<'_>,
     fit: RowFit,
 ) -> Option<f64> {
-    let size = style
-        .and_then(|style| styles.font_for(style))
-        .and_then(|font| font.size_pt)
-        .filter(|pt| pt.is_finite() && *pt > 0.0)
-        .unwrap_or(normal.size_pt);
     let height = fit.natural(size);
     let grows = match fit {
         RowFit::Screen => cached_default || height > default_pt,
@@ -399,12 +402,12 @@ pub fn autofit_relevant(
         .format
         .default_row_height_pt
         .unwrap_or(DEFAULT_ROW_HEIGHT_PT);
+    let normal = NormalFace::from_styles(styles);
     autofit_height(
-        styles,
-        style,
+        autofit_font_size(styles, style, normal),
         default_pt,
         sheet.format.default_row_height_pt.is_some(),
-        NormalFace::from_styles(styles),
+        normal,
         RowFit::Screen,
     )
     .is_some()
@@ -506,28 +509,40 @@ fn taller(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 fn autofit_rows(
     sheet: &Sheet,
     styles: &Stylesheet,
-    default_pt: f64,
+    (default_pt, arial_default_pt): (f64, Option<f64>),
     normal: NormalFace<'_>,
     column_px: impl Fn(ColId) -> f32,
     inset: TextInset,
     fit: RowFit,
-) -> BTreeMap<RowId, f64> {
+) -> (f64, BTreeMap<RowId, f64>) {
     xlsx_model::open_timing! {
         let _timing = xlsx_model::open_timing::span("style_autofit");
     }
     let mut fitted = BTreeMap::new();
     if sheet.format.custom_height {
-        return fitted;
+        return (default_pt, fitted);
     }
+    let provisional_pt = arial_default_pt.unwrap_or(default_pt);
     let cached_default = fit == RowFit::Screen && sheet.format.default_row_height_pt.is_some();
+    let mut has_taller_font = false;
+    let mut font_height = |row, style| {
+        let size = autofit_font_size(styles, style, normal);
+        if arial_default_pt.is_some()
+            && !has_taller_font
+            && size > normal.size_pt
+            && !sheet.row_hidden(row)
+        {
+            has_taller_font = true;
+        }
+        autofit_height(size, provisional_pt, cached_default, normal, fit)
+    };
     for &row in sheet.row_styles.keys() {
         xlsx_model::open_timing! {
             xlsx_model::open_timing::count("style_autofit_rows", 1);
         }
         if !sheet.row_heights.contains_key(&row)
             && let Some(style) = missing_row_style(sheet, row)
-            && let Some(height) =
-                autofit_height(styles, Some(style), default_pt, cached_default, normal, fit)
+            && let Some(height) = font_height(row, Some(style))
         {
             fitted.insert(row, height);
         }
@@ -540,24 +555,34 @@ fn autofit_rows(
         }
         #[cfg(feature = "test-counters")]
         AUTOFIT_CELL_VISITS.set(AUTOFIT_CELL_VISITS.get().wrapping_add(1));
-        if sheet.row_heights.contains_key(&at.row) || spanned.contains(&(at.row, at.col)) {
+        if sheet.row_heights.contains_key(&at.row) {
+            continue;
+        }
+        let spans_rows = spanned.contains(&(at.row, at.col));
+        if spans_rows && arial_default_pt.is_none() {
             continue;
         }
         let style = sheet.effective_style(at);
+        let height = font_height(at.row, style);
+        if spans_rows {
+            continue;
+        }
         let wrapped = wrapped_height(styles, style, cell, column_px(at.col), inset, normal, fit)
-            .filter(|height| cached_default || *height > default_pt)
+            .filter(|height| cached_default || *height > provisional_pt)
             .filter(|_| !anchors.contains(&(at.row, at.col)));
-        if let Some(height) = taller(
-            autofit_height(styles, style, default_pt, cached_default, normal, fit),
-            wrapped,
-        ) {
+        if let Some(height) = taller(height, wrapped) {
             let entry = fitted.entry(at.row).or_insert(height);
             if height > *entry {
                 *entry = height;
             }
         }
     }
-    fitted
+    if has_taller_font {
+        fitted.retain(|_, height| *height > default_pt);
+        (default_pt, fitted)
+    } else {
+        (provisional_pt, fitted)
+    }
 }
 
 /// the anchors of the sheet's merges, only those spanning rows when `spanning`.
@@ -1031,7 +1056,7 @@ impl GridGeometry {
         let inset = TextInset::of(fit, normal);
         #[cfg(feature = "test-counters")]
         GEOMETRY_CONSTRUCTIONS.set(GEOMETRY_CONSTRUCTIONS.get().wrapping_add(1));
-        let default_row_pt = fit.default_row(
+        let row_defaults = fit.default_row(
             sheet,
             declared_row_pt,
             normal,
@@ -1040,11 +1065,6 @@ impl GridGeometry {
         let shrink_custom_row = match source_row_rules {
             Some(("Calibri", custom)) => Some(custom),
             _ => None,
-        };
-        let default_row_px = if sheet.format.zero_height {
-            0.0
-        } else {
-            row_pt_to_px(default_row_pt)
         };
         let scale = stored_height_scale(sheet, normal, fit);
         let columns: Vec<_> = sheet
@@ -1062,15 +1082,20 @@ impl GridGeometry {
             })
             .collect();
         let columns = Sizes::from_values(xlsx_model::MAX_COLS, default_col_px, &columns);
-        let fitted = autofit_rows(
+        let (default_row_pt, fitted) = autofit_rows(
             sheet,
             styles,
-            default_row_pt,
+            row_defaults,
             normal,
             |col| columns.width(col),
             inset,
             fit,
         );
+        let default_row_px = if sheet.format.zero_height {
+            0.0
+        } else {
+            row_pt_to_px(default_row_pt)
+        };
         let sized: std::collections::BTreeSet<_> = sheet
             .row_heights
             .keys()
@@ -1146,8 +1171,7 @@ impl GridGeometry {
             if !sheet.format.custom_height && !sheet.row_heights.contains_key(&row) {
                 fitted = missing_row_style(sheet, row).and_then(|style| {
                     autofit_height(
-                        styles,
-                        Some(style),
+                        autofit_font_size(styles, Some(style), normal),
                         default_pt,
                         sheet.format.default_row_height_pt.is_some(),
                         normal,
@@ -1175,8 +1199,7 @@ impl GridGeometry {
                     .filter(|_| !self.anchors.contains(&(at.row, at.col)));
                     if let Some(height) = taller(
                         autofit_height(
-                            styles,
-                            style,
+                            autofit_font_size(styles, style, normal),
                             default_pt,
                             cached_default,
                             normal,
