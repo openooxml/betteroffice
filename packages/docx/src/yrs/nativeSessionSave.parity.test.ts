@@ -63,11 +63,11 @@ const SWEEP: Record<string, string[]> = {
     'comments',
   ],
   'content-controls': [
-    'body paragraph # holding unprojected StoriesAux/blockSdt',
-    'body paragraph # holding unprojected StoriesAux/blockSdt',
-    'body paragraph # holding unprojected StoriesAux/blockSdt',
-    'body paragraph # holding unprojected StoriesAux/blockSdt',
-    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected Fields/sdt',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Fields/sdt',
+    'body paragraph # holding unprojected Fields/sdt',
+    'body paragraph # holding unprojected Markers/ins',
   ],
   'field-code-marks': [
     'body paragraph # holding unprojected Markers/ins',
@@ -162,10 +162,10 @@ const SWEEP: Record<string, string[]> = {
   ],
   'tables': [
     'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Tables/table',
-    'body paragraph # holding unprojected Tables/table',
+    'saved',
+    'body paragraph # holding unprojected Markers/ins',
     'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Tables/table',
+    'an edit inside a table cell or content control',
   ],
   'tracked-changes': [
     'body paragraph # holding unprojected Markers/ins',
