@@ -2485,12 +2485,12 @@ fn header_footer_descriptors(
     refs: HeaderFooterRefs,
 ) -> [(HeaderFooterKind, HeaderFooterType, Option<String>); 6] {
     let title_page = section.title_pg;
+    let first_fallback = section.header_footer_refs.as_ref().filter(|_| !title_page);
     [
         (
             HeaderFooterKind::Header,
             HeaderFooterType::Default,
-            refs.header_default
-                .or_else(|| (!title_page).then_some(refs.header_first.clone()).flatten()),
+            refs.header_default.or_else(|| first_fallback?.header_first.clone()),
         ),
         (
             HeaderFooterKind::Header,
@@ -2505,8 +2505,7 @@ fn header_footer_descriptors(
         (
             HeaderFooterKind::Footer,
             HeaderFooterType::Default,
-            refs.footer_default
-                .or_else(|| (!title_page).then_some(refs.footer_first.clone()).flatten()),
+            refs.footer_default.or_else(|| first_fallback?.footer_first.clone()),
         ),
         (
             HeaderFooterKind::Footer,
@@ -8034,6 +8033,9 @@ impl EngineSession {
                 return serde_json::to_string(self.pagination.borrow().layout.as_ref().unwrap())
                     .map_err(|error| format!("serialize: {error}"));
             }
+            if story == "body" {
+                self.remove_inherited_first_ref_copies(&mut regions);
+            }
             headers_footers = self.measure_header_footer_payload(
                 &mut input,
                 &regions,
@@ -9039,6 +9041,9 @@ impl EngineSession {
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let cached_page_totals = request.cached_page_totals;
         let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
+        if body_story.as_deref() == Some("body") {
+            self.remove_inherited_first_ref_copies(&mut regions);
+        }
         let request_options = input.options.clone();
         let mut parsed_render_env = if render_env.is_null() {
             None
@@ -11111,6 +11116,67 @@ impl EngineSession {
             content.measures = measures;
         }
         Ok(separator_heights)
+    }
+
+    fn remove_inherited_first_ref_copies(&self, regions: &mut DocumentRegions) {
+        let count = regions.sections.len();
+        let mut resident_sections = None;
+        for index in (1..count).rev() {
+            let (prior, following) = regions.sections.split_at_mut(index);
+            let section = &mut following[0];
+            if section.title_pg || section.properties.is_none() {
+                continue;
+            }
+            let (Some(previous), Some(refs)) = (
+                prior[index - 1].header_footer_refs.as_ref(),
+                section.header_footer_refs.as_mut(),
+            ) else {
+                continue;
+            };
+            for (reference, previous, default, key) in [
+                (
+                    &mut refs.header_first,
+                    &previous.header_first,
+                    &refs.header_default,
+                    "headerReferences",
+                ),
+                (
+                    &mut refs.footer_first,
+                    &previous.footer_first,
+                    &refs.footer_default,
+                    "footerReferences",
+                ),
+            ] {
+                let Some(r_id) = reference
+                    .as_ref()
+                    .filter(|r_id| default.is_none() && Some(*r_id) == previous.as_ref())
+                else {
+                    continue;
+                };
+                let sections =
+                    resident_sections.get_or_insert_with(|| self.doc.list_sections().ok());
+                let Some(sections) = sections
+                    .as_ref()
+                    .filter(|sections| (sections.len()..=sections.len() + 1).contains(&count))
+                else {
+                    return;
+                };
+                let Some(section) = sections.get(index).or_else(|| sections.last()) else {
+                    return;
+                };
+                let contains_first = |properties: &serde_json::Value| {
+                    properties[key].as_array().is_some_and(|references| {
+                        references.iter().any(|reference| {
+                            reference["type"] == "first"
+                                && reference["rId"].as_str() == Some(r_id.as_str())
+                        })
+                    })
+                };
+                if contains_first(&section.resolved) && !contains_first(&section.authored) {
+                    *reference = None;
+                }
+            }
+        }
     }
 
     /// Whether a section from `from` on shows a header or footer, as measuring
