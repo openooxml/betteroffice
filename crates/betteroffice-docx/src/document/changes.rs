@@ -213,8 +213,12 @@ impl Actor {
         Self(clients)
     }
 
+    /// The one client behind the step, when the step establishes exactly one.
     fn client(&self) -> Option<u64> {
-        self.0.first().copied()
+        match self.0.as_slice() {
+            [client] => Some(*client),
+            _ => None,
+        }
     }
 }
 

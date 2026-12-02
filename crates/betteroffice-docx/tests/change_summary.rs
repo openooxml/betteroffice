@@ -297,3 +297,28 @@ fn a_two_peer_summary_attributes_each_change_to_its_peer() {
     assert_eq!(client("1A000002"), Some(7));
     assert_eq!(client("1A000006"), Some(8));
 }
+
+#[test]
+fn an_update_carrying_two_peers_credits_neither() {
+    let source = package();
+    let mut left = Document::open_collaborative(&source, 7).unwrap();
+    let mut right = Document::open_collaborative(&source, 8).unwrap();
+    let mut relay = Document::open_collaborative(&source, 9).unwrap();
+    edit(&mut left, json!([replace("1A000002", "Left opening")]));
+    edit(&mut right, json!([replace("1A000006", "Right closing")]));
+    let to_left = right
+        .encode_diff_v1(&left.encode_state_vector_v1().unwrap())
+        .unwrap();
+    left.apply_update_v1(&to_left).unwrap();
+    let before = relay.version();
+    let both = left
+        .encode_diff_v1(&relay.encode_state_vector_v1().unwrap())
+        .unwrap();
+    assert!(relay.apply_update_v1(&both).unwrap());
+    let summary = relay
+        .changes_since(&before, &SummaryOptions::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.items.len(), 2);
+    assert!(summary.items.iter().all(|item| item.client_id.is_none()));
+}
