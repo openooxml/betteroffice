@@ -3,13 +3,16 @@
 #[cfg(feature = "render-path-counter")]
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+#[cfg(feature = "render-path-counter")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use docx_layout::display_list::DisplayList;
 use docx_parse::notes::Note;
 use docx_parse::s9::S9SectionWire;
 use docx_raster::{
-    ImageCache, ImageMap, ImageScope, RenderResources, RenderedPage, scoped_image_key,
+    ImageCache, ImageMap, ImageScope, RenderResources, RenderedPage, SkippedPicture,
+    scoped_image_key,
 };
 use serde_json::{Number, Value, json};
 
@@ -68,6 +71,75 @@ impl ImageRegistry {
         }
         self.entries.insert(key, bytes.to_vec());
         Ok(())
+    }
+}
+
+/// One layout of a document state: every page's display list and the layout pages as JSON.
+pub(crate) struct CachedLayout {
+    pub(crate) display_list: DisplayList,
+    pub(crate) pages: Vec<Value>,
+    pub(crate) depth: usize,
+    skips: OnceLock<Vec<PageSkips>>,
+}
+
+/// What painting a page left undrawn.
+pub(crate) struct PageSkips {
+    pub(crate) pictures: Vec<SkippedPicture>,
+    pub(crate) effects: BTreeMap<String, usize>,
+}
+
+impl CachedLayout {
+    fn new(display_list: DisplayList, pages: Vec<Value>, depth: usize) -> Self {
+        Self {
+            display_list,
+            pages,
+            depth,
+            skips: OnceLock::new(),
+        }
+    }
+
+    /// What each page left undrawn, painted once per layout through `paint`.
+    pub(crate) fn skips(
+        &self,
+        paint: impl Fn(usize) -> Result<RenderedPage>,
+    ) -> Result<&[PageSkips]> {
+        if let Some(skips) = self.skips.get() {
+            return Ok(skips);
+        }
+        let skips = (0..self.display_list.pages.len())
+            .map(|index| {
+                paint(index).map(|rendered| PageSkips {
+                    pictures: rendered.skipped_pictures,
+                    effects: rendered.skipped_effects,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(self.skips.get_or_init(|| skips))
+    }
+}
+
+/// The layout of the document's current version, which `check` and `render_png` share, keyed by
+/// `Document::generation`; registering a font or an image clears it, as layout and painting read them.
+#[derive(Default)]
+pub(crate) struct LayoutCache {
+    slot: Mutex<Option<(u64, Arc<CachedLayout>)>>,
+    #[cfg(feature = "render-path-counter")]
+    passes: AtomicUsize,
+    #[cfg(feature = "render-path-counter")]
+    model_passes: AtomicUsize,
+}
+
+impl LayoutCache {
+    pub(crate) fn clear(&mut self) {
+        *self.slot.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn peek(&self, generation: u64) -> Option<Arc<CachedLayout>> {
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*slot {
+            Some((cached, layout)) if *cached == generation => Some(Arc::clone(layout)),
+            _ => None,
+        }
     }
 }
 
@@ -166,16 +238,117 @@ fn layout_package(model: &DocumentModel) -> Result<Value> {
 impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            if !self.renders_from_model() {
-                return self.render_png_saved(target, options);
-            }
             validate_scale(options)?;
+            if let Some(layout) = self.layout_cache.peek(self.generation) {
+                return self.render_cached(&layout, target, options);
+            }
+            if !self.renders_from_model() {
+                let layout = self.layout_cached()?;
+                return self.render_cached(&layout, target, options);
+            }
             let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
                 return self.render_png_saved(target, options);
             };
             #[cfg(feature = "render-path-counter")]
             MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
             rendered
+        })
+    }
+
+    fn render_cached(
+        &self,
+        layout: &CachedLayout,
+        target: PngTarget,
+        options: &RenderOptions,
+    ) -> Result<RenderedPage> {
+        docx_parse::nesting::with_nesting_stack(layout.depth, || {
+            self.render_display_list_scaled(&layout.display_list, target.page, options.scale)
+        })
+    }
+
+    /// The layout of the current version, computed once per version. Shared by `check`,
+    /// `render_png` and any later reader of the pages (`locate`, `render_around`).
+    pub(crate) fn layout_cached(&self) -> Result<Arc<CachedLayout>> {
+        let mut slot = self
+            .layout_cache
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((generation, layout)) = &*slot
+            && *generation == self.generation
+        {
+            return Ok(Arc::clone(layout));
+        }
+        let layout = Arc::new(self.layout_current()?);
+        *slot = Some((self.generation, Arc::clone(&layout)));
+        Ok(layout)
+    }
+
+    /// Lays out an unedited document under default limits from the model. Any edit lays out
+    /// from a save: after an edit the model can differ from the saved parts (a session edit
+    /// drops page breaks of untouched paragraphs, a logged edit changes shape descriptions).
+    fn layout_current(&self) -> Result<CachedLayout> {
+        #[cfg(feature = "render-path-counter")]
+        self.layout_cache.passes.fetch_add(1, Ordering::Relaxed);
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if self.renders_from_model()
+                && let Ok(layout) = self.layout_from_model()
+            {
+                #[cfg(feature = "render-path-counter")]
+                self.layout_cache
+                    .model_passes
+                    .fetch_add(1, Ordering::Relaxed);
+                return Ok(layout);
+            }
+            let bytes = self.save()?;
+            let (display_list, pages, depth) = self.display_list_of_bytes(&bytes)?;
+            Ok(CachedLayout::new(display_list, pages, depth))
+        })
+    }
+
+    fn layout_from_model(&self) -> Result<CachedLayout> {
+        let package = layout_package(self.model())?;
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            self.envelope(),
+            self.original_parts.clone(),
+            self.source_bytes(),
+            self.source_depth,
+        )
+        .map_err(render_error)?;
+        let depth = self.source_depth;
+        let (display_list, pages) = self.layout_seeded(&engine, &package, depth)?;
+        Ok(CachedLayout::new(display_list, pages, depth))
+    }
+
+    /// How many layouts this document has computed, and how many of those read the model.
+    // Test hook; not part of the stable API.
+    #[cfg(feature = "render-path-counter")]
+    #[doc(hidden)]
+    pub fn layout_passes(&self) -> (usize, usize) {
+        (
+            self.layout_cache.passes.load(Ordering::Relaxed),
+            self.layout_cache.model_passes.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The layout of the current version through a save and a parse, bypassing the cache.
+    // Test hook; not part of the stable API.
+    #[doc(hidden)]
+    pub fn layout_saved(&self) -> Result<(DisplayList, Vec<Value>)> {
+        let bytes = self.save()?;
+        let (display_list, pages, _) = self.display_list_of_bytes(&bytes)?;
+        Ok((display_list, pages))
+    }
+
+    /// The layout of the current version from the model, bypassing the cache.
+    // Test hook; not part of the stable API.
+    #[doc(hidden)]
+    pub fn layout_model(&self) -> Result<(DisplayList, Vec<Value>)> {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let layout = self.layout_from_model()?;
+            Ok((layout.display_list, layout.pages))
         })
     }
 
@@ -257,25 +430,35 @@ impl Document {
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, bytes, depth)
                 .map_err(render_error)?;
-            let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
-                let output = engine
-                    .layout_document_with_regions_json(request)
-                    .map_err(render_error)?;
-                let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
-                    .map_err(|error| match error {
-                        docx_parse::ParseError::Canonical(message) => Error::Render(message),
-                        error => error.into(),
-                    })?;
-                output["fontChains"] = json!(chains);
-                let pages = output["layout"]["pages"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let display_list =
-                    docx_layout::build_display_list_from_layout(output).map_err(Error::Render)?;
-                Ok((display_list, pages))
-            })?;
-            Ok((display_list.0, display_list.1, depth))
+            let (display_list, pages) = self.layout_seeded(&engine, &package, depth)?;
+            Ok((display_list, pages, depth))
+        })
+    }
+
+    /// Every page of the seeded `engine` laid out, as a display list and as the layout's pages.
+    fn layout_seeded(
+        &self,
+        engine: &docx_edit::EngineSession,
+        package: &Value,
+        depth: usize,
+    ) -> Result<(DisplayList, Vec<Value>)> {
+        self.seeded_display_list(engine, package, |request, chains| {
+            let output = engine
+                .layout_document_with_regions_json(request)
+                .map_err(render_error)?;
+            let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
+                .map_err(|error| match error {
+                    docx_parse::ParseError::Canonical(message) => Error::Render(message),
+                    error => error.into(),
+                })?;
+            output["fontChains"] = json!(chains);
+            let pages = output["layout"]["pages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let display_list =
+                docx_layout::build_display_list_from_layout(output).map_err(Error::Render)?;
+            Ok((display_list, pages))
         })
     }
 
@@ -346,6 +529,7 @@ impl Document {
         rel_id: &str,
         bytes: &[u8],
     ) -> Result<()> {
+        self.layout_cache.clear();
         self.images.register(scope, rel_id, bytes)
     }
 

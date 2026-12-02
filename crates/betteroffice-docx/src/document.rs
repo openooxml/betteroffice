@@ -86,7 +86,7 @@ pub struct Document {
     /// Pending proposals of this replica, which collaboration never syncs.
     proposals: docx_edit::ProposalStore,
     version_nonce: u64,
-    generation: u64,
+    pub(crate) generation: u64,
     pub(crate) check_history: ooxml_edit::CheckHistory<docx_edit::structured::Anchor>,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
@@ -98,6 +98,8 @@ pub struct Document {
     pub(crate) font_manager: FontManager,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+    #[cfg(feature = "raster")]
+    pub(crate) layout_cache: crate::render::LayoutCache,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -226,6 +228,8 @@ impl Document {
                 font_manager,
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
+                #[cfg(feature = "raster")]
+                layout_cache: crate::render::LayoutCache::default(),
             };
             let mut document = document;
             document.version_nonce = session::version_nonce(&document.seed);

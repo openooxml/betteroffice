@@ -82,7 +82,7 @@ fn paragraph_anchor(attrs: &DocAttrs, stories: &Stories) -> Anchor {
 impl Document {
     /// Layout problems of the laid-out pages: tables and images wider than the text area,
     /// pictures and effects the renderer could not draw, and, under `ChangedSince`, a changed
-    /// page count. Reads the saved bytes of the current state; the document and its version
+    /// page count. Lays out the current state once per version; the document and its version
     /// stay as they are.
     ///
     /// `ChangedSince` compares against the problems and page count a `check(All)` of this
@@ -100,14 +100,15 @@ impl Document {
             CheckScope::ChangedSince(since) => Some(self.check_history.get(since)?),
             _ => None,
         };
-        let bytes = self.save()?;
         let mut stories = Stories::new();
         if let Ok(exported) = self.export_structured(&ExportOptions::new(RevisionView::Accepted)) {
             for story in &exported.stories {
                 collect_stories(&story.blocks, &mut stories);
             }
         }
-        let (display_list, layout_pages, depth) = self.display_list_of_bytes(&bytes)?;
+        let layout = self.layout_cached()?;
+        let (display_list, layout_pages, depth) =
+            (&layout.display_list, &layout.pages, layout.depth);
         let tolerance = options.bounds_tolerance_pt / PX_TO_PT;
         let mut problems = Vec::new();
         let mut units = BTreeMap::new();
@@ -123,7 +124,12 @@ impl Document {
                 &mut units,
             );
         }
-        for (index, page) in display_list.pages.iter().enumerate() {
+        let skips = layout.skips(|index| {
+            docx_parse::nesting::with_nesting_stack(depth, || {
+                self.render_display_list_png(display_list, index)
+            })
+        })?;
+        for (index, (page, skipped)) in display_list.pages.iter().zip(skips).enumerate() {
             let number_of_page = index as u32 + 1;
             if let Some(layout_page) = layout_pages.get(index) {
                 image_problems(
@@ -136,10 +142,7 @@ impl Document {
                     &mut units,
                 );
             }
-            let rendered = docx_parse::nesting::with_nesting_stack(depth, || {
-                self.render_display_list_png(&display_list, index)
-            })?;
-            for picture in &rendered.skipped_pictures {
+            for picture in &skipped.pictures {
                 let anchor = match picture.at.region {
                     Region::Body => page
                         .primitives
@@ -162,7 +165,7 @@ impl Document {
                     .page(number_of_page),
                 );
             }
-            for (name, count) in &rendered.skipped_effects {
+            for (name, count) in &skipped.effects {
                 problems.push(
                     Problem::new(
                         ProblemKind::EffectNotDrawn { name: name.clone() },

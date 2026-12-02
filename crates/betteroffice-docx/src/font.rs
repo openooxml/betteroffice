@@ -284,6 +284,8 @@ impl Document {
         italic: bool,
         bytes: &[u8],
     ) -> Result<u32> {
+        #[cfg(feature = "raster")]
+        self.layout_cache.clear();
         self.fonts
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
