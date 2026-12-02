@@ -481,6 +481,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         if: steps.ws.outputs.present == 'true'
@@ -524,6 +525,28 @@ jobs:
           cargo test -p betteroffice-fonts --features build
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+      - name: Read the locked wasm-bindgen version
+        id: wasm-bindgen
+        if: steps.ws.outputs.present == 'true'
+        run: echo "version=$(cargo pkgid wasm-bindgen | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - uses: actions/setup-node@v7.1.0
+        if: steps.ws.outputs.present == 'true'
+        with:
+          node-version: "24"
+
+      # Runs, not only compiles, open, edit and save on a target with no clock and no JavaScript in the code under test.
+      - name: Test JavaScript-free WebAssembly
+        if: steps.ws.outputs.present == 'true'
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test -p betteroffice-wasm-no-js-tests --target wasm32-unknown-unknown
 
   rust-gate:
     name: Rust gate

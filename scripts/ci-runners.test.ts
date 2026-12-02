@@ -448,8 +448,12 @@ describe('CI runner routing', () => {
       ...setup,
       'Clippy optional features',
       'Test optional features',
+      'Read the locked wasm-bindgen version',
+      'taiki-e/install-action@v2',
+      'actions/setup-node@v7.1.0',
+      'Test JavaScript-free WebAssembly',
     ]);
-    for (const step of features.steps.slice(-2)) {
+    for (const step of features.steps.slice(-6)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });
