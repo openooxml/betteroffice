@@ -145,3 +145,130 @@ fn fonts_used_lists_every_family_with_its_scripts() {
         "{needs:?}"
     );
 }
+
+fn styled_bytes(bold: bool) -> Vec<u8> {
+    let mut model = WorkbookModel::default();
+    let style = model
+        .styles
+        .intern_cell_format(&CellFormat {
+            font: Font {
+                name: Some("Cambria".into()),
+                bold,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let mut sheet = Sheet::new("Text");
+    sheet.set_cell(
+        CellRef::new(0, 0),
+        Cell {
+            value: CellValue::Text {
+                value: "Bold".into(),
+            },
+            style,
+            ..Default::default()
+        },
+    );
+    model.sheets.push(sheet);
+    Workbook::from_model(model).unwrap().save().unwrap()
+}
+
+fn backstop_options() -> OpenOptions {
+    OpenOptions {
+        font_source: FontSource::Backstop,
+        ..OpenOptions::default()
+    }
+}
+
+#[test]
+fn strict_after_a_fallback_render_still_refuses() {
+    let workbook = open(FontSource::Backstop);
+    render(&workbook, FontPolicy::Fallback).unwrap();
+    let error = render(&workbook, FontPolicy::Strict).unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+    assert_eq!(
+        render(&workbook, FontPolicy::Fallback)
+            .unwrap()
+            .substitutions
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_regular_face_does_not_hide_the_missing_bold_one() {
+    let mut workbook =
+        Workbook::open_with_options(&styled_bytes(true), &backstop_options()).unwrap();
+    workbook
+        .register_font(
+            "Cambria",
+            false,
+            false,
+            include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"),
+        )
+        .unwrap();
+    let error = render(&workbook, FontPolicy::Strict).unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+    let rendered = render(&workbook, FontPolicy::Fallback).unwrap();
+    assert_eq!(rendered.substitutions.len(), 1);
+    assert_eq!(rendered.substitutions[0].requested, "Cambria");
+}
+
+#[test]
+fn exports_with_supplied_faces_honour_the_policy_and_report() {
+    let workbook = open(FontSource::Backstop);
+    let target = PngTarget::UsedRange { sheet: SheetId(0) };
+    let strict = RenderOptions {
+        fonts: FontPolicy::Strict,
+        ..Default::default()
+    };
+    let error = workbook
+        .render_png_with_faces(target.clone(), &strict, Some(&[]))
+        .unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+    let rendered = workbook
+        .render_png_with_faces(target, &RenderOptions::default(), Some(&[]))
+        .unwrap();
+    let requested: Vec<_> = rendered
+        .substitutions
+        .iter()
+        .map(|entry| entry.requested.as_str())
+        .collect();
+    assert_eq!(requested, ["Cambria", "Zapfino Imaginary"]);
+}
+
+#[test]
+fn fonts_used_includes_rich_text_run_families() {
+    let sheet = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#;
+    let strings = r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Rich</t></r></si>"#;
+    let mut parts = xlsx_parse::serialize_workbook(&WorkbookModel {
+        sheets: vec![Sheet::new("Data")],
+        ..WorkbookModel::default()
+    })
+    .unwrap();
+    parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .1 = format!("<worksheet><sheetData>{sheet}</sheetData></worksheet>").into_bytes();
+    let items = format!("<sst>{strings}</sst>").into_bytes();
+    match parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/sharedStrings.xml")
+    {
+        Some(part) => part.1 = items,
+        None => parts.push(("xl/sharedStrings.xml".into(), items)),
+    }
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let workbook = Workbook::open_with_options(&bytes, &backstop_options()).unwrap();
+    let families: Vec<_> = workbook
+        .fonts_used()
+        .into_iter()
+        .map(|need| need.family)
+        .collect();
+    assert!(
+        families.iter().any(|family| family == "Garamond"),
+        "{families:?}"
+    );
+}

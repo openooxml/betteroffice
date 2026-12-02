@@ -4286,8 +4286,6 @@ impl Workbook {
         faces: Option<&[crate::PngFontFace<'_>]>,
         policy: betteroffice_fonts::FontPolicy,
     ) -> Result<RenderedPng> {
-        #[cfg(not(feature = "fonts"))]
-        let _ = policy;
         let media: Vec<(&str, Vec<u8>)> = display_list
             .commands
             .iter()
@@ -4305,14 +4303,17 @@ impl Workbook {
             .collect();
         #[cfg(feature = "fonts")]
         let (bytes, substitutions) = match faces {
-            Some(faces) => (
-                xlsx_raster::render_png_with_fonts_and_images(
-                    display_list,
-                    &crate::font::supplied_fonts(display_list, faces)?,
-                    &images,
-                ),
-                Vec::new(),
-            ),
+            Some(faces) => {
+                let report = crate::font::supplied_report(display_list, faces, policy)?;
+                (
+                    xlsx_raster::render_png_with_fonts_and_images(
+                        display_list,
+                        &crate::font::supplied_fonts(display_list, faces)?,
+                        &images,
+                    ),
+                    report,
+                )
+            }
             None => {
                 let fonts = self.raster_fonts_with(display_list, policy)?;
                 (
@@ -4328,7 +4329,8 @@ impl Workbook {
         #[cfg(feature = "fonts")]
         let bytes = bytes.map_err(Error::Raster)?;
         #[cfg(not(feature = "fonts"))]
-        let substitutions = Vec::new();
+        let substitutions =
+            crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
         let bytes = {
             if let Some(face) = faces.and_then(<[_]>::first) {

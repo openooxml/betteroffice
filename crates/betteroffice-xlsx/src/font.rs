@@ -10,6 +10,7 @@ use betteroffice_fonts::{
 use xlsx_raster::RasterFonts;
 use xlsx_render::{DisplayList, DrawCmd};
 
+use crate::embedded_report::{EMBEDDED_FAMILY, embedded_report, primary_family};
 use crate::{Error, PngFontFace, Result, Workbook};
 
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
@@ -35,13 +36,12 @@ pub(crate) struct FontRegistry {
 
 /// The family the raster draws a requested one with, when it is another.
 struct StandIn {
+    /// No face resolved for the family, so the embedded one draws it.
+    backstop: bool,
     requested: String,
     used: String,
     reason: SubstitutionReason,
 }
-
-/// The family the raster crate embeds and draws with when no face covers a run.
-const EMBEDDED_FAMILY: &str = "Carlito";
 
 impl Workbook {
     pub fn register_font(
@@ -106,42 +106,6 @@ impl Workbook {
         self.raster_fonts_with(display, FontPolicy::Fallback)
     }
 
-    /// Every family the workbook's cells and styles reference, with the scripts
-    /// of the text set in each, so a host can register faces before rendering.
-    pub fn fonts_used(&self) -> Vec<betteroffice_fonts::FontNeed> {
-        let model = self.model();
-        let styles = &model.styles;
-        let default_family = styles
-            .fonts
-            .first()
-            .and_then(|font| font.name.as_deref())
-            .unwrap_or("Calibri");
-        let mut entries: Vec<(String, Vec<String>)> = styles
-            .fonts
-            .iter()
-            .filter_map(|font| font.name.clone())
-            .map(|family| (family, Vec::new()))
-            .collect();
-        entries.push((default_family.to_owned(), Vec::new()));
-        for sheet in &model.sheets {
-            for (_, cell) in sheet.iter_cells() {
-                let family = cell
-                    .style
-                    .and_then(|style| styles.font_for(style))
-                    .and_then(|font| font.name.as_deref())
-                    .unwrap_or(default_family);
-                let scripts = match &cell.value {
-                    xlsx_model::CellValue::Text { value } => {
-                        ooxml_text::paragraph_scripts_with_han_fallback([value.as_str()], false)
-                    }
-                    _ => Vec::new(),
-                };
-                entries.push((family.to_owned(), scripts));
-            }
-        }
-        betteroffice_fonts::FontNeed::merge(entries)
-    }
-
     pub(crate) fn raster_fonts_with(
         &self,
         display: &DisplayList,
@@ -178,6 +142,17 @@ impl Workbook {
                         .or_insert(0) += 1;
                 }
                 let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
+                let stand_key = (requested.trim().to_lowercase(), bold, italic);
+                if policy == FontPolicy::Strict
+                    && registry
+                        .stand_ins
+                        .get(&stand_key)
+                        .is_some_and(|stand_in| stand_in.backstop)
+                {
+                    return Err(Error::FontUnavailable {
+                        family: requested.trim().to_owned(),
+                    });
+                }
                 let key = (family.trim().to_lowercase(), bold, italic, scripts.clone());
                 if registry.resolved.contains(&key) {
                     continue;
@@ -189,10 +164,11 @@ impl Workbook {
                     &scripts,
                     LastResortOffice::Word,
                 );
-                let supplied = registry
-                    .application
-                    .iter()
-                    .any(|font| font.family.trim().eq_ignore_ascii_case(requested.trim()));
+                let supplied = registry.application.iter().any(|font| {
+                    font.family.trim().eq_ignore_ascii_case(requested.trim())
+                        && font.bold == bold
+                        && font.italic == italic
+                });
                 if !supplied {
                     let stand_in = match faces.first() {
                         None if policy == FontPolicy::Strict => {
@@ -200,7 +176,12 @@ impl Workbook {
                                 family: requested.trim().to_owned(),
                             });
                         }
-                        None => Some((EMBEDDED_FAMILY.to_owned(), SubstitutionReason::Fallback)),
+                        None if requested.trim().eq_ignore_ascii_case(EMBEDDED_FAMILY) => None,
+                        None => Some((
+                            EMBEDDED_FAMILY.to_owned(),
+                            SubstitutionReason::Fallback,
+                            true,
+                        )),
                         Some(face) if face.family.eq_ignore_ascii_case(requested.trim()) => None,
                         Some(face) => {
                             let metric = resolve_metric_compat_family(requested)
@@ -212,14 +193,16 @@ impl Workbook {
                                 } else {
                                     SubstitutionReason::Fallback
                                 },
+                                false,
                             ))
                         }
                     };
-                    if let Some((used, reason)) = stand_in {
+                    if let Some((used, reason, backstop)) = stand_in {
                         registry
                             .stand_ins
                             .entry((requested.trim().to_lowercase(), bold, italic))
                             .or_insert_with(|| StandIn {
+                                backstop,
                                 requested: requested.trim().to_owned(),
                                 used,
                                 reason,
@@ -267,20 +250,6 @@ impl Workbook {
         }
         Ok(registry)
     }
-}
-
-/// The family a CSS-style list such as a chart's `"Calibri", sans-serif` asks for first, as the canvas reads it.
-fn primary_family(family: &str) -> &str {
-    let head = family.split(',').next().unwrap_or(family).trim();
-    let head = head
-        .strip_prefix('"')
-        .and_then(|inner| inner.strip_suffix('"'))
-        .or_else(|| {
-            head.strip_prefix('\'')
-                .and_then(|inner| inner.strip_suffix('\''))
-        })
-        .unwrap_or(head);
-    if head.is_empty() { family } else { head }
 }
 
 /// The family a run can take a supplied face for: its own name, or a chart's first named family.
@@ -379,6 +348,19 @@ pub(crate) fn supplied_fonts(
         }
     }
     Ok(fonts)
+}
+
+/// The stand-ins for an export that paints with `faces` alone; strict refuses a run none covers.
+pub(crate) fn supplied_report(
+    display: &DisplayList,
+    faces: &[PngFontFace<'_>],
+    policy: FontPolicy,
+) -> Result<Vec<FontSubstitution>> {
+    embedded_report(display, policy, |family, bold, italic, chart| {
+        suppliable_family(family, chart)
+            .and_then(|name| supplied_face(faces, name, bold, italic))
+            .is_some()
+    })
 }
 
 impl FontRegistry {

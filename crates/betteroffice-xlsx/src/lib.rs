@@ -10,10 +10,14 @@ pub use open_options::OpenOptions;
 
 mod authority;
 mod conditional;
+#[cfg(feature = "raster")]
+mod embedded_report;
 mod error;
 mod fill;
 #[cfg(all(feature = "fonts", feature = "raster"))]
 mod font;
+#[cfg(feature = "fonts")]
+mod fonts_used;
 mod move_range;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
