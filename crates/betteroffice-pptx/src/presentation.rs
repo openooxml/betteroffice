@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "fonts")]
@@ -92,6 +94,15 @@ impl Presentation {
     }
 
     pub fn render_proposal(&self, id: &str, slide_index: usize) -> Result<RenderedSlide> {
+        self.render_proposal_with_fonts(id, slide_index, FontPolicy::Fallback)
+    }
+
+    fn render_proposal_with(
+        &self,
+        id: &str,
+        slide_index: usize,
+        backstop: bool,
+    ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
         #[cfg(feature = "fonts")]
@@ -99,7 +110,7 @@ impl Presentation {
         let rendered = self
             .renderer()
             .layout_scoped_slide(preview.package(), &scope)?;
-        self.with_fonts(rendered, false)
+        self.with_fonts(rendered, backstop)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -377,6 +388,9 @@ impl Presentation {
                         request.italic,
                         &bytes,
                     )?;
+                    if !face.family.eq_ignore_ascii_case(request.family.trim()) {
+                        renderer.register_stand_in(&request.family, &face.family);
+                    }
                 } else if !renderer.has_fallback_font(&face.family, face.bold, face.italic) {
                     renderer.register_fallback_font(
                         &face.family,
@@ -1126,8 +1140,65 @@ impl Presentation {
         &self.caches
     }
 
+    /// Lays out one slide; with no registered font it draws the built-in
+    /// face where one is available. See [`Self::render_slide_with_fonts`].
     pub fn render_slide(&self, slide_index: usize) -> Result<RenderedSlide> {
-        self.render_slide_with(slide_index, false)
+        self.render_slide_with_fonts(slide_index, FontPolicy::Fallback)
+    }
+
+    /// [`Self::render_slide`] under `policy`; `Strict` fails with `NoFont`
+    /// instead of drawing the built-in face.
+    pub fn render_slide_with_fonts(
+        &self,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
+        match self.render_slide_with(slide_index, false) {
+            Err(crate::Error::Render(RenderError::NoFont))
+                if policy == FontPolicy::Fallback && self.register_backstop_fonts()? =>
+            {
+                self.render_slide_with(slide_index, true)
+            }
+            rendered => rendered,
+        }
+    }
+
+    /// [`Self::render_proposal`] under `policy`.
+    pub fn render_proposal_with_fonts(
+        &self,
+        id: &str,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
+        match self.render_proposal_with(id, slide_index, false) {
+            Err(crate::Error::Render(RenderError::NoFont))
+                if policy == FontPolicy::Fallback && self.register_backstop_fonts()? =>
+            {
+                self.render_proposal_with(id, slide_index, true)
+            }
+            rendered => rendered,
+        }
+    }
+
+    /// Registers the built-in face as the fallback when the deck has no fonts; false when none is built in.
+    #[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
+    fn register_backstop_fonts(&self) -> Result<bool> {
+        let mut renderer = self.renderer();
+        if self.backstop_faces.load(Ordering::Relaxed) > 0 {
+            return Ok(true);
+        }
+        let before = renderer.fonts().font_count();
+        for (bold, italic, bytes) in base_latin::faces() {
+            renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
+        }
+        let added = renderer.fonts().font_count() - before;
+        self.backstop_faces.store(added, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    #[cfg(not(all(feature = "raster", not(target_arch = "wasm32"))))]
+    fn register_backstop_fonts(&self) -> Result<bool> {
+        Ok(false)
     }
 
     /// Every family the deck's text asks for, with the scripts it uses, so a
@@ -1297,4 +1368,30 @@ pub fn render_pptx_markdown(
     Ok(pptx_edit::structured::render_pptx_markdown(
         content, options,
     )?)
+}
+
+/// The stand-in faces a rendered slide drew, with bundled metric-compatible
+/// faces reported as such.
+pub fn font_substitutions(rendered: &RenderedSlide) -> Vec<FontSubstitution> {
+    rendered
+        .font_substitutions
+        .iter()
+        .map(|entry| {
+            #[cfg(feature = "fonts")]
+            let metric = betteroffice_fonts::resolve_metric_compat_family(&entry.requested_family)
+                .is_some_and(|family| family.eq_ignore_ascii_case(&entry.selected_family));
+            #[cfg(not(feature = "fonts"))]
+            let metric = false;
+            FontSubstitution {
+                requested: entry.requested_family.clone(),
+                used: entry.selected_family.clone(),
+                reason: if metric {
+                    SubstitutionReason::MetricCompatible
+                } else {
+                    SubstitutionReason::Fallback
+                },
+                runs: entry.runs,
+            }
+        })
+        .collect()
 }

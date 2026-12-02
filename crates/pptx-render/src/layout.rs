@@ -237,6 +237,7 @@ pub struct SlideRenderer {
     fallback: Option<FontFace>,
     /// Normalized fallback family.
     fallback_family: Option<String>,
+    stand_ins: HashMap<String, String>,
     font_count: usize,
     browser_coverage_fallback: bool,
     /// Laid-out text reused across display-list builds and slides.
@@ -265,6 +266,7 @@ impl SlideRenderer {
             family_coverage_faces: HashMap::new(),
             fallback: None,
             fallback_family: None,
+            stand_ins: HashMap::new(),
             font_count: 0,
             browser_coverage_fallback: false,
             text_layouts: Mutex::new(TextLayoutCache::default()),
@@ -281,6 +283,12 @@ impl SlideRenderer {
             cache.clear();
         }
         true
+    }
+
+    /// Reports `used` as the face drawn for `requested` until a face is registered for it.
+    pub fn register_stand_in(&mut self, requested: &str, used: &str) {
+        self.stand_ins
+            .insert(normalize_family(requested), used.to_owned());
     }
 
     pub fn register_font<'a>(
@@ -315,6 +323,7 @@ impl SlideRenderer {
             line: metrics.filter(|metrics| !sits_on_own_baseline(&self.fonts, id, metrics)),
             line_id: id,
         };
+        self.stand_ins.remove(&requested);
         self.faces.insert((requested, bold, italic), face.clone());
         self.fallback.get_or_insert(face);
         self.fallback_family
@@ -1000,6 +1009,9 @@ impl SlideRenderer {
         ];
         for (face_bold, face_italic) in styles {
             if let Some(face) = self.faces.get(&(requested.clone(), face_bold, face_italic)) {
+                if let Some(used) = self.stand_ins.get(&requested) {
+                    substitutions.record(family, &requested, used);
+                }
                 return Ok(if (face_bold, face_italic) == (bold, italic) {
                     face.clone()
                 } else {

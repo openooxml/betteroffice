@@ -2,10 +2,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use pptx_raster::{AssetMap, GlyphCache, ImageCache, RenderResources};
 
-use crate::{Error, Presentation, Result};
+use crate::{Error, Presentation, Result, font_substitutions};
 
 pub use pptx_raster::{
     Background, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_SLIDE_DIM, MAX_SLIDE_PIXELS, RenderOptions,
@@ -33,14 +32,7 @@ impl Presentation {
     /// is skipped and counted rather than failing the render. Glyph outlines and
     /// decoded images are cached on the deck.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
-        let rendered = match self.render_slide(target.slide) {
-            Err(Error::Render(pptx_render::RenderError::NoFont))
-                if options.fonts == FontPolicy::Fallback && self.register_backstop_fonts()? =>
-            {
-                self.render_slide_with(target.slide, true)?
-            }
-            rendered => rendered?,
-        };
+        let rendered = self.render_slide_with_fonts(target.slide, options.fonts)?;
         let mut images: AssetMap<'_> = self
             .media()
             .iter()
@@ -80,51 +72,7 @@ impl Presentation {
             &mut cached_images,
         )
         .map_err(Error::Raster)?;
-        png.substitutions = rendered
-            .font_substitutions
-            .iter()
-            .map(substitution)
-            .collect();
+        png.substitutions = font_substitutions(&rendered);
         Ok(png)
-    }
-
-    /// Registers the built-in face as the fallback when the deck has no fonts; false when none is built in.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn register_backstop_fonts(&self) -> Result<bool> {
-        use std::sync::atomic::Ordering;
-        let mut renderer = self.renderer();
-        if self.backstop_faces.load(Ordering::Relaxed) > 0 {
-            return Ok(true);
-        }
-        let before = renderer.fonts().font_count();
-        for (bold, italic, bytes) in base_latin::faces() {
-            renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
-        }
-        let added = renderer.fonts().font_count() - before;
-        self.backstop_faces.store(added, Ordering::Relaxed);
-        Ok(true)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn register_backstop_fonts(&self) -> Result<bool> {
-        Ok(false)
-    }
-}
-
-fn substitution(entry: &pptx_render::FontSubstitution) -> FontSubstitution {
-    #[cfg(feature = "fonts")]
-    let metric = betteroffice_fonts::resolve_metric_compat_family(&entry.requested_family)
-        .is_some_and(|family| family.eq_ignore_ascii_case(&entry.selected_family));
-    #[cfg(not(feature = "fonts"))]
-    let metric = false;
-    FontSubstitution {
-        requested: entry.requested_family.clone(),
-        used: entry.selected_family.clone(),
-        reason: if metric {
-            SubstitutionReason::MetricCompatible
-        } else {
-            SubstitutionReason::Fallback
-        },
-        runs: entry.runs,
     }
 }
