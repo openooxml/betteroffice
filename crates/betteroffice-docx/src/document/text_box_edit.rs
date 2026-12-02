@@ -7,6 +7,15 @@ use super::{
 };
 
 impl Document {
+    pub(super) fn has_text_box_paragraph(&self, id: &str) -> bool {
+        let mut body = self.model.body.content.clone();
+        let mut found = false;
+        visit_shapes(&mut body, &mut |shape| {
+            visit_box_paragraphs(shape, id, &mut |_, _| found = true);
+        });
+        found
+    }
+
     pub(super) fn replace_text_box_paragraph(
         &mut self,
         id: &str,
