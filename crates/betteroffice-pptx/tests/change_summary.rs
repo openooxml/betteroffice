@@ -194,3 +194,29 @@ fn a_move_below_the_label_precision_is_still_reported() {
     assert_eq!(summary.items.len(), 1);
     assert!(summary.items[0].location.ends_with("(position)"));
 }
+
+#[test]
+fn the_base_of_the_eighth_most_recent_batch_stays_summarisable() {
+    let presentation = Presentation::open(FIXTURE).unwrap();
+    let (first, _) = first_two_stories(&presentation);
+    let mut bases = Vec::new();
+    for round in 0..9 {
+        let base = presentation.version();
+        bases.push(base.clone());
+        presentation
+            .apply_edits(&request(
+                base,
+                vec![prefix(first.clone(), &format!("{round} "))],
+            ))
+            .unwrap()
+            .unwrap();
+    }
+    let options = SummaryOptions::default();
+    let summary =
+        |version: &DocumentVersion| presentation.changes_since(version, &options).unwrap();
+    assert!(summary(&bases[1]).is_ok());
+    assert_eq!(
+        summary(&bases[0]).unwrap_err().failure.code,
+        EditFailureCode::StaleVersion
+    );
+}

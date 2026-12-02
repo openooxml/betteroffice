@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::batch::{DocumentVersion, EditFailureCode, EditRefusal, failure, refusal};
 use crate::{DeckSession, DeckSnapshot, EditResult, ShapeSnapshot};
 
-const MAX_SNAPSHOTS: usize = 8;
+const MAX_BATCHES: u64 = 8;
 const EMU_PER_INCH: f64 = 914_400.0;
 const LABEL_CHARS: usize = 40;
 
@@ -22,21 +22,31 @@ pub struct ShapeAnchor {
     pub shape_id: Option<String>,
 }
 
-/// The recent versions' decks, newest last.
+/// The decks around the last `MAX_BATCHES` applied batches, newest last, each with the newest
+/// batch that used it.
 #[derive(Default)]
 pub(crate) struct ChangeLog {
-    snapshots: VecDeque<(DocumentVersion, Arc<DeckSnapshot>)>,
+    batches: u64,
+    snapshots: VecDeque<(DocumentVersion, Arc<DeckSnapshot>, u64)>,
 }
 
 impl ChangeLog {
     fn remember(&mut self, version: DocumentVersion, deck: DeckSnapshot) {
-        if self.snapshots.iter().any(|(held, _)| *held == version) {
-            return;
+        let batch = self.batches;
+        match self
+            .snapshots
+            .iter_mut()
+            .find(|(held, ..)| *held == version)
+        {
+            Some(held) => held.2 = batch,
+            None => self.snapshots.push_back((version, Arc::new(deck), batch)),
         }
-        self.snapshots.push_back((version, Arc::new(deck)));
-        while self.snapshots.len() > MAX_SNAPSHOTS {
-            self.snapshots.pop_front();
-        }
+    }
+
+    fn retire(&mut self) {
+        let batches = self.batches;
+        self.snapshots
+            .retain(|(_, _, batch)| batch + MAX_BATCHES > batches);
     }
 }
 
@@ -50,8 +60,10 @@ impl DeckSession {
         after: DeckSnapshot,
     ) {
         let mut log = self.change_log.borrow_mut();
+        log.batches += 1;
         log.remember(base, before);
         log.remember(version, after);
+        log.retire();
     }
 
     /// The slide and shape changes from the deck at `version` to now: text, position and size
@@ -67,8 +79,8 @@ impl DeckSession {
             .borrow()
             .snapshots
             .iter()
-            .find(|(held, _)| held == version)
-            .map(|(_, deck)| Arc::clone(deck));
+            .find(|(held, ..)| held == version)
+            .map(|(_, deck, _)| Arc::clone(deck));
         let Some(before) = before else {
             return Ok(Err(refusal(
                 self.version(),
