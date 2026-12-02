@@ -9,7 +9,9 @@ import { cancelWorkerEditTicket, createWorkerEditSession,
   sessionUnacknowledged } from '../../../../shared/office-session/commands/session';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import type { PptxFontFace } from '../types';
-import type { DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import type {
+  DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoading, FontFaceLoadRequest,
+} from '../../../../shared/pptxDefaultFonts';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';
@@ -64,7 +66,8 @@ async function createCommandClient(
   transport: SessionTransport,
   shared: boolean
 ): Promise<PresentationCommandClient> {
-  const { pptxDefaultFontInstaller: installDefaultFonts, ...wireOptions } = options as CommandOpenInput & DefaultFontInstallation;
+  const { pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, ...wireOptions } =
+    options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading;
   const pipe = createPresentationCollaborationPipe();
   type PendingPipeOutput = { batches: PipeOutputBatch<PptxPresencePeer>[]; ready: boolean };
   const pendingPipeOutputs: PendingPipeOutput[] = [];
@@ -129,6 +132,17 @@ async function createCommandClient(
         listener(message);
       };
       return transport.listen((message) => {
+        if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
+          const { id, family, bold, italic } = message.payload as FontFaceLoadRequest;
+          const reply = (bytes: ArrayBuffer | null) => {
+            try { transport.post({ protocol: 1, kind: 'pptx-font-face', id, bytes }, bytes ? [bytes] : []); } catch {}
+          };
+          try {
+            void (loadFontFace?.({ family, bold, italic }) ?? Promise.resolve(null))
+              .then((bytes) => reply(bytes instanceof ArrayBuffer ? bytes.slice(0) : null), () => reply(null));
+          } catch { reply(null); }
+          return;
+        }
         if (!isHostMessage(message) || message.kind !== 'event' || message.name !== 'defaultFontInstall') {
           deliver(message); return;
         }
@@ -171,7 +185,7 @@ async function createCommandClient(
   try {
     const document = copyBytes(bytes);
     const transfer: Transferable[] = [document];
-    const input: PresentationCommandOpenOptions = { ...wireOptions,
+    const input: PresentationCommandOpenOptions = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
       fonts: options.fonts?.map((face) => {
         const bytes = copyBytes(face.bytes);
         transfer.push(bytes);

@@ -8,8 +8,9 @@ import {
   type CellScriptCache, type ScriptFontDisplayList,
 } from '../../../shared/office-session/xlsxScriptFonts';
 import { PngExportError, type DisplayList, type WorkbookSession, type XlsxFontFace, type XlsxPngFont } from '@betteroffice/xlsx';
-import type { BundledFontFace, BundledFontScript } from '@betteroffice/fonts';
+import type { BundledFontScript } from '@betteroffice/fonts';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
+import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 
 export const xlsxDefaultFontManager = {
   load: importFonts,
@@ -137,20 +138,36 @@ interface FrameFontRequests {
   faces: Map<string, FrameFontRequest>;
 }
 
+function adoptFontSet(fontSet: FontFaceSet): void {
+  if (activeFontSet === fontSet) return;
+  registeredFaces.clear();
+  pendingFaces.clear();
+  activeFontSet = fontSet;
+}
+
+/** Shares one registration of a face key among painters; a failed one is forgotten so the next request retries. */
+function shareRegistration(key: string, owners: Set<symbol>, registration: Promise<boolean>): Promise<boolean> {
+  pendingFaces.set(key, owners);
+  registeredFaces.set(key, registration);
+  void registration.then((success) => {
+    if (success !== true && registeredFaces.get(key) === registration) registeredFaces.delete(key);
+    if (pendingFaces.get(key) === owners) pendingFaces.delete(key);
+  });
+  return registration;
+}
+
 function registerFace(
-  face: BundledFontFace, family: string, load: () => Promise<ArrayBuffer>,
-  fontSet: FontFaceSet, owners: Set<symbol>, unicodeRange?: string,
+  family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
+  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
     try {
       if (!current()) return false;
       const bytes = await load();
-      if (bytes.byteLength !== face.byteLength) return false;
+      if (!bytes || (byteLength !== undefined && bytes.byteLength !== byteLength)) return false;
       if (!current()) return false;
-      const loaded = await new FontFace(family, bytes, {
-        weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}),
-      }).load();
+      const loaded = await new FontFace(family, bytes, descriptors).load();
       if (!current()) return false;
       fontSet.add(loaded);
       return true;
@@ -164,7 +181,7 @@ function registerFace(
 export function createDefaultFontPainter(
   decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
   repaint: () => void,
-  options: { defaultFonts?: boolean; remoteFonts?: RemoteFontProvider; onSettled?: () => void } = {},
+  options: { defaultFonts?: boolean; remoteFonts?: RemoteFontProvider; onSettled?: () => void; loadFontFace?: FontFaceLoader } = {},
 ) {
   const owner = Symbol();
   const remoteHeld = new Map<string, RemoteTask>();
@@ -176,6 +193,7 @@ export function createDefaultFontPainter(
   const requested = new Map<string, Set<string>>();
   const attempted = new Map<string, Set<string>>();
   const scriptFamilies = new Map<string, string>();
+  const hostMisses = new Set<string>();
   let disposed = false;
   let changed = false;
   let unsettledPaint = false;
@@ -185,6 +203,35 @@ export function createDefaultFontPainter(
     source: ReturnType<Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>['createFontProvider']>;
   }> | undefined;
 
+  /** Registers the host's face under the cell's own family, ahead of bundled and remote faces. */
+  async function loadHostFace({ fontFamily, bold, italic }: FrameFontRequest, load: FontFaceLoader): Promise<boolean> {
+    const key = JSON.stringify(['host', fontFamily.trim().toLowerCase(), bold, italic]);
+    if (hostMisses.has(key) || typeof document === 'undefined' || !document.fonts) return false;
+    const fontSet = document.fonts;
+    adoptFontSet(fontSet);
+    let registration = registeredFaces.get(key);
+    let owners = pendingFaces.get(key);
+    if (!registration) {
+      owners = new Set([owner]);
+      registration = shareRegistration(key, owners, registerFace(fontFamily, () => load({ family: fontFamily, bold, italic }),
+        { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' }, fontSet, owners));
+    }
+    if (owners) {
+      owners.add(owner);
+      interests.add(owners);
+    }
+    try {
+      const success = await registration;
+      if (!success && !disposed) hostMisses.add(key);
+      return success;
+    } finally {
+      if (owners) {
+        owners.delete(owner);
+        interests.delete(owners);
+      }
+    }
+  }
+
   async function loadFace(
     request: FrameFontRequest, text: string, onRemote: () => void, onPartial: () => void,
     retryShared = true, maxBytes = Infinity,
@@ -192,6 +239,7 @@ export function createDefaultFontPainter(
     const { fontFamily, bold, italic, script } = request;
     let owners: Set<symbol> | undefined;
     try {
+      if (!script && maxBytes === Infinity && options.loadFontFace && await loadHostFace(request, options.loadFontFace)) return true;
       if (!provider) {
         const loading = xlsxDefaultFontManager.load().then((fonts) => ({
           fonts, source: fonts.createFontProvider(undefined, { ...(decoder ? { decoder, retain: false } : {}), strict: true }),
@@ -217,11 +265,7 @@ export function createDefaultFontPainter(
       if (source.faceUnavailableUntil && await source.faceUnavailableUntil(face) !== undefined) return false;
       if (disposed || !document.fonts || cdn !== fontCdnCacheKey()) return false;
       const fontSet = document.fonts;
-      if (activeFontSet !== fontSet) {
-        registeredFaces.clear();
-        pendingFaces.clear();
-        activeFontSet = fontSet;
-      }
+      adoptFontSet(fontSet);
       const family = script ? `bo-xlsx-editor-${face.family}` : fontFamily;
       const unicodeRange = script ? nonCjkScriptUnicodeRange(script) : undefined;
       const scriptFile = configuration?.baseUrl && !configuration.implicit
@@ -237,16 +281,10 @@ export function createDefaultFontPainter(
           : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic);
         if (!load) return false;
         owners = new Set([owner]);
-        pendingFaces.set(key, owners);
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
-        registration = registerFace(face, family, loadBytes, fontSet, owners, unicodeRange);
-        registeredFaces.set(key, registration);
-        const task = registration;
-        const group = owners;
-        void task.then((success) => {
-          if (success !== true && registeredFaces.get(key) === task) registeredFaces.delete(key);
-          if (pendingFaces.get(key) === group) pendingFaces.delete(key);
-        });
+        registration = shareRegistration(key, owners, registerFace(family, loadBytes,
+          { weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}) },
+          fontSet, owners, face.byteLength));
       }
       if (owners) {
         owners.add(owner);
@@ -363,8 +401,11 @@ export function createDefaultFontPainter(
     /**
      * Loads the faces of a frame that is not painted yet, one at a time and only while
      * `idle()` holds, skipping faces larger than 1.5 MB. The current frame is not repainted.
+     * Does nothing with `loadFontFace`: a bundled face preloaded here would settle the face
+     * the host serves when the frame is painted.
      */
     preload(displayList: DisplayList, idle: () => boolean): void {
+      if (options.loadFontFace) return;
       void (async () => {
         for (const [key, request] of faceKeys(displayList, false).faces) {
           if (inactive() || !idle()) return;
