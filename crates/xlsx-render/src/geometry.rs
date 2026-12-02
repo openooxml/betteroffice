@@ -183,7 +183,8 @@ impl RowFit {
         let natural = self.natural(normal.size_pt);
         if source_normal_family == Some("Arial")
             && normal.size_pt == 10.0
-            && unpinned.is_some()
+            && let Some(declared) = unpinned
+            && declared - natural > 1.0 + 1e-9
             && default_pt - natural > 1.0 + 1e-9
         {
             return natural;

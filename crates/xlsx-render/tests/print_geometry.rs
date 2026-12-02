@@ -100,6 +100,8 @@ fn print_keeps_metrics_defaults_when_the_arial_10_rule_does_not_apply() {
         (Some(15.0), 10.0, 0.0, 0.0),
         (Some(15.0), 10.0, 10.0, 10.0),
         (Some(15.0), 11.0, 16.5, 16.0),
+        (Some(12.75), 10.0, 15.0, 15.0),
+        (Some(11.25), 10.0, 20.0, 20.0),
     ] {
         let mut sheet = Sheet::new("S");
         sheet.format.default_row_height_pt = declared;
