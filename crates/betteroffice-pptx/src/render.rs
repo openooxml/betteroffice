@@ -33,6 +33,14 @@ impl Presentation {
     /// decoded images are cached on the deck.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
         let rendered = self.render_slide(target.slide)?;
+        self.rasterize(&rendered, options)
+    }
+
+    pub(crate) fn rasterize(
+        &self,
+        rendered: &pptx_render::RenderedSlide,
+        options: &RenderOptions,
+    ) -> Result<RenderedPng> {
         let mut images: AssetMap<'_> = self
             .media()
             .iter()

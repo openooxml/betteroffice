@@ -7,12 +7,16 @@ pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
+#[cfg(feature = "raster")]
+mod around;
 mod error;
 mod presentation;
 #[cfg(feature = "raster")]
 mod render;
 mod types;
 
+#[cfg(feature = "raster")]
+pub use around::{Anchor, Margin, Rect, RenderAround, RenderedArea, SlideRect};
 pub use error::Error;
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{

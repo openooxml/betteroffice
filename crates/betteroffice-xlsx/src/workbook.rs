@@ -7809,7 +7809,7 @@ fn typed_formula_fails(
 }
 
 /// The largest unscaled extent within `extent` whose scaled, rounded-up pixel size stays within `cap`.
-fn capped_extent(extent: f32, cap: Option<u32>, scale: f32) -> f32 {
+pub(crate) fn capped_extent(extent: f32, cap: Option<u32>, scale: f32) -> f32 {
     let Some(cap) = cap else {
         return extent;
     };
