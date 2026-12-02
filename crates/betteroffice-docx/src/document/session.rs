@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use docx_edit::save::session::SessionSaveOptions;
@@ -8,6 +8,9 @@ use docx_edit::{
     ParagraphIdentity, ParagraphRef, Receipt, UndoSession,
     seed_from_docx_with_generation_and_limits,
 };
+use docx_parse::block::BlockContent;
+use docx_parse::document::DocumentBody;
+use docx_parse::serializer::S13ParagraphIds;
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
@@ -250,8 +253,18 @@ impl Document {
             else {
                 return Ok(outcome);
             };
+            let baseline = self
+                .session_baseline
+                .as_ref()
+                .ok_or(Error::SessionConflict)?;
+            let body_part = body_part(&replica.doc.paragraph_identities());
             let model = &mut self.model;
-            model.body = request.document;
+            model.body = keep_source_blocks(
+                request.document,
+                request.paragraph_ids.as_ref(),
+                &body_part,
+                &baseline.body,
+            );
             model.headers = request.header_entries;
             model.footers = request.footer_entries;
             model.footnotes = request.footnotes;
@@ -326,6 +339,74 @@ impl Document {
     }
 }
 
+/// `projected` with the body blocks the save keeps as source bytes taken from `source`, as the
+/// projection defers or drops content they hold, such as page breaks.
+fn keep_source_blocks(
+    mut projected: DocumentBody,
+    plan: Option<&S13ParagraphIds>,
+    body_part: &str,
+    source: &DocumentBody,
+) -> DocumentBody {
+    let Some(plan) = plan else {
+        return projected;
+    };
+    let written: BTreeSet<u32> = plan
+        .spliced_parts
+        .iter()
+        .filter(|part| part.part == body_part)
+        .flat_map(|part| part.changed.iter().copied())
+        .collect();
+    let paragraphs: BTreeMap<u32, &BlockContent> = source
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            BlockContent::Paragraph(paragraph) => Some((paragraph.source_ordinal?, block)),
+            _ => None,
+        })
+        .collect();
+    let standalone = |blocks: &[BlockContent]| {
+        blocks
+            .iter()
+            .filter(|block| !matches!(block, BlockContent::Paragraph(_)))
+            .count()
+    };
+    let others: Vec<&BlockContent> = source
+        .content
+        .iter()
+        .filter(|block| !matches!(block, BlockContent::Paragraph(_)))
+        .collect();
+    let swap = |blocks: &mut [BlockContent], next: &mut usize, aligned: bool| {
+        for block in blocks {
+            let kept = match block {
+                BlockContent::Paragraph(paragraph) => paragraph
+                    .source_ordinal
+                    .filter(|ordinal| !written.contains(ordinal))
+                    .and_then(|ordinal| paragraphs.get(&ordinal).copied()),
+                _ => {
+                    *next += 1;
+                    others.get(*next - 1).copied().filter(|_| aligned)
+                }
+            };
+            if let Some(kept) = kept {
+                *block = kept.clone();
+            }
+        }
+    };
+    let aligned = standalone(&projected.content) == others.len();
+    swap(&mut projected.content, &mut 0, aligned);
+    let in_sections: usize = projected
+        .sections
+        .iter()
+        .flatten()
+        .map(|section| standalone(&section.content))
+        .sum();
+    let mut next = 0;
+    for section in projected.sections.iter_mut().flatten() {
+        swap(&mut section.content, &mut next, in_sections == others.len());
+    }
+    projected
+}
+
 /// How the session finds a body paragraph.
 enum SessionTarget {
     /// The `w:p` occurrence in the source body part.
@@ -377,9 +458,12 @@ mod tests {
     use docx_edit::{
         ChangeTarget, EditApplication, EditCtx, EditRequest, ParagraphRef, project_story,
     };
+    use docx_parse::block::BlockContent;
+    use docx_parse::document::get_paragraph_text;
     use serde_json::{Value, json};
 
     use super::{Document, Outcome, SessionOp};
+    use crate::document::collect_paragraphs;
 
     thread_local! {
         static RUNS: Cell<usize> = const { Cell::new(0) };
@@ -562,7 +646,18 @@ mod tests {
             restored.doc.save_docx_request(&options).unwrap().unwrap(),
             saved
         );
-        assert_eq!(document.model.body, saved.document);
+        let texts = |blocks: &[BlockContent]| {
+            let mut paragraphs = Vec::new();
+            collect_paragraphs(blocks, &mut paragraphs);
+            paragraphs
+                .into_iter()
+                .map(|paragraph| (paragraph.source_ordinal, get_paragraph_text(paragraph)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(&document.model.body.content),
+            texts(&saved.document.content)
+        );
         assert_eq!(document.session_plan, saved.paragraph_ids);
     }
 }
