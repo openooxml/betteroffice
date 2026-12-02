@@ -557,6 +557,7 @@ impl DeckSession {
             ..
         } = self.preview_edits(&proposal.edits, force)?;
         let applied = before != snapshot;
+        let mut accepted = None;
         if applied {
             if let Some(attribution) = attribution {
                 let changes = changes_for(&before, &snapshot, &resolved)?;
@@ -567,6 +568,7 @@ impl DeckSession {
                     attribution,
                     &changes,
                 )?;
+                accepted = Some(preview.validated_snapshot()?);
             }
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -617,7 +619,7 @@ impl DeckSession {
                 applied,
                 changed_targets,
             },
-            snapshot,
+            accepted.unwrap_or(snapshot),
         ))
     }
 

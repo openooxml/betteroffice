@@ -52,9 +52,10 @@ fn accept(fixture: &[u8], options: &AcceptOptions) -> (Presentation, Vec<u8>) {
             ],
         })
         .unwrap();
-    presentation
+    let accepted = presentation
         .accept_proposal_with(&proposal.id, options)
         .unwrap();
+    assert_eq!(accepted.snapshot, presentation.snapshot().unwrap());
     let saved = presentation.save().unwrap();
     (presentation, saved)
 }
