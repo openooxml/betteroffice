@@ -146,13 +146,13 @@ fn fonts_used_lists_every_family_with_its_scripts() {
     );
 }
 
-fn styled_bytes(bold: bool) -> Vec<u8> {
+fn styled_bytes(name: &str, bold: bool) -> Vec<u8> {
     let mut model = WorkbookModel::default();
     let style = model
         .styles
         .intern_cell_format(&CellFormat {
             font: Font {
-                name: Some("Cambria".into()),
+                name: Some(name.into()),
                 bold,
                 ..Default::default()
             },
@@ -199,7 +199,7 @@ fn strict_after_a_fallback_render_still_refuses() {
 #[test]
 fn a_regular_face_does_not_hide_the_missing_bold_one() {
     let mut workbook =
-        Workbook::open_with_options(&styled_bytes(true), &backstop_options()).unwrap();
+        Workbook::open_with_options(&styled_bytes("Cambria", true), &backstop_options()).unwrap();
     workbook
         .register_font(
             "Cambria",
@@ -306,5 +306,38 @@ fn a_partial_run_still_needs_the_base_font() {
         r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Ri</t></r><r><t>ch</t></r></si>"#,
     );
     let error = strict_export(&bytes).unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+}
+
+#[test]
+fn a_registered_run_font_covering_the_cell_renders_strict() {
+    let bytes = rich_bytes(r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Rich</t></r></si>"#);
+    let mut workbook = Workbook::open_with_options(&bytes, &backstop_options()).unwrap();
+    workbook
+        .register_font(
+            "Garamond",
+            false,
+            false,
+            include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"),
+        )
+        .unwrap();
+    render(&workbook, FontPolicy::Strict).unwrap();
+}
+
+#[test]
+fn a_registered_run_font_still_needs_an_uncovered_base_font() {
+    let bytes = rich_bytes(
+        r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Ri</t></r><r><t>ch</t></r></si>"#,
+    );
+    let mut workbook = Workbook::open_with_options(&bytes, &backstop_options()).unwrap();
+    workbook
+        .register_font(
+            "Garamond",
+            false,
+            false,
+            include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"),
+        )
+        .unwrap();
+    let error = render(&workbook, FontPolicy::Strict).unwrap_err();
     assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
 }

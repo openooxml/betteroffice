@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
-use xlsx_render::{DisplayList, DrawCmd};
+use xlsx_render::{DisplayList, DrawCmd, TextPiece};
 
 use crate::{Error, Result};
 
@@ -22,6 +22,19 @@ pub(crate) fn primary_family(family: &str) -> &str {
         })
         .unwrap_or(head);
     if head.is_empty() { family } else { head }
+}
+
+/// Whether any of `text` is left to the cell's own font after its rich-text `pieces`.
+pub(crate) fn base_drawn(text: &str, pieces: &[TextPiece]) -> bool {
+    let mut ranges: Vec<_> = pieces.iter().map(|piece| piece.range.clone()).collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut covered = 0;
+    for range in ranges {
+        if range.start <= covered {
+            covered = covered.max(range.end);
+        }
+    }
+    pieces.is_empty() || covered < text.len()
 }
 
 /// The stand-ins for runs `supplied` does not cover, which the embedded face draws; strict refuses them.
@@ -44,15 +57,7 @@ pub(crate) fn embedded_report(
             continue;
         };
         let pieces = xlsx_render::run_pieces(command).unwrap_or_default();
-        let mut ranges: Vec<_> = pieces.iter().map(|piece| piece.range.clone()).collect();
-        ranges.sort_by_key(|range| range.start);
-        let mut covered = 0;
-        for range in ranges {
-            if range.start <= covered {
-                covered = covered.max(range.end);
-            }
-        }
-        let own_drawn = pieces.is_empty() || covered < text.len();
+        let own_drawn = base_drawn(text, &pieces);
         let own = (font_family, *bold, *italic);
         let runs = pieces
             .iter()

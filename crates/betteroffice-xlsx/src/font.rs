@@ -10,7 +10,7 @@ use betteroffice_fonts::{
 use xlsx_raster::RasterFonts;
 use xlsx_render::{DisplayList, DrawCmd};
 
-use crate::embedded_report::{EMBEDDED_FAMILY, embedded_report, primary_family};
+use crate::embedded_report::{EMBEDDED_FAMILY, base_drawn, embedded_report, primary_family};
 use crate::{Error, PngFontFace, Result, Workbook};
 
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
@@ -125,6 +125,7 @@ impl Workbook {
                 continue;
             };
             let pieces = xlsx_render::run_pieces(command).unwrap_or_default();
+            let own_drawn = base_drawn(text, &pieces);
             let own = (font_family, *bold, *italic, &**text);
             let runs = pieces.iter().map(|piece| {
                 let text = &text[piece.range.clone()];
@@ -133,6 +134,9 @@ impl Workbook {
             for (index, (font_family, bold, italic, text)) in
                 std::iter::once(own).chain(runs).enumerate()
             {
+                if index == 0 && !own_drawn {
+                    continue;
+                }
                 let family = font_family.as_deref().unwrap_or("Calibri");
                 let requested = primary_family(family);
                 if index > 0 || pieces.is_empty() {
