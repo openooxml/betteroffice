@@ -427,6 +427,30 @@ test('a font face loader serves missing faces before bundled ones, per face of s
   expect([...faces.find((face) => face.family === 'Times New Roman')!.bytes]).toEqual([1, 2, 3]);
 });
 
+test('an oversized host face is sent to the worker as null', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockReturnValue([regular]);
+  const replies: unknown[] = [];
+  const client = await createPresentationCommandClient(Uint8Array.of(0), Object.assign({
+    session: 'fonts', incarnation: 'worker', fonts: [],
+  }, {
+    [fontFaceLoader]: async () => new ArrayBuffer(64 * 1024 * 1024 + 1),
+  } satisfies FontFaceLoading), {
+    ...wire.transport,
+    post(message, transfer) {
+      if (message && typeof message === 'object' && 'kind' in message && message.kind === 'pptx-font-face') {
+        replies.push('bytes' in message ? message.bytes : undefined);
+      }
+      wire.transport.post(message, transfer);
+    },
+  });
+  clients.push(client);
+  await client.flush();
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toBeNull();
+  expect(wire.registered).toEqual(['Calibri']);
+});
+
 test('invalid default font options are refused', async () => {
   const wire = connection();
   await expect(createPresentationCommandClient(Uint8Array.of(0),

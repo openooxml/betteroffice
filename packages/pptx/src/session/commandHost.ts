@@ -308,10 +308,11 @@ export function registerPresentationCommandHandlers(
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
-          (face) => {
+          (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
             const opened = presentation();
             const id = face.kind === 'coverage' ? opened.registerFallbackFont(font) : opened.registerFont(font);
+            if (fromHost) slicedFonts?.plain(face.family, face.bold, face.italic);
             if (face.paintFamily !== undefined) {
               let aliases = defaultPaintFamilies.get(id);
               if (!aliases) defaultPaintFamilies.set(id, aliases = new Map());

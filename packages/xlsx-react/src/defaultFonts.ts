@@ -101,6 +101,8 @@ async function loadRemoteFace(
 }
 
 const PRELOAD_MAX_BYTES = 1.5 * 1024 * 1024;
+const HOST_FONT_MAX_BYTES = 64 * 1024 * 1024;
+const HOST_FONT_TIMEOUT_MS = 5000;
 const SCRIPT_FACE_RETRY_MS = 60_000;
 const scriptFiles = new Map<string, Promise<ArrayBuffer> | number>();
 const registeredFaces = new Map<string, Promise<boolean>>();
@@ -205,16 +207,27 @@ export function createDefaultFontPainter(
   }> | undefined;
 
   /** Registers the host's face under the cell's own family, ahead of bundled and remote faces. */
-  async function loadHostFace({ fontFamily, bold, italic }: FrameFontRequest, load: FontFaceLoader): Promise<boolean> {
+  async function loadHostFace(request: FrameFontRequest, load: FontFaceLoader, retryShared = true): Promise<boolean> {
+    const { fontFamily, bold, italic } = request;
     const key = JSON.stringify(['host', fontFamily.trim().toLowerCase(), bold, italic]);
     if (hostMisses.has(key) || typeof document === 'undefined' || !document.fonts) return false;
     const fontSet = document.fonts;
     adoptFontSet(fontSet);
     let registration = registeredFaces.get(key);
+    const shared = registration !== undefined;
     let owners = pendingFaces.get(key);
     if (!registration) {
       owners = new Set([owner]);
-      registration = shareRegistration(key, owners, registerFace(fontFamily, () => load({ family: fontFamily, bold, italic }),
+      const loadBytes = async () => {
+        let timer: ReturnType<typeof setTimeout>;
+        const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), HOST_FONT_TIMEOUT_MS); });
+        const loading = Promise.resolve().then(() => load({ family: fontFamily, bold, italic }));
+        const bytes = await Promise.race([loading, deadline]).catch(() => null).finally(() => clearTimeout(timer));
+        if (bytes && bytes.byteLength <= HOST_FONT_MAX_BYTES) return bytes;
+        if (!disposed) hostMisses.add(key);
+        return null;
+      };
+      registration = shareRegistration(key, owners, registerFace(fontFamily, loadBytes,
         { weight: bold ? '700' : '400', style: italic ? 'italic' : 'normal' }, fontSet, owners));
     }
     if (owners) {
@@ -223,7 +236,8 @@ export function createDefaultFontPainter(
     }
     try {
       const success = await registration;
-      if (!success && !disposed) hostMisses.add(key);
+      if (!success && shared && retryShared && !disposed) return await loadHostFace(request, load, false);
+      if (!success && !shared && !disposed) hostMisses.add(key);
       return success;
     } finally {
       if (owners) {
@@ -322,6 +336,7 @@ export function createDefaultFontPainter(
       if (command.numberFormat) face.characters.add('#');
       if (command.numberFormat?.general !== undefined) for (const character of '0123456789.-E+') face.characters.add(character);
       for (const part of command.numberFormat?.parts ?? []) for (const character of part.character) face.characters.add(character);
+      if (!options.loadFontFace) continue;
       // Rich-text runs paint in their own family and style (`runPieces`), so request those faces too.
       for (const piece of runPieces(command) ?? []) {
         if (!piece.cmd.fontFamily) continue;

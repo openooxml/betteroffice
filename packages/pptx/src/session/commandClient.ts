@@ -39,6 +39,7 @@ type CommandOpenInput = Omit<PresentationCommandOpenOptions, 'fonts' | 'fallback
   fallbackFonts?: readonly CommandFont[];
 };
 
+const HOST_FONT_MAX_BYTES = 64 * 1024 * 1024;
 const familyKey = (family: string) => family.trim().toLowerCase();
 const faceKey = ({ family, bold = false, italic = false }: Omit<PptxFontFace, 'bytes'>) =>
   JSON.stringify([familyKey(family), bold, italic]);
@@ -139,7 +140,8 @@ async function createCommandClient(
           };
           try {
             void (loadFontFace?.({ family, bold, italic }) ?? Promise.resolve(null))
-              .then((bytes) => reply(bytes instanceof ArrayBuffer ? bytes.slice(0) : null), () => reply(null));
+              .then((bytes) => reply(bytes instanceof ArrayBuffer && bytes.byteLength <= HOST_FONT_MAX_BYTES
+                ? bytes.slice(0) : null), () => reply(null));
           } catch { reply(null); }
           return;
         }

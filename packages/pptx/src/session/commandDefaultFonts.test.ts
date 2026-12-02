@@ -211,6 +211,24 @@ test('a font face loader serves a face before bundled ones; null falls back to t
   } finally { fonts.dispose(); }
 });
 
+test('a host face rejected by registration is never installed and falls back to the bundled face', async () => {
+  const source = provider(() => async () => bytes);
+  const hosted = Uint8Array.of(9).buffer;
+  const register = mock((face: DefaultFontPaintFace) => {
+    if (face.bytes === hosted) throw new Error('Invalid font');
+  });
+  const install = mock(async (faces: readonly DefaultFontFace[]) => faces);
+  const fonts = createCommandDefaultFonts([], () => [regular], register, () => {},
+    install, undefined, undefined, undefined, async () => hosted);
+  try {
+    expect(await fonts.load()).toEqual([regular]);
+    expect(source.resolve).toHaveBeenCalledWith('Calibri', false, false);
+    expect(register.mock.calls.map(([face]) => face.bytes)).toEqual([hosted, bytes]);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledWith([{ ...regular, bytes }]);
+  } finally { fonts.dispose(); }
+});
+
 test('with a font face loader, a family supplied in Regular still asks it for other styles, and falls back on null', async () => {
   const source = provider(() => async () => bytes);
   const hosted = Uint8Array.of(9).buffer;
