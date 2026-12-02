@@ -4959,12 +4959,17 @@ fn resolve_content(
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
+            let mut undrawn = SubstitutionLog::default();
             let style = resolve_style(
                 renderer,
                 theme,
                 &run.style,
                 properties.default_run.as_ref(),
-                substitutions,
+                if run.text.is_empty() {
+                    &mut undrawn
+                } else {
+                    &mut *substitutions
+                },
             )?;
             let start = story_offset;
             story_offset = story_offset.saturating_add(utf16_len(&run.text));
@@ -5004,7 +5009,7 @@ fn resolve_content(
                     theme,
                     &end_style,
                     properties.default_run.as_ref(),
-                    substitutions,
+                    &mut SubstitutionLog::default(),
                 )?,
             });
         }
@@ -10971,6 +10976,55 @@ mod tests {
             matches!(primitive, Primitive::TextBox { lines, .. } if lines.iter().flat_map(|line| &line.runs).any(|run| !run.text.is_empty() && run.width > 0.0 && run.glyphs.iter().any(|glyph| glyph.advance > 0.0)))
         }));
         assert!(!rendered.font_substitutions.is_empty());
+    }
+
+    #[test]
+    fn empty_text_adds_no_substituted_runs() {
+        let session = DeckSession::open(FIXTURE, 8_003).unwrap();
+        let mut snapshot = session.snapshot().unwrap();
+        let mut renderer = SlideRenderer::new();
+        renderer
+            .register_font("Registered Only", false, false, FONT)
+            .unwrap();
+        let before = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert!(before.iter().any(|entry| entry.runs > 0), "{before:?}");
+        let story = snapshot.slides[0]
+            .shapes
+            .iter_mut()
+            .flat_map(|shape| &mut shape.text_stories)
+            .find(|story| {
+                story
+                    .paragraphs
+                    .iter()
+                    .any(|paragraph| !paragraph.runs.is_empty())
+            })
+            .unwrap();
+        let paragraph = story
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| !paragraph.runs.is_empty())
+            .unwrap();
+        let mut empty_run = paragraph.runs[0].clone();
+        empty_run.text.clear();
+        paragraph.runs.push(empty_run);
+        let mut empty = paragraph.clone();
+        empty.runs.clear();
+        empty.source_paragraphs.clear();
+        empty.preserved_xml = None;
+        for index in 0..3 {
+            story.paragraphs.push(pptx_edit::ParagraphSnapshot {
+                id: format!("empty-{index}"),
+                ..empty.clone()
+            });
+        }
+        let after = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert_eq!(after, before);
     }
 
     #[test]
