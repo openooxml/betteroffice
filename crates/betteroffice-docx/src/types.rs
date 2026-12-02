@@ -49,6 +49,7 @@ pub struct DocumentStructure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveOptions {
+    /// The timestamp a save writes; never read from a clock.
     pub now: String,
     pub update_modified_date: bool,
     pub modified_by: Option<String>,

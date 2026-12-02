@@ -107,7 +107,7 @@ fn clock_entropy() -> u64 {
     }
 }
 
-fn splitmix64(mut value: u64) -> u64 {
+pub(crate) fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -121,6 +121,11 @@ pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
             ^ splitmix64(entropy)
             ^ splitmix64(clock_entropy()),
     )
+}
+
+/// The version nonce of a session opened from `seed`: the same for every opening of that seed.
+pub(crate) fn seeded_nonce(client_id: u64, seed: u128) -> u64 {
+    splitmix64(splitmix64(client_id) ^ splitmix64(seed as u64) ^ splitmix64((seed >> 64) as u64))
 }
 
 /// Who asked for a batch. Provenance only: history and revision authorship are separate.

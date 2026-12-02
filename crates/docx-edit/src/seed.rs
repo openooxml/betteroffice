@@ -8453,6 +8453,33 @@ pub fn seed_from_docx(document: &EditingDoc, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+/// Where an opening draws its randomness.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OpenEntropy {
+    /// The platform's source, as [`seed_from_docx`] draws it.
+    #[default]
+    Ambient,
+    /// Derives the opening generation and version nonce from the seed alone, so one package
+    /// and seed open the same on every target. Not secret; two openings of one seed share
+    /// their session anchors.
+    Seeded(u128),
+}
+
+impl EditingDoc {
+    /// A replica of `client_id` opened from `bytes` under `entropy`; see [`seed_from_docx`].
+    pub fn open_with(client_id: u64, bytes: &[u8], entropy: OpenEntropy) -> Result<Self, String> {
+        let document = Self::new(client_id);
+        match entropy {
+            OpenEntropy::Ambient => seed_from_docx(&document, bytes)?,
+            OpenEntropy::Seeded(seed) => {
+                seed_from_docx_with_generation(&document, bytes, &format!("{seed:032x}"))?;
+                document.seed_version(seed);
+            }
+        }
+        Ok(document)
+    }
+}
+
 /// [`seed_from_docx`] with a fixed opening generation, for a deterministic
 /// seed every replica loads as one session.
 pub fn seed_from_docx_with_generation(
