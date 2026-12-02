@@ -118,8 +118,13 @@ impl<Anchor> SummaryBuilder<Anchor> {
             self.truncated = true;
             return;
         }
-        item.before = item.before.map(|text| clip(&text, self.max_text_chars));
-        item.after = item.after.map(|text| clip(&text, self.max_text_chars));
+        let max = self.max_text_chars;
+        for text in [&mut item.before, &mut item.after].into_iter().flatten() {
+            if text.chars().nth(max).is_some() {
+                self.truncated = true;
+                *text = clip(text, max);
+            }
+        }
         self.items.push(item);
     }
 
@@ -225,6 +230,24 @@ mod tests {
             changed_span("héllo wörld", "héllo wörld!"),
             ("wörld", "wörld!")
         );
+    }
+
+    #[test]
+    fn clipped_text_sets_truncated_even_under_the_item_cap() {
+        for max_text_chars in [0, 4] {
+            let options = SummaryOptions {
+                max_items: 5,
+                max_text_chars,
+            };
+            let mut builder = SummaryBuilder::new(&options);
+            builder.push(item("A"));
+            let summary = builder.finish();
+            assert!(summary.truncated, "{max_text_chars}");
+            assert_eq!(summary.items.len(), 1);
+        }
+        let mut builder = SummaryBuilder::new(&SummaryOptions::default());
+        builder.push(item("A"));
+        assert!(!builder.finish().truncated);
     }
 
     #[test]
