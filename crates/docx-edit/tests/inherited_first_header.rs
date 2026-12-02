@@ -237,3 +237,117 @@ fn a_title_section_inherits_its_first_header_through_a_section_without_a_title_p
         ],
     );
 }
+
+fn review_header_layout() -> (EngineSession, Value) {
+    let body = format!(
+        concat!(
+            r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="first" r:id="rIdFirst"/>"#,
+            "{geometry}<w:titlePg/></w:sectPr></w:pPr><w:r><w:t>Cover</w:t></w:r></w:p>",
+            "<w:p><w:r><w:t>Section B</w:t></w:r></w:p>",
+            "<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>More of B</w:t></w:r></w:p>",
+            "<w:sectPr>{geometry}</w:sectPr>",
+        ),
+        geometry = GEOMETRY,
+    );
+    let bytes = fixture::Package::new(&body)
+        .part(
+            "first.xml",
+            "rIdFirst",
+            "header",
+            "header",
+            &band_xml("hdr", "First header"),
+        )
+        .bytes();
+    let engine = EngineSession::new(76503);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let measurement = json!({
+        "fontChains": {"calibri|0|0": [font]},
+        "defaults": {"fontFamily": "Calibri", "fontSize": 12}
+    });
+    (engine, measurement)
+}
+
+fn assert_review_header_reservation(layout: &Value) {
+    let pages = layout["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 3);
+    for (page, section) in pages.iter().zip([0, 1, 1]) {
+        assert_eq!(page["sectionIndex"], section, "page {}", page["number"]);
+        let margins = page.get("bodyMargins").unwrap_or(&page["margins"]);
+        let top = margins["top"].as_f64().unwrap();
+        if section == 0 {
+            assert!(top > 96.0, "cover top margin was {top}");
+        } else {
+            assert_eq!(top, 96.0, "page {} top margin", page["number"]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "pre-existing: Measured body reserves inherited first headers"]
+fn review_p3_pre_measured_body_does_not_reserve_an_inherited_first_header() {
+    let (engine, measurement) = review_header_layout();
+    let sections = engine.doc().list_sections().unwrap();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[1].authored["headerReferences"].is_null());
+    assert_eq!(
+        sections[1].resolved["headerReferences"],
+        json!([{"type": "first", "rId": "rIdFirst"}])
+    );
+    let authored: Vec<_> = sections
+        .iter()
+        .map(|section| json!({"properties": section.authored}))
+        .collect();
+    let mut request = json!({
+        "bodyStory": "body",
+        "regions": {"sections": authored},
+        "measurement": measurement,
+        "renderEnv": {}
+    });
+    let measured: Value = serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    request.as_object_mut().unwrap().remove("bodyStory");
+    request["measured"] = measured["measured"].clone();
+    request["regions"]["sections"][1]["properties"] = sections[1].resolved.clone();
+    let output: Value = serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_review_header_reservation(&output["layout"]);
+}
+
+#[test]
+#[ignore = "pre-existing: Worker variants promote inherited first headers"]
+fn review_p4_worker_header_variants_do_not_promote_an_inherited_first_header() {
+    let (engine, measurement) = review_header_layout();
+    let request = json!({
+        "measured": [],
+        "options": {"margins": {
+            "top": 96, "right": 96, "bottom": 96, "left": 96, "header": 48, "footer": 48
+        }},
+        "workerOwned": {"bodyStory": "body", "measurement": measurement, "renderEnv": {}},
+        "workerHeadersFooters": {
+            "titlePageSections": [0],
+            "variants": [
+                {"sectionIndex": 0, "kind": "header", "type": "first", "rId": "rIdFirst"},
+                {"sectionIndex": 1, "kind": "header", "type": "first", "rId": "rIdFirst"}
+            ]
+        }
+    });
+    let layout: Value =
+        serde_json::from_str(&engine.layout_document_json(&request.to_string()).unwrap()).unwrap();
+    let headers: Value =
+        serde_json::from_str(&engine.retained_headers_footers_json().unwrap().unwrap()).unwrap();
+    let variants = headers["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), 1, "{variants:?}");
+    assert_eq!(variants[0]["sectionIndex"], 0);
+    assert_eq!(variants[0]["type"], "first");
+    assert_eq!(variants[0]["rId"], "rIdFirst");
+    assert_review_header_reservation(&layout);
+}
