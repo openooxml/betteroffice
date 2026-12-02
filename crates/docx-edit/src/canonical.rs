@@ -104,6 +104,10 @@ trait StorySink {
         comments: &[Vec<(u32, u32)>],
     );
     fn item(&mut self, item: CanonicalItem);
+    /// Ends the paragraph whose session key is `para_id` with its mark.
+    fn paragraph_end(&mut self, _para_id: Option<String>, mark: CanonicalItem) {
+        self.item(mark);
+    }
 }
 
 impl StorySink for Vec<CanonicalItem> {
@@ -157,19 +161,23 @@ fn visit_story(
                 unit += text.encode_utf16().count() as u32;
             }
             Out::YMap(map) if is_pilcrow(&map, &txn) => {
-                items.item(CanonicalItem::ParaMark {
-                    ppr: canonical_shared_map(
-                        &map,
-                        &txn,
-                        &[
-                            KIND_KEY,
-                            PARA_ID,
-                            OOXML_PARA_ID,
-                            SOURCE_PARA_ID,
-                            PARA_ORIGIN,
-                        ],
-                    ),
-                });
+                let para_id = map_string(&map, &txn, PARA_ID);
+                items.paragraph_end(
+                    para_id,
+                    CanonicalItem::ParaMark {
+                        ppr: canonical_shared_map(
+                            &map,
+                            &txn,
+                            &[
+                                KIND_KEY,
+                                PARA_ID,
+                                OOXML_PARA_ID,
+                                SOURCE_PARA_ID,
+                                PARA_ORIGIN,
+                            ],
+                        ),
+                    },
+                );
                 unit += 1;
             }
             Out::YMap(map) if map_string(&map, &txn, KIND_KEY).as_deref() == Some("table") => {
@@ -523,6 +531,46 @@ impl StorySink for ChecksumSink {
     fn item(&mut self, item: CanonicalItem) {
         write_item(&mut self.0, &item);
     }
+}
+
+/// Each paragraph of a story by session key, with the checksum of its content and mark.
+pub(crate) fn paragraph_checksums(
+    doc: &EditingDoc,
+    story_id: &str,
+) -> Result<Vec<(String, u64)>, OpError> {
+    struct Paragraphs {
+        current: ChecksumSink,
+        done: Vec<(String, u64)>,
+    }
+    impl StorySink for Paragraphs {
+        fn text(
+            &mut self,
+            text: &str,
+            marks: BTreeMap<String, Value>,
+            unit: u32,
+            comments: &[Vec<(u32, u32)>],
+        ) {
+            self.current.text(text, marks, unit, comments);
+        }
+
+        fn item(&mut self, item: CanonicalItem) {
+            self.current.item(item);
+        }
+
+        fn paragraph_end(&mut self, para_id: Option<String>, mark: CanonicalItem) {
+            self.current.item(mark);
+            let sum = std::mem::replace(&mut self.current, ChecksumSink(Fnv::new()));
+            if let Some(para_id) = para_id {
+                self.done.push((para_id, (sum.0).0));
+            }
+        }
+    }
+    let mut sink = Paragraphs {
+        current: ChecksumSink(Fnv::new()),
+        done: Vec::new(),
+    };
+    visit_story(doc, story_id, &mut sink)?;
+    Ok(sink.done)
 }
 
 /// Projects and checksums one story in a single convenience call.

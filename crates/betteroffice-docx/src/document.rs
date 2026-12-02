@@ -52,6 +52,7 @@ use crate::{
 };
 
 mod model_save;
+mod proposals;
 mod session;
 mod text_box_edit;
 
@@ -82,6 +83,8 @@ pub struct Document {
     session_plan: Option<S13ParagraphIds>,
     /// The Yrs client this replica edits as when it collaborates.
     client_id: Option<u64>,
+    /// Pending proposals of this replica, which collaboration never syncs.
+    proposals: docx_edit::ProposalStore,
     version_nonce: u64,
     generation: u64,
     dirty: Dirty,
@@ -202,6 +205,7 @@ impl Document {
                 session_checkpoint: None,
                 session_plan: None,
                 client_id: None,
+                proposals: docx_edit::ProposalStore::default(),
                 version_nonce: 0,
                 generation: 0,
                 dirty: Dirty::Clean,
@@ -239,8 +243,9 @@ impl Document {
 
     /// The model, for any change. Paragraphs that repeat an earlier
     /// paragraph's ID then save with the fresh IDs they read with, and the
-    /// session edits ([`Document::apply_edits`]) are refused from then on.
+    /// session edits ([`Document::apply_edits`]) are refused and pending proposals dropped.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
+        self.proposals.clear();
         self.dirty = Dirty::ModelChanged;
         self.generation += 1;
         self.nesting_depth = self
@@ -718,6 +723,27 @@ impl Document {
                 write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
             Ok(save_report(bytes, report, whole_model_write))
         })
+    }
+
+    /// The bytes a save writes once the editing session saves as `request`.
+    #[cfg(feature = "raster")]
+    fn session_request_bytes(&self, mut request: S13SaveRequest) -> Result<Vec<u8>> {
+        let options = SaveOptions::default();
+        request.determinism = SerializerDeterminism {
+            seed: self.seed.clone(),
+            now: options.now,
+        };
+        request.options = S13SaveOptions {
+            update_modified_date: options.update_modified_date,
+            modified_by: options.modified_by,
+        };
+        request.selective = None;
+        if request.numbering.is_none() {
+            request.numbering = Some(self.model.numbering.clone());
+        }
+        let (bytes, _) =
+            write_docx_s13_parts_with_report(request, &self.original_parts, Some(&self.source))?;
+        Ok(bytes)
     }
 
     fn save_request(

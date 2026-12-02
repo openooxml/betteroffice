@@ -1,0 +1,265 @@
+use super::EditSessionCore;
+use crate::{
+    EditApplication, EditRequest, Proposal, ProposalAcceptance, ProposalError, ProposalPreview,
+    ProposalRequest, UndoSession,
+};
+
+impl EditSessionCore {
+    /// Stages `request` on a private fork and records it as pending without changing the document.
+    pub fn propose(&self, request: ProposalRequest) -> Result<Proposal, ProposalError> {
+        let doc = self.engine.doc();
+        let fork = doc.fork(&doc.encode_state_as_update_v1())?;
+        let mut store = self.proposals.borrow().clone();
+        let proposal = store.propose(doc, &fork, request, |edit| stage(&fork, edit))?;
+        *self.proposals.borrow_mut() = store;
+        Ok(proposal)
+    }
+
+    pub fn proposals(&self) -> Vec<Proposal> {
+        self.proposals.borrow().proposals(self.engine.doc())
+    }
+
+    pub fn preview_proposal(&self, id: &str) -> Result<ProposalPreview, ProposalError> {
+        let doc = self.engine.doc();
+        let fork = doc.fork(&doc.encode_state_as_update_v1())?;
+        self.proposals
+            .borrow()
+            .preview(id, doc, &fork, |edit| stage(&fork, edit))
+    }
+
+    /// Applies proposal `id` as one undo step, as tracked changes by its author at
+    /// `tracked_date` when given, and removes it. A stale proposal is refused unless `force`.
+    pub fn accept_proposal(
+        &self,
+        id: &str,
+        force: bool,
+        tracked_date: Option<&str>,
+    ) -> Result<ProposalAcceptance, ProposalError> {
+        let doc = self.engine.doc();
+        let request = self
+            .proposals
+            .borrow()
+            .accept_request(id, doc, force, tracked_date)?;
+        let application = doc
+            .apply_edits(&request, &self.undo)?
+            .map_err(ProposalError::Refused)?;
+        self.proposals.borrow_mut().reject(id);
+        Ok(ProposalAcceptance {
+            proposal_id: id.to_owned(),
+            tracked: tracked_date.is_some(),
+            application,
+        })
+    }
+
+    pub fn reject_proposal(&self, id: &str) -> bool {
+        self.proposals.borrow_mut().reject(id)
+    }
+}
+
+fn stage(fork: &crate::EditingDoc, edit: &EditRequest) -> Result<EditApplication, ProposalError> {
+    fork.apply_edits(edit, &UndoSession::new())?
+        .map_err(ProposalError::Refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::super::{EditSessionCore, Host};
+    use crate::{
+        EditRequest, EditStep, EditTextView, MAX_PENDING_PROPOSALS, ParagraphTarget,
+        ProposalChangeKind, ProposalError, ProposalRequest, ReadParagraphsRequest,
+    };
+
+    fn session() -> (EditSessionCore, Vec<String>) {
+        let session = EditSessionCore::new(1, Host::deterministic());
+        session
+            .load_json(r#"[{"storyId":"body","paragraphs":[{"text":"First"},{"text":"Second"}]}]"#)
+            .unwrap();
+        let ids = texts(&session, EditTextView::Accepted)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        (session, ids)
+    }
+
+    fn texts(session: &EditSessionCore, view: EditTextView) -> Vec<(String, String)> {
+        session
+            .engine
+            .doc()
+            .read_paragraphs(&ReadParagraphsRequest {
+                story: None,
+                para_ids: None,
+                view,
+            })
+            .unwrap()
+            .paragraphs
+            .into_iter()
+            .map(|paragraph| (paragraph.para_id, paragraph.text))
+            .collect()
+    }
+
+    fn steps(steps: Value) -> Vec<EditStep> {
+        serde_json::from_value(steps).unwrap()
+    }
+
+    fn append(para_id: &str, text: &str) -> Value {
+        json!({
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": para_id },
+            "at": "end",
+            "text": text,
+        })
+    }
+
+    fn request(edits: Value) -> ProposalRequest {
+        ProposalRequest {
+            author: "Agent".to_owned(),
+            note: Some("tidy".to_owned()),
+            edits: steps(edits),
+        }
+    }
+
+    fn apply(session: &EditSessionCore, edits: Value) {
+        let request = EditRequest {
+            expect_version: session.engine.doc().version(),
+            source: Default::default(),
+            history: Default::default(),
+            steps: steps(edits),
+        };
+        let applied = session
+            .engine
+            .doc()
+            .apply_edits(&request, &session.undo)
+            .unwrap()
+            .unwrap();
+        assert!(applied.applied);
+    }
+
+    #[test]
+    fn a_proposal_is_listed_and_previewed_without_changing_the_document() {
+        let (session, ids) = session();
+        let version = session.version();
+        let state = session.engine.doc().encode_state_as_update_v1();
+        let proposal = session
+            .propose(request(json!([append(&ids[0], " more")])))
+            .unwrap();
+        assert_eq!(proposal.id, "p1");
+        assert_eq!(proposal.changes.len(), 1);
+        let change = &proposal.changes[0];
+        assert_eq!(change.kind, ProposalChangeKind::Changed);
+        assert_eq!(
+            (change.old_text.as_str(), change.new_text.as_str()),
+            ("First", "First more")
+        );
+        assert_eq!(session.proposals(), vec![proposal.clone()]);
+        let preview = session.preview_proposal("p1").unwrap();
+        assert_eq!(preview.proposal, proposal);
+        let previewed: Vec<_> = preview.paragraphs.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(previewed, ["First more", "Second"]);
+        assert_eq!(session.version(), version);
+        assert_eq!(session.engine.doc().encode_state_as_update_v1(), state);
+    }
+
+    #[test]
+    fn a_stale_proposal_is_refused_unless_forced() {
+        let (session, ids) = session();
+        session
+            .propose(request(json!([append(&ids[0], " more")])))
+            .unwrap();
+        apply(&session, json!([append(&ids[1], " elsewhere")]));
+        assert!(session.proposals()[0].stale_targets.is_empty());
+        apply(&session, json!([append(&ids[0], " meanwhile")]));
+        let target = ParagraphTarget {
+            story: "body".to_owned(),
+            para_id: ids[0].clone(),
+        };
+        assert_eq!(session.proposals()[0].stale_targets, [target.clone()]);
+        let version = session.version();
+        match session.accept_proposal("p1", false, None) {
+            Err(ProposalError::Stale(targets)) => assert_eq!(targets, [target]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(session.version(), version);
+        let accepted = session.accept_proposal("p1", true, None).unwrap();
+        assert!(accepted.application.applied && !accepted.tracked);
+        assert_ne!(session.version(), version);
+        assert!(session.proposals().is_empty());
+        assert_eq!(
+            texts(&session, EditTextView::Accepted)[0].1,
+            "First meanwhile more"
+        );
+    }
+
+    #[test]
+    fn a_tracked_acceptance_records_suggestions_by_the_author() {
+        let (session, ids) = session();
+        session
+            .propose(request(json!([append(&ids[0], " more")])))
+            .unwrap();
+        assert!(matches!(
+            session.accept_proposal("p1", false, Some(" ")),
+            Err(ProposalError::Invalid(_))
+        ));
+        let accepted = session
+            .accept_proposal("p1", false, Some("2026-01-01T00:00:00Z"))
+            .unwrap();
+        assert!(accepted.tracked);
+        assert_eq!(texts(&session, EditTextView::Accepted)[0].1, "First more");
+        assert_eq!(texts(&session, EditTextView::Original)[0].1, "First");
+        let revisions = session.engine.doc().list_revisions().unwrap();
+        assert!(!revisions.is_empty());
+        assert!(revisions.iter().all(|revision| {
+            revision.change.author == "Agent" && revision.change.date == "2026-01-01T00:00:00Z"
+        }));
+    }
+
+    #[test]
+    fn rejected_invalid_and_excess_proposals() {
+        let (session, ids) = session();
+        assert!(matches!(
+            session.propose(request(json!([append("missing", "x")]))),
+            Err(ProposalError::Refused(_))
+        ));
+        assert!(matches!(
+            session.propose(request(json!([]))),
+            Err(ProposalError::Invalid(_))
+        ));
+        let mut anonymous = request(json!([append(&ids[0], "x")]));
+        anonymous.author = " ".to_owned();
+        assert!(matches!(
+            session.propose(anonymous),
+            Err(ProposalError::Invalid(_))
+        ));
+        for _ in 0..MAX_PENDING_PROPOSALS {
+            session
+                .propose(request(json!([append(&ids[0], "x")])))
+                .unwrap();
+        }
+        assert!(matches!(
+            session.propose(request(json!([append(&ids[0], "x")]))),
+            Err(ProposalError::Invalid(_))
+        ));
+        assert!(session.reject_proposal("p1"));
+        assert!(!session.reject_proposal("p1"));
+        assert!(matches!(
+            session.accept_proposal("p1", false, None),
+            Err(ProposalError::NotFound(_))
+        ));
+        assert_eq!(session.proposals().len(), MAX_PENDING_PROPOSALS - 1);
+    }
+
+    #[test]
+    fn a_proposal_round_trips_through_json() {
+        let (session, ids) = session();
+        let mut edits = json!([append(&ids[0], " more")]);
+        edits[0]["expect"] = json!({ "text": "First" });
+        let proposal = session.propose(request(edits.clone())).unwrap();
+        let json = serde_json::to_value(&proposal).unwrap();
+        assert_eq!(json["edits"], edits);
+        assert_eq!(
+            serde_json::from_value::<crate::Proposal>(json).unwrap(),
+            proposal
+        );
+    }
+}

@@ -184,6 +184,13 @@ the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update
 it integrates completely and the native save can write the result. Otherwise it returns the
 error and changes nothing.
 
+`Document::propose` stages a `ProposalRequest` of batch steps for review without changing
+the document, and refuses one that `apply_edits` would refuse. `proposals`,
+`preview_proposal` and, with `raster`, `render_proposal` show it; `accept_proposal` applies
+it, `accept_proposal_tracked` records it as tracked changes by its author at a given date,
+and `reject_proposal` drops it. A proposal whose target paragraphs changed since is refused
+as stale unless forced. Proposals belong to one replica and are not synced.
+
 `compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
 DOCX files into tracked changes, with the same output as the JavaScript `compareDocx`.
 It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or

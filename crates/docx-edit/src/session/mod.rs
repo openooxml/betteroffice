@@ -29,6 +29,7 @@ mod json;
 mod layout;
 mod metadata;
 mod open;
+mod proposals;
 mod raw;
 mod reads;
 mod review;
@@ -128,6 +129,8 @@ pub struct EditSessionCore {
     media_tokens: Cell<bool>,
     /// The last content-control targets answer, while it still holds.
     pub(crate) control_targets: RefCell<Option<controls::ControlTargets>>,
+    /// Proposals made on this replica; never synced.
+    pub(crate) proposals: RefCell<crate::ProposalStore>,
 }
 
 impl Drop for EditSessionCore {
@@ -164,6 +167,7 @@ impl EditSessionCore {
             compared: RefCell::new(None),
             media_tokens: Cell::new(false),
             control_targets: RefCell::new(None),
+            proposals: RefCell::new(crate::ProposalStore::default()),
         };
         session.engine.doc().rotate_version(host.entropy());
         session

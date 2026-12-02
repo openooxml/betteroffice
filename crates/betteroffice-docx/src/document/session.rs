@@ -43,7 +43,7 @@ pub(super) fn version_nonce(seed: &str) -> u64 {
 
 /// An edit run on the editing session.
 #[cfg_attr(test, derive(Clone))]
-enum SessionOp {
+pub(super) enum SessionOp {
     Batch(EditRequest),
     Accept(ChangeTarget),
     Reject(ChangeTarget),
@@ -57,15 +57,15 @@ enum SessionOp {
 }
 
 /// The editing session of a document's current state.
-struct Replica {
-    doc: EditingDoc,
+pub(super) struct Replica {
+    pub(super) doc: EditingDoc,
     undo: UndoSession,
     /// The state vector of the seeded source, which checkpoints are taken against.
     base: Vec<u8>,
 }
 
 impl Replica {
-    fn run(&self, op: &SessionOp) -> Result<Outcome> {
+    pub(super) fn run(&self, op: &SessionOp) -> Result<Outcome> {
         #[cfg(test)]
         tests::count_run();
         Ok(match op {
@@ -107,7 +107,7 @@ impl Replica {
 }
 
 #[cfg_attr(test, derive(Debug))]
-enum Outcome {
+pub(super) enum Outcome {
     Applied(EditApplication),
     Unchanged(EditApplication),
     Refused(EditRefusal),
@@ -303,7 +303,10 @@ impl Document {
 
     /// Runs the op `op` builds on the session of the current state and adopts the result only
     /// when it changed the session and the session save can write it.
-    fn commit(&mut self, op: impl FnOnce(&EditingDoc) -> Result<SessionOp>) -> Result<Outcome> {
+    pub(super) fn commit(
+        &mut self,
+        op: impl FnOnce(&EditingDoc) -> Result<SessionOp>,
+    ) -> Result<Outcome> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica()?;
             let op = op(&replica.doc)?;
@@ -358,7 +361,7 @@ impl Document {
     /// The editing session of the current state: the source seeded as a save seeds it, then
     /// continued from the last session edit's checkpoint, or with the logged direct edits
     /// replayed before the first.
-    fn replica(&self) -> Result<Replica> {
+    pub(super) fn replica(&self) -> Result<Replica> {
         if self.dirty == Dirty::ModelChanged || self.session_baseline.is_none() {
             return Err(Error::SessionConflict);
         }
@@ -412,7 +415,7 @@ impl Document {
         })
     }
 
-    fn refusal(&self, failure: EditFailure) -> EditRefusal {
+    pub(super) fn refusal(&self, failure: EditFailure) -> EditRefusal {
         EditRefusal {
             version: self.version(),
             failure,

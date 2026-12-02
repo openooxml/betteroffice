@@ -46,8 +46,10 @@ pub use docx_edit::{
     EditFailureCode, EditFailureReason, EditGuard, EditHistory, EditOperation, EditOrigin,
     EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
     EditTarget, EditValidation, EditingDoc, FormatPolicy, Loc, LocRange, OpError, ParagraphInput,
-    ParagraphTarget, Receipt, SearchScope, StoryRange, SuggestCtx, TargetEdge, TextPosition,
-    TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget, TextView,
+    ParagraphTarget, Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind,
+    ProposalError, ProposalPreview, ProposalRequest, Receipt, SearchScope, StoryRange, SuggestCtx,
+    TargetEdge, TextPosition, TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget,
+    TextView,
 };
 pub use docx_layout::display_list::{DisplayList, DisplayPage, HfParts, Primitive};
 pub use docx_layout::types::{Input as LayoutInput, Layout, LayoutOptions, MeasuredBlock, Page};

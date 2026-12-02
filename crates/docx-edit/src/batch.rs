@@ -295,6 +295,24 @@ impl EditStep {
     }
 }
 
+impl Serialize for EditStep {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error as _;
+        let mut value = serde_json::to_value(&self.operation).map_err(S::Error::custom)?;
+        if let Value::Object(object) = &mut value {
+            if let Some(expect) = &self.expect {
+                let expect = serde_json::to_value(expect).map_err(S::Error::custom)?;
+                object.insert("expect".to_owned(), expect);
+            }
+            if let Some(suggest) = &self.suggest {
+                let suggest = serde_json::to_value(suggest).map_err(S::Error::custom)?;
+                object.insert("suggest".to_owned(), suggest);
+            }
+        }
+        value.serialize(serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for EditStep {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = Value::deserialize(deserializer)?;

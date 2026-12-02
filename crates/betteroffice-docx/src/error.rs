@@ -54,6 +54,7 @@ pub enum Error {
     Render(String),
     /// A structured export refused its options.
     Export(docx_edit::structured::ExportFailure),
+    Proposal(docx_edit::ProposalError),
 }
 
 impl fmt::Display for Error {
@@ -113,6 +114,7 @@ impl fmt::Display for Error {
             ),
             Self::Render(error) => formatter.write_str(error),
             Self::Export(failure) => failure.fmt(formatter),
+            Self::Proposal(error) => error.fmt(formatter),
         }
     }
 }
@@ -128,6 +130,7 @@ impl std::error::Error for Error {
             Self::Layout(error) => Some(error),
             Self::Export(failure) => Some(failure),
             Self::SessionSave(error) => Some(error),
+            Self::Proposal(error) => Some(error),
             Self::NotAWordDocument(_)
             | Self::DisplayList(_)
             | Self::ParagraphNotFound(_)
@@ -165,6 +168,15 @@ impl From<docx_parse::ParseError> for Error {
 impl From<docx_edit::EditError> for Error {
     fn from(error: docx_edit::EditError) -> Self {
         Self::Edit(error)
+    }
+}
+
+impl From<docx_edit::ProposalError> for Error {
+    fn from(error: docx_edit::ProposalError) -> Self {
+        match error {
+            docx_edit::ProposalError::Edit(error) => Self::Edit(error),
+            error => Self::Proposal(error),
+        }
     }
 }
 

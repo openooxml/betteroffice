@@ -212,6 +212,7 @@ impl EditSessionCore {
         self.on_stack(|| {
             let host_envelope = thin_docx_envelope(&envelope);
             self.engine.doc().clear_edit_provenance();
+            self.proposals.borrow_mut().clear();
             // Only stories seeded into an empty replica are what a fresh seed of the package holds.
             let fresh_seed = seed_stories && self.engine.doc().holds_nothing();
             let fonts = if seed_stories {

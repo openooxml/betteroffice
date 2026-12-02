@@ -1,0 +1,464 @@
+//! Edit batches proposed for review: staged, listed, previewed, then accepted or rejected as one
+//! unit. A proposal whose target paragraphs changed since it was made is stale.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use yrs::Transact;
+
+use crate::canonical::paragraph_checksums;
+use crate::{
+    EditApplication, EditError, EditHistory, EditOperation, EditRefusal, EditRequest, EditSource,
+    EditStep, EditSuggestion, EditTextView, EditingDoc, ParagraphTarget, ParagraphText,
+    ReadParagraphsRequest, SearchScope, TextTarget,
+};
+
+pub const MAX_PENDING_PROPOSALS: usize = 64;
+pub const MAX_PROPOSAL_EDITS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalRequest {
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub edits: Vec<EditStep>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProposalChangeKind {
+    Changed,
+    Inserted,
+    Deleted,
+}
+
+/// One paragraph the proposal changes, with its accepted-view text before and after.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalChange {
+    pub kind: ProposalChangeKind,
+    pub story: String,
+    pub para_id: String,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub id: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub edits: Vec<EditStep>,
+    pub changes: Vec<ProposalChange>,
+    /// Target paragraphs changed or removed since the proposal was made.
+    pub stale_targets: Vec<ParagraphTarget>,
+}
+
+/// A proposal as it would apply now, and the accepted-view paragraphs of the stories it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalPreview {
+    pub proposal: Proposal,
+    pub paragraphs: Vec<ParagraphText>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalAcceptance {
+    pub proposal_id: String,
+    pub tracked: bool,
+    pub application: EditApplication,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ProposalError {
+    NotFound(String),
+    Stale(Vec<ParagraphTarget>),
+    Invalid(String),
+    /// The edit policy refused the proposal's batch.
+    Refused(EditRefusal),
+    Edit(EditError),
+}
+
+impl fmt::Display for ProposalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(formatter, "no proposal {id}"),
+            Self::Stale(targets) => {
+                formatter.write_str("stale proposal targets:")?;
+                for target in targets {
+                    write!(formatter, " {}/{}", target.story, target.para_id)?;
+                }
+                Ok(())
+            }
+            Self::Invalid(message) => write!(formatter, "invalid proposal: {message}"),
+            Self::Refused(refusal) => formatter.write_str(&refusal.failure.message),
+            Self::Edit(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ProposalError {}
+
+impl From<EditError> for ProposalError {
+    fn from(error: EditError) -> Self {
+        Self::Edit(error)
+    }
+}
+
+/// Pending proposals and the baseline of each one's target paragraphs. Local to one replica.
+#[derive(Clone, Debug, Default)]
+pub struct ProposalStore {
+    next_id: u64,
+    pending: Vec<Proposal>,
+    baselines: BTreeMap<String, Baseline>,
+}
+
+/// Each target paragraph by (story, session key), with its content checksum.
+type Baseline = BTreeMap<(String, String), u64>;
+
+/// What a proposal's batch did to a state.
+struct Staged {
+    changes: Vec<ProposalChange>,
+    baseline: Baseline,
+    paragraphs: Vec<ParagraphText>,
+}
+
+impl ProposalStore {
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn get(&self, id: &str) -> Result<&Proposal, ProposalError> {
+        self.pending
+            .iter()
+            .find(|proposal| proposal.id == id)
+            .ok_or_else(|| ProposalError::NotFound(id.to_owned()))
+    }
+
+    /// Records `request` as pending. `stage` must apply the batch it is given to `staged`, a
+    /// replica of `doc`'s state that may be `doc` itself, and refuse what cannot apply.
+    pub fn propose<E: From<ProposalError>>(
+        &mut self,
+        doc: &EditingDoc,
+        staged: &EditingDoc,
+        request: ProposalRequest,
+        stage: impl FnOnce(&EditRequest) -> Result<EditApplication, E>,
+    ) -> Result<Proposal, E> {
+        if request.author.trim().is_empty()
+            || request.edits.is_empty()
+            || request.edits.len() > MAX_PROPOSAL_EDITS
+        {
+            return Err(ProposalError::Invalid(format!(
+                "an author and 1 to {MAX_PROPOSAL_EDITS} edits are required"
+            ))
+            .into());
+        }
+        if self.pending.len() >= MAX_PENDING_PROPOSALS {
+            return Err(ProposalError::Invalid(format!(
+                "{MAX_PENDING_PROPOSALS} proposals are already pending"
+            ))
+            .into());
+        }
+        let staged = stage_edits(doc, staged, &request.edits, stage)?;
+        self.next_id += 1;
+        let proposal = Proposal {
+            id: format!("p{}", self.next_id),
+            author: request.author,
+            note: request.note,
+            edits: request.edits,
+            changes: staged.changes,
+            stale_targets: Vec::new(),
+        };
+        self.baselines.insert(proposal.id.clone(), staged.baseline);
+        self.pending.push(proposal.clone());
+        Ok(proposal)
+    }
+
+    /// Every pending proposal in proposal order, with its stale targets in `doc`.
+    pub fn proposals(&self, doc: &EditingDoc) -> Vec<Proposal> {
+        self.pending
+            .iter()
+            .map(|proposal| {
+                let mut proposal = proposal.clone();
+                proposal.stale_targets = self.stale(&proposal.id, doc);
+                proposal
+            })
+            .collect()
+    }
+
+    /// The target paragraphs of proposal `id` that changed in `doc` since it was made.
+    pub fn stale_targets(
+        &self,
+        id: &str,
+        doc: &EditingDoc,
+    ) -> Result<Vec<ParagraphTarget>, ProposalError> {
+        self.get(id)?;
+        Ok(self.stale(id, doc))
+    }
+
+    /// Stages proposal `id` as [`ProposalStore::propose`] does, against `doc` as it is now.
+    pub fn preview<E: From<ProposalError>>(
+        &self,
+        id: &str,
+        doc: &EditingDoc,
+        staged: &EditingDoc,
+        stage: impl FnOnce(&EditRequest) -> Result<EditApplication, E>,
+    ) -> Result<ProposalPreview, E> {
+        let mut proposal = self.get(id)?.clone();
+        proposal.stale_targets = self.stale(id, doc);
+        let staged = stage_edits(doc, staged, &proposal.edits, stage)?;
+        proposal.changes = staged.changes;
+        Ok(ProposalPreview {
+            proposal,
+            paragraphs: staged.paragraphs,
+        })
+    }
+
+    /// The batch that accepts proposal `id` in `doc`: its edits as proposed, or with
+    /// `tracked_date` each records a tracked change by the proposal's author at that date. A
+    /// stale proposal is refused unless `force`.
+    pub fn accept_request(
+        &self,
+        id: &str,
+        doc: &EditingDoc,
+        force: bool,
+        tracked_date: Option<&str>,
+    ) -> Result<EditRequest, ProposalError> {
+        let proposal = self.get(id)?;
+        if tracked_date.is_some_and(|date| date.trim().is_empty()) {
+            return Err(ProposalError::Invalid(
+                "a tracked acceptance requires a date".to_owned(),
+            ));
+        }
+        if !force {
+            let stale = self.stale(id, doc);
+            if !stale.is_empty() {
+                return Err(ProposalError::Stale(stale));
+            }
+        }
+        let suggest = tracked_date.map(|date| EditSuggestion {
+            author: proposal.author.clone(),
+            date: date.to_owned(),
+        });
+        Ok(EditRequest {
+            expect_version: doc.version(),
+            source: EditSource::Agent,
+            history: EditHistory::Separate,
+            steps: proposal
+                .edits
+                .iter()
+                .cloned()
+                .map(|mut step| {
+                    if suggest.is_some() {
+                        step.suggest.clone_from(&suggest);
+                    }
+                    step
+                })
+                .collect(),
+        })
+    }
+
+    /// Removes proposal `id`; false when none is pending.
+    pub fn reject(&mut self, id: &str) -> bool {
+        self.baselines.remove(id);
+        let before = self.pending.len();
+        self.pending.retain(|proposal| proposal.id != id);
+        before != self.pending.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.baselines.clear();
+    }
+
+    fn stale(&self, id: &str, doc: &EditingDoc) -> Vec<ParagraphTarget> {
+        let Some(baseline) = self.baselines.get(id) else {
+            return Vec::new();
+        };
+        let mut current = BTreeMap::new();
+        baseline
+            .iter()
+            .filter(|((story, para_id), checksum)| {
+                let story_sums = current.entry(story.clone()).or_insert_with(|| {
+                    paragraph_checksums(doc, story)
+                        .map(|sums| sums.into_iter().collect::<BTreeMap<_, _>>())
+                        .unwrap_or_default()
+                });
+                story_sums.get(para_id) != Some(*checksum)
+            })
+            .map(|((story, para_id), _)| ParagraphTarget {
+                story: story.clone(),
+                para_id: para_id.clone(),
+            })
+            .collect()
+    }
+}
+
+/// One story's paragraphs in order, each with its accepted-view text and content checksum.
+#[derive(Default)]
+struct StoryState {
+    order: Vec<String>,
+    paragraphs: BTreeMap<String, (String, u64)>,
+    texts: Vec<ParagraphText>,
+}
+
+impl StoryState {
+    fn read(doc: &EditingDoc, story: &str) -> Self {
+        let Ok(sums) = paragraph_checksums(doc, story) else {
+            return Self::default();
+        };
+        let texts = doc
+            .read_paragraphs(&ReadParagraphsRequest {
+                story: Some(story.to_owned()),
+                para_ids: None,
+                view: EditTextView::Accepted,
+            })
+            .map(|read| read.paragraphs)
+            .unwrap_or_default();
+        let by_id: BTreeMap<&str, &str> = texts
+            .iter()
+            .map(|paragraph| (paragraph.para_id.as_str(), paragraph.text.as_str()))
+            .collect();
+        let paragraphs = sums
+            .iter()
+            .map(|(para_id, sum)| {
+                let text = by_id.get(para_id.as_str()).copied().unwrap_or_default();
+                (para_id.clone(), (text.to_owned(), *sum))
+            })
+            .collect();
+        Self {
+            order: sums.into_iter().map(|(para_id, _)| para_id).collect(),
+            paragraphs,
+            texts,
+        }
+    }
+}
+
+fn story_ids(doc: &EditingDoc) -> Vec<String> {
+    let txn = doc.yrs_doc().transact();
+    let Some(stories) = yrs::ReadTxn::get_map(&txn, crate::STORIES) else {
+        return Vec::new();
+    };
+    crate::live_stories(&stories, &txn)
+        .map(|(id, _)| id.to_owned())
+        .collect()
+}
+
+fn stage_edits<E: From<ProposalError>>(
+    doc: &EditingDoc,
+    staged: &EditingDoc,
+    edits: &[EditStep],
+    stage: impl FnOnce(&EditRequest) -> Result<EditApplication, E>,
+) -> Result<Staged, E> {
+    let before: BTreeMap<String, StoryState> = story_ids(doc)
+        .into_iter()
+        .map(|story| {
+            let state = StoryState::read(doc, &story);
+            (story, state)
+        })
+        .collect();
+    let request = EditRequest {
+        expect_version: staged.version(),
+        source: EditSource::Agent,
+        history: EditHistory::Separate,
+        steps: edits.to_vec(),
+    };
+    let application = stage(&request)?;
+    if !application.applied {
+        return Err(ProposalError::Invalid("the edits change nothing".to_owned()).into());
+    }
+    let empty = StoryState::default();
+    let mut changes = Vec::new();
+    let mut touched = BTreeSet::new();
+    let mut paragraphs = Vec::new();
+    for story in &application.changed_stories {
+        let after = StoryState::read(staged, story);
+        let before = before.get(story).unwrap_or(&empty);
+        for para_id in &after.order {
+            let (new_text, sum) = &after.paragraphs[para_id];
+            let (kind, old_text) = match before.paragraphs.get(para_id) {
+                None => (ProposalChangeKind::Inserted, String::new()),
+                Some((_, old_sum)) if old_sum == sum => continue,
+                Some((old_text, _)) => (ProposalChangeKind::Changed, old_text.clone()),
+            };
+            touched.insert((story.clone(), para_id.clone()));
+            changes.push(ProposalChange {
+                kind,
+                story: story.clone(),
+                para_id: para_id.clone(),
+                old_text,
+                new_text: new_text.clone(),
+            });
+        }
+        for para_id in &before.order {
+            if !after.paragraphs.contains_key(para_id) {
+                touched.insert((story.clone(), para_id.clone()));
+                changes.push(ProposalChange {
+                    kind: ProposalChangeKind::Deleted,
+                    story: story.clone(),
+                    para_id: para_id.clone(),
+                    old_text: before.paragraphs[para_id].0.clone(),
+                    new_text: String::new(),
+                });
+            }
+        }
+        paragraphs.extend(after.texts);
+    }
+    touched.extend(edits.iter().flat_map(named_paragraphs));
+    let baseline = touched
+        .into_iter()
+        .filter_map(|(story, para_id)| {
+            let sum = before.get(&story)?.paragraphs.get(&para_id)?.1;
+            Some(((story, para_id), sum))
+        })
+        .collect();
+    Ok(Staged {
+        changes,
+        baseline,
+        paragraphs,
+    })
+}
+
+/// The paragraphs a step names, as (story, session key).
+fn named_paragraphs(step: &EditStep) -> Vec<(String, String)> {
+    let paragraph = |target: &ParagraphTarget| (target.story.clone(), target.para_id.clone());
+    match &step.operation {
+        EditOperation::InsertText { target, .. }
+        | EditOperation::ReplaceText { target, .. }
+        | EditOperation::DeleteText { target }
+        | EditOperation::FormatText { target, .. } => match target {
+            TextTarget::Paragraph(target) => vec![paragraph(target)],
+            TextTarget::Range(range) => vec![
+                (range.story.clone(), range.start.para_id.clone()),
+                (range.story.clone(), range.end.para_id.clone()),
+            ],
+            TextTarget::Search {
+                within: SearchScope::Paragraph(target),
+                ..
+            } => vec![paragraph(target)],
+            _ => Vec::new(),
+        },
+        EditOperation::InsertParagraphs { target, .. }
+        | EditOperation::SetParagraphStyle { target, .. }
+        | EditOperation::InsertSectionBreakAfter { target, .. } => vec![paragraph(target)],
+        EditOperation::DeleteParagraphs {
+            story,
+            first_para_id,
+            last_para_id,
+        } => vec![
+            (story.clone(), first_para_id.clone()),
+            (story.clone(), last_para_id.clone()),
+        ],
+        _ => Vec::new(),
+    }
+}

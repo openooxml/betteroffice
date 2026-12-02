@@ -112,6 +112,7 @@ mod policy;
 mod presence;
 #[doc(hidden)]
 pub mod projection;
+mod proposals;
 mod provenance;
 mod queries;
 mod raw;
@@ -185,6 +186,10 @@ pub use ops::table::{
 };
 pub use ops::text::RichRun;
 pub use peer_bootstrap::{PeerBootstrap, PeerBootstrapSource, PeerMetadataError};
+pub use proposals::{
+    MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS, Proposal, ProposalAcceptance, ProposalChange,
+    ProposalChangeKind, ProposalError, ProposalPreview, ProposalRequest, ProposalStore,
+};
 pub use queries::{
     ChangeInfo, ChangeKind, CommentInfo, FindMatch, FindOptions, LayoutBridge, NavDirection,
     NavUnit, PageContent, PageParagraph, SelectionInfo, TextView,

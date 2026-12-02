@@ -221,8 +221,18 @@ impl Document {
     ) -> Result<RenderedPage> {
         validate_scale(options)?;
         let bytes = self.save()?;
+        self.render_png_bytes(&bytes, target, options)
+    }
+
+    /// Renders a page of `bytes`, a save of this document.
+    pub(crate) fn render_png_bytes(
+        &self,
+        bytes: &[u8],
+        target: PngTarget,
+        options: &RenderOptions,
+    ) -> Result<RenderedPage> {
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-            &bytes,
+            bytes,
             docx_parse::S9ParseOptions {
                 detect_variables: false,
                 source_ordinals: true,
@@ -233,7 +243,7 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(depth, || {
             let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
             let engine = docx_edit::EngineSession::new(1);
-            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
+            docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, bytes, depth)
                 .map_err(render_error)?;
             let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
                 let output = engine
