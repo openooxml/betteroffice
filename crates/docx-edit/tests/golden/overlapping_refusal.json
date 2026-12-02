@@ -1,0 +1,1 @@
+{"failure":{"code":"overlapping-steps","conflictingStepIndex":0,"message":"step 1 conflicts with step 0","stepIndex":1,"target":{"end":{"offset":10,"paraId":"<para>"},"kind":"range","start":{"offset":6,"paraId":"<para>"},"story":"body","view":"accepted"}},"ok":false,"version":"<base>"}
