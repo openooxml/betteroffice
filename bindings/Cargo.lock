@@ -330,6 +330,7 @@ dependencies = [
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
+ "serde",
 ]
 
 [[package]]

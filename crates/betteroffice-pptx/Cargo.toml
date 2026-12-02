@@ -25,10 +25,10 @@ pptx-edit = { workspace = true, features = ["engine", "metafile-svg"] }
 pptx-parse.workspace = true
 pptx-raster = { workspace = true, optional = true }
 pptx-render.workspace = true
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 ooxml-opc.workspace = true
 png = "0.18"
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"

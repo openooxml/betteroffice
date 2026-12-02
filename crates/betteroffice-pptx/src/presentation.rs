@@ -53,7 +53,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    session: DeckSession,
+    pub(crate) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,

@@ -410,6 +410,19 @@ impl DeckSession {
         Ok(proposal)
     }
 
+    /// Whether [`Self::propose`] would accept `request`, without storing it or using an id.
+    pub fn check_proposal(&self, request: &ProposalRequest) -> ProposalResult<()> {
+        if request.agent_id.trim().is_empty()
+            || request.edits.is_empty()
+            || request.edits.len() > MAX_PROPOSAL_EDITS
+        {
+            return Err(ProposalError::Invalid(format!(
+                "an agent and 1 to {MAX_PROPOSAL_EDITS} edits are required"
+            )));
+        }
+        self.preview_edits(&request.edits, false).map(|_| ())
+    }
+
     pub fn proposals(&self) -> ProposalResult<Vec<Proposal>> {
         let snapshot = self.snapshot()?;
         Ok(self
