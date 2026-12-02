@@ -13,6 +13,9 @@ use crate::{Part, is_xml_part};
 const DIFF_LIMITS: DiffLimits = DiffLimits::new(100_000, 4_000_000, LimitFallback::ReplaceMiddle);
 const CONTEXT_LINES: usize = 2;
 const MAX_DIFF_LINES: usize = 120;
+const MAX_PREVIEW_TOKENS: usize = 200_000;
+const MAX_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INDENT_DEPTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartStatus {
@@ -137,8 +140,6 @@ pub fn compare_packages(
             (None, Some(new)) => (PartStatus::Added, None, Some(*new)),
             (None, None) => continue,
         };
-        let diff = (status != PartStatus::Identical)
-            .then(|| part_diff(name, old.unwrap_or_default(), new.unwrap_or_default()));
         if status != PartStatus::Identical {
             if let Some(old) = old {
                 lost.push((name.to_owned(), old.to_vec()));
@@ -150,10 +151,20 @@ pub fn compare_packages(
         parts.push(PartComparison {
             name: name.to_owned(),
             status,
-            diff,
+            diff: None,
         });
     }
     let losses = losses(&element_census(&lost)?, &element_census(&gained)?);
+    for part in &mut parts {
+        if part.status != PartStatus::Identical {
+            let empty: &[u8] = &[];
+            part.diff = Some(part_diff(
+                &part.name,
+                before.get(part.name.as_str()).copied().unwrap_or(empty),
+                after.get(part.name.as_str()).copied().unwrap_or(empty),
+            ));
+        }
+    }
     Ok(PackageComparison { parts, losses })
 }
 
@@ -188,8 +199,14 @@ fn part_diff(name: &str, old: &[u8], new: &[u8]) -> String {
     ) else {
         return format!("binary part: {} -> {} bytes", old.len(), new.len());
     };
-    let old_lines = pretty_lines(old_text);
-    let new_lines = pretty_lines(new_text);
+    let (Some(old_lines), Some(new_lines)) = (pretty_lines(old_text), pretty_lines(new_text))
+    else {
+        return format!(
+            "preview truncated: {} -> {} bytes exceed the preview limits",
+            old.len(),
+            new.len()
+        );
+    };
     let Ok(diff) = diff_tokens(&old_lines, &new_lines, DIFF_LIMITS) else {
         return format!(
             "diff over budget: {} -> {} lines",
@@ -253,11 +270,14 @@ enum Token<'a> {
     Text(&'a str),
 }
 
-fn tokens(xml: &str) -> Vec<Token<'_>> {
+fn tokens(xml: &str) -> Option<Vec<Token<'_>>> {
     let bytes = xml.as_bytes();
     let mut out = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
+        if out.len() >= MAX_PREVIEW_TOKENS {
+            return None;
+        }
         if bytes[at] != b'<' {
             let end = xml[at..].find('<').map_or(xml.len(), |offset| at + offset);
             out.push(Token::Text(&xml[at..end]));
@@ -275,7 +295,7 @@ fn tokens(xml: &str) -> Vec<Token<'_>> {
         });
         at = end;
     }
-    out
+    Some(out)
 }
 
 fn tag_end(xml: &str, start: usize) -> usize {
@@ -299,40 +319,49 @@ fn tag_end(xml: &str, start: usize) -> usize {
     xml.len()
 }
 
-/// One line per tag, indented by depth, with an element's lone text kept on its tag's line.
-fn pretty_lines(xml: &str) -> Vec<String> {
-    let tokens = tokens(xml);
+/// One line per tag, indented by depth, with an element's lone text kept on its tag's line;
+/// `None` once the tokens, the indentation depth or the formatted bytes pass their limits.
+fn pretty_lines(xml: &str) -> Option<Vec<String>> {
+    let tokens = tokens(xml)?;
     let mut lines = Vec::new();
+    let mut bytes = 0usize;
     let mut depth = 0usize;
     let mut index = 0;
+    let mut push = |depth: usize, text: String| {
+        bytes = bytes.saturating_add(text.len() + depth.min(MAX_INDENT_DEPTH) * 2);
+        lines.push(format!(
+            "{}{text}",
+            "  ".repeat(depth.min(MAX_INDENT_DEPTH))
+        ));
+        (bytes <= MAX_PREVIEW_BYTES).then_some(())
+    };
     while index < tokens.len() {
-        let indent = "  ".repeat(depth);
         match &tokens[index] {
             Token::Open(tag) => {
                 if let (Some(Token::Text(text)), Some(Token::Close(close))) =
                     (tokens.get(index + 1), tokens.get(index + 2))
                 {
-                    lines.push(format!("{indent}{tag}{text}{close}"));
+                    push(depth, format!("{tag}{text}{close}"))?;
                     index += 3;
                     continue;
                 }
-                lines.push(format!("{indent}{tag}"));
+                push(depth, (*tag).to_owned())?;
                 depth += 1;
             }
             Token::Close(tag) => {
                 depth = depth.saturating_sub(1);
-                lines.push(format!("{}{tag}", "  ".repeat(depth)));
+                push(depth, (*tag).to_owned())?;
             }
-            Token::Standalone(tag) => lines.push(format!("{indent}{tag}")),
+            Token::Standalone(tag) => push(depth, (*tag).to_owned())?,
             Token::Text(text) => {
                 if !(text.trim().is_empty() && text.contains('\n')) {
-                    lines.push(format!("{indent}{text}"));
+                    push(depth, (*text).to_owned())?;
                 }
             }
         }
         index += 1;
     }
-    lines
+    Some(lines)
 }
 
 #[cfg(test)]
@@ -432,9 +461,47 @@ mod tests {
         assert_only_parts_changed(&package("<d/>"), &package("<d/>"), &["word/document.xml"]);
     }
 
+    fn nested(depth: usize, text: &str) -> Vec<u8> {
+        format!("{}{text}{}", "<a>".repeat(depth), "</a>".repeat(depth)).into_bytes()
+    }
+
+    #[test]
+    fn a_deeply_nested_part_gets_a_bounded_preview() {
+        let before = nested(50_000, "one");
+        let after = nested(50_000, "two");
+        let started = std::time::Instant::now();
+        let diff = part_diff("word/document.xml", &before, &after);
+        assert!(diff.len() < 16 * 1024, "{} bytes", diff.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_part_over_the_token_limit_gets_a_bounded_summary() {
+        let before = format!("<d>{}</d>", "<p/>".repeat(MAX_PREVIEW_TOKENS));
+        let after = format!("<d>{}</d>", "<q/>".repeat(MAX_PREVIEW_TOKENS));
+        let diff = part_diff("word/document.xml", before.as_bytes(), after.as_bytes());
+        assert!(diff.len() < 4096, "{} bytes", diff.len());
+        assert!(diff.contains("preview truncated"), "{diff}");
+    }
+
+    #[test]
+    fn a_part_over_the_byte_limit_gets_a_bounded_summary() {
+        let before = format!("<d>{}</d>", "x".repeat(MAX_PREVIEW_BYTES + 1));
+        let diff = part_diff("word/document.xml", before.as_bytes(), b"<d/>");
+        assert!(diff.len() < 4096, "{} bytes", diff.len());
+        assert!(diff.contains("preview truncated"), "{diff}");
+    }
+
+    #[test]
+    fn a_depth_beyond_the_census_limit_is_refused_without_a_preview() {
+        let before = vec![("word/document.xml".to_owned(), nested(50_000, "one"))];
+        let after = vec![("word/document.xml".to_owned(), nested(50_000, "two"))];
+        assert!(compare_packages(&before, &after).is_err());
+    }
+
     #[test]
     fn pretty_lines_keep_attribute_text_and_whitespace_text() {
-        let lines = pretty_lines(r#"<?xml version="1.0"?><a b="x>y"><t> </t><c/></a>"#);
+        let lines = pretty_lines(r#"<?xml version="1.0"?><a b="x>y"><t> </t><c/></a>"#).unwrap();
         assert_eq!(
             lines,
             vec![
