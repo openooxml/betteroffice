@@ -52,6 +52,8 @@ pub enum Error {
         max_pixels: u64,
     },
     Render(String),
+    /// A layout check could not run.
+    Check(ooxml_edit::CheckError),
     /// A structured export refused its options.
     Export(docx_edit::structured::ExportFailure),
     Proposal(docx_edit::ProposalError),
@@ -113,6 +115,7 @@ impl fmt::Display for Error {
                 "requested render is {width}x{height}px, exceeds the {max_pixels}-pixel allocation cap; lower the page dimensions"
             ),
             Self::Render(error) => formatter.write_str(error),
+            Self::Check(error) => error.fmt(formatter),
             Self::Export(failure) => failure.fmt(formatter),
             Self::Proposal(error) => error.fmt(formatter),
         }
@@ -148,6 +151,7 @@ impl std::error::Error for Error {
             | Self::RenderTooLarge { .. }
             | Self::RenderAreaTooLarge { .. }
             | Self::Render(_) => None,
+            Self::Check(error) => Some(error),
         }
     }
 }
@@ -219,5 +223,11 @@ impl From<docx_edit::structured::ExportError> for Error {
 impl From<betteroffice_fonts::FontError> for Error {
     fn from(error: betteroffice_fonts::FontError) -> Self {
         Self::FontSource(error)
+    }
+}
+
+impl From<ooxml_edit::CheckError> for Error {
+    fn from(error: ooxml_edit::CheckError) -> Self {
+        Self::Check(error)
     }
 }

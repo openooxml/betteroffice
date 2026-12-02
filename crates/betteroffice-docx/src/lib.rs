@@ -7,6 +7,8 @@ pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
+#[cfg(feature = "raster")]
+mod check;
 mod document;
 mod error;
 #[cfg(any(feature = "fonts", feature = "raster"))]
@@ -22,7 +24,8 @@ pub use error::Error;
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
 pub use types::{
-    DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
+    CheckError, CheckOptions, CheckScope, DocumentModel, DocumentStructure, KeptUnchanged,
+    LayoutResult, Problem, ProblemKind, Rect, SaveOptions, SaveReport, Severity,
 };
 
 pub use docx_edit::compare::{

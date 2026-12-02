@@ -231,6 +231,18 @@ impl Document {
         target: PngTarget,
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
+        let (display_list, _, depth) = self.display_list_of_bytes(bytes)?;
+        docx_parse::nesting::with_nesting_stack(depth, || {
+            self.render_display_list_scaled(&display_list, target.page, options.scale)
+        })
+    }
+
+    /// Every page laid out from `bytes`, a save of this document, the layout's pages as JSON, and
+    /// the bytes' nesting depth.
+    pub(crate) fn display_list_of_bytes(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(DisplayList, Vec<Value>, usize)> {
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             bytes,
             docx_parse::S9ParseOptions {
@@ -255,9 +267,15 @@ impl Document {
                         error => error.into(),
                     })?;
                 output["fontChains"] = json!(chains);
-                docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
+                let pages = output["layout"]["pages"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let display_list =
+                    docx_layout::build_display_list_from_layout(output).map_err(Error::Render)?;
+                Ok((display_list, pages))
             })?;
-            self.render_display_list_scaled(&display_list, target.page, options.scale)
+            Ok((display_list.0, display_list.1, depth))
         })
     }
 

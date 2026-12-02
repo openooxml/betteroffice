@@ -90,3 +90,8 @@ pub struct LayoutResult {
     pub layout: Layout,
     pub display_list: DisplayList,
 }
+
+pub use ooxml_edit::{CheckError, CheckOptions, ProblemKind, Rect, Severity};
+
+pub type Problem = ooxml_edit::Problem<docx_edit::structured::Anchor>;
+pub type CheckScope = ooxml_edit::CheckScope<docx_edit::structured::Anchor>;

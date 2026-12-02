@@ -87,6 +87,7 @@ pub struct Document {
     proposals: docx_edit::ProposalStore,
     version_nonce: u64,
     generation: u64,
+    pub(crate) check_history: ooxml_edit::CheckHistory<docx_edit::structured::Anchor>,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     #[cfg(feature = "raster")]
@@ -208,6 +209,7 @@ impl Document {
                 proposals: docx_edit::ProposalStore::default(),
                 version_nonce: 0,
                 generation: 0,
+                check_history: ooxml_edit::CheckHistory::default(),
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
                 #[cfg(feature = "raster")]
