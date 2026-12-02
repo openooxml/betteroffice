@@ -158,15 +158,33 @@ impl TabAdvance {
     }
 }
 
-/// Advance a tab occupies starting from `current_x_px`, in content-area
-/// coordinates. `following_width_px` is the inline width of the runs after
-/// the tab, which `end` and `center` stops anchor on.
 pub(super) fn calculate_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
     following_width_px: f32,
     available_width_px: f32,
+) -> TabAdvance {
+    calculate_line_tab_width(
+        current_x_px,
+        declared,
+        left_indent_twips,
+        following_width_px,
+        available_width_px,
+        false,
+    )
+}
+
+/// Advance a tab occupies starting from `current_x_px`, in content-area
+/// coordinates. `following_width_px` is the inline width of the runs after
+/// the tab, which `end` and `center` stops anchor on.
+pub(super) fn calculate_line_tab_width(
+    current_x_px: f32,
+    declared: &[TabStopIn],
+    left_indent_twips: f32,
+    following_width_px: f32,
+    available_width_px: f32,
+    line_edge_is_paragraph_edge: bool,
 ) -> TabAdvance {
     let current_x_twips = px_to_twips(current_x_px);
     let grid = compute_tab_stops(declared, left_indent_twips);
@@ -181,8 +199,9 @@ pub(super) fn calculate_tab_width(
 
     let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
     let clamped_width = available_width_px - following_width_px;
-    if matches!(kind, StopKind::End | StopKind::Decimal)
-        && clamped_width >= 0.0
+    if line_edge_is_paragraph_edge
+        && matches!(kind, StopKind::End | StopKind::Decimal)
+        && clamped_width >= 1.0
         && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
         && overshoot_twips > PEN_ON_STOP_TWIPS
         && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS

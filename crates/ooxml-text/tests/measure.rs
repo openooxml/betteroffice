@@ -1903,6 +1903,29 @@ fn near_edge_tab_keeps_grid_advance_when_following_text_is_too_wide() {
 }
 
 #[test]
+fn near_edge_tab_uses_grid_when_clamped_advance_is_under_one_pixel() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "0000000000" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "A" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v)[0], (0, 0, 0, 10));
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        10.0 * W0,
+        "only the text before the tab fits on the first line",
+    );
+}
+
+#[test]
 fn second_tab_wraps_when_the_pen_is_on_the_line_edge() {
     let v = measure_with(
         json!({
@@ -3422,6 +3445,37 @@ fn near_edge_tab_keeps_interior_stop_alignment_in_float_segments() {
         600.0,
         "field reaches the right stop",
     );
+}
+
+#[test]
+fn near_edge_decimal_tab_wraps_past_float_exclusions() {
+    let block = json!({
+        "kind": "paragraph",
+        "runs": [
+            { "kind": "text", "text": "00" },
+            { "kind": "tab" },
+            { "kind": "text", "text": "00" }
+        ],
+        "attrs": { "tabs": [{ "val": "decimal", "pos": 7510 }] }
+    });
+    for zone in [
+        json!({
+            "leftMargin": 0.0, "rightMargin": 0.0, "topY": 0.0, "bottomY": 16.0,
+            "segments": [
+                { "leftOffset": 0.0, "availableWidth": 200.0 },
+                { "leftOffset": 300.0, "availableWidth": 300.0 }
+            ]
+        }),
+        json!({ "leftMargin": 0.0, "rightMargin": 100.0, "topY": 0.0, "bottomY": 16.0 }),
+    ] {
+        let v = measure_block_floats(block.clone(), 600.0, json!([zone]), 0.0).unwrap();
+        assert_eq!(spans(&v), vec![(0, 0, 0, 2), (1, 0, 2, 2)]);
+        approx(
+            v["lines"][0]["width"].as_f64().unwrap(),
+            2.0 * W0,
+            "only the text before the decimal tab fits on the first line",
+        );
+    }
 }
 
 // 35. paragraphYOffset shifts the paragraph within the zones' space: the
