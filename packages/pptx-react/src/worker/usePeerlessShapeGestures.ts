@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import type { ShapeRect } from '@betteroffice/pptx';
 import type {
   PresentationCommandFrameTag, PresentationCommandObjectSelection, PresentationCommandObjectTarget,
@@ -104,6 +104,12 @@ export function usePeerlessShapeGestures(store: PeerlessViewStore | null, {
     }
     outstanding.current.clear();
   }, [cancelActive]);
+
+  useLayoutEffect(() => {
+    if (store || !presentation) return;
+    setPeerlessGestureActive(presentation.store, 'shape', false);
+    cancel();
+  }, [store, presentation, cancel]);
 
   useEffect(() => {
     setPreview(null);
