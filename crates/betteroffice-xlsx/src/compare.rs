@@ -441,25 +441,36 @@ fn defined_names(original: &WorkbookModel, revised: &WorkbookModel, diagnostics:
 }
 
 /// Chart part XML by package path, with the cached values that follow cell data removed.
-type ChartParts = HashMap<String, String>;
+type ChartParts = HashMap<String, Vec<u8>>;
 
-fn without_caches(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
+const NS_CHART: &[u8] = b"http://schemas.openxmlformats.org/drawingml/2006/chart";
+
+/// The chart XML re-encoded without the chart-namespace caches the chart reader refreshes.
+fn without_caches(xml: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult;
+
+    let is_cache = |namespace: &ResolveResult<'_>, local: &[u8]| {
+        matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == NS_CHART)
+            && matches!(local, b"numCache" | b"strCache" | b"multiLvlStrCache")
+    };
+    let mut reader = quick_xml::NsReader::from_reader(xml);
+    let mut writer = quick_xml::Writer::new(Vec::with_capacity(xml.len()));
     loop {
-        let next = ["<c:numCache>", "<c:strCache>"]
-            .iter()
-            .filter_map(|open| rest.find(open).map(|at| (at, *open)))
-            .min();
-        let Some((at, open)) = next else {
-            out.push_str(rest);
-            return out;
-        };
-        let close = open.replace('<', "</");
-        out.push_str(&rest[..at]);
-        match rest[at..].find(&close) {
-            Some(end) => rest = &rest[at + end + close.len()..],
-            None => return out,
+        let (namespace, event) = reader
+            .read_resolved_event()
+            .map_err(|error| error.to_string())?;
+        match event {
+            Event::Eof => return Ok(writer.into_inner()),
+            Event::Start(element) if is_cache(&namespace, element.local_name().as_ref()) => {
+                reader
+                    .read_to_end(element.name())
+                    .map_err(|error| error.to_string())?;
+            }
+            Event::Empty(element) if is_cache(&namespace, element.local_name().as_ref()) => {}
+            event => writer
+                .write_event(event)
+                .map_err(|error| error.to_string())?,
         }
     }
 }
@@ -480,10 +491,8 @@ fn chart_parts(bytes: &[u8], model: &WorkbookModel) -> Result<ChartParts> {
     Ok(parts
         .into_iter()
         .map(|(name, bytes)| {
-            (
-                name.trim_start_matches('/').to_owned(),
-                without_caches(&String::from_utf8_lossy(&bytes)),
-            )
+            let stripped = without_caches(&bytes).unwrap_or(bytes);
+            (name.trim_start_matches('/').to_owned(), stripped)
         })
         .collect())
 }

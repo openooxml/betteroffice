@@ -35,6 +35,7 @@ xlsx-ops.workspace = true
 ooxml-edit.workspace = true
 xlsx-render.workspace = true
 xlsx-raster = { workspace = true, optional = true }
+quick-xml.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"

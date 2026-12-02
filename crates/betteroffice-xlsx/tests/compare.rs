@@ -389,14 +389,20 @@ mod chart_book {
     include!("fixtures/chart_control_book.rs");
 
     pub fn with_chart(replace: Option<(&str, &str)>) -> Vec<u8> {
+        with_chart_xml(|xml| match replace {
+            Some((from, to)) => {
+                assert!(xml.contains(from));
+                xml.replacen(from, to, 1)
+            }
+            None => xml,
+        })
+    }
+
+    pub fn with_chart_xml(edit: impl Fn(String) -> String) -> Vec<u8> {
         let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
-        if let Some((from, to)) = replace {
-            for (name, bytes) in &mut parts {
-                if name == CHART {
-                    let xml = String::from_utf8(bytes.clone()).unwrap();
-                    assert!(xml.contains(from));
-                    *bytes = xml.replacen(from, to, 1).into_bytes();
-                }
+        for (name, bytes) in &mut parts {
+            if name == CHART {
+                *bytes = edit(String::from_utf8(bytes.clone()).unwrap()).into_bytes();
             }
         }
         ooxml_opc::rezip_parts(&parts).unwrap()
@@ -429,5 +435,53 @@ fn chart_content_changes_are_diagnostics() {
         )),
         "{:?}",
         result.diagnostics
+    );
+}
+
+/// The fixture chart under the `ch` prefix with a multi-level category cache holding `label`,
+/// a value cache whose last point is `last`, and an optional title.
+fn prefixed_chart(label: &str, last: &str, title: bool) -> Vec<u8> {
+    chart_book::with_chart_xml(|xml| {
+        let xml = xml
+            .replace("<c:v>3</c:v>", &format!("<c:v>{last}</c:v>"))
+            .replace(
+                "<c:val>",
+                &format!(
+                    "<c:cat><c:multiLvlStrRef><c:f>'A&#1;B'!$A$2:$A$4</c:f><c:multiLvlStrCache><c:ptCount val=\"1\"/><c:lvl><c:pt idx=\"0\"><c:v>{label}</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat><c:val>"
+                ),
+            );
+        let xml = if title {
+            xml.replace(
+                "<c:chart>",
+                "<c:chart><c:title><c:overlay val=\"0\"/></c:title>",
+            )
+        } else {
+            xml
+        };
+        xml.replace("<c:", "<ch:")
+            .replace("</c:", "</ch:")
+            .replace("xmlns:c=", "xmlns:ch=")
+    })
+}
+
+#[test]
+fn chart_caches_are_ignored_whatever_their_prefix_and_kind() {
+    let before = prefixed_chart("East", "3", false);
+    let model = Workbook::open(&before).unwrap();
+    assert_eq!(model.sheet(SheetId(0)).unwrap().charts.len(), 1);
+    let cached = prefixed_chart("West", "4", false);
+    assert_eq!(
+        compare_xlsx(&before, &cached, &options())
+            .unwrap()
+            .diagnostics,
+        []
+    );
+    let titled = prefixed_chart("East", "3", true);
+    assert!(
+        compare_xlsx(&before, &titled, &options())
+            .unwrap()
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, CompareDiagnostic::ChartsChanged { .. }))
     );
 }
