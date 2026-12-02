@@ -310,3 +310,27 @@ fn a_renamed_sheet_reports_the_rename_and_its_cell_edits() {
             .any(|item| item.location == "Sheet Data")
     );
 }
+
+#[test]
+fn the_base_of_the_eighth_most_recent_batch_stays_summarisable() {
+    let mut workbook = standalone();
+    let mut bases = Vec::new();
+    for round in 0..9 {
+        bases.push(workbook.version());
+        apply(
+            &mut workbook,
+            json!([inputs("sheet:0", "A1", json!([[round.to_string()]]))]),
+        );
+    }
+    let options = SummaryOptions::default();
+    assert!(workbook.changes_since(&bases[1], &options).unwrap().is_ok());
+    assert_eq!(
+        workbook
+            .changes_since(&bases[0], &options)
+            .unwrap()
+            .unwrap_err()
+            .failure
+            .code,
+        EditFailureCode::StaleVersion
+    );
+}

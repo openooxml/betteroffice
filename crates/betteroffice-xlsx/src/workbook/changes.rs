@@ -11,7 +11,7 @@ use super::Workbook;
 use super::batch::{DocumentVersion, EditFailureCode, EditRefusal, failure, refusal};
 use crate::Result;
 
-const MAX_SNAPSHOTS: usize = 8;
+const MAX_BATCHES: u64 = 8;
 const MAX_SNAPSHOT_CELLS: usize = 1_000_000;
 
 /// Where a change is: a sheet, and a cell of it unless the sheet itself changed.
@@ -129,22 +129,36 @@ impl Projection {
     }
 }
 
-/// The recent versions' states, newest last.
+/// The states around the last `MAX_BATCHES` applied batches, newest last, each with the newest
+/// batch that used it.
 #[derive(Default)]
 pub(super) struct ChangeLog {
-    snapshots: VecDeque<(DocumentVersion, Arc<Projection>)>,
+    batches: u64,
+    snapshots: VecDeque<(DocumentVersion, Arc<Projection>, u64)>,
 }
 
 impl ChangeLog {
-    fn remember(&mut self, version: DocumentVersion, projection: Projection) {
-        self.snapshots.push_back((version, Arc::new(projection)));
-        while self.snapshots.len() > MAX_SNAPSHOTS {
-            self.snapshots.pop_front();
+    fn holds(&self, version: &DocumentVersion) -> bool {
+        self.snapshots.iter().any(|(held, ..)| held == version)
+    }
+
+    fn touch(&mut self, version: &DocumentVersion) {
+        let batch = self.batches;
+        if let Some(held) = self.snapshots.iter_mut().find(|(held, ..)| held == version) {
+            held.2 = batch;
         }
     }
 
-    fn holds(&self, version: &DocumentVersion) -> bool {
-        self.snapshots.iter().any(|(held, _)| held == version)
+    fn remember(&mut self, version: DocumentVersion, projection: Projection) {
+        let batch = self.batches;
+        self.snapshots
+            .push_back((version, Arc::new(projection), batch));
+    }
+
+    fn retire(&mut self) {
+        let batches = self.batches;
+        self.snapshots
+            .retain(|(_, _, batch)| batch + MAX_BATCHES > batches);
     }
 }
 
@@ -175,20 +189,21 @@ impl Workbook {
 
     /// Remembers the current state under its version, unless it is held or too large. Called
     /// around an applied batch, where the state and its version agree.
-    pub(super) fn remember_version(&self) {
+    pub(super) fn remember_version(&self, new_batch: bool) {
         let version = self.version();
         let mut log = self
             .change_log
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        log.batches += u64::from(new_batch);
         if log.holds(&version) {
-            return;
-        }
-        if let Some(projection) =
+            log.touch(&version);
+        } else if let Some(projection) =
             Projection::of(&self.model, &self.change_ids(), &self.sheet_keys())
         {
             log.remember(version, projection);
         }
+        log.retire();
     }
 
     /// The cell changes from the state at `version` to now, one item per cell whose input
@@ -208,8 +223,8 @@ impl Workbook {
                 .unwrap_or_else(PoisonError::into_inner);
             log.snapshots
                 .iter()
-                .find(|(held, _)| held == version)
-                .map(|(_, projection)| Arc::clone(projection))
+                .find(|(held, ..)| held == version)
+                .map(|(_, projection, _)| Arc::clone(projection))
         };
         let Some(before) = before else {
             return Ok(Err(refusal(
