@@ -807,6 +807,7 @@ impl SlideRenderer {
             title_shape: None,
             hit_regions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
             line_count: 0,
@@ -881,6 +882,7 @@ impl SlideRenderer {
             font_substitutions: builder.substitutions.entries,
             hit_regions: builder.hit_regions,
             autofit: builder.autofit,
+            font_scales: builder.font_scales,
         })
     }
 
@@ -1186,9 +1188,15 @@ pub struct RenderedSlide {
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
     autofit: HashMap<String, TextAutofit>,
+    font_scales: HashMap<String, f32>,
 }
 
 impl RenderedSlide {
+    /// The font scale a story was laid out at, from stored autofit or a refit.
+    pub fn text_font_scale(&self, story_id: &str) -> Option<f32> {
+        self.font_scales.get(story_id).copied()
+    }
+
     /// The autofit the layout refit a story with, when it refit one.
     pub fn text_autofit(&self, story_id: &str) -> Option<TextAutofit> {
         self.autofit.get(story_id).copied()
@@ -1934,6 +1942,7 @@ struct LayoutBuilder<'a> {
     title_shape: Option<String>,
     hit_regions: Vec<HitRegion>,
     autofit: HashMap<String, TextAutofit>,
+    font_scales: HashMap<String, f32>,
     substitutions: SubstitutionLog,
     shape_count: usize,
     line_count: usize,
@@ -3526,6 +3535,7 @@ impl<'a> LayoutBuilder<'a> {
                 laid_out = self.layout_text_columns(&resolved, content_rect, cascade, scale)?;
             }
         }
+        self.font_scales.insert(content.story_id.clone(), scale);
         self.line_count += laid_out.lines.len();
         if self.line_count > MAX_TEXT_LINES {
             return Err(RenderError::ResourceLimit(format!(
@@ -12071,6 +12081,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "rotated".to_owned(),
                 rect: PxRect {
@@ -12241,6 +12252,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "mirrored".to_owned(),
                 rect: PxRect {
@@ -12336,6 +12348,7 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "sideways".to_owned(),
                 hit_rect: rect,
@@ -16692,6 +16705,7 @@ mod tests {
             title_shape: None,
             hit_regions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
             line_count: 0,
@@ -16849,6 +16863,7 @@ mod tests {
             title_shape: None,
             hit_regions: Vec::new(),
             autofit: HashMap::new(),
+            font_scales: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
             line_count: 0,
