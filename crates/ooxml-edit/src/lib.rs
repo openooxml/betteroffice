@@ -1,9 +1,14 @@
 //! Edit versions, refusals, outcomes and proposal ids shared by the format editors.
 
+mod check;
 mod failure;
 mod proposal;
 mod version;
 
+pub use check::{
+    CheckBaseline, CheckError, CheckHistory, CheckOptions, CheckScope, Problem, ProblemKind, Rect,
+    Severity, changed_since,
+};
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
