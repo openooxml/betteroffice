@@ -273,3 +273,35 @@ fn an_edited_document_locates_through_the_saved_bytes() {
             .is_err()
     );
 }
+
+fn range(from: (usize, u32), to: (usize, u32)) -> Anchor {
+    serde_json::from_value(serde_json::json!({
+        "kind": "range",
+        "story": "body",
+        "start": {"paraId": id(from.0), "offset": from.1},
+        "end": {"paraId": id(to.0), "offset": to.1},
+        "view": "accepted",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_short_range_stays_on_the_pages_it_covers() {
+    let document = open();
+    let whole = document.locate(&paragraph(SPLIT)).unwrap();
+    assert!(whole.len() >= 2);
+    let head = document.locate(&range((SPLIT, 0), (SPLIT, 5))).unwrap();
+    assert_eq!(head.len(), 1);
+    assert_eq!(head[0].page, whole[0].page);
+    let length = sentence(SPLIT, 500).len() as u32;
+    let tail = document
+        .locate(&range((SPLIT, length - 5), (SPLIT, length)))
+        .unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].page, whole.last().unwrap().page);
+    let neighbour = document
+        .locate(&range((SPLIT - 1, 0), (SPLIT - 1, 4)))
+        .unwrap();
+    assert_eq!(neighbour.len(), 1);
+    assert!(neighbour[0].page <= whole[0].page);
+}

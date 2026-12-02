@@ -341,45 +341,85 @@ fn paragraph_of(fragment: &PageFragment) -> Option<(&str, &str)> {
     }
 }
 
-fn text_span(fragment: &PageFragment) -> Option<(u32, u32)> {
+/// The paragraph-local text range an inline fragment shows on its page.
+fn inline_span(fragment: &PageFragment) -> Option<(&str, u32, u32)> {
     match &fragment.slice {
-        FragmentSlice::Text { range } => Some((range.start.offset, range.end.offset)),
+        FragmentSlice::Text { range }
+        | FragmentSlice::Atom {
+            range: Some(range), ..
+        } => Some((&range.start.para_id, range.start.offset, range.end.offset)),
         _ => None,
     }
 }
 
-/// The fragments, in layout order, that show `anchor`.
-fn select<'a>(map: &'a DocxLayoutMap, anchor: &Anchor) -> Result<Vec<&'a PageFragment>> {
-    let (story, first, last, from, to) = match anchor {
-        Anchor::Paragraph { story, para_id } => (story, para_id, para_id, 0, u32::MAX),
-        Anchor::Range(range) => (
-            &range.story,
-            &range.start.para_id,
-            &range.end.para_id,
-            range.start.offset,
-            range.end.offset,
-        ),
+/// The fragments, in layout order, that show `anchor`. A paragraph is every fragment of it; a range
+/// is the inline fragments whose page portion overlaps it, so a page the range does not reach is
+/// left out. Their geometry is the lines of that portion.
+fn in_story<'a>(
+    map: &'a DocxLayoutMap,
+    story: &'a str,
+) -> impl Iterator<Item = &'a PageFragment> + 'a {
+    map.fragments
+        .iter()
+        .filter(move |fragment| paragraph_of(fragment).is_some_and(|(s, _)| s == story))
+}
+
+fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<&'a PageFragment>> {
+    let range = match anchor {
+        Anchor::Paragraph { story, para_id } => {
+            let found: Vec<_> = in_story(map, story)
+                .filter(|fragment| paragraph_of(fragment).is_some_and(|(_, id)| id == para_id))
+                .collect();
+            return if found.is_empty() {
+                Err(Error::ParagraphNotFound(para_id.clone()))
+            } else {
+                Ok(found)
+            };
+        }
+        Anchor::Range(range) => range,
         _ => {
             return Err(Error::Render(
                 "anchor must be a paragraph or a range".into(),
             ));
         }
     };
-    let in_story: Vec<&PageFragment> = map
-        .fragments
-        .iter()
-        .filter(|fragment| paragraph_of(fragment).is_some_and(|(s, _)| s == story))
-        .collect();
-    let starts = in_story.iter().position(|fragment| {
-        paragraph_of(fragment).is_some_and(|(_, id)| id == first)
-            && text_span(fragment).is_none_or(|(_, end)| end > from || from == to)
-    });
-    let ends = in_story.iter().rposition(|fragment| {
-        paragraph_of(fragment).is_some_and(|(_, id)| id == last)
-            && text_span(fragment).is_none_or(|(start, _)| start < to || from == to)
-    });
-    match (starts, ends) {
-        (Some(starts), Some(ends)) if starts <= ends => Ok(in_story[starts..=ends].to_vec()),
-        _ => Err(Error::ParagraphNotFound(first.clone())),
+    let mut order: Vec<&str> = Vec::new();
+    for (_, id) in in_story(map, &range.story).filter_map(paragraph_of) {
+        if !order.contains(&id) {
+            order.push(id);
+        }
     }
+    let position = |id: &str| order.iter().position(|known| *known == id);
+    let (Some(first), Some(last)) = (position(&range.start.para_id), position(&range.end.para_id))
+    else {
+        return Err(Error::ParagraphNotFound(range.start.para_id.clone()));
+    };
+    let caret = range.start == range.end;
+    let found: Vec<&PageFragment> = in_story(map, &range.story)
+        .filter(|fragment| {
+            let Some((id, start, end)) = inline_span(fragment) else {
+                return false;
+            };
+            let Some(at) = position(id) else {
+                return false;
+            };
+            let from = if at == first { range.start.offset } else { 0 };
+            let to = if at == last {
+                range.end.offset
+            } else {
+                u32::MAX
+            };
+            at >= first
+                && at <= last
+                && if caret {
+                    start <= from && from <= end
+                } else {
+                    start < to && end > from
+                }
+        })
+        .collect();
+    if found.is_empty() {
+        return Err(Error::ParagraphNotFound(range.start.para_id.clone()));
+    }
+    Ok(found)
 }
