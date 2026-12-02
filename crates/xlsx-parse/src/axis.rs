@@ -40,6 +40,13 @@ impl AxisMap {
             }]
     }
 
+    /// Whether source order survives: only inserts and deletes, no track move.
+    pub(crate) fn is_monotone(&self) -> bool {
+        self.segments
+            .windows(2)
+            .all(|pair| pair[0].current + pair[0].len <= pair[1].current)
+    }
+
     /// Current index of a source index; `None` when deleted or past the limit.
     pub fn current(&self, source: u32) -> Option<u32> {
         let index = self
@@ -307,6 +314,7 @@ mod tests {
         assert_eq!(map.source(4), None);
         assert_eq!(map.source(5), Some(3));
         assert!(!map.is_identity());
+        assert!(map.is_monotone());
     }
 
     #[test]
@@ -323,6 +331,7 @@ mod tests {
         assert_eq!(map.source(3), Some(1));
         assert_eq!(map.source(1), Some(3));
         assert!(!map.is_identity());
+        assert!(!map.is_monotone());
     }
 
     #[test]
