@@ -269,6 +269,7 @@ fn preview_recalculates_what_accept_recalculates_for_iferror_after_a_table_heade
     assert_eq!(value(&workbook, "B1"), number(20.0));
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn render_matches_the_accepted_sheet_for_a_noop_with_a_today_rule() {
     let mut model = model();
