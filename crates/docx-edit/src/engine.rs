@@ -3075,6 +3075,7 @@ struct PaginationState {
     rebuilt_page_ranges: Vec<std::ops::Range<usize>>,
     display_rebuilt_pages: BTreeSet<usize>,
     display_layout_pending: bool,
+    display_reuse_pending: bool,
     display_uses_region_path: bool,
     display_full_rebuild: bool,
     position_deltas: HashMap<String, i64>,
@@ -3253,6 +3254,7 @@ impl PaginationState {
         self.position_deltas.clear();
         self.display_rebuilt_pages.clear();
         self.display_layout_pending = false;
+        self.display_reuse_pending = false;
         self.display_full_rebuild = false;
         self.note_changed_pages.clear();
         self.note_anchor_pages.clear();
@@ -11665,11 +11667,25 @@ impl EngineSession {
                         }))
             {
                 let previous = &mut *previous;
-                deltas = position_deltas(
-                    previous.input.as_ref().expect("eligibility checked input"),
-                    &input,
-                );
-                let attempted = docx_layout::place::layout_document_incremental_ranges(
+                let previous_input = previous.input.as_ref().expect("eligibility checked input");
+                deltas = position_deltas(previous_input, &input);
+                let reuse_display = {
+                    let display = self.display.borrow();
+                    display.window.is_none()
+                        && previous_input
+                            .options
+                            .footnote_reserved_heights
+                            .as_ref()
+                            .is_none_or(|heights| heights.is_empty())
+                        && display.list.as_ref().is_some_and(|list| {
+                            previous_page_count == Some(list.pages.len())
+                                && list
+                                    .pages
+                                    .iter()
+                                    .all(|page| !page.unbuilt && page.note_areas.is_empty())
+                        })
+                };
+                let attempted = docx_layout::place::layout_document_incremental_with_display_reuse(
                     &mut input,
                     previous
                         .layout
@@ -11679,10 +11695,12 @@ impl EngineSession {
                     &previous.block_fingerprints,
                     &block_fingerprints,
                     dirty_index,
+                    reuse_display,
                 );
                 match attempted {
                     Ok(run) => {
                         incremental = true;
+                        previous.display_reuse_pending |= reuse_display;
                         run
                     }
                     Err(docx_layout::LayoutError::Unsupported(_)) => full_pass(&mut input)?,
@@ -13775,7 +13793,12 @@ impl EngineSession {
 
     /// Limit full builds to `window` and previously built pages; `None` builds all.
     pub fn set_display_window(&self, window: Option<std::ops::Range<usize>>) {
-        self.display.borrow_mut().window = window;
+        let mut display = self.display.borrow_mut();
+        if display.window.is_none() && window.is_some() {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.display_full_rebuild |= pagination.display_reuse_pending;
+        }
+        display.window = window;
     }
 
     /// While set, windowed builds keep every page the previous list had built,
