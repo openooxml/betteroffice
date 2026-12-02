@@ -109,6 +109,7 @@ fn crate_save_matches_the_product_save() {
 }
 
 /// The crate's report in the shape of the product's `report.json`, omitted fields absent.
+#[allow(deprecated)]
 fn report_json(report: &betteroffice_docx::SaveReport) -> serde_json::Value {
     let mut value = serde_json::Map::new();
     if let Some(kept) = &report.kept_unchanged {

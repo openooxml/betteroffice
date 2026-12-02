@@ -222,7 +222,8 @@ fn an_applied_batch_saves_and_reopens_with_untouched_parts_kept() {
     assert_eq!(applied.receipts[1].new_paragraphs.len(), 1);
     let report = document.save_report().unwrap();
     assert!(!report.whole_model_write);
-    assert!(report.structure_dropped.is_none());
+    assert!(report.dropped.is_nothing(), "{:?}", report.dropped);
+    assert_eq!(report.parts.patched, ["word/document.xml"]);
 
     let xml = document_xml(&report.bytes);
     assert!(xml.contains(UNTOUCHED), "{xml}");

@@ -35,6 +35,9 @@ pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
     ContentControlsSnapshot,
 };
+pub use docx_edit::save::report::{
+    Dropped, LossPlace, NameLoss, PartLoss, PartOutcomes, UncheckedPart, UncheckedReason,
+};
 pub use docx_edit::save::session::{SessionSaveError, Unsupported};
 pub use docx_edit::structured;
 pub use docx_edit::structured::{

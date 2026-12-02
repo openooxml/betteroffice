@@ -123,7 +123,8 @@ fn a_mutably_borrowed_unchanged_model_saves_the_original_bytes() {
     assert_eq!(saved.bytes, source);
     assert!(!saved.whole_model_write);
     assert!(saved.kept_unchanged.is_none());
-    assert!(saved.structure_dropped.is_none());
+    assert!(saved.dropped.is_nothing());
+    assert_eq!(saved.parts.changed(), Vec::<&str>::new());
 }
 
 #[test]

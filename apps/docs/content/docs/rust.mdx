@@ -191,6 +191,11 @@ it, `accept_proposal_tracked` records it as tracked changes by its author at a g
 and `reject_proposal` drops it. A proposal whose target paragraphs changed since is refused
 as stale unless forced. Proposals belong to one replica and are not synced.
 
+`Document::save_report` returns the bytes with `parts`, each part listed as identical,
+patched, rewritten, added or removed, and `dropped`: `Nothing`, `Found` with the elements
+and attributes each written part lost (such as `w14:textFill`), or `NotChecked` naming the
+written parts it could not read. A `save_docx` report uses the same types.
+
 `compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
 DOCX files into tracked changes, with the same output as the JavaScript `compareDocx`.
 It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_edit::save::report::Dropped;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use ooxml_fidelity::{element_census, losses};
@@ -95,6 +96,10 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
     ooxml_opc::unzip_parts(bytes).unwrap().into_iter().collect()
 }
 
+fn sorted_names(bytes: &[u8]) -> Vec<String> {
+    parts(bytes).into_keys().collect()
+}
+
 fn document_xml(bytes: &[u8]) -> String {
     String::from_utf8(parts(bytes).remove("word/document.xml").unwrap()).unwrap()
 }
@@ -115,8 +120,9 @@ fn unedited_session_saves_its_source_bytes() {
     let source = package(&body());
     let saved = save(&open(&source));
     assert_eq!(saved.bytes, source);
-    assert!(saved.report.changed_parts.is_empty());
-    assert!(saved.report.structure_dropped.is_empty());
+    assert!(saved.report.parts.changed().is_empty());
+    assert_eq!(saved.report.parts.identical, sorted_names(&source));
+    assert_eq!(saved.report.dropped, Dropped::Nothing);
 }
 
 #[test]
@@ -129,8 +135,9 @@ fn typing_splices_only_the_edited_paragraph() {
         .unwrap();
     let saved = save(&session);
 
-    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
-    assert!(saved.report.structure_dropped.is_empty());
+    assert_eq!(saved.report.parts.changed(), ["word/document.xml"]);
+    assert_eq!(saved.report.parts.patched, ["word/document.xml"]);
+    assert_eq!(saved.report.dropped, Dropped::Nothing);
     let (before, after) = (parts(&source), parts(&saved.bytes));
     for (name, bytes) in &before {
         if name != "word/document.xml" {
@@ -173,7 +180,8 @@ fn structural_and_formatting_edits_keep_unknown_markup() {
         .unwrap();
     let saved = save(&session);
 
-    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(saved.report.parts.patched, ["word/document.xml"]);
+    assert_eq!(saved.report.parts.changed(), ["word/document.xml"]);
     let xml = document_xml(&saved.bytes);
     assert!(xml.contains(&format!(
         r#"<w:t>Beta keeps a shape</w:t></w:r>{ALTERNATE}</w:p>"#
@@ -625,7 +633,8 @@ fn writes_a_suggested_insertion() {
         .unwrap();
     let saved = save(&session);
 
-    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(saved.report.parts.patched, ["word/document.xml"]);
+    assert_eq!(saved.report.parts.changed(), ["word/document.xml"]);
     let xml = document_xml(&saved.bytes);
     assert!(xml.contains(&format!(
         r#"<w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t xml:space="preserve">typed </w:t></w:r></w:ins>"#

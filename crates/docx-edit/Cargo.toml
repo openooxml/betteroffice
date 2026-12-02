@@ -46,6 +46,7 @@ ooxml-diff.workspace = true
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
 ooxml-text.workspace = true
+quick-xml.workspace = true
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

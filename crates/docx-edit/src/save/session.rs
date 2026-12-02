@@ -7,14 +7,15 @@ use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
-    DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
-    S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveRequest,
+    S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_report,
 };
 use docx_parse::{BlockContent, S9DocumentWire};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::report::{Dropped, PartOutcomes, package_report, part_names, patched_parts};
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
 use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
@@ -79,15 +80,13 @@ pub struct SessionSave {
 }
 
 /// What a session save changed, kept as source bytes or dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SessionSaveReport {
-    /// Parts whose bytes differ from the source, added or removed, sorted by path.
-    pub changed_parts: Vec<String>,
+    pub parts: PartOutcomes,
     /// Paragraphs kept as their source bytes although they changed, counted per part.
     pub kept_unchanged: BTreeMap<String, u32>,
     pub kept_paragraphs: Vec<KeptParagraph>,
-    /// Structure the save dropped from story parts it wrote whole; empty when none.
-    pub structure_dropped: Vec<DroppedStructure>,
+    pub dropped: Dropped,
 }
 
 /// Why a session cannot be saved natively.
@@ -264,21 +263,31 @@ impl EditingDoc {
         let Some(request) = self.save_docx_request(options)? else {
             return Ok(SessionSave {
                 bytes: source.to_vec(),
-                report: SessionSaveReport::default(),
+                report: SessionSaveReport {
+                    parts: PartOutcomes::identical(
+                        part_names(&source).map_err(SessionSaveError::Write)?,
+                    ),
+                    kept_unchanged: BTreeMap::new(),
+                    kept_paragraphs: Vec::new(),
+                    dropped: Dropped::Nothing,
+                },
             });
         };
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        let patched = patched_parts(&request, &original_parts);
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let changed_parts = changed_parts(&original_parts, &bytes)?;
+        let (parts, dropped) =
+            package_report(&original_parts, &bytes, &patched, report.structure_dropped)
+                .map_err(SessionSaveError::Write)?;
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
-                changed_parts,
+                parts,
                 kept_unchanged: report.kept_unchanged,
                 kept_paragraphs: report.kept_paragraphs,
-                structure_dropped: report.structure_dropped,
+                dropped,
             },
         })
     }
@@ -795,28 +804,4 @@ fn section_from_wire(section: S9SectionWire, content: &[BlockContent]) -> Sectio
             .unwrap_or_default()
             .to_vec(),
     }
-}
-
-fn changed_parts(
-    original: &[(String, Vec<u8>)],
-    saved: &[u8],
-) -> Result<Vec<String>, SessionSaveError> {
-    let saved: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(saved)
-        .map_err(SessionSaveError::Write)?
-        .into_iter()
-        .collect();
-    let original: BTreeMap<&str, &[u8]> = original
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let names: BTreeSet<&str> = original
-        .keys()
-        .copied()
-        .chain(saved.keys().map(String::as_str))
-        .collect();
-    Ok(names
-        .into_iter()
-        .filter(|name| original.get(name).copied() != saved.get(*name).map(Vec::as_slice))
-        .map(str::to_owned)
-        .collect())
 }

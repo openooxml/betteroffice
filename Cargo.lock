@@ -131,6 +131,7 @@ dependencies = [
  "js-sys",
  "libm",
  "memchr",
+ "quick-xml",
  "ryu-js",
  "serde",
  "serde_json",

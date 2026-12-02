@@ -12,6 +12,7 @@ use docx_edit::content_controls::{
     ContentControlQuery, ContentControlsOptions, ContentControlsSnapshot,
     find_package_content_controls, list_package_content_controls,
 };
+use docx_edit::save::report::{Dropped, PartOutcomes, package_report, patched_parts};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
     export_package_structured,
@@ -690,24 +691,21 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
+                let whole_model_write = request.paragraph_ids.is_none();
+                let patched = patched_parts(&request, &self.original_parts);
                 let (bytes, report) = write_docx_s13_parts_with_report(
                     request,
                     &self.original_parts,
                     Some(&self.source),
                 )?;
-                return Ok(save_report(bytes, report, false));
+                return self.written_report(bytes, report, whole_model_write, &patched);
             }
             if self.dirty == Dirty::Clean
                 && !options.update_modified_date
                 && options.modified_by.is_none()
             {
                 determinism.validate()?;
-                return Ok(SaveReport {
-                    bytes: self.source.clone(),
-                    kept_unchanged: None,
-                    structure_dropped: None,
-                    whole_model_write: false,
-                });
+                return Ok(self.source_report());
             }
             let paragraph_ids = self.session_save_plan()?;
             let whole_model_write = paragraph_ids.is_none();
@@ -717,12 +715,52 @@ impl Document {
                 options.modified_by,
                 paragraph_ids,
             );
+            let patched = patched_parts(&request, &self.original_parts);
             #[cfg(test)]
             session_save_tests::count_package_write();
             let (bytes, report) =
                 write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
-            Ok(save_report(bytes, report, whole_model_write))
+            self.written_report(bytes, report, whole_model_write, &patched)
         })
+    }
+
+    /// The report of a save that returns the source bytes: no part written, so none checked.
+    fn source_report(&self) -> SaveReport {
+        #[allow(deprecated)]
+        SaveReport {
+            bytes: self.source.clone(),
+            kept_unchanged: None,
+            structure_dropped: None,
+            whole_model_write: false,
+            parts: PartOutcomes::identical(
+                self.original_parts.iter().map(|(name, _)| name.clone()),
+            ),
+            dropped: Dropped::Nothing,
+        }
+    }
+
+    /// The report of a package write over the source parts, the ones it wrote checked for losses.
+    fn written_report(
+        &self,
+        bytes: Vec<u8>,
+        report: S13SaveReport,
+        whole_model_write: bool,
+        patched: &BTreeSet<String>,
+    ) -> Result<SaveReport> {
+        let (parts, dropped) = package_report(
+            &self.original_parts,
+            &bytes,
+            patched,
+            report.structure_dropped.clone(),
+        )
+        .map_err(|message| Error::Parse(docx_parse::ParseError::Container(message)))?;
+        Ok(save_report(
+            bytes,
+            report,
+            whole_model_write,
+            parts,
+            dropped,
+        ))
     }
 
     /// The bytes a save writes once the editing session saves as `request`.
@@ -1577,11 +1615,18 @@ fn utf16_len(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
 
-fn save_report(bytes: Vec<u8>, report: S13SaveReport, whole_model_write: bool) -> SaveReport {
+fn save_report(
+    bytes: Vec<u8>,
+    report: S13SaveReport,
+    whole_model_write: bool,
+    parts: PartOutcomes,
+    dropped: Dropped,
+) -> SaveReport {
     let structure = report
         .kept_unchanged
         .values()
         .fold(0u32, |sum, count| sum.saturating_add(*count));
+    #[allow(deprecated)]
     SaveReport {
         bytes,
         kept_unchanged: (structure > 0).then_some(KeptUnchanged {
@@ -1591,14 +1636,19 @@ fn save_report(bytes: Vec<u8>, report: S13SaveReport, whole_model_write: bool) -
         structure_dropped: (!report.structure_dropped.is_empty())
             .then_some(report.structure_dropped),
         whole_model_write,
+        parts,
+        dropped,
     }
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod save_report_tests {
     use std::collections::BTreeMap;
 
     use docx_parse::serializer::{DroppedStructure, KeptParagraph, S13SaveReport};
+
+    use docx_edit::save::report::{Dropped, PartOutcomes};
 
     use super::save_report;
 
@@ -1639,6 +1689,8 @@ mod save_report_tests {
                 structure_dropped: vec![dropped("word/footer1.xml"), dropped("word/document.xml")],
             },
             false,
+            PartOutcomes::default(),
+            Dropped::Nothing,
         );
         assert_eq!(report.bytes, [1, 2, 3]);
         let kept_unchanged = report.kept_unchanged.expect("kept is reported");
@@ -1674,6 +1726,8 @@ mod save_report_tests {
                 ..S13SaveReport::default()
             },
             false,
+            PartOutcomes::default(),
+            Dropped::Nothing,
         );
         assert!(report.kept_unchanged.is_none());
         assert!(report.structure_dropped.is_none());

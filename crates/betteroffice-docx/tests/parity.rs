@@ -281,6 +281,7 @@ fn receipt_result(receipt: Receipt) -> Value {
     })
 }
 
+#[allow(deprecated)]
 fn report_result(report: &SaveReport) -> Value {
     json!({
         "keptUnchanged": report.kept_unchanged.as_ref().map(|kept| json!({

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use docx_parse::serializer::{S13SaveRequest, SerializerDeterminism};
 use docx_parse::{
@@ -6,7 +6,7 @@ use docx_parse::{
 };
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 
-use super::{body_from_wire, save_report};
+use super::body_from_wire;
 use crate::{Document, Result, SaveOptions, SaveReport};
 
 const CORE_PROPERTIES: &str = "docProps/core.xml";
@@ -34,15 +34,10 @@ impl Document {
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
         if matches && self.package_metadata_matches(&bytes) {
-            return Ok(SaveReport {
-                bytes: self.source.clone(),
-                kept_unchanged: None,
-                structure_dropped: None,
-                whole_model_write: false,
-            });
+            return Ok(self.source_report());
         }
 
-        Ok(save_report(bytes, report, true))
+        self.written_report(bytes, report, true, &BTreeSet::new())
     }
 
     fn model_matches_source(&self, request: &S13SaveRequest) -> bool {

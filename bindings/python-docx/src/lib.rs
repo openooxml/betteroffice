@@ -993,6 +993,7 @@ pub struct PySaveReport {
 }
 
 impl PySaveReport {
+    #[allow(deprecated)]
     fn from_core(report: SaveReport) -> Self {
         Self {
             data: report.bytes,
