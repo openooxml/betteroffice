@@ -2,6 +2,7 @@ pub(crate) mod batch;
 #[cfg(test)]
 mod chart_cache_tests;
 pub mod charts;
+mod checkpoint;
 #[cfg(test)]
 mod deferred_authority_tests;
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub(crate) mod target;
 #[cfg(test)]
 mod update_tests;
 
+use self::checkpoint::HistoryCheckpoint;
 use self::hidden_sizes::{
     AuthoredDimensions, HiddenSizes, LocalDimensions, adopt_authored_sizes,
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
@@ -498,6 +500,7 @@ pub struct Workbook {
     invalidated_text_sources: Option<BTreeSet<(usize, u32, u32)>>,
     preserved_undo: Vec<PreservedStateHistory>,
     preserved_redo: Vec<PreservedStateHistory>,
+    checkpoints: HashMap<u64, HistoryCheckpoint>,
     edited_since_open: bool,
     recalculated_since_open: bool,
     calculations_since_open: u64,
@@ -1135,6 +1138,7 @@ impl Workbook {
             invalidated_text_sources: Some(BTreeSet::new()),
             preserved_undo: Vec::new(),
             preserved_redo: Vec::new(),
+            checkpoints: HashMap::new(),
             edited_since_open: false,
             recalculated_since_open: false,
             calculations_since_open: 0,
@@ -8546,6 +8550,7 @@ impl Workbook {
             invalidated_text_sources: Some(BTreeSet::new()),
             preserved_undo: Vec::new(),
             preserved_redo: Vec::new(),
+            checkpoints: HashMap::new(),
             edited_since_open: false,
             recalculated_since_open: false,
             calculations_since_open: 0,

@@ -79,6 +79,15 @@ impl UndoStack {
         self.redo.last().map(Vec::as_slice)
     }
 
+    /// fold the newest `count` redo entries into one that replays them in redo order.
+    pub fn merge_redo(&mut self, count: usize) {
+        if count < 2 || count > self.redo.len() {
+            return;
+        }
+        let tail = self.redo.split_off(self.redo.len() - count);
+        self.redo.push(tail.into_iter().rev().flatten().collect());
+    }
+
     /// reverse the most recent transaction, returning the ops applied.
     pub fn undo(&mut self, wb: &mut Workbook) -> Result<Option<Vec<Op>>, OpError> {
         let Some(ops) = self.undo.last().cloned() else {

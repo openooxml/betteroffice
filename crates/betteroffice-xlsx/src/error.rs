@@ -32,6 +32,7 @@ pub enum Error {
     /// did not write, such as another collaborator's edit. The workbook is
     /// unchanged and the next undo reaches the step before it.
     CollaborativeUndoRefused,
+    Checkpoint(ooxml_edit::CheckpointError),
     CollaborativeStructureChanged,
     Spreadsheet(xlsx_parse::ParseError),
     Operation(xlsx_ops::OpError),
@@ -124,6 +125,7 @@ impl fmt::Display for Error {
             Self::CollaborativeSheetPosition => {
                 f.write_str("collaborative sheets can only be added at the end of the workbook")
             }
+            Self::Checkpoint(error) => error.fmt(f),
             Self::CollaborativeUndoRefused => {
                 f.write_str("undo would remove a sheet that holds collaborators' edits")
             }

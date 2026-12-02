@@ -32,7 +32,7 @@ use yrs::undo::{Options as UndoOptions, StackItem, UndoManager};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
 use yrs::updates::encoder::{Encode, Encoder, EncoderV1};
 use yrs::{
-    Any, Array, ArrayRef, Assoc, BranchID, Doc, ID, IndexedSequence, Map, MapPrelim, MapRef,
+    Any, Array, ArrayRef, Assoc, BranchID, Doc, ID, IdSet, IndexedSequence, Map, MapPrelim, MapRef,
     Options, Origin, Out, ReadTxn, StateVector, Transact, TransactionMut, Update, WriteTxn,
 };
 
@@ -937,6 +937,14 @@ impl AppendedSheetItems {
             .all(|entry| inserted.contains(entry))
             || self.map.is_some_and(|map| inserted.contains(&map))
     }
+}
+
+/// A position in the local undo stack and the document clock when it was taken.
+#[derive(Clone)]
+pub(crate) struct HistoryMark {
+    depth: usize,
+    top: Option<(IdSet, IdSet)>,
+    state: StateVector,
 }
 
 pub(crate) struct AuthorityCheckpoint {
@@ -2796,6 +2804,66 @@ impl WorkbookAuthority {
             undo_stack: self.undo_stack.clone(),
             redo_stack: self.redo_stack.clone(),
         }
+    }
+
+    pub(crate) fn history_mark(&self) -> HistoryMark {
+        HistoryMark {
+            depth: self.undo_stack.len(),
+            top: self
+                .undo_stack
+                .last()
+                .map(|item| (item.insertions().clone(), item.deletions().clone())),
+            state: self.doc.transact().state_vector(),
+        }
+    }
+
+    /// Own undo steps taken since `mark`, or `None` once history moved below it.
+    pub(crate) fn steps_since(&self, mark: &HistoryMark) -> Option<usize> {
+        let intact = match (mark.depth, &mark.top) {
+            (0, _) => true,
+            (depth, Some((inserted, deleted))) => self
+                .undo_stack
+                .get(depth - 1)
+                .is_some_and(|item| item.insertions() == inserted && item.deletions() == deleted),
+            _ => false,
+        };
+        (self.undo_stack.len() >= mark.depth && intact).then(|| self.undo_stack.len() - mark.depth)
+    }
+
+    /// Whether a peer deleted something this replica inserted since `mark`, or this replica
+    /// deleted something a peer inserted since.
+    pub(crate) fn overlaps_since(&self, mark: &HistoryMark) -> bool {
+        let mut inserted = IdSet::new();
+        let mut deleted = IdSet::new();
+        for item in &self.undo_stack[mark.depth.min(self.undo_stack.len())..] {
+            inserted.merge_with(item.insertions().clone());
+            deleted.merge_with(item.deletions().clone());
+        }
+        let txn = self.doc.transact();
+        let now = txn.state_vector();
+        let own = self.doc.client_id();
+        let peer_inserted = IdSet::from_iter(
+            now.iter()
+                .filter(|(client, _)| **client != own)
+                .map(|(client, clock)| (*client, std::iter::once(mark.state.get(client)..*clock))),
+        );
+        let peer_deleted = inserted
+            .intersect(&txn.snapshot().delete_set)
+            .diff(&deleted);
+        !peer_deleted.is_empty() || !deleted.intersect(&peer_inserted).is_empty()
+    }
+
+    /// Folds the newest `count` redo steps into one.
+    pub(crate) fn merge_redo(&mut self, count: usize) {
+        if count < 2 || count > self.redo_stack.len() {
+            return;
+        }
+        let mut tail = self.redo_stack.split_off(self.redo_stack.len() - count);
+        let mut merged = tail.remove(0);
+        for item in tail {
+            merged.merge(item, |_, _| {});
+        }
+        self.redo_stack.push(merged);
     }
 
     pub(crate) fn fork_history(&self) -> Result<Self, AuthorityError> {

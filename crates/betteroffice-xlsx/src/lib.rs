@@ -33,6 +33,7 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+pub use ooxml_edit::{Checkpoint, CheckpointError, RestoreOutcome};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
