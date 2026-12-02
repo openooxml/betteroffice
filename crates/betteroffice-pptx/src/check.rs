@@ -354,6 +354,9 @@ fn slide_problems(
                 y,
                 w,
                 h,
+                fill,
+                stroke,
+                shadow,
                 transform,
                 ..
             } => {
@@ -363,7 +366,9 @@ fn slide_problems(
                     id,
                     Bounds::painted(*x, *y, *w, *h, transform),
                 );
-                seen.push((id, Layer::Shape));
+                if fill.is_some() || stroke.is_some() || shadow.is_some() {
+                    seen.push((id, Layer::Shape));
+                }
             }
             Primitive::Image {
                 shape_id: Some(id),

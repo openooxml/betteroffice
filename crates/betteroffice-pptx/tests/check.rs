@@ -408,3 +408,45 @@ fn a_removed_shape_no_longer_reports_its_broken_link() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn an_unpainted_shape_over_the_title_is_not_reported() {
+    let presentation = patched(text_edit("ppt/slides/slide1.xml", |xml| {
+        let at = xml.find("name=\"Title\"").unwrap();
+        let (head, tail) = xml.split_at(at);
+        format!(
+            "{head}{}",
+            tail.replacen("<p:nvPr/>", "<p:nvPr><p:ph type=\"title\"/></p:nvPr>", 1)
+        )
+    }));
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let title = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Title")
+        .unwrap();
+    let frame = presentation
+        .add_shape(
+            &EditCtx::local("check"),
+            &slide.id,
+            &betteroffice_pptx::PresetShapeDraft {
+                name: "Empty frame".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: title.x,
+                    y: title.y,
+                    width: 1_000_000,
+                    height: 1_000_000,
+                },
+                fill: None,
+            },
+        )
+        .unwrap()
+        .shape_id;
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        !on(&problems, ProblemKind::OverlapsTitle, &frame),
+        "{problems:?}"
+    );
+}
