@@ -303,3 +303,58 @@ fn typing_beside_a_field_keeps_its_field_characters() {
     };
     assert_eq!(losses(&census(&before), &census(&after)), vec![]);
 }
+
+#[test]
+fn refuses_final_section_margins() {
+    let session = open(&package(&body()));
+    assert!(
+        session
+            .set_section_margins("final", r#"{"marginLeft":2880}"#)
+            .unwrap()
+    );
+    assert_eq!(refusal(&session), Unsupported::Sections);
+}
+
+#[test]
+fn refuses_part_metadata() {
+    let session = open(&package(&body()));
+    session
+        .set_part_metadata(
+            r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#,
+            "[]",
+        )
+        .unwrap();
+    assert_eq!(refusal(&session), Unsupported::PackageMetadata);
+}
+
+#[test]
+fn refuses_document_metadata() {
+    let session = open(&package(&body()));
+    session
+        .set_document_property("metadata", r#"{"marginLeft":2880}"#)
+        .unwrap();
+    assert_eq!(refusal(&session), Unsupported::PackageMetadata);
+}
+
+#[test]
+fn refuses_a_section_break() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_section_break("body", &epsilon, 3, "nextPage")
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "sectionBreak"
+    ));
+}
+
+#[test]
+fn refuses_a_table_property_edit() {
+    let table = r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let session = open(&package(&format!("{}{table}", body())));
+    session
+        .set_table_width(r#"{"story":"body","tableIndex":0}"#, 6000.0)
+        .unwrap();
+    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+}

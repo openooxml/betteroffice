@@ -104,6 +104,8 @@ pub enum Unsupported {
         kind: String,
     },
     Comments,
+    /// Header, footer, note or section metadata a host wrote outside the stories.
+    PackageMetadata,
     Sections,
     CreatedLists,
     StyleLanguages,
@@ -125,6 +127,7 @@ impl fmt::Display for Unsupported {
             ),
             Self::Story { family, kind } => write!(f, "body holding unprojected {family:?}/{kind}"),
             Self::Comments => f.write_str("comments"),
+            Self::PackageMetadata => f.write_str("package metadata edits"),
             Self::Sections => f.write_str("a section edit"),
             Self::CreatedLists => f.write_str("a created list definition"),
             Self::StyleLanguages => f.write_str("a style language edit"),
@@ -319,6 +322,12 @@ impl EditingDoc {
             .map_or(true, |comments| !comments.is_empty())
         {
             return Err(Unsupported::Comments);
+        }
+        if self.section_margins_json() != "{}" {
+            return Err(Unsupported::Sections);
+        }
+        if self.part_metadata_json() != "{}" || self.document_properties_json() != "{}" {
+            return Err(Unsupported::PackageMetadata);
         }
         if self.style_languages_json() != "{}" {
             return Err(Unsupported::StyleLanguages);
