@@ -432,7 +432,9 @@ fn a_collaborative_peer_receives_nothing_from_a_preview_or_render() {
     assert_eq!(cells.map(|at| value(&peer, at)), peer_values);
 
     local.accept_proposal(&id, false, options).unwrap();
-    let update = local.encode_diff_v1(&peer.encode_state_vector_v1()).unwrap();
+    let update = local
+        .encode_diff_v1(&peer.encode_state_vector_v1())
+        .unwrap();
     assert!(peer.apply_update_v1(&update, options).unwrap().applied);
     assert_eq!(value(&peer, "A1"), number(5.0));
     assert_eq!(value(&peer, "B1"), number(10.0));

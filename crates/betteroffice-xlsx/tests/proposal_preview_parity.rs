@@ -41,8 +41,8 @@ fn worksheet_parts(model: &WorkbookModel, body: &str) -> Vec<(String, Vec<u8>)> 
         .iter_mut()
         .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
         .unwrap();
-    *sheet = format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELS}">{body}</worksheet>"#)
-        .into_bytes();
+    *sheet =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELS}">{body}</worksheet>"#).into_bytes();
     parts
 }
 
@@ -154,7 +154,10 @@ fn assert_proposal_parity(
             if before.cell(at) == after.cell(at) {
                 continue;
             }
-            let address = CellAddress { sheet: SHEET, cell: at };
+            let address = CellAddress {
+                sheet: SHEET,
+                cell: at,
+            };
             let expected = after
                 .cell(at)
                 .map(|cell| cell.value.clone())
@@ -222,7 +225,9 @@ fn preview_refuses_what_accept_refuses_for_table_headers_with_ambiguous_defined_
 
     assert!(matches!(
         assert_proposal_parity(&mut workbook, &id, options),
-        Err(Error::Operation(xlsx_ops::OpError::TableHeaderUnsupported(_)))
+        Err(Error::Operation(xlsx_ops::OpError::TableHeaderUnsupported(
+            _
+        )))
     ));
 }
 
@@ -253,7 +258,11 @@ fn preview_recalculates_what_accept_recalculates_for_iferror_after_a_table_heade
         .edit_cell(SHEET, cell("B1"), "=IFERROR(NO_SUCH_FN(), A2)", options)
         .unwrap();
     assert_eq!(value(&workbook, "B1"), number(10.0));
-    let id = propose(&mut workbook, vec![edit("A1", "New"), edit("A2", "20")], options);
+    let id = propose(
+        &mut workbook,
+        vec![edit("A1", "New"), edit("A2", "20")],
+        options,
+    );
 
     assert_proposal_parity(&mut workbook, &id, options).unwrap();
     assert_eq!(workbook.model().table("Table1").unwrap().columns, ["New"]);
