@@ -372,6 +372,68 @@ fn an_edit_elsewhere_keeps_the_proposal_fresh() {
     );
 }
 
+fn delete_span() -> Value {
+    json!([{
+        "op": "deleteParagraphs", "story": "body",
+        "firstParaId": "1A000005", "lastParaId": "1A000006",
+    }])
+}
+
+fn insert_after(para_id: &str, text: &str) -> Value {
+    json!([{
+        "op": "insertParagraphs",
+        "target": { "story": "body", "paraId": para_id },
+        "at": "end",
+        "paragraphs": [{ "text": text }],
+    }])
+}
+
+#[test]
+fn a_paragraph_inserted_into_a_deleted_span_makes_the_proposal_stale() {
+    let mut document = Document::open(&package()).unwrap();
+    let id = document.propose(proposal(delete_span())).unwrap().id;
+    apply(&mut document, insert_after("1A000005", "Unreviewed"));
+    let inserted = document
+        .preview_proposal(&id)
+        .unwrap()
+        .proposal
+        .changes
+        .into_iter()
+        .find(|change| change.old_text == "Unreviewed")
+        .unwrap()
+        .para_id;
+    assert_eq!(
+        document.proposals().unwrap()[0].stale_targets,
+        [target(&inserted)]
+    );
+    let version = document.version();
+    match document.accept_proposal(&id, false) {
+        Err(Error::Proposal(ProposalError::Stale(targets))) => {
+            assert_eq!(targets, [target(&inserted)])
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(document.version(), version);
+
+    document.accept_proposal(&id, true).unwrap();
+    assert_eq!(texts(&document), ["Alpha bold", "Delta untouched"]);
+}
+
+#[test]
+fn an_edit_outside_a_deleted_span_keeps_the_proposal_fresh() {
+    let mut document = Document::open(&package()).unwrap();
+    let id = document.propose(proposal(delete_span())).unwrap().id;
+    apply(&mut document, insert_after("1A000001", "Before"));
+    apply(&mut document, insert_after("1A000006", "After"));
+    apply(&mut document, json!([append("1A000004", " edited")]));
+    assert!(document.proposals().unwrap()[0].stale_targets.is_empty());
+    document.accept_proposal(&id, false).unwrap();
+    assert_eq!(
+        texts(&document),
+        ["Alpha bold", "Before", "After", "Delta untouched edited"]
+    );
+}
+
 #[test]
 fn invalid_proposals_are_refused_up_front() {
     let source = package();

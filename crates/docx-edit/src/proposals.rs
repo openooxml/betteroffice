@@ -54,7 +54,8 @@ pub struct Proposal {
     pub note: Option<String>,
     pub edits: Vec<EditStep>,
     pub changes: Vec<ProposalChange>,
-    /// Target paragraphs changed or removed since the proposal was made.
+    /// Target paragraphs changed or removed since the proposal was made, and paragraphs that
+    /// entered or left a span it deletes.
     pub stale_targets: Vec<ParagraphTarget>,
 }
 
@@ -119,8 +120,14 @@ pub struct ProposalStore {
     baselines: BTreeMap<String, Baseline>,
 }
 
-/// Each target paragraph by (story, session key), with its content checksum.
-type Baseline = BTreeMap<(String, String), u64>;
+/// What a proposal was reviewed against.
+#[derive(Clone, Debug, Default)]
+struct Baseline {
+    /// Each target paragraph by (story, session key), with its content checksum.
+    checksums: BTreeMap<(String, String), u64>,
+    /// Each deleted span's story and paragraphs in order.
+    spans: Vec<(String, Vec<String>)>,
+}
 
 /// What a proposal's batch did to a state.
 struct Staged {
@@ -226,7 +233,8 @@ impl ProposalStore {
 
     /// The batch that accepts proposal `id` in `doc`: its edits as proposed, or with
     /// `tracked_date` each records a tracked change by the proposal's author at that date. A
-    /// stale proposal is refused unless `force`.
+    /// stale proposal is refused unless `force`, which applies the edits as written, so a deleted
+    /// span covers the paragraphs between its ends now.
     pub fn accept_request(
         &self,
         id: &str,
@@ -285,22 +293,53 @@ impl ProposalStore {
         let Some(baseline) = self.baselines.get(id) else {
             return Vec::new();
         };
-        let mut current = BTreeMap::new();
-        baseline
-            .iter()
-            .filter(|((story, para_id), checksum)| {
-                let story_sums = current.entry(story.clone()).or_insert_with(|| {
-                    paragraph_checksums(doc, story)
-                        .map(|sums| sums.into_iter().collect::<BTreeMap<_, _>>())
-                        .unwrap_or_default()
-                });
-                story_sums.get(para_id) != Some(*checksum)
-            })
-            .map(|((story, para_id), _)| ParagraphTarget {
-                story: story.clone(),
-                para_id: para_id.clone(),
-            })
+        let mut current: BTreeMap<&str, (Vec<String>, BTreeMap<String, u64>)> = BTreeMap::new();
+        for story in baseline
+            .checksums
+            .keys()
+            .map(|(story, _)| story)
+            .chain(baseline.spans.iter().map(|(story, _)| story))
+        {
+            current.entry(story).or_insert_with(|| {
+                let sums = paragraph_checksums(doc, story).unwrap_or_default();
+                let order = sums.iter().map(|(id, _)| id.clone()).collect();
+                (order, sums.into_iter().collect())
+            });
+        }
+        let mut stale = BTreeSet::new();
+        for ((story, para_id), checksum) in &baseline.checksums {
+            if current[story.as_str()].1.get(para_id) != Some(checksum) {
+                stale.insert((story.clone(), para_id.clone()));
+            }
+        }
+        for (story, reviewed) in &baseline.spans {
+            let order = &current[story.as_str()].0;
+            let now = span(order, &reviewed[0], &reviewed[reviewed.len() - 1]);
+            if now == reviewed.as_slice() {
+                continue;
+            }
+            let (was, is): (BTreeSet<_>, BTreeSet<_>) =
+                (reviewed.iter().collect(), now.iter().collect());
+            let mut moved: Vec<&String> = was.symmetric_difference(&is).copied().collect();
+            if moved.is_empty() {
+                moved = reviewed.iter().collect();
+            }
+            stale.extend(moved.into_iter().map(|id| (story.clone(), id.clone())));
+        }
+        stale
+            .into_iter()
+            .map(|(story, para_id)| ParagraphTarget { story, para_id })
             .collect()
+    }
+}
+
+/// The paragraphs of `order` from `first` through `last`, empty when either is missing or out
+/// of order.
+fn span<'a>(order: &'a [String], first: &str, last: &str) -> &'a [String] {
+    let position = |id: &str| order.iter().position(|candidate| candidate == id);
+    match (position(first), position(last)) {
+        (Some(first), Some(last)) if first <= last => &order[first..=last],
+        _ => &[],
     }
 }
 
@@ -415,13 +454,29 @@ fn stage_edits<E: From<ProposalError>>(
         paragraphs.extend(after.texts);
     }
     touched.extend(edits.iter().flat_map(named_paragraphs));
-    let baseline = touched
+    let checksums = touched
         .into_iter()
         .filter_map(|(story, para_id)| {
             let sum = before.get(&story)?.paragraphs.get(&para_id)?.1;
             Some(((story, para_id), sum))
         })
         .collect();
+    let spans = edits
+        .iter()
+        .filter_map(|step| match &step.operation {
+            EditOperation::DeleteParagraphs {
+                story,
+                first_para_id,
+                last_para_id,
+            } => {
+                let order = &before.get(story)?.order;
+                let span = span(order, first_para_id, last_para_id);
+                (!span.is_empty()).then(|| (story.clone(), span.to_vec()))
+            }
+            _ => None,
+        })
+        .collect();
+    let baseline = Baseline { checksums, spans };
     Ok(Staged {
         changes,
         baseline,
