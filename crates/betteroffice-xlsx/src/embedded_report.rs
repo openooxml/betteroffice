@@ -37,17 +37,28 @@ pub(crate) fn embedded_report(
             bold,
             italic,
             chart,
+            text,
             ..
         } = command
         else {
             continue;
         };
         let pieces = xlsx_render::run_pieces(command).unwrap_or_default();
+        let mut ranges: Vec<_> = pieces.iter().map(|piece| piece.range.clone()).collect();
+        ranges.sort_by_key(|range| range.start);
+        let mut covered = 0;
+        for range in ranges {
+            if range.start <= covered {
+                covered = covered.max(range.end);
+            }
+        }
+        let own_drawn = pieces.is_empty() || covered < text.len();
         let own = (font_family, *bold, *italic);
         let runs = pieces
             .iter()
             .map(|piece| (&piece.font_family, piece.bold, piece.italic));
-        for (index, (font_family, bold, italic)) in std::iter::once(own).chain(runs).enumerate() {
+        let drawn = std::iter::once(own).filter(|_| own_drawn).chain(runs);
+        for (font_family, bold, italic) in drawn {
             let family = font_family.as_deref().unwrap_or("Calibri");
             let requested = primary_family(family).trim();
             if requested.eq_ignore_ascii_case(EMBEDDED_FAMILY)
@@ -69,9 +80,7 @@ pub(crate) fn embedded_report(
                         reason: SubstitutionReason::Fallback,
                         runs: 0,
                     });
-            if index > 0 || pieces.is_empty() {
-                entry.runs = entry.runs.saturating_add(1);
-            }
+            entry.runs = entry.runs.saturating_add(1);
         }
     }
     Ok(merged.into_values().collect())

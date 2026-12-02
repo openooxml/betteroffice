@@ -238,10 +238,8 @@ fn exports_with_supplied_faces_honour_the_policy_and_report() {
     assert_eq!(requested, ["Cambria", "Zapfino Imaginary"]);
 }
 
-#[test]
-fn fonts_used_includes_rich_text_run_families() {
+fn rich_bytes(strings: &str) -> Vec<u8> {
     let sheet = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#;
-    let strings = r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Rich</t></r></si>"#;
     let mut parts = xlsx_parse::serialize_workbook(&WorkbookModel {
         sheets: vec![Sheet::new("Data")],
         ..WorkbookModel::default()
@@ -260,7 +258,12 @@ fn fonts_used_includes_rich_text_run_families() {
         Some(part) => part.1 = items,
         None => parts.push(("xl/sharedStrings.xml".into(), items)),
     }
-    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn fonts_used_includes_rich_text_run_families() {
+    let bytes = rich_bytes(r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Rich</t></r></si>"#);
     let workbook = Workbook::open_with_options(&bytes, &backstop_options()).unwrap();
     let families: Vec<_> = workbook
         .fonts_used()
@@ -271,4 +274,37 @@ fn fonts_used_includes_rich_text_run_families() {
         families.iter().any(|family| family == "Garamond"),
         "{families:?}"
     );
+}
+
+fn strict_export(bytes: &[u8]) -> Result<betteroffice_xlsx::RenderedPng, Error> {
+    let workbook = Workbook::open_with_options(bytes, &backstop_options()).unwrap();
+    let garamond = betteroffice_xlsx::PngFontFace {
+        family: "Garamond",
+        bold: false,
+        italic: false,
+        bytes: include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"),
+    };
+    workbook.render_png_with_faces(
+        PngTarget::UsedRange { sheet: SheetId(0) },
+        &RenderOptions {
+            fonts: FontPolicy::Strict,
+            ..Default::default()
+        },
+        Some(&[garamond]),
+    )
+}
+
+#[test]
+fn a_run_covering_the_whole_cell_does_not_need_the_base_font() {
+    let bytes = rich_bytes(r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Rich</t></r></si>"#);
+    strict_export(&bytes).unwrap();
+}
+
+#[test]
+fn a_partial_run_still_needs_the_base_font() {
+    let bytes = rich_bytes(
+        r#"<si><r><rPr><rFont val="Garamond"/></rPr><t>Ri</t></r><r><t>ch</t></r></si>"#,
+    );
+    let error = strict_export(&bytes).unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
 }
