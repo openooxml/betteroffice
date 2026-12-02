@@ -7,7 +7,8 @@ pub const MAX_NOTE_SIDE_CHARS: usize = 120;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attribution {
-    /// `YYYY-MM-DDTHH:MM:SS`, optional fraction, then `Z` or `±HH:MM`. The clock is never read.
+    /// A real calendar date as `YYYY-MM-DDTHH:MM:SS`, optional fraction, then `Z` or `±HH:MM`.
+    /// The clock is never read.
     pub date: String,
 }
 
@@ -76,11 +77,22 @@ fn validate_date(value: &str) -> Result<(), String> {
             .then(|| std::str::from_utf8(slice).ok()?.parse().ok())?
     };
     let at = |index: usize, expected: u8| bytes.get(index) == Some(&expected);
-    let shape = number(0, 4).is_some()
+    let days = |year: u32, month: u32| match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    };
+    let date = match (number(0, 4), number(5, 2), number(8, 2)) {
+        (Some(year), Some(month), Some(day)) => (1..=days(year, month)).contains(&day),
+        _ => false,
+    };
+    let shape = date
         && at(4, b'-')
-        && number(5, 2).is_some_and(|month| (1..=12).contains(&month))
         && at(7, b'-')
-        && number(8, 2).is_some_and(|day| (1..=31).contains(&day))
         && (at(10, b'T') || at(10, b't'))
         && number(11, 2).is_some_and(|hour| hour < 24)
         && at(13, b':')
@@ -120,6 +132,8 @@ mod tests {
             "2024-01-31T09:30:00Z",
             "2024-01-31T09:30:00.123+02:00",
             "2024-12-31t23:59:59z",
+            "2024-02-29T09:30:00Z",
+            "2000-02-29T09:30:00Z",
         ] {
             assert_eq!(Attribution::new(date).validate(), Ok(()), "{date}");
         }
@@ -128,6 +142,14 @@ mod tests {
             "2024-01-31",
             "2024-01-31T09:30:00",
             "2024-13-01T00:00:00Z",
+            "2024-02-31T09:30:00Z",
+            "2023-02-29T09:30:00Z",
+            "1900-02-29T09:30:00Z",
+            "2024-04-31T09:30:00Z",
+            "2024-01-00T09:30:00Z",
+            "2024-01-31T24:00:00Z",
+            "2024-01-31T09:60:00Z",
+            "2024-01-31T09:30:61Z",
             "2024-01-31T09:30:00.Z",
             "2024-01-31T09:30:00+2:00",
             "2024-01-31T09:30:00Z trailing",
