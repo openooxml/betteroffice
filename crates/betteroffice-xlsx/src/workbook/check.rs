@@ -113,16 +113,10 @@ impl Workbook {
                     &sheet.col_styles,
                     &sheet.row_styles,
                     &sheet.merges,
-                    (
-                        &self.model.styles.fonts,
-                        &self.model.styles.fills,
-                        &self.model.styles.borders,
-                        &self.model.styles.cell_xfs,
-                        &self.model.styles.num_fmts,
-                    ),
                 )
             )
             .hash(&mut hasher);
+            self.hash_used_styles(sheet, &mut hasher);
             for (at, cell) in sheet.iter_cells() {
                 (at.row, at.col).hash(&mut hasher);
                 format!("{:?}{:?}", cell.value, cell.formula).hash(&mut hasher);
@@ -179,6 +173,34 @@ impl Workbook {
                 }
                 Ok(problems)
             }
+        }
+    }
+
+    /// Hashes what the formats a sheet uses say, not the workbook's shared tables, which grow
+    /// when another sheet is formatted.
+    fn hash_used_styles(&self, sheet: &xlsx_model::Sheet, hasher: &mut impl Hasher) {
+        let styles = &self.model.styles;
+        let mut used: std::collections::BTreeSet<u32> = sheet
+            .iter_cells()
+            .filter_map(|(_, cell)| cell.style)
+            .collect();
+        used.extend(sheet.col_styles.iter().map(|run| run.xf));
+        used.extend(sheet.row_styles.values().copied());
+        for index in used {
+            index.hash(hasher);
+            let Some(xf) = styles.cell_xfs.get(index as usize) else {
+                continue;
+            };
+            format!(
+                "{xf:?}{:?}{:?}{:?}{:?}",
+                xf.font.and_then(|font| styles.fonts.get(font as usize)),
+                xf.fill.and_then(|fill| styles.fills.get(fill as usize)),
+                xf.border
+                    .and_then(|border| styles.borders.get(border as usize)),
+                xf.num_fmt_id
+                    .and_then(|id| styles.num_fmts.iter().find(|(declared, _)| *declared == id)),
+            )
+            .hash(hasher);
         }
     }
 

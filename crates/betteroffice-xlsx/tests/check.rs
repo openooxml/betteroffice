@@ -243,3 +243,37 @@ fn renaming_a_sheet_does_not_make_old_errors_new() {
     );
     assert!(found[0].preexisting);
 }
+
+#[test]
+fn formatting_one_sheet_leaves_the_other_untouched() {
+    let mut first = betteroffice_xlsx::Sheet::new("First");
+    first.set_cell(CellRef::new(0, 0), betteroffice_xlsx::Cell::default());
+    let mut workbook = Workbook::from_model(WorkbookModel {
+        sheets: vec![first, betteroffice_xlsx::Sheet::new("Second")],
+        ..WorkbookModel::default()
+    })
+    .unwrap();
+    let options = CalculationOptions::default();
+    workbook
+        .edit_cell(SheetId(0), cell("A1"), "=1/0", options)
+        .unwrap();
+    let before = workbook.version();
+    assert_eq!(workbook.check(CheckScope::All).unwrap().len(), 1);
+    workbook
+        .edit_cell(SheetId(1), cell("A1"), "1", options)
+        .unwrap();
+    workbook
+        .patch_range_style(
+            SheetId(1),
+            CellRange::new(cell("A1"), cell("A1")),
+            betteroffice_xlsx::StylePatch {
+                bold: Some(true),
+                font_size: Some(17.0),
+                ..Default::default()
+            },
+            options,
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::ChangedSince(before)).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
