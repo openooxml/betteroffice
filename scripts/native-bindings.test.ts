@@ -822,7 +822,7 @@ describe('native package release wiring', () => {
       "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}"
     );
     expect(job.needs).toBeUndefined();
-    expect(job['timeout-minutes']).toBe(90);
+    expect(job['timeout-minutes']).toBe(115);
     expect(job.strategy).toBeUndefined();
     expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
     const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');

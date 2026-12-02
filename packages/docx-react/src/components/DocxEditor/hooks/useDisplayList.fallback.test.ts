@@ -807,6 +807,7 @@ test('a load that fails while the worker builds drops the worker, never the rele
 });
 
 test('a replaced worker preserves the current document when its delayed provisional layout fails', async () => {
+  const PROVISIONAL_SURFACE_WAIT_MS = 250;
   const request = JSON.stringify({
     bodyStory: 'body',
     regions: { sections: [{ sectionId: 'main', properties: {} }] },
@@ -862,6 +863,7 @@ test('a replaced worker preserves the current document when its delayed provisio
   }
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
   const errors = spyOn(console, 'error').mockImplementation(() => {});
+  let surfaceTimeout: ReturnType<typeof spyOn<typeof globalThis, 'setTimeout'>> | undefined;
   try {
     const { result, rerender, unmount } = renderHook(
       ({ layout, source }) => useRustDisplayList(layout, undefined, undefined, undefined, source),
@@ -871,17 +873,35 @@ test('a replaced worker preserves the current document when its delayed provisio
     expect(pendingA).not.toBeNull();
     const workerA = workers[0]!;
     expect(workerA.posted[0]).toMatchObject({ type: 'bootstrap', provisionalPages: 3 });
-    workerA.reply({
-      id: workerA.posted[0]!.id,
-      ok: true,
-      frame: documentA.frame.slice().buffer,
-      caret: documentA.caret,
-      selection: documentA.selection,
-      layoutRevision: 1,
-      layoutJson: documentA.layoutJson,
-      layoutProvisional: true,
-    });
-    const provisional = await pendingA!;
+    const surfaceTimers: Array<() => void> = [];
+    const schedule = globalThis.setTimeout;
+    surfaceTimeout = spyOn(globalThis, 'setTimeout');
+    let provisional: Awaited<typeof pendingA>;
+    try {
+      surfaceTimeout.mockImplementation(((...input: Parameters<typeof setTimeout>) => {
+        const [callback, delay, ...args] = input;
+        if (delay === PROVISIONAL_SURFACE_WAIT_MS && typeof callback === 'function') {
+          surfaceTimers.push(() => callback(...args));
+          return 0 as unknown as ReturnType<typeof setTimeout>;
+        }
+        return schedule(...input);
+      }) as typeof setTimeout);
+      workerA.reply({
+        id: workerA.posted[0]!.id,
+        ok: true,
+        frame: documentA.frame.slice().buffer,
+        caret: documentA.caret,
+        selection: documentA.selection,
+        layoutRevision: 1,
+        layoutJson: documentA.layoutJson,
+        layoutProvisional: true,
+      });
+      provisional = await pendingA!;
+    } finally {
+      surfaceTimeout.mockRestore();
+      surfaceTimeout = undefined;
+    }
+    expect(surfaceTimers).toHaveLength(1);
     expect(provisional?.complete).toBeDefined();
     let completed = false;
     const completeA = provisional!.complete!.then((outcome) => {
@@ -921,6 +941,7 @@ test('a replaced worker preserves the current document when its delayed provisio
     expect(completed).toBe(false);
 
     await act(async () => {
+      surfaceTimers[0]!();
       expect(await completeA).toBeNull();
     });
 
@@ -946,6 +967,7 @@ test('a replaced worker preserves the current document when its delayed provisio
     ).toBe(false);
     unmount();
   } finally {
+    surfaceTimeout?.mockRestore();
     errors.mockRestore();
     for (const { native } of documents) native.free();
   }
