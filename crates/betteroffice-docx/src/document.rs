@@ -52,6 +52,7 @@ use crate::{
 };
 
 mod model_save;
+mod session;
 mod text_box_edit;
 
 /// The product worker's save seed caps (`residentEngineWorker.ts`).
@@ -75,6 +76,11 @@ pub struct Document {
     /// What a save writes when the model holds only the session edits; `None` once it cannot.
     session_baseline: Option<SavedFields>,
     session_edits: Vec<SessionEdit>,
+    session_ops: Vec<session::SessionOp>,
+    /// The paragraph save plan of the session state the model holds.
+    session_plan: Option<S13ParagraphIds>,
+    version_nonce: u64,
+    generation: u64,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     #[cfg(feature = "raster")]
@@ -115,6 +121,8 @@ impl Drop for Document {
 enum Dirty {
     Clean,
     LoggedEdits,
+    /// The model holds what the editing session saves.
+    Session,
     /// Set by any `model_mut` borrow.
     ModelChanged,
 }
@@ -170,6 +178,10 @@ impl Document {
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 session_edits: Vec::new(),
+                session_ops: Vec::new(),
+                session_plan: None,
+                version_nonce: 0,
+                generation: 0,
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
                 #[cfg(feature = "raster")]
@@ -187,8 +199,8 @@ impl Document {
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
             };
-            #[cfg(feature = "fonts")]
             let mut document = document;
+            document.version_nonce = session::version_nonce(&document.seed);
             #[cfg(feature = "fonts")]
             document.load_embedded_fonts()?;
             #[cfg(feature = "fonts")]
@@ -204,9 +216,11 @@ impl Document {
     }
 
     /// The model, for any change. Paragraphs that repeat an earlier
-    /// paragraph's ID then save with the fresh IDs they read with.
+    /// paragraph's ID then save with the fresh IDs they read with, and the
+    /// session edits ([`Document::apply_edits`]) are refused from then on.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
         self.dirty = Dirty::ModelChanged;
+        self.generation += 1;
         self.nesting_depth = self
             .nesting_depth
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
@@ -304,6 +318,8 @@ impl Document {
         self.replace_paragraph_text_with(para_id, text, 1, &context)
     }
 
+    /// [`Self::replace_paragraph_text`] with an explicit client ID and edit context. A
+    /// suggesting context records the replacement as tracked changes.
     pub fn replace_paragraph_text_with(
         &mut self,
         para_id: &str,
@@ -311,9 +327,6 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        if context.suggesting.is_some() {
-            return Err(Error::SuggestingEditUnsupported);
-        }
         self.replace_located_text(Locator::Id(para_id), para_id, text, client_id, context)
     }
 
@@ -323,7 +336,8 @@ impl Document {
         self.replace_paragraph_text_at_with(index, text, 1, &context)
     }
 
-    /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context.
+    /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context; see
+    /// [`Self::replace_paragraph_text_with`].
     pub fn replace_paragraph_text_at_with(
         &mut self,
         index: usize,
@@ -331,9 +345,6 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        if context.suggesting.is_some() {
-            return Err(Error::SuggestingEditUnsupported);
-        }
         let paragraphs = self.paragraphs();
         let len = paragraphs.len();
         let paragraph = paragraphs
@@ -354,10 +365,17 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
+        let session = context.suggesting.is_some() || self.dirty == Dirty::Session;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
+                    if context.suggesting.is_some() && self.has_text_box_paragraph(id) {
+                        return Err(Error::SuggestingEditUnsupported);
+                    }
                     return self.replace_text_box_paragraph(id, text, client_id, context);
+                }
+                (Ok(_), _) if session => {
+                    return self.replace_in_session(locator, label, text, context);
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(_), _) => {}
@@ -372,6 +390,7 @@ impl Document {
             if self.dirty == Dirty::Clean {
                 self.dirty = Dirty::LoggedEdits;
             }
+            self.generation += 1;
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored =
@@ -620,6 +639,20 @@ impl Document {
                 seed: self.seed.clone(),
                 now: options.now,
             };
+            if self.dirty == Dirty::Session {
+                let request = self.save_request(
+                    determinism,
+                    options.update_modified_date,
+                    options.modified_by,
+                    self.session_plan.clone(),
+                );
+                let (bytes, report) = write_docx_s13_parts_with_report(
+                    request,
+                    &self.original_parts,
+                    Some(&self.source),
+                )?;
+                return Ok(save_report(bytes, report, false));
+            }
             if self.dirty == Dirty::Clean
                 && !options.update_modified_date
                 && options.modified_by.is_none()
