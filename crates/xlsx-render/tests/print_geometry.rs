@@ -93,6 +93,27 @@ fn print_keeps_an_authored_default_row_height_far_from_the_font() {
 }
 
 #[test]
+fn print_keeps_metrics_defaults_when_the_arial_10_rule_does_not_apply() {
+    let styles = styles("Arial", &[10.0]);
+    for (declared, size, default_pt, expected) in [
+        (None, 10.0, 15.0, 15.0),
+        (Some(15.0), 10.0, 0.0, 0.0),
+        (Some(15.0), 10.0, 10.0, 10.0),
+        (Some(15.0), 11.0, 16.5, 16.0),
+    ] {
+        let mut sheet = Sheet::new("S");
+        sheet.format.default_row_height_pt = declared;
+        let grid = GridGeometry::for_print_with_custom_rows(
+            &sheet,
+            &styles,
+            &metrics("Arial", size, default_pt),
+            Some(("Arial", |_| false)),
+        );
+        assert_pt(row_pt(&grid, 0), expected);
+    }
+}
+
+#[test]
 fn print_shrinks_a_calibri_default_row_well_below_the_font() {
     for (declared, printed) in [(11.25, 10.0), (12.0, 11.0), (12.5, 12.0), (12.75, 12.0)] {
         let styles = styles("Calibri", &[11.0]);

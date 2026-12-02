@@ -180,14 +180,14 @@ impl RowFit {
             .format
             .default_row_height_pt
             .filter(|_| !sheet.format.custom_height);
-        if source_normal_family == Some("Arial")
-            && let Some(declared) = unpinned
-            && let arial_natural = self.natural(10.0)
-            && declared - arial_natural > 1.0 + 1e-9
-        {
-            return arial_natural;
-        }
         let natural = self.natural(normal.size_pt);
+        if source_normal_family == Some("Arial")
+            && normal.size_pt == 10.0
+            && unpinned.is_some()
+            && default_pt - natural > 1.0 + 1e-9
+        {
+            return natural;
+        }
         let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
             natural
         } else {

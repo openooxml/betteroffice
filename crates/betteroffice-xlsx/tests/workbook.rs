@@ -15130,6 +15130,8 @@ fn print_display_list_refits_high_unpinned_arial_10_defaults() {
         ("Arial", 10.0, 11.25, "", "", "", 11.0),
         ("Arial", 10.0, 12.0, "", "", "", 13.0),
         ("Arial", 10.0, 13.5, "", "", "", 13.0),
+        ("Arial", 11.0, 16.5, "", "", "", 16.0),
+        ("Verdana", 10.0, 15.0, "", "", "", 15.0),
         ("Calibri", 11.0, 16.5, "", "", "", 16.0),
     ] {
         let xml = format!(
