@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
 use xlsx_model::{CellRange, CellRef, CellValue, SheetId};
 
-use super::Workbook;
+use super::{Budget, Workbook};
 use crate::structured::XlsxSheetIdentity;
 use crate::{CheckScope, Problem, Result, XlsxAnchor};
 
@@ -245,7 +245,8 @@ impl Workbook {
                 width: used.width + SPILL_PX,
                 height,
             };
-            let display = self.display_list_for(sheet, &viewport)?;
+            let (display, _) =
+                self.display_list_within(sheet, &viewport, Budget::Complete, false)?;
             #[cfg(feature = "fonts")]
             let fonts = self.raster_fonts(&display)?;
             let measure = |family: &str, bold: bool, italic: bool, text: &str, size: f32| {

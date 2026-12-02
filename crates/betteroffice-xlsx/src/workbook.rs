@@ -75,7 +75,7 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry_and_formats,
+    Viewport, build_display_list_with_geometry_and_formats, build_display_list_with_panes,
     build_print_display_list_with_text_runs, chart_at_point, display_text,
     display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
     visible_merged_ranges_with_geometry,
@@ -3920,7 +3920,7 @@ impl Workbook {
     /// display list for `sheet` with ghost pairs for pending proposals; a
     /// proposal cell whose base drifted paints its committed text instead.
     pub fn display_list_for(&self, sheet: SheetId, viewport: &Viewport) -> Result<DisplayList> {
-        self.display_list_within(sheet, viewport, Budget::Complete)
+        self.display_list_within(sheet, viewport, Budget::Complete, true)
             .map(|(display_list, _)| display_list)
     }
 
@@ -3935,7 +3935,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(None))
+        self.display_list_within(sheet, viewport, Budget::Frame(None), true)
     }
 
     /// [`Self::display_list_frame_for`] with the frame's conditional formats
@@ -3946,7 +3946,7 @@ impl Workbook {
         viewport: &Viewport,
         clock: &dyn crate::FrameClock,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)))
+        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)), true)
     }
 
     fn display_list_within(
@@ -3954,6 +3954,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         budget: Budget<'_>,
+        pinned: bool,
     ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
@@ -3997,7 +3998,7 @@ impl Workbook {
         let ghosts: Vec<GhostEdit> = ghosts.into_values().collect();
         let owner = sheet_ref.name.clone();
         let mut pending = 0;
-        let display_list = build_display_list_with_geometry_and_formats(
+        let display_list = build_display_list_with_panes(
             &self.model,
             sheet,
             viewport,
@@ -4012,6 +4013,7 @@ impl Workbook {
                 pending = undecided;
                 formats
             },
+            pinned,
         )?;
         Ok((display_list, pending))
     }

@@ -512,9 +512,10 @@ fn viewport_axes(
     viewport: &Viewport,
     geometry: &GridGeometry,
     print: bool,
+    pinned: bool,
     max_cells: Option<u64>,
 ) -> (AxisLayout, AxisLayout, u32, u32) {
-    let (frozen_rows, frozen_cols) = if print {
+    let (frozen_rows, frozen_cols) = if print || !pinned {
         (0, 0)
     } else {
         sheet
@@ -568,7 +569,7 @@ pub fn visible_merged_ranges_with_geometry(
     geometry: &GridGeometry,
     max_cells: Option<u64>,
 ) -> Vec<CellRange> {
-    let (rows, cols, _, _) = viewport_axes(sheet, viewport, geometry, false, max_cells);
+    let (rows, cols, _, _) = viewport_axes(sheet, viewport, geometry, false, true, max_cells);
     sheet
         .merges
         .iter()
@@ -598,7 +599,7 @@ pub fn display_viewport_with_geometry(
     geometry: &GridGeometry,
     max_cells: u64,
 ) -> Viewport {
-    let (rows, _, _, _) = viewport_axes(sheet, viewport, geometry, false, Some(max_cells));
+    let (rows, _, _, _) = viewport_axes(sheet, viewport, geometry, false, true, Some(max_cells));
     viewport_for_axes(viewport, &rows)
 }
 
@@ -775,6 +776,33 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
+    build_display_list_with_panes(
+        wb, sheet, viewport, ghosts, geometry, max_cells, pictures, text_runs, resolver, formats,
+        true,
+    )
+}
+
+/// [`build_display_list_with_geometry_and_formats`]; with `pinned` false, frozen
+/// panes scroll like the rest of the sheet, so each cell is drawn once in place.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_display_list_with_panes<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    ghosts: &[GhostEdit],
+    geometry: &GridGeometry,
+    max_cells: Option<u64>,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+    pinned: bool,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
     build_frame_with_geometry(
         wb,
         sheet,
@@ -783,6 +811,7 @@ where
         pictures,
         resolver,
         None,
+        pinned,
         Some(geometry),
         max_cells,
         text_runs,
@@ -882,6 +911,7 @@ where
         pictures,
         resolver,
         print,
+        true,
         geometry.as_ref(),
         None,
         text_runs,
@@ -898,6 +928,7 @@ fn build_frame_with_geometry<F, R>(
     pictures: &[SheetPicture],
     mut resolver: F,
     print: Option<(&PrintMetrics, bool)>,
+    pinned: bool,
     geometry: Option<&GridGeometry>,
     max_cells: Option<u64>,
     text_runs: Option<&CellTextRuns<'_>>,
@@ -953,8 +984,14 @@ where
     let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
     let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
     let geom = geometry.expect("sheet geometry initialized");
-    let (rows, cols, frozen_rows, frozen_cols) =
-        viewport_axes(sheet_ref, viewport, geom, print.is_some(), max_cells);
+    let (rows, cols, frozen_rows, frozen_cols) = viewport_axes(
+        sheet_ref,
+        viewport,
+        geom,
+        print.is_some(),
+        pinned,
+        max_cells,
+    );
     let paint_viewport = viewport_for_axes(viewport, &rows);
     let formats = formats(&rows.ranges, &cols.ranges);
 

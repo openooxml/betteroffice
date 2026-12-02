@@ -278,6 +278,70 @@ fn formatting_one_sheet_leaves_the_other_untouched() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+fn frozen(rows: u32, cols: u32, cells: &[(&str, &str)]) -> Workbook {
+    let mut sheet = betteroffice_xlsx::Sheet::new("Data");
+    sheet.freeze_pane = Some(betteroffice_xlsx::FreezePane::new(
+        rows,
+        cols,
+        CellRef::new(rows, cols),
+    ));
+    for (at, text) in cells {
+        sheet.set_cell(
+            cell(at),
+            betteroffice_xlsx::Cell {
+                value: betteroffice_xlsx::CellValue::Text {
+                    value: (*text).into(),
+                },
+                ..Default::default()
+            },
+        );
+    }
+    let mut workbook = Workbook::from_model(WorkbookModel {
+        sheets: vec![sheet],
+        ..WorkbookModel::default()
+    })
+    .unwrap();
+    workbook
+        .register_font("Calibri", false, false, FONT)
+        .unwrap();
+    workbook
+}
+
+#[test]
+fn a_frozen_header_on_a_tall_sheet_is_reported_once_at_its_own_cell() {
+    let workbook = frozen(
+        1,
+        0,
+        &[
+            ("A1", "A long label that cannot fit in one default column"),
+            ("B1", "x"),
+            ("A400", "y"),
+        ],
+    );
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::TextCutOff);
+    assert_eq!(a1(&found[0].anchor), "A1");
+}
+
+#[test]
+fn a_frozen_column_right_of_the_used_start_keeps_its_own_cells() {
+    let workbook = frozen(
+        0,
+        2,
+        &[
+            ("B1", "A long label that cannot fit in one default column"),
+            ("C1", "x"),
+            ("D2", "A long label that cannot fit in one default column"),
+            ("E2", "x"),
+        ],
+    );
+    let found = workbook.check(CheckScope::All).unwrap();
+    let mut cells: Vec<_> = found.iter().map(|problem| a1(&problem.anchor)).collect();
+    cells.sort();
+    assert_eq!(cells, ["B1", "D2"], "{found:?}");
+}
+
 #[test]
 fn moving_a_cell_to_another_used_style_reports_its_problem_again() {
     let mut workbook = workbook();
