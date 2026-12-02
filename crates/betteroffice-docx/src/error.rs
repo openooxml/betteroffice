@@ -31,6 +31,7 @@ pub enum Error {
     SessionConflict,
     /// A collaboration call on a document not opened with [`crate::Document::open_collaborative`].
     NotCollaborative,
+    Checkpoint(ooxml_edit::CheckpointError),
     /// The client id is the seed's or exceeds the largest Yrs client id peers can encode.
     InvalidClientId {
         client_id: u64,
@@ -87,6 +88,7 @@ impl fmt::Display for Error {
             Self::SessionConflict => {
                 formatter.write_str("the model holds changes the editing session cannot replay")
             }
+            Self::Checkpoint(error) => error.fmt(formatter),
             Self::NotCollaborative => {
                 formatter.write_str("the document was not opened for collaboration")
             }
@@ -131,6 +133,7 @@ impl std::error::Error for Error {
             Self::Export(failure) => Some(failure),
             Self::SessionSave(error) => Some(error),
             Self::Proposal(error) => Some(error),
+            Self::Checkpoint(error) => Some(error),
             Self::NotAWordDocument(_)
             | Self::DisplayList(_)
             | Self::ParagraphNotFound(_)

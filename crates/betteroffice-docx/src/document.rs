@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 use std::sync::Arc;
 #[cfg(any(feature = "fonts", feature = "raster"))]
 use std::sync::Mutex;
@@ -51,6 +51,7 @@ use crate::{
     SaveOptions, SaveReport,
 };
 
+mod checkpoint;
 mod model_save;
 mod proposals;
 mod session;
@@ -78,7 +79,7 @@ pub struct Document {
     session_baseline: Option<SavedFields>,
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
-    session_checkpoint: Option<SessionCheckpoint>,
+    session_checkpoint: Option<Arc<SessionCheckpoint>>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
     /// The Yrs client this replica edits as when it collaborates.
@@ -87,6 +88,7 @@ pub struct Document {
     proposals: docx_edit::ProposalStore,
     version_nonce: u64,
     generation: u64,
+    checkpoints: HashMap<u64, checkpoint::Snapshot>,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     #[cfg(feature = "raster")]
@@ -208,6 +210,7 @@ impl Document {
                 proposals: docx_edit::ProposalStore::default(),
                 version_nonce: 0,
                 generation: 0,
+                checkpoints: HashMap::new(),
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
                 #[cfg(feature = "raster")]
@@ -937,6 +940,7 @@ impl Document {
 }
 
 /// The model fields a save writes.
+#[derive(Clone)]
 struct SavedFields {
     body: DocumentBody,
     headers: Vec<(String, docx_parse::HeaderFooter)>,
@@ -1018,6 +1022,7 @@ impl Locator<'_> {
 }
 
 /// A text replacement the save replays into the editing session.
+#[derive(Clone)]
 struct SessionEdit {
     para_id: Option<String>,
     /// The paragraph's `w:p` occurrence in the body part.

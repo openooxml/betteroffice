@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::{
@@ -346,7 +347,7 @@ impl Document {
                 model.numbering = numbering;
             }
             self.session_plan = request.paragraph_ids;
-            self.session_checkpoint = Some(checkpoint);
+            self.session_checkpoint = Some(Arc::new(checkpoint));
             self.authored_ids.clear();
             self.dirty = Dirty::Session;
             self.generation += 1;
