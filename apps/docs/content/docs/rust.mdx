@@ -220,6 +220,14 @@ match presentation.apply_edits(&request)? {
 The request types are the JSON contract the JavaScript core and Python binding
 use; `validate_edits` runs the same checks without changing anything.
 
+`Presentation`, `Workbook` and `Document` name a point to try from and return to:
+`checkpoint(name)`, `restore(&checkpoint)` and `discard(&checkpoint)`. A PPTX or XLSX
+restore undoes only the caller's own changes since the checkpoint, as one redoable step,
+and `RestoreOutcome::overlapped` says whether a collaborator edited something it changed
+back. A `Document` restores its whole state, reports a checkpoint of the state it left in
+`redo`, and refuses collaborative documents. Checkpoints end with the session; a
+discarded or unknown one is a typed `CheckpointError`.
+
 `export_structured` and `export_markdown` read the committed deck as structured
 content or Markdown with the version it was read at, and
 `betteroffice_pptx::export_pptx_structured` reads bytes as a snapshot. Records
