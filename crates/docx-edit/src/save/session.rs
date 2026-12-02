@@ -267,7 +267,8 @@ impl EditingDoc {
         }
         let top_level = |key: &String| keys.iter().any(|body| body == key);
         if !written.changed.iter().all(top_level)
-            || (written.removed > 0 && !written.seeded.iter().all(top_level))
+            || (!written.removed.is_empty()
+                && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY)))
         {
             return Err(Unsupported::NestedParagraph.into());
         }
@@ -362,7 +363,7 @@ struct WrittenParagraphs {
     seeded: BTreeSet<String>,
     changed: BTreeSet<String>,
     inserted: usize,
-    removed: usize,
+    removed: BTreeSet<u32>,
 }
 
 impl WrittenParagraphs {
@@ -431,7 +432,7 @@ fn written_body_paragraphs(
             }
         }
         written.inserted += part.inserted.len();
-        written.removed += part.removed.len();
+        written.removed.extend(&part.removed);
     }
     if !planned {
         return Err(Unsupported::WholePart {

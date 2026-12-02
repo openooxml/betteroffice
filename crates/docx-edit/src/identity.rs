@@ -4299,6 +4299,26 @@ impl EditingDoc {
         self.paragraph_save_plan_with_local_provenance(false, &mut 0)
     }
 
+    /// Source ordinals of the paragraphs seeded into `story`.
+    pub(crate) fn seeded_ordinals(&self, story: &str) -> BTreeSet<u32> {
+        let Some(source) = self.source_index() else {
+            return BTreeSet::new();
+        };
+        source
+            .seed_states()
+            .get(story)
+            .map_or_else(BTreeSet::new, |state| {
+                state
+                    .units
+                    .iter()
+                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+                        ((_, ordinal), 0) => Some(ordinal),
+                        _ => None,
+                    })
+                    .collect()
+            })
+    }
+
     #[doc(hidden)]
     pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
         self.paragraph_save_plan_with_local_provenance(true, &mut 0)

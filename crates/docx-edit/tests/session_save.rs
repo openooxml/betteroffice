@@ -270,6 +270,50 @@ fn refuses_an_edit_inside_a_table_cell() {
     ));
 }
 
+const TWO_CELL_TABLE: &str = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell one</w:t></w:r></w:p><w:p w14:paraId="1A000011"><w:r><w:t>Cell two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+
+fn body_with_table() -> String {
+    body().replacen("</w:p>", &format!("</w:p>{TWO_CELL_TABLE}"), 1)
+}
+
+fn cell_story(session: &EditSessionCore) -> String {
+    session
+        .story_ids()
+        .into_iter()
+        .find(|id| id != "body" && session.paragraphs(id).unwrap().contains("Cell one"))
+        .unwrap()
+}
+
+#[test]
+fn removes_a_body_paragraph_beside_an_untouched_table() {
+    let source = package(&body_with_table());
+    let session = open(&source);
+    let gamma = key(&session, "body", "Gamma");
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .delete_range("body", &gamma, 0, &epsilon, 0, None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+
+    assert!(!xml.contains("Gamma bold"));
+    assert!(xml.contains("Epsilon plain"));
+    assert!(xml.contains(TWO_CELL_TABLE));
+}
+
+#[test]
+fn refuses_removing_a_paragraph_inside_a_table_cell() {
+    let session = open(&package(&body_with_table()));
+    let cell = cell_story(&session);
+    let (one, two) = (
+        key(&session, &cell, "Cell one"),
+        key(&session, &cell, "Cell two"),
+    );
+    session
+        .delete_range(&cell, &one, 8, &two, 8, None, None)
+        .unwrap();
+    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+}
+
 #[test]
 fn refuses_typing_beside_a_shape() {
     let session = open(&package(&body()));
