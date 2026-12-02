@@ -143,6 +143,8 @@ pub enum CompareDiagnostic {
     HyperlinksChanged {
         sheet: String,
     },
+    /// Charts added, removed, moved, re-pointed or changed in their part XML; cached values
+    /// are ignored.
     ChartsChanged {
         sheet: String,
         original: usize,
@@ -438,9 +440,57 @@ fn defined_names(original: &WorkbookModel, revised: &WorkbookModel, diagnostics:
     }
 }
 
+/// Chart part XML by package path, with the cached values that follow cell data removed.
+type ChartParts = HashMap<String, String>;
+
+fn without_caches(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    loop {
+        let next = ["<c:numCache>", "<c:strCache>"]
+            .iter()
+            .filter_map(|open| rest.find(open).map(|at| (at, *open)))
+            .min();
+        let Some((at, open)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        let close = open.replace('<', "</");
+        out.push_str(&rest[..at]);
+        match rest[at..].find(&close) {
+            Some(end) => rest = &rest[at + end + close.len()..],
+            None => return out,
+        }
+    }
+}
+
+fn chart_parts(bytes: &[u8], model: &WorkbookModel) -> Result<ChartParts> {
+    let wanted: BTreeSet<&str> = model
+        .sheets
+        .iter()
+        .flat_map(|sheet| sheet.charts.iter().map(|chart| chart.part.as_str()))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let parts = ooxml_opc::unzip_parts_where(bytes, u64::MAX, |name| {
+        wanted.contains(name.trim_start_matches('/'))
+    })
+    .map_err(Error::Package)?;
+    Ok(parts
+        .into_iter()
+        .map(|(name, bytes)| {
+            (
+                name.trim_start_matches('/').to_owned(),
+                without_caches(&String::from_utf8_lossy(&bytes)),
+            )
+        })
+        .collect())
+}
+
 fn sheet_structure(
-    original: &WorkbookModel,
-    revised: &WorkbookModel,
+    (original, original_charts): (&WorkbookModel, &ChartParts),
+    (revised, revised_charts): (&WorkbookModel, &ChartParts),
     pair: &SheetPair,
     diagnostics: &mut Diagnostics,
 ) {
@@ -486,14 +536,19 @@ fn sheet_structure(
             sheet: sheet.clone(),
         });
     }
-    let anchors = |sheet: &xlsx_model::Sheet| {
+    let charts = |sheet: &xlsx_model::Sheet, parts: &ChartParts| {
         sheet
             .charts
             .iter()
-            .map(|chart| format!("{:?}", chart.anchor))
+            .map(|chart| {
+                (
+                    format!("{:?} {:?}", chart.anchor, chart.refs),
+                    parts.get(&chart.part).cloned(),
+                )
+            })
             .collect::<Vec<_>>()
     };
-    if anchors(before) != anchors(after) {
+    if charts(before, original_charts) != charts(after, revised_charts) {
         diagnostics.push(CompareDiagnostic::ChartsChanged {
             sheet,
             original: before.charts.len(),
@@ -539,12 +594,19 @@ pub fn compare_xlsx(
         max: limits.max_diagnostics,
     };
     let pairs = match_sheets(workbook.model(), other.model(), &mut diagnostics);
+    let original_charts = chart_parts(original, workbook.model())?;
+    let revised_charts = chart_parts(revised, other.model())?;
     defined_names(workbook.model(), other.model(), &mut diagnostics);
 
     let mut sheets = Vec::new();
     let mut changes = 0usize;
     for pair in &pairs {
-        sheet_structure(workbook.model(), other.model(), pair, &mut diagnostics);
+        sheet_structure(
+            (workbook.model(), &original_charts),
+            (other.model(), &revised_charts),
+            pair,
+            &mut diagnostics,
+        );
         let before = sheet_inputs(&workbook, pair.original)?;
         let after = sheet_inputs(&other, pair.revised)?;
         let name = workbook.model().sheets[pair.original.0 as usize]

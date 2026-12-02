@@ -384,3 +384,50 @@ fn text_formatted_cells_take_the_revised_type() {
             .is_empty()
     );
 }
+
+mod chart_book {
+    include!("fixtures/chart_control_book.rs");
+
+    pub fn with_chart(replace: Option<(&str, &str)>) -> Vec<u8> {
+        let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
+        if let Some((from, to)) = replace {
+            for (name, bytes) in &mut parts {
+                if name == CHART {
+                    let xml = String::from_utf8(bytes.clone()).unwrap();
+                    assert!(xml.contains(from));
+                    *bytes = xml.replacen(from, to, 1).into_bytes();
+                }
+            }
+        }
+        ooxml_opc::rezip_parts(&parts).unwrap()
+    }
+}
+
+#[test]
+fn chart_content_changes_are_diagnostics() {
+    let before = chart_book::with_chart(None);
+    let titled = chart_book::with_chart(Some((
+        "<c:chart>",
+        r#"<c:chart><c:title><c:tx><c:rich><a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>Units</a:t></a:r></a:p></c:rich></c:tx></c:title>"#,
+    )));
+    let cached = chart_book::with_chart(Some(("<c:v>3</c:v>", "<c:v>4</c:v>")));
+    assert!(
+        compare_xlsx(&before, &cached, &options())
+            .unwrap()
+            .diagnostics
+            .is_empty()
+    );
+    let result = compare_xlsx(&before, &titled, &options()).unwrap();
+    assert!(
+        result.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            CompareDiagnostic::ChartsChanged {
+                original: 1,
+                revised: 1,
+                ..
+            }
+        )),
+        "{:?}",
+        result.diagnostics
+    );
+}
