@@ -7910,7 +7910,7 @@ impl Workbook {
                 owner,
                 &self.model.styles.theme,
             )
-            .map(Arc::new)
+            .map(|space| Arc::new(self.with_user_shapes(chart, space)))
             .ok_or_else(|| RenderError::ChartParseFailed {
                 part: chart.part.clone(),
             })?;
@@ -7961,7 +7961,7 @@ impl Workbook {
             .ok_or_else(|| RenderError::ChartParseFailed {
                 part: chart.part.clone(),
             })
-            .map(Arc::new)?;
+            .map(|space| Arc::new(self.with_user_shapes(chart, space)))?;
         let sheets = &self.model.sheets;
         cache
             .spaces
@@ -7977,6 +7977,17 @@ impl Workbook {
             },
         );
         Ok(space)
+    }
+
+    /// `space` with the shapes of the chart's `c:userShapes` part.
+    fn with_user_shapes(&self, chart: &SheetChart, mut space: ChartSpace) -> ChartSpace {
+        space.user_shapes = self
+            .source_package
+            .as_ref()
+            .and_then(|package| package.facts().chart_user_shapes_bytes(&chart.part))
+            .map(|bytes| xlsx_parse::chart_user_shapes(bytes, &self.model.styles.theme))
+            .unwrap_or_default();
+        space
     }
 
     /// The pictures `sheet` draws, anchored where a save places them.

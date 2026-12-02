@@ -15,7 +15,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use ooxml_drawingml::chart::{ChartSpace, ChartXml, parse_chart_space};
+use ooxml_drawingml::chart::{
+    ChartSpace, ChartUserShape, ChartXml, parse_chart_space, parse_chart_user_shapes,
+};
 use ooxml_drawingml::{
     ColorTransform, ColorValue, Theme as DrawingTheme, parse_color_value,
     resolve_color_value_alpha, resolve_color_value_to_hex_with_theme,
@@ -59,6 +61,7 @@ pub(crate) const NS_SPREADSHEET_DRAWING: &str =
 /// relationship types followed out of a sheet or drawing part.
 const TYPE_DRAWING: &str = "drawing";
 const TYPE_CHART: &str = "chart";
+const TYPE_CHART_USER_SHAPES: &str = "chartUserShapes";
 
 #[cfg(feature = "test-counters")]
 thread_local! {
@@ -102,6 +105,31 @@ pub fn chart_space(part: &[u8], theme: &Theme) -> Option<ChartSpace> {
     let mut space = parse_chart_space(&ChartNode::new(&root, &drawing_theme))?;
     drop_depth_axes(&root, &mut space);
     Some(space)
+}
+
+/// Parse a `c:userShapes` part into the shapes it lays over its chart,
+/// resolving `a:schemeClr` through the workbook theme.
+pub fn chart_user_shapes(part: &[u8], theme: &Theme) -> Vec<ChartUserShape> {
+    let Ok(root) = parse_tree(part) else {
+        return Vec::new();
+    };
+    if !root.is(NS_CHART, "userShapes") {
+        return Vec::new();
+    }
+    let drawing_theme = drawing_theme(theme);
+    parse_chart_user_shapes(&ChartNode::new(&root, &drawing_theme))
+}
+
+/// The `c:userShapes` part a chart part relates to. A chart holds at most one.
+pub(crate) fn chart_user_shapes_path(chart_part: &str, rels: &[u8]) -> Option<String> {
+    let (_, _, target) = parse_relationships(rels)
+        .ok()?
+        .into_iter()
+        .find(|(_, kind, _)| type_is(kind, TYPE_CHART_USER_SHAPES))?;
+    Some(resolve_part_name(
+        directory_of(chart_part.trim_start_matches('/')),
+        &target,
+    ))
 }
 
 /// A 3-D surface flattens to a wireframe grid that no longer follows its
@@ -2132,6 +2160,150 @@ pub(crate) fn relationships_of(root: &Element) -> Vec<(String, String, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ooxml_drawingml::chart::{
+        ChartFill, ChartManualLayout, ChartShapeRun, ChartTextProperties, ChartUserShapeAnchor,
+    };
+
+    #[test]
+    fn user_shapes_read_their_anchors_groups_text_and_theme_colours() {
+        let part = br#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+          <cdr:relSizeAnchor>
+            <cdr:from><cdr:x>0.1</cdr:x><cdr:y>0.8</cdr:y></cdr:from>
+            <cdr:to><cdr:x>0.3</cdr:x><cdr:y>0.9</cdr:y></cdr:to>
+            <cdr:sp macro="" textlink="Data!$A$1">
+              <cdr:nvSpPr><cdr:cNvPr id="2" name="TextBox 1"/><cdr:cNvSpPr txBox="1"/></cdr:nvSpPr>
+              <cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></cdr:spPr>
+              <cdr:txBody>
+                <a:bodyPr wrap="square" lIns="0" anchor="ctr"/>
+                <a:lstStyle><a:lvl1pPr><a:defRPr sz="1100"><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></a:lstStyle>
+                <a:p><a:pPr algn="ctr"/><a:fld id="{1}" type="TxLink"><a:rPr sz="1200" b="1">
+                  <a:solidFill><a:schemeClr val="bg1"><a:lumMod val="85000"/></a:schemeClr></a:solidFill>
+                </a:rPr><a:pPr/><a:t>Low</a:t></a:fld><a:br/><a:r><a:t>end</a:t></a:r></a:p>
+              </cdr:txBody>
+            </cdr:sp>
+          </cdr:relSizeAnchor>
+          <cdr:absSizeAnchor>
+            <cdr:from><cdr:x>0.5</cdr:x><cdr:y>0.5</cdr:y></cdr:from>
+            <cdr:ext cx="952500" cy="476250"/>
+            <cdr:grpSp>
+              <cdr:nvGrpSpPr><cdr:cNvPr id="3" name="Group"/><cdr:cNvGrpSpPr/></cdr:nvGrpSpPr>
+              <cdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="200" cy="200"/>
+                <a:chOff x="100" y="100"/><a:chExt cx="100" cy="100"/></a:xfrm></cdr:grpSpPr>
+              <cdr:sp>
+                <cdr:spPr><a:xfrm><a:off x="150" y="100"/><a:ext cx="50" cy="25"/></a:xfrm>
+                  <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></cdr:spPr>
+                <cdr:style>
+                  <a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef>
+                  <a:fillRef idx="1"><a:schemeClr val="accent2"/></a:fillRef>
+                  <a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>
+                  <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>
+                </cdr:style>
+              </cdr:sp>
+            </cdr:grpSp>
+          </cdr:absSizeAnchor>
+          <cdr:relSizeAnchor>
+            <cdr:from><cdr:x>0</cdr:x><cdr:y>0</cdr:y></cdr:from>
+            <cdr:to><cdr:x>1</cdr:x><cdr:y>1</cdr:y></cdr:to>
+            <cdr:pic/>
+          </cdr:relSizeAnchor>
+        </c:userShapes>"#;
+        let shapes = chart_user_shapes(part, &Theme::default());
+        assert_eq!(shapes.len(), 2);
+
+        let label = &shapes[0];
+        assert_eq!(
+            label.anchor,
+            ChartUserShapeAnchor::Relative {
+                x: 0.1,
+                y: 0.8,
+                to_x: 0.3,
+                to_y: 0.9
+            }
+        );
+        assert_eq!(label.fill, Some(ChartFill::None));
+        let text = label.text.as_ref().unwrap();
+        assert_eq!(text.anchor.as_deref(), Some("ctr"));
+        assert_eq!(text.insets_emu, [0.0, 45_720.0, 91_440.0, 45_720.0]);
+        let paragraph = &text.paragraphs[0];
+        assert_eq!(paragraph.align.as_deref(), Some("ctr"));
+        let base = ChartTextProperties {
+            size_pt: Some(11.0),
+            ..ChartTextProperties::default()
+        };
+        assert_eq!(
+            paragraph.runs,
+            [
+                ChartShapeRun {
+                    text: "Low".to_owned(),
+                    style: ChartTextProperties {
+                        size_pt: Some(12.0),
+                        bold: Some(true),
+                        color: Some("#D9D9D9".to_owned()),
+                        ..ChartTextProperties::default()
+                    },
+                },
+                ChartShapeRun {
+                    text: "\n".to_owned(),
+                    style: base.clone(),
+                },
+                ChartShapeRun {
+                    text: "end".to_owned(),
+                    style: base,
+                },
+            ]
+        );
+
+        let grouped = &shapes[1];
+        assert_eq!(
+            grouped.anchor,
+            ChartUserShapeAnchor::Absolute {
+                x: 0.5,
+                y: 0.5,
+                cx_emu: 952_500.0,
+                cy_emu: 476_250.0
+            }
+        );
+        assert_eq!(
+            grouped.bounds,
+            Some(ChartManualLayout {
+                x: 0.5,
+                y: 0.0,
+                w: 0.5,
+                h: 0.25
+            })
+        );
+        assert_eq!(grouped.geometry.as_deref(), Some("ellipse"));
+        assert_eq!(
+            grouped.fill,
+            Some(ChartFill::Solid {
+                color: "#ED7D31".to_owned()
+            })
+        );
+        assert_eq!(
+            grouped.line.as_ref().and_then(|line| line.color.as_deref()),
+            Some("#4472C4")
+        );
+    }
+
+    #[test]
+    fn a_chart_finds_its_user_shapes_part_by_relationship_type() {
+        let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Target="colors1.xml"
+              Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"/>
+            <Relationship Id="rId2" Target="../drawings/drawing2.xml"
+              Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+        </Relationships>"#;
+        assert_eq!(
+            chart_user_shapes_path("/xl/charts/chart1.xml", rels).as_deref(),
+            Some("xl/drawings/drawing2.xml")
+        );
+        assert_eq!(
+            chart_user_shapes_path("xl/charts/chart1.xml", b"<Relationships/>"),
+            None
+        );
+    }
 
     #[test]
     fn chart_path_qualifiers_never_reach_local_sheet_lookup() {
