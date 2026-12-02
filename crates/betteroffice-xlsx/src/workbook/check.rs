@@ -352,7 +352,23 @@ impl Workbook {
                         );
                     }
                 } else if wrap.is_none() {
-                    let needs = measure_run(text);
+                    let needs = xlsx_render::run_pieces(command).map_or_else(
+                        || measure_run(text),
+                        |pieces| {
+                            pieces
+                                .iter()
+                                .map(|piece| {
+                                    measure(
+                                        piece.font_family.as_deref().unwrap_or("Calibri"),
+                                        piece.bold,
+                                        piece.italic,
+                                        &text[piece.range.clone()],
+                                        piece.font_size,
+                                    )
+                                })
+                                .sum()
+                        },
+                    );
                     if needs > clip.w + options.bounds_tolerance_pt / PX_TO_PT {
                         out.push(
                             Problem::new(

@@ -409,3 +409,32 @@ fn a_pending_proposal_leaves_the_committed_hashes_reported() {
     assert_eq!(found[0].kind, ProblemKind::CellShowsHashes);
     assert_eq!(a1(&found[0].anchor), "B7");
 }
+
+fn rich(sheet_data: &str) -> Workbook {
+    let model = WorkbookModel {
+        sheets: vec![betteroffice_xlsx::Sheet::new("Data")],
+        ..WorkbookModel::default()
+    };
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let sheet = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    sheet.1 = format!("<worksheet><sheetData>{sheet_data}</sheetData></worksheet>").into_bytes();
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    workbook
+        .register_font("Calibri", false, false, FONT)
+        .unwrap();
+    workbook
+}
+
+#[test]
+fn a_large_rich_text_run_is_measured_in_its_own_size() {
+    let workbook = rich(
+        r#"<row r="1" ht="90" customHeight="1"><c r="A1" t="inlineStr"><is><r><rPr><sz val="72"/></rPr><t>iiii</t></r></is></c><c r="B1" t="inlineStr"><is><t>x</t></is></c></row>"#,
+    );
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::TextCutOff);
+    assert_eq!(a1(&found[0].anchor), "A1");
+}
