@@ -791,6 +791,34 @@ fn splitting_a_paragraph_keeps_its_properties_on_both_halves() {
 }
 
 #[test]
+fn text_typed_into_the_new_half_of_a_split_takes_no_run_properties_from_the_old_text() {
+    let original = concat!(
+        r#"<a:p><a:pPr lvl="1" marL="1234"/>"#,
+        r#"<a:r><a:rPr lang="fr-FR"/><a:t>Ancien</a:t></a:r></a:p>"#,
+    );
+    let mut source = fixture_parts(256);
+    let slide = source
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide2.xml")
+        .unwrap();
+    slide.1 = slide
+        .1
+        .replace("<a:p><a:r><a:t>Second</a:t></a:r></a:p>", original);
+    let deck = DeckSession::open(&zip(source), 24).unwrap();
+    let story = replacement_story(&deck);
+
+    deck.insert_paragraph_break(&context(), &story.id, 0)
+        .unwrap();
+    deck.insert_text(&context(), &story.id, 0, "New", &TextStyle::default())
+        .unwrap();
+
+    let xml = part_text(&parts(&deck.save().unwrap()), "ppt/slides/slide2.xml");
+    // Both halves keep the paragraph's properties; only the old run has its language.
+    assert_eq!(xml.matches(r#"marL="1234""#).count(), 2, "{xml}");
+    assert_eq!(xml.matches(r#"lang="fr-FR""#).count(), 1, "{xml}");
+}
+
+#[test]
 fn duplicating_a_joined_story_keeps_its_paragraph_properties_and_sources() {
     let deck = DeckSession::open(&replacement_source(&["First", "Second"]), 18).unwrap();
     let story = replacement_story(&deck);

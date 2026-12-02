@@ -1141,19 +1141,23 @@ impl DeckSession {
                     .map_err(|error| EditError::Json(error.to_string()))?;
                 Some((marker, properties.clone(), sources))
             };
-            // The leading half saves with the paragraph's own XML, kept as a
-            // template rather than a source record, so it borrows no run
-            // languages: the XML of its first source, or of the original
-            // paragraph its id names.
+            // The leading half saves with the paragraph's own properties, kept
+            // as a template of its `a:pPr` alone rather than a source record,
+            // so it borrows no run languages or links: from the paragraph's
+            // template, its first source, or the original paragraph its id
+            // names (a table cell's paragraph ids use its stored story key).
+            let stored =
+                crate::table::storage_key(&txn, story_id).unwrap_or_else(|_| story_id.into());
             let own_xml = map_string(&properties, &txn, "preservedXml")
                 .or_else(|| sources.first().and_then(|source| source.xml.clone()))
                 .or_else(|| {
                     map_string(&properties, &txn, PARA_ID)?
-                        .strip_prefix(&format!("para:{story_id}:"))?
+                        .strip_prefix(&format!("para:{stored}:"))?
                         .parse::<usize>()
                         .ok()
                         .and_then(|index| source_xml.get(index).cloned())
-                });
+                })
+                .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
             (story, has_fields, (properties, own_xml, inherited))
         };
         let (properties, own_xml, inherited) = inherited;

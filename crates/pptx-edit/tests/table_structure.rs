@@ -1058,3 +1058,31 @@ fn table_edit_checks_change_nothing_and_refuse_like_the_edit() {
         Err(EditError::InvalidTable(_))
     ));
 }
+
+#[test]
+fn splitting_a_cell_paragraph_after_a_row_insert_keeps_its_properties_on_both_halves() {
+    let deck = DeckSession::open(&source(false), 58).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let margins = |bytes: &[u8]| {
+        let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+        let (_, slide) = parts
+            .iter()
+            .find(|(name, _)| name == "ppt/slides/slide1.xml")
+            .unwrap();
+        String::from_utf8(slide.clone())
+            .unwrap()
+            .matches(r#"marL="3000""#)
+            .count()
+    };
+    let before = margins(&deck.save().unwrap());
+    // The first original cell, now in the second row, under a new public story id.
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3].clone();
+    assert_eq!(story.plain_text(), "R0C0");
+
+    deck.insert_paragraph_break(&ctx, &story.id, 2).unwrap();
+
+    assert_eq!(margins(&deck.save().unwrap()), before + 1);
+}
