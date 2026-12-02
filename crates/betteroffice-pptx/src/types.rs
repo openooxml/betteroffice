@@ -30,6 +30,7 @@ pub use pptx_edit::{
     TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
     UpdateSubscription,
 };
+pub use pptx_edit::{DryRun, DryRunOptions, DryRunOutcome, StepOutcome, TextChange};
 pub use pptx_edit::{
     Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
     ProposalPreview, ProposalRequest, ProposalResult, ProposalShapeChange, ProposalShapeChangeKind,

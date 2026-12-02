@@ -11,13 +11,14 @@ use pptx_edit::structured::{
 };
 use pptx_edit::{
     CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
-    DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
-    FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft, ReadOutcome,
-    ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeReceipt,
-    ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    DeckSnapshot, DocumentVersion, DryRunOptions, DryRunOutcome, EditCtx, EditError, EditOutcome,
+    EditRefusal, EditRequest, FindOutcome, FindRequest, HistoryReceipt, PictureDraft,
+    PresetShapeDraft, ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill,
+    ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
+    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
+    ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -489,6 +490,12 @@ impl Presentation {
     /// Runs every check of [`Presentation::apply_edits`] without changing anything.
     pub fn validate_edits(&self, request: &EditRequest) -> Result<ValidationOutcome> {
         Ok(self.session.validate_edits(request)?)
+    }
+
+    /// What [`Presentation::apply_edits`] would write, per step and slide, without changing the
+    /// deck, its version, its history or what collaborators see. `save_report` stays `None`.
+    pub fn dry_run(&self, request: &EditRequest, options: &DryRunOptions) -> Result<DryRunOutcome> {
+        Ok(self.session.dry_run(request, options)?)
     }
 
     /// Applies every step or none against `expect_version`, as one transaction.

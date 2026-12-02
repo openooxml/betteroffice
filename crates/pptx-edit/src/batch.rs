@@ -208,6 +208,8 @@ pub enum EditStep {
     },
 }
 
+pub(crate) mod dry_run;
+
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
@@ -461,6 +463,8 @@ struct Planned {
     property: Option<Property>,
     effect: Option<Effect>,
     location: Location,
+    /// The text the step's target held before the batch.
+    before: String,
 }
 
 impl Planned {
@@ -485,6 +489,7 @@ impl Planned {
             property: None,
             effect,
             location,
+            before: String::new(),
         }
     }
 
@@ -508,6 +513,7 @@ impl Planned {
             property: Some(property),
             effect,
             location: Location::Target,
+            before: String::new(),
         }
     }
 
@@ -882,7 +888,7 @@ fn plan_text_write(
         }
     };
     let paragraphs = vec![paragraph.id.clone()];
-    Ok(Planned::text(
+    let mut planned = Planned::text(
         index,
         &selection,
         vec![claim],
@@ -890,7 +896,9 @@ fn plan_text_write(
         false,
         effect,
         location,
-    ))
+    );
+    planned.before = selected;
+    Ok(planned)
 }
 
 fn plan_format(
@@ -1006,14 +1014,9 @@ fn plan_notes(
     check_text(expect, &slide.notes, &requested)?;
     validate_xml_text(text).map_err(|error| invalid(error, &requested))?;
     let effect = (slide.notes != text).then(|| Effect::Notes(text.to_owned()));
-    Ok(Planned::property(
-        index,
-        requested,
-        &slide.id,
-        None,
-        Property::Notes,
-        effect,
-    ))
+    let mut planned = Planned::property(index, requested, &slide.id, None, Property::Notes, effect);
+    planned.before = slide.notes.clone();
+    Ok(planned)
 }
 
 fn plan_background(

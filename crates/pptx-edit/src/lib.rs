@@ -44,6 +44,7 @@ mod target;
 pub mod test_counters;
 mod undo;
 
+pub use batch::dry_run::{DryRun, DryRunOutcome};
 pub use batch::{
     BackgroundGuard, DocumentVersion, EditApplication, EditFailure, EditFailureCode, EditHistory,
     EditOutcome, EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep,
@@ -56,6 +57,7 @@ pub use deck::baseline_snapshot;
 pub use metafile::MetafileSvgCache;
 pub use model::*;
 pub use ooxml_drawingml::{ColorValue, GradientFill, GradientStop, ShapeFill};
+pub use ooxml_edit::{DryRunOptions, StepOutcome, TextChange};
 #[doc(hidden)]
 pub use peer::{PeerError, PeerFont};
 pub use proposal_diff::*;
