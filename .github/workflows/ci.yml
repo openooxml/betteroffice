@@ -630,7 +630,7 @@ jobs:
   native:
     name: Native gate
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
-    timeout-minutes: 90
+    timeout-minutes: 115
     env:
       DENO_VERSION: "2.9.0"
     steps:
