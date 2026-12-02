@@ -4257,6 +4257,122 @@ mod tests {
         assert_ne!(dash, dash_dot);
         assert_ne!(dot, dash_dot);
     }
+
+    #[test]
+    fn clearing_existing_arrowheads_removes_head_and_tail_pixels_live_and_reopened() {
+        let fixture = include_bytes!("../../pptx-render/tests/fixtures/line-ends.pptx");
+        let font = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let mut fonts = FontStore::new();
+        fonts.register(font.to_vec()).unwrap();
+        let images = AssetMap::new();
+        let resources = RenderResources::new(&fonts, &images);
+
+        let rasterize = |session: &pptx_edit::DeckSession| {
+            let mut renderer = pptx_render::SlideRenderer::new();
+            renderer.register_font("Arial", false, false, font).unwrap();
+            let list = renderer
+                .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+                .unwrap()
+                .display_list;
+            let bounds = list
+                .primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Shape {
+                        name, x, y, w, h, ..
+                    } if name == "default-medium" => Some((*x, *y, *w, *h)),
+                    _ => None,
+                })
+                .unwrap();
+            let png = render_png(&list, &resources).unwrap();
+            let pixmap = Pixmap::decode_png(&png).unwrap();
+            (bounds, png, pixmap)
+        };
+
+        let session = pptx_edit::DeckSession::open(fixture, 910).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide = &snapshot.slides[0];
+        let target = slide
+            .shapes
+            .iter()
+            .find(|shape| shape.name == "default-medium")
+            .unwrap();
+
+        let ((x, y, w, _h), _, before_pixels) = rasterize(&session);
+        let is_blue_ink = |pixmap: &Pixmap, px: u32, py: u32| {
+            let pixel = pixmap.pixel(px, py).unwrap();
+            pixel.blue() > 180 && pixel.red() < 120
+        };
+        let wing_ink = |pixmap: &Pixmap, x_start: u32, x_end: u32| -> usize {
+            let cy = y.round() as u32;
+            let ys = (cy.saturating_sub(7)..=cy.saturating_sub(3)).chain(cy + 3..=cy + 7);
+            ys.flat_map(|py| (x_start..x_end).map(move |px| (px, py)))
+                .filter(|&(px, py)| is_blue_ink(pixmap, px, py))
+                .count()
+        };
+        let head_range = (x.round() as u32, x.round() as u32 + 16);
+        let tail_range = ((x + w).round() as u32 - 16, (x + w).round() as u32);
+        let mid_x = (x + w / 2.0).round() as u32;
+        let mid_y = y.round() as u32;
+
+        assert!(is_blue_ink(&before_pixels, mid_x, mid_y));
+        assert!(
+            wing_ink(&before_pixels, head_range.0, head_range.1) > 10,
+            "expected head arrowhead pixels before clearing"
+        );
+        assert!(
+            wing_ink(&before_pixels, tail_range.0, tail_range.1) > 10,
+            "expected tail arrowhead pixels before clearing"
+        );
+
+        let none_end = pptx_edit::LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        };
+        session
+            .set_shape_stroke(
+                &pptx_edit::EditCtx::local("test"),
+                &slide.id,
+                &target.id,
+                &pptx_edit::ShapeStroke {
+                    head_end: Some(none_end.clone()),
+                    tail_end: Some(none_end),
+                    ..pptx_edit::ShapeStroke::default()
+                },
+            )
+            .unwrap();
+
+        let (_, live_png, live_pixels) = rasterize(&session);
+        assert!(is_blue_ink(&live_pixels, mid_x, mid_y));
+        assert_eq!(
+            wing_ink(&live_pixels, head_range.0, head_range.1),
+            0,
+            "cleared headEnd remained visible in live raster"
+        );
+        assert_eq!(
+            wing_ink(&live_pixels, tail_range.0, tail_range.1),
+            0,
+            "cleared tailEnd remained visible in live raster"
+        );
+
+        let saved = session.save().unwrap();
+        let reopened = pptx_edit::DeckSession::open(&saved, 911).unwrap();
+        let (_, reopened_png, reopened_pixels) = rasterize(&reopened);
+        assert!(is_blue_ink(&reopened_pixels, mid_x, mid_y));
+        assert_eq!(wing_ink(&reopened_pixels, head_range.0, head_range.1), 0);
+        assert_eq!(wing_ink(&reopened_pixels, tail_range.0, tail_range.1), 0);
+        assert_eq!(live_png, reopened_png);
+
+        assert_eq!(
+            stroke_end_reach(Some(&StrokeEnd {
+                kind: "none".to_owned(),
+                width: 20.0,
+                length: 20.0,
+            })),
+            0.0
+        );
+    }
 }
 
 #[cfg(test)]

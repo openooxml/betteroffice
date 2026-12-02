@@ -475,7 +475,7 @@ fn set_shape_stroke_updates_and_clears_dash_and_line_ends() {
                 dash: Some("dot".to_owned()),
                 head_end: Some(LineEnd {
                     end_type: "none".to_owned(),
-                    width: None,
+                    width: Some("lg".to_owned()),
                     length: None,
                 }),
                 ..ShapeStroke::default()
@@ -488,6 +488,17 @@ fn set_shape_stroke_updates_and_clears_dash_and_line_ends() {
     assert_eq!(patched_after.dash.as_deref(), Some("dot"));
     assert!(patched_after.head_end.is_none());
     assert_eq!(patched_after.tail_end.as_ref().unwrap().end_type, "stealth");
+
+    let live_outline = shape_named(&session, "Before").1.outline.unwrap();
+    assert_eq!(
+        live_outline.head_end,
+        Some(LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        })
+    );
+    assert_eq!(live_outline.tail_end.as_ref().unwrap().end_type, "stealth");
 
     assert!(
         session
@@ -519,13 +530,43 @@ fn set_shape_stroke_updates_and_clears_dash_and_line_ends() {
             )
             .is_err()
     );
+    assert!(
+        session
+            .set_shape_stroke(
+                &context(),
+                &slide_id,
+                &shape.id,
+                &ShapeStroke {
+                    head_end: Some(LineEnd {
+                        end_type: "none".to_owned(),
+                        width: Some("xl".to_owned()),
+                        length: None,
+                    }),
+                    ..ShapeStroke::default()
+                },
+            )
+            .is_err()
+    );
 
     let saved = session.save().unwrap();
+    let saved_xml = slide_xml(&saved);
+    let saved_shape_xml = self::shape(&saved_xml, shape.source_id);
+    assert!(
+        saved_shape_xml.contains(r#"<a:headEnd type="none"/>"#),
+        "expected explicit none headEnd in saved XML: {saved_shape_xml}"
+    );
     let reopened = DeckSession::open(&saved, 31).unwrap();
     let (_, reloaded) = shape_named(&reopened, "Before");
     let outline = reloaded.outline.as_ref().unwrap();
     assert_eq!(outline.style.as_deref(), Some("dot"));
-    assert!(outline.head_end.is_none());
+    assert_eq!(
+        outline.head_end,
+        Some(LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        })
+    );
     assert_eq!(outline.tail_end.as_ref().unwrap().end_type, "stealth");
 
     session.add_undo_barrier();
@@ -657,4 +698,120 @@ fn line_draft_and_shape_point_reject_unknown_fields() {
         .to_string()
         .contains("unknown field `unknown`")
     );
+}
+
+#[test]
+fn clearing_existing_arrowheads_preserves_explicit_none_and_omitting_keeps_them() {
+    let line_ends = include_bytes!("../../pptx-render/tests/fixtures/line-ends.pptx");
+    let session = DeckSession::open(line_ends, 35).unwrap();
+    let (slide_id, target) = shape_named(&session, "default-medium");
+    let explicit_none = || LineEnd {
+        end_type: "none".to_owned(),
+        width: None,
+        length: None,
+    };
+
+    // Updating only color/dash preserves existing arrowheads.
+    let recolored = session
+        .set_shape_stroke(
+            &context(),
+            &slide_id,
+            &target.id,
+            &ShapeStroke {
+                color: Some("#DC2626".to_owned()),
+                dash: Some("dash".to_owned()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let recolored_after = recolored.after.as_ref().unwrap();
+    assert_eq!(recolored_after.color.as_deref(), Some("#DC2626"));
+    assert_eq!(recolored_after.dash.as_deref(), Some("dash"));
+    assert_eq!(
+        recolored_after.head_end.as_ref().unwrap().end_type,
+        "triangle"
+    );
+    assert_eq!(
+        recolored_after.tail_end.as_ref().unwrap().end_type,
+        "stealth"
+    );
+
+    let preserved_save = session.save().unwrap();
+    let preserved_reopened = DeckSession::open(&preserved_save, 36).unwrap();
+    let preserved_outline = shape_named(&preserved_reopened, "default-medium")
+        .1
+        .outline
+        .unwrap();
+    assert_eq!(
+        preserved_outline.head_end.as_ref().unwrap().end_type,
+        "triangle"
+    );
+    assert_eq!(
+        preserved_outline.tail_end.as_ref().unwrap().end_type,
+        "stealth"
+    );
+
+    // Clearing both ends records explicit "none" in the outline and None in the receipt.
+    let cleared = session
+        .set_shape_stroke(
+            &context(),
+            &slide_id,
+            &target.id,
+            &ShapeStroke {
+                head_end: Some(explicit_none()),
+                tail_end: Some(explicit_none()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let cleared_before = cleared.before.as_ref().unwrap();
+    assert_eq!(
+        cleared_before.head_end.as_ref().unwrap().end_type,
+        "triangle"
+    );
+    assert_eq!(
+        cleared_before.tail_end.as_ref().unwrap().end_type,
+        "stealth"
+    );
+    let cleared_after = cleared.after.as_ref().unwrap();
+    assert!(cleared_after.head_end.is_none());
+    assert!(cleared_after.tail_end.is_none());
+
+    let live_outline = shape_named(&session, "default-medium").1.outline.unwrap();
+    assert_eq!(live_outline.head_end, Some(explicit_none()));
+    assert_eq!(live_outline.tail_end, Some(explicit_none()));
+
+    let saved = session.save().unwrap();
+    let saved_xml = slide_xml(&saved);
+    let saved_shape_xml = shape(&saved_xml, target.source_id);
+    assert!(
+        saved_shape_xml.contains(r#"<a:headEnd type="none"/>"#),
+        "expected explicit headEnd none in saved XML: {saved_shape_xml}"
+    );
+    assert!(
+        saved_shape_xml.contains(r#"<a:tailEnd type="none"/>"#),
+        "expected explicit tailEnd none in saved XML: {saved_shape_xml}"
+    );
+
+    let reopened = DeckSession::open(&saved, 37).unwrap();
+    let reloaded_outline = shape_named(&reopened, "default-medium").1.outline.unwrap();
+    assert_eq!(reloaded_outline.head_end, Some(explicit_none()));
+    assert_eq!(reloaded_outline.tail_end, Some(explicit_none()));
+
+    // Subsequent dash-only edit preserves the explicit "none" overrides.
+    session
+        .set_shape_stroke(
+            &context(),
+            &slide_id,
+            &target.id,
+            &ShapeStroke {
+                dash: Some("dot".to_owned()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let after_dash = shape_named(&session, "default-medium").1.outline.unwrap();
+    assert_eq!(after_dash.style.as_deref(), Some("dot"));
+    assert_eq!(after_dash.head_end, Some(explicit_none()));
+    assert_eq!(after_dash.tail_end, Some(explicit_none()));
 }

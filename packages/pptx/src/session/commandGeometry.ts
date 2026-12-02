@@ -2,6 +2,7 @@ import { bentConnectorHit, containsBentConnector } from '../../../../shared/bent
 import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
+import { isConnectorGeometry } from './commandShapes';
 import { caretColumnOffset, graphemeBoundaries, verticalCaretMove, wordBoundary } from '../../../../shared/textSelection';
 
 export interface CommandRect { x: number; y: number; width: number; height: number }
@@ -61,8 +62,20 @@ function textBoxLength(box: TextBoxPrimitive): number {
     length + paragraph.runs.reduce((sum, run) => sum + run.text.length, 0), Math.max(0, box.paragraphs.length - 1));
 }
 
+function zeroAxisConnectorHit(source: SlidePrimitive): NonNullable<ReturnType<typeof bentConnectorHit>> | undefined {
+  if (source.kind !== 'shape' || !isConnectorGeometry(source.geometry)) return undefined;
+  if (!((source.w > 0 && source.h === 0) || (source.h > 0 && source.w === 0))) return undefined;
+  if (!source.stroke || !Number.isFinite(source.stroke.width) || source.stroke.width <= 0) return undefined;
+  return {
+    segments: [[{ x: source.x, y: source.y }, { x: source.x + source.w, y: source.y + source.h }]],
+    joins: [],
+    tolerance: Math.max(3, source.stroke.width / 2),
+    miterRadius: 0,
+  };
+}
+
 function cacheConnectorHit(entry: CommandHitGeometryIndex['hits'][number], source: SlidePrimitive): void {
-  const connector = source.kind === 'shape' ? bentConnectorHit(source) : undefined;
+  const connector = source.kind === 'shape' ? bentConnectorHit(source) ?? zeroAxisConnectorHit(source) : undefined;
   if (connector) connectorHits.set(entry, connector);
 }
 

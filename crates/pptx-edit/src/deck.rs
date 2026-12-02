@@ -3802,7 +3802,7 @@ fn validate_line_dash(value: &str) -> EditResult<()> {
     Ok(())
 }
 
-fn validate_line_end(end: &LineEnd) -> EditResult<Option<LineEnd>> {
+fn validate_line_end(end: &LineEnd) -> EditResult<LineEnd> {
     if !LINE_END_TYPES.contains(&end.end_type.as_str()) {
         return Err(EditError::InvalidGeometry(format!(
             "unsupported line end type {:?}",
@@ -3824,13 +3824,17 @@ fn validate_line_end(end: &LineEnd) -> EditResult<Option<LineEnd>> {
         )));
     }
     if end.end_type == "none" {
-        return Ok(None);
+        return Ok(LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        });
     }
-    Ok(Some(LineEnd {
+    Ok(LineEnd {
         end_type: end.end_type.clone(),
         width: end.width.clone(),
         length: end.length.clone(),
-    }))
+    })
 }
 
 /// The outline a stroke leaves on a shape outlined by `existing`, after checking the stroke.
@@ -3882,10 +3886,10 @@ pub(crate) fn stroked_outline(
         outline.style = Some(dash.clone());
     }
     if let Some(head_end) = head_end {
-        outline.head_end = head_end;
+        outline.head_end = Some(head_end);
     }
     if let Some(tail_end) = tail_end {
-        outline.tail_end = tail_end;
+        outline.tail_end = Some(tail_end);
     }
     Ok(outline)
 }
@@ -3901,8 +3905,16 @@ fn outline_stroke(outline: &ShapeOutline) -> Option<ShapeStroke> {
         color: Some(resolve_color_value_to_hex(outline.color.as_ref())?),
         width_pt: outline.width.map(|width| width / EMU_PER_POINT),
         dash: outline.style.clone(),
-        head_end: outline.head_end.clone(),
-        tail_end: outline.tail_end.clone(),
+        head_end: outline
+            .head_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
+        tail_end: outline
+            .tail_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
     })
 }
 
