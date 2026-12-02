@@ -12,6 +12,7 @@ import {
 import { wrapSession } from './yrsSessionFacade';
 
 const CLIENT = 48101;
+const REVIEWER = { name: 'Reviewer', date: '2026-01-01T00:00:00Z' };
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const NS = [
@@ -34,6 +35,7 @@ const BODY = [
   '<w:p w14:paraId="1A000003" w14:textId="2B000003"><w:r><w:rPr><w:b/><w15:collapsed/></w:rPr><w:t>Gamma bold</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000005" w14:textId="2B000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000006"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+  '<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>',
 ].join('');
 const SECTION = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
@@ -61,6 +63,25 @@ const EDITS: Record<string, Edit> = {
   'a paragraph split': (session, id) => session.splitParagraph({ story: 'body', ...at(id('Alpha'), 5) }),
   'a paragraph merge': (session, id) => session.mergeParagraphs('body', id('Gamma')),
   'typing beside a field': (session, id) => session.insertText({ story: 'body', ...at(id('Page'), 0) }, 'On '),
+  'a suggested insertion': (session, id) => session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER),
+  'a suggested deletion': (session, id) => session.deleteRange(range(id('Epsilon'), 0, 8), REVIEWER),
+  'a suggested replacement': (session, id) => session.replaceRange(range(id('Gamma'), 0, 5), 'Omega', REVIEWER),
+  'a suggested paragraph split': (session, id) => session.splitParagraph({ story: 'body', ...at(id('Alpha'), 5) }, REVIEWER),
+  'a suggested paragraph merge': (session, id) => session.mergeParagraphs('body', id('Gamma'), REVIEWER),
+  'typing beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 0) }, 'New '),
+  'a suggestion beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 19) }, 'more ', REVIEWER),
+  'accepting a source insertion': (session, id) => session.acceptChange(range(id('Zeta'), 5, 10)),
+  'rejecting a source insertion': (session, id) => session.rejectChange(range(id('Zeta'), 5, 10)),
+  'accepting a source deletion': (session, id) => session.acceptChange(range(id('Zeta'), 10, 17)),
+  'rejecting a source deletion': (session, id) => session.rejectChange(range(id('Zeta'), 10, 17)),
+  'accepting a suggestion': (session, id) => {
+    session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER);
+    session.acceptChange(range(id('Epsilon'), 8, 14));
+  },
+  'rejecting a suggestion': (session, id) => {
+    session.deleteRange(range(id('Epsilon'), 0, 8), REVIEWER);
+    session.rejectChange(range(id('Epsilon'), 0, 8));
+  },
 };
 
 function parts(bytes: Uint8Array): Map<string, string> {
