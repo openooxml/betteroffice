@@ -236,14 +236,43 @@ impl EditingDoc {
     ) -> Result<SessionSave, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
-        if self.unchanged_since_seeded()
-            && !options.update_modified_date
-            && options.modified_by.is_none()
-        {
+        let Some(request) = self.save_docx_request(options)? else {
             return Ok(SessionSave {
                 bytes: source.to_vec(),
                 report: SessionSaveReport::default(),
             });
+        };
+        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        let (bytes, report) =
+            write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let changed_parts = changed_parts(&original_parts, &bytes)?;
+        Ok(SessionSave {
+            bytes,
+            report: SessionSaveReport {
+                changed_parts,
+                kept_unchanged: report.kept_unchanged,
+                kept_paragraphs: report.kept_paragraphs,
+                structure_dropped: report.structure_dropped,
+            },
+        })
+    }
+
+    /// The package write [`Self::save_docx_with_options`] makes over the source parts; `None`
+    /// when it returns the source bytes.
+    // Used by betteroffice-docx; not part of the stable API.
+    #[doc(hidden)]
+    pub fn save_docx_request(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
+        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let source = source.bytes();
+        if self.unchanged_since_seeded()
+            && !options.update_modified_date
+            && options.modified_by.is_none()
+        {
+            return Ok(None);
         }
         self.refuse_session_state()?;
         let identities = self.paragraph_identities();
@@ -301,20 +330,7 @@ impl EditingDoc {
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
-        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        let (bytes, report) =
-            write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let changed_parts = changed_parts(&original_parts, &bytes)?;
-        Ok(SessionSave {
-            bytes,
-            report: SessionSaveReport {
-                changed_parts,
-                kept_unchanged: report.kept_unchanged,
-                kept_paragraphs: report.kept_paragraphs,
-                structure_dropped: report.structure_dropped,
-            },
-        })
+        Ok(Some(request))
     }
 
     fn refuse_session_state(&self) -> Result<(), Unsupported> {
