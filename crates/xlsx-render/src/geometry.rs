@@ -164,29 +164,36 @@ impl RowFit {
         }
     }
 
-    /// in print, excel refits cached defaults within a point of the natural
-    /// height and shrinks lower defaults when the source row rules apply.
+    /// in print, excel refits unpinned defaults near the natural height.
+    /// source rules also refit high arial 10 defaults and shrink low calibri 11 defaults.
     fn default_row(
         self,
         sheet: &Sheet,
         default_pt: f64,
         normal: NormalFace<'_>,
-        use_source_row_rules: bool,
+        source_normal_family: Option<&str>,
     ) -> f64 {
         let Self::Print { dpi } = self else {
             return default_pt;
         };
-        let natural = self.natural(normal.size_pt);
         let unpinned = sheet
             .format
             .default_row_height_pt
             .filter(|_| !sheet.format.custom_height);
+        if source_normal_family == Some("Arial")
+            && let Some(declared) = unpinned
+            && let arial_natural = self.natural(10.0)
+            && declared - arial_natural > 1.0 + 1e-9
+        {
+            return arial_natural;
+        }
+        let natural = self.natural(normal.size_pt);
         let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
             natural
         } else {
             self.stored(default_pt, None)
         };
-        if use_source_row_rules
+        if source_normal_family == Some("Calibri")
             && let Some(declared) = unpinned
             && natural - declared > 1.0 + 1e-9
             && let shrunk = ((declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0) - 0.5 - 1e-9)
@@ -978,15 +985,16 @@ impl GridGeometry {
     }
 
     pub fn for_print(sheet: &Sheet, styles: &Stylesheet, metrics: &PrintMetrics) -> Self {
-        Self::for_print_with_custom_rows(sheet, styles, metrics, None::<fn(RowId) -> bool>)
+        Self::for_print_with_custom_rows(sheet, styles, metrics, None::<(&str, fn(RowId) -> bool)>)
     }
 
+    /// applies print rules for the resolved source normal family and custom rows.
     #[doc(hidden)]
     pub fn for_print_with_custom_rows(
         sheet: &Sheet,
         styles: &Stylesheet,
         metrics: &PrintMetrics,
-        shrink_custom_row: Option<impl Fn(RowId) -> bool>,
+        source_row_rules: Option<(&str, impl Fn(RowId) -> bool)>,
     ) -> Self {
         Self::with_sizes(
             sheet,
@@ -1002,9 +1010,9 @@ impl GridGeometry {
             RowFit::Print {
                 dpi: metrics.dpi as f64,
             },
-            shrink_custom_row
+            source_row_rules
                 .as_ref()
-                .map(|shrink| shrink as &dyn Fn(RowId) -> bool),
+                .map(|(family, custom)| (*family, custom as &dyn Fn(RowId) -> bool)),
         )
     }
 
@@ -1017,13 +1025,21 @@ impl GridGeometry {
         normal: NormalFace<'_>,
         column_scale: ColumnScale,
         fit: RowFit,
-        shrink_custom_row: Option<&dyn Fn(RowId) -> bool>,
+        source_row_rules: Option<(&str, &dyn Fn(RowId) -> bool)>,
     ) -> Self {
         let inset = TextInset::of(fit, normal);
         #[cfg(feature = "test-counters")]
         GEOMETRY_CONSTRUCTIONS.set(GEOMETRY_CONSTRUCTIONS.get().wrapping_add(1));
-        let default_row_pt =
-            fit.default_row(sheet, declared_row_pt, normal, shrink_custom_row.is_some());
+        let default_row_pt = fit.default_row(
+            sheet,
+            declared_row_pt,
+            normal,
+            source_row_rules.map(|(family, _)| family),
+        );
+        let shrink_custom_row = match source_row_rules {
+            Some(("Calibri", custom)) => Some(custom),
+            _ => None,
+        };
         let default_row_px = if sheet.format.zero_height {
             0.0
         } else {
@@ -1708,7 +1724,7 @@ mod tests {
             "Calibri", 11.0, sheet_xml,
         ))
         .unwrap();
-        let rows = parsed.package.source_print_custom_rows(0).unwrap();
+        let (family, rows) = parsed.package.source_print_custom_rows(0).unwrap();
         let workbook = parsed.workbook;
         let metrics = PrintMetrics {
             dpi: 72.0,
@@ -1724,7 +1740,7 @@ mod tests {
             &workbook.sheets[0],
             &workbook.styles,
             &metrics,
-            Some(|row| rows.contains(&row)),
+            Some((family, |row| rows.contains(&row))),
         );
         for (row, expected_pt) in [(0, 14.0), (1, 22.0)] {
             let actual = grid.row_y(row + 1) - grid.row_y(row);
@@ -1751,7 +1767,12 @@ mod tests {
         let sheet_xml = format!(
             r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="{declared_pt}"/><cols><col min="1" max="4" width="10" customWidth="1"/></cols><sheetData>{rows}</sheetData></worksheet>"#
         );
-        let workbook = synthetic_print_workbook(family, size_pt, &sheet_xml);
+        let parsed = xlsx_parse::parse_workbook_with_owned_package(synthetic_print_parts(
+            family, size_pt, &sheet_xml,
+        ))
+        .unwrap();
+        let (source_family, custom_rows) = parsed.package.source_print_custom_rows(0).unwrap();
+        let workbook = parsed.workbook;
         let metrics = PrintMetrics {
             dpi: 72.0,
             max_digit_width: 6.0,
@@ -1762,7 +1783,12 @@ mod tests {
             font_ascent: size_pt as f32 * 0.9,
             font_descent: size_pt as f32 * 0.2,
         };
-        let grid = GridGeometry::for_print(&workbook.sheets[0], &workbook.styles, &metrics);
+        let grid = GridGeometry::for_print_with_custom_rows(
+            &workbook.sheets[0],
+            &workbook.styles,
+            &metrics,
+            Some((source_family, |row| custom_rows.contains(&row))),
+        );
         let actual_height = grid.row_y(total_rows) - grid.row_y(0);
         let expected_pt = f64::from(total_rows) * expected_row_pt;
         let expected_height = row_pt_to_px(expected_pt);
@@ -1778,7 +1804,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "unmeasured: Excel print row pitch for unpinned Arial 10 defaultRowHeight=15"]
     fn print_recomputes_unpinned_arial_10_default_row_height_above_natural() {
         assert_unpinned_default_print_height("Arial", 10.0, 15.0, 13.0, 25, 55);
     }

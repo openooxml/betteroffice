@@ -14768,16 +14768,32 @@ fn sheet_with_print_heights(sheet_pr: &str, page_setup: &str) -> String {
 
 #[test]
 fn print_keeps_row_heights_without_a_normal_style() {
-    let mut parts = synthetic_print_parts("Calibri", 11.0, &sheet_with_print_heights("", ""));
-    let (_, styles) = parts
-        .iter_mut()
-        .find(|(path, _)| path == "xl/styles.xml")
-        .unwrap();
-    *styles = String::from_utf8(std::mem::take(styles))
-        .unwrap()
-        .replace(r#"<cellStyle name="Normal" xfId="0" builtinId="0"/>"#, "")
-        .into_bytes();
-    assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
+    for (family, size, declared) in [("Calibri", 11.0, 12.0), ("Arial", 10.0, 15.0)] {
+        let xml = sheet_with_print_heights("", "").replace(
+            r#"defaultRowHeight="12""#,
+            &format!(r#"defaultRowHeight="{declared}""#),
+        );
+        let mut parts = synthetic_print_parts(family, f64::from(size), &xml);
+        let (_, styles) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/styles.xml")
+            .unwrap();
+        *styles = String::from_utf8(std::mem::take(styles))
+            .unwrap()
+            .replace(r#"<cellStyle name="Normal" xfId="0" builtinId="0"/>"#, "")
+            .into_bytes();
+        let metrics = betteroffice_xlsx::PrintMetrics {
+            default_row_height_pt: declared,
+            font_size_pt: size,
+            font_family: family.into(),
+            ..calibri_print_metrics()
+        };
+        assert_synthetic_print_heights_with_metrics(
+            &parts,
+            &metrics,
+            &[("A1", 99.0), ("A2", f64::from(declared))],
+        );
+    }
 }
 
 #[test]
@@ -15093,6 +15109,45 @@ fn print_follows_reordered_source_sheets() {
             )
             .unwrap();
         assert_eq!(list.height, xlsx_render::geometry::row_pt_to_px(points));
+    }
+}
+
+#[test]
+fn print_display_list_refits_high_unpinned_arial_10_defaults() {
+    for (family, size, declared, format_attrs, sheet_pr, page_setup, expected) in [
+        ("Arial", 10.0, 15.0, "", "", "", 13.0),
+        ("Arial", 10.0, 15.0, r#" customHeight="1""#, "", "", 15.0),
+        ("Arial", 10.0, 15.0, "", "", r#"<pageSetup scale="75"/>"#, 15.0),
+        (
+            "Arial",
+            10.0,
+            15.0,
+            "",
+            r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+            "",
+            15.0,
+        ),
+        ("Arial", 10.0, 11.25, "", "", "", 11.0),
+        ("Arial", 10.0, 12.0, "", "", "", 13.0),
+        ("Arial", 10.0, 13.5, "", "", "", 13.0),
+        ("Calibri", 11.0, 16.5, "", "", "", 16.0),
+    ] {
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{sheet_pr}<sheetFormatPr defaultRowHeight="{declared}"{format_attrs}/><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2" ht="20.75" customHeight="1"/></sheetData>{page_setup}</worksheet>"#
+        );
+        let parts = synthetic_print_parts(family, f64::from(size), &xml);
+        let metrics = betteroffice_xlsx::PrintMetrics {
+            default_row_height_pt: declared,
+            font_size_pt: size,
+            font_family: family.into(),
+            ..calibri_print_metrics()
+        };
+        let stored = if family == "Calibri" { 19.0 } else { 20.0 };
+        assert_synthetic_print_heights_with_metrics(
+            &parts,
+            &metrics,
+            &[("A1", expected), ("A2", stored), ("A3", expected)],
+        );
     }
 }
 
