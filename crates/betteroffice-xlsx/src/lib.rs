@@ -8,6 +8,7 @@ pub use fonts::OpenOptions;
 pub use open_options::OpenOptions;
 
 mod authority;
+mod compare;
 mod conditional;
 mod error;
 mod fill;
@@ -27,12 +28,14 @@ pub mod fuzzing {
     pub use crate::workbook::recovery::decode as recovery_decode;
 }
 
+pub use compare::{CompareDiagnostic, CompareLimits, CompareOptions, XlsxCompare, compare_xlsx};
 #[doc(hidden)]
 pub use conditional::{
     CONDITIONAL_FRAME_BUDGET, CONDITIONAL_FRAME_MS, CONDITIONAL_RESULT_CAP, ConditionalStats,
     FrameClock,
 };
 pub use error::Error;
+pub use ooxml_edit::{AcceptOptions, Attribution};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,

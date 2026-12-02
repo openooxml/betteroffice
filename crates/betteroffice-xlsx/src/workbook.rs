@@ -3613,6 +3613,18 @@ impl Workbook {
         request: ProposalRequest,
         options: CalculationOptions,
     ) -> Result<Proposal> {
+        let mut proposal = self.staged_proposal(request, options)?;
+        proposal.id = self.proposals.next_id();
+        self.proposals.add(proposal.clone());
+        Ok(proposal)
+    }
+
+    /// The proposal `request` would make, without an id and without storing it.
+    pub(crate) fn staged_proposal(
+        &self,
+        request: ProposalRequest,
+        options: CalculationOptions,
+    ) -> Result<Proposal> {
         let mut preview = self.model.clone();
         let names = DefinedFunctionNames::new(&preview.defined_names);
         for edit in &request.edits {
@@ -3670,15 +3682,13 @@ impl Workbook {
             });
         }
         let ghosts = proposal_ghosts(&self.model, &preview, &edits)?;
-        let proposal = Proposal {
-            id: self.proposals.next_id(),
+        Ok(Proposal {
+            id: String::new(),
             agent_id: request.agent_id,
             note: request.note,
             edits,
             ghosts,
-        };
-        self.proposals.add(proposal.clone());
-        Ok(proposal)
+        })
     }
 
     pub fn proposals(&self) -> &[Proposal] {
@@ -3858,6 +3868,34 @@ impl Workbook {
             proposal_id: id.to_string(),
             mutation,
         })
+    }
+
+    /// [`Self::accept_proposal`] with options. Attribution comments are not written for XLSX
+    /// yet, so an attributed accept is refused as `unsupported` and changes nothing.
+    pub fn accept_proposal_with(
+        &mut self,
+        id: &str,
+        accept: &ooxml_edit::AcceptOptions,
+        options: CalculationOptions,
+    ) -> Result<ProposalAcceptance> {
+        if let Some(attribution) = &accept.attribution {
+            if !self
+                .proposals
+                .list()
+                .iter()
+                .any(|proposal| proposal.id == id)
+            {
+                return Err(Error::ProposalNotFound(id.to_string()));
+            }
+            attribution.validate().map_err(Error::InvalidRequest)?;
+            return Err(Error::Refused {
+                code: ooxml_edit::EditFailureCode::Unsupported,
+                message:
+                    "attribution comments are not supported for XLSX; accept without attribution"
+                        .into(),
+            });
+        }
+        self.accept_proposal(id, accept.force, options)
     }
 
     pub fn reject_proposal(&mut self, id: &str) -> bool {

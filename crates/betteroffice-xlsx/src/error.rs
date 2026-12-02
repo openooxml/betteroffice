@@ -54,6 +54,11 @@ pub enum Error {
     },
     ProposalNotFound(String),
     StaleProposal(Vec<CellAddress>),
+    /// A comparison or accept refused before changing anything, with the shared failure code.
+    Refused {
+        code: ooxml_edit::EditFailureCode,
+        message: String,
+    },
     RangeTooLarge {
         rows: u64,
         cols: u64,
@@ -157,6 +162,7 @@ impl fmt::Display for Error {
                     .join(", ");
                 write!(f, "stale: {cells}")
             }
+            Self::Refused { message, .. } => f.write_str(message),
             Self::RangeTooLarge { rows, cols, max } => {
                 write!(f, "range {rows}x{cols} exceeds the {max}-cell copy cap")
             }
