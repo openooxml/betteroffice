@@ -288,3 +288,8 @@ pub struct RenderedPng {
     pub width: u32,
     pub height: u32,
 }
+
+pub use ooxml_edit::{CheckError, CheckOptions, ProblemKind, Rect as CheckRect, Severity};
+
+pub type Problem = ooxml_edit::Problem<crate::XlsxAnchor>;
+pub type CheckScope = ooxml_edit::CheckScope<crate::XlsxAnchor>;

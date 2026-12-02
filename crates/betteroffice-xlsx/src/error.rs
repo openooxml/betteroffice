@@ -87,6 +87,8 @@ pub enum Error {
         max_pixels: u64,
     },
     Raster(String),
+    /// A layout check could not run.
+    Check(ooxml_edit::CheckError),
 }
 
 impl fmt::Display for Error {
@@ -187,6 +189,7 @@ impl fmt::Display for Error {
                 "requested render is {width}x{height}px, exceeds the {max_pixels}-pixel allocation cap; narrow the range or lower scale"
             ),
             Self::Raster(error) => f.write_str(error),
+            Self::Check(error) => error.fmt(f),
         }
     }
 }
@@ -199,6 +202,7 @@ impl std::error::Error for Error {
             Self::Spreadsheet(error) => Some(error),
             Self::Operation(error) => Some(error),
             Self::DisplayList(error) => Some(error),
+            Self::Check(error) => Some(error),
             _ => None,
         }
     }
@@ -226,5 +230,11 @@ impl From<xlsx_render::RenderError> for Error {
 impl From<betteroffice_fonts::FontError> for Error {
     fn from(error: betteroffice_fonts::FontError) -> Self {
         Self::FontSource(error)
+    }
+}
+
+impl From<ooxml_edit::CheckError> for Error {
+    fn from(error: ooxml_edit::CheckError) -> Self {
+        Self::Check(error)
     }
 }

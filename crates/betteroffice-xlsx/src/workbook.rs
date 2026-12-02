@@ -2,6 +2,7 @@ pub(crate) mod batch;
 #[cfg(test)]
 mod chart_cache_tests;
 pub mod charts;
+mod check;
 #[cfg(test)]
 mod deferred_authority_tests;
 #[cfg(test)]
@@ -525,6 +526,7 @@ pub struct Workbook {
     version_nonce: String,
     /// Changes committed since the nonce was minted; the other half.
     committed_changes: u64,
+    check_history: ooxml_edit::CheckHistory<crate::XlsxAnchor>,
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
     conditional_cache: Mutex<crate::conditional::Cache>,
@@ -1154,6 +1156,7 @@ impl Workbook {
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,
             committed_changes: 0,
+            check_history: ooxml_edit::CheckHistory::default(),
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
@@ -8568,6 +8571,7 @@ impl Workbook {
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,
             committed_changes: 0,
+            check_history: ooxml_edit::CheckHistory::default(),
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),

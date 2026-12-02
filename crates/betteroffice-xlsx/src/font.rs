@@ -278,6 +278,19 @@ impl FontRegistry {
     }
 }
 
+impl FontRegistry {
+    pub(crate) fn measure(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+        size_pt: f32,
+    ) -> f32 {
+        self.fonts.measure(family, bold, italic, text, size_pt)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

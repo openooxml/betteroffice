@@ -53,11 +53,12 @@ pub use structured::{
     export_xlsx_structured_json, render_xlsx_markdown, render_xlsx_markdown_json,
 };
 pub use types::{
-    CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
-    EditStage, HistoryState, MutationResult, NumberFormatKind, PngFontFace, PngTarget,
-    ProposalAcceptance, ProposalEditInput, ProposalRequest, RenderOptions, RenderedPng,
-    SaveWarning, SaveWarningCode, SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell,
-    UpdateEvent, UpdateOrigin,
+    CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, CheckError,
+    CheckOptions, CheckRect, CheckScope, EditProfile, EditStage, HistoryState, MutationResult,
+    NumberFormatKind, PngFontFace, PngTarget, Problem, ProblemKind, ProposalAcceptance,
+    ProposalEditInput, ProposalRequest, RenderOptions, RenderedPng, SaveWarning, SaveWarningCode,
+    SelectionFormatting, Severity, SheetInfo, TextSearchMatch, UnevaluatedCell, UpdateEvent,
+    UpdateOrigin,
 };
 #[doc(hidden)]
 pub use workbook::PeerHydration;

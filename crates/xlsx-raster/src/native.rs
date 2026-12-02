@@ -121,6 +121,11 @@ impl RasterFonts {
         (self.chain(family, bold, italic), &self.stack)
     }
 
+    /// Advance width in px of `text`, measured as the painter measures it.
+    pub fn measure(&self, family: &str, bold: bool, italic: bool, text: &str, size_pt: f32) -> f32 {
+        font::measure_text_with_fonts(self.chain(family, bold, italic), &self.stack, text, size_pt)
+    }
+
     fn chain(&self, family: &str, bold: bool, italic: bool) -> &[font::FontFace] {
         self.faces
             .get(&(family.trim().to_lowercase(), bold, italic))
