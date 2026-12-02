@@ -25,6 +25,7 @@ betteroffice-fonts = { workspace = true }
 docx-edit.workspace = true
 docx-layout.workspace = true
 docx-parse.workspace = true
+ooxml-edit.workspace = true
 docx-raster = { workspace = true, optional = true }
 ooxml-opc.workspace = true
 ooxml-text = { workspace = true, optional = true }
