@@ -19167,7 +19167,10 @@ mod tests {
             .unwrap();
             let measure = measure_block(&mut block, 300.0, &MeasurementConfig::default()).unwrap();
             let measure = serde_json::to_value(measure).unwrap();
-            let lines = measure["innerMeasures"][0]["lines"].as_array().unwrap().len();
+            let lines = measure["innerMeasures"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .len();
             let input = json!({
                 "measured": [{"block": block, "measure": measure}],
                 "options": {},
@@ -19178,10 +19181,17 @@ mod tests {
                 }]}
             });
             let display: Value =
-                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap()).unwrap();
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
             let primitives = display["pages"][0]["primitives"].as_array().unwrap();
-            let shape = primitives.iter().find(|prim| prim["kind"] == "shape").unwrap();
-            let text = primitives.iter().find(|prim| prim["kind"] == "text").unwrap();
+            let shape = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "shape")
+                .unwrap();
+            let text = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "text")
+                .unwrap();
             (
                 lines,
                 text["x"].as_f64().unwrap(),
