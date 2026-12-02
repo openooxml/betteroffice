@@ -1189,6 +1189,11 @@ pub struct RenderedSlide {
 }
 
 impl RenderedSlide {
+    /// The autofit the layout refit a story with, when it refit one.
+    pub fn text_autofit(&self, story_id: &str) -> Option<TextAutofit> {
+        self.autofit.get(story_id).copied()
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
         if !x.is_finite() || !y.is_finite() {
             return None;

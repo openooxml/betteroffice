@@ -69,6 +69,7 @@ pub struct Presentation {
     resolved_fonts: Mutex<HashSet<FontRequestKey>>,
     #[cfg(feature = "raster")]
     caches: crate::render::RenderCaches,
+    pub(crate) check_history: ooxml_edit::CheckHistory<pptx_edit::structured::PptxAnchor>,
 }
 
 impl Presentation {
@@ -216,6 +217,7 @@ impl Presentation {
             resolved_fonts: Mutex::new(HashSet::new()),
             #[cfg(feature = "raster")]
             caches: crate::render::RenderCaches::default(),
+            check_history: ooxml_edit::CheckHistory::default(),
         };
         #[cfg(feature = "fonts")]
         let mut presentation = presentation;
@@ -261,6 +263,7 @@ impl Presentation {
             resolved_fonts: Mutex::new(HashSet::new()),
             #[cfg(feature = "raster")]
             caches: crate::render::RenderCaches::default(),
+            check_history: ooxml_edit::CheckHistory::default(),
         };
         #[cfg(feature = "fonts")]
         let mut presentation = presentation;

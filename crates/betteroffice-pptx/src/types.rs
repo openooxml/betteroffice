@@ -1,3 +1,4 @@
+pub use ooxml_edit::{CheckError, CheckOptions, ProblemKind, Rect, Severity};
 pub use pptx_edit::structured::{
     AnchorScope, CellPosition, ExportComment, ExportDiagnostic, ExportDiagnosticCode, ExportError,
     ExportFailure, ExportFailureCode, ExportLink, ExportList, ExportMark, ExportNotes,
@@ -51,3 +52,6 @@ pub use pptx_render::{
     SurfaceDisplayList, TextAlign, TextAnchor, TextLanguage, TextLink, TextLinkTarget,
     TextParagraph as DisplayTextParagraph, TextRun as DisplayTextRun, Transform,
 };
+
+pub type Problem = ooxml_edit::Problem<PptxAnchor>;
+pub type CheckScope = ooxml_edit::CheckScope<PptxAnchor>;

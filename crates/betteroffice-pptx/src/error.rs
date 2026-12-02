@@ -11,6 +11,8 @@ pub enum Error {
     Render(pptx_render::RenderError),
     /// A headless export read unusable bytes or refused its options.
     Export(pptx_edit::structured::ExportError),
+    /// A layout check could not run.
+    Check(ooxml_edit::CheckError),
     /// The raster backend refused a surface or could not paint a primitive.
     Raster(String),
 }
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
             Self::Proposal(error) => error.fmt(formatter),
             Self::Render(error) => error.fmt(formatter),
             Self::Export(error) => error.fmt(formatter),
+            Self::Check(error) => error.fmt(formatter),
             Self::Raster(message) => formatter.write_str(message),
         }
     }
@@ -40,6 +43,7 @@ impl std::error::Error for Error {
             Self::Proposal(error) => Some(error),
             Self::Render(error) => Some(error),
             Self::Export(error) => Some(error),
+            Self::Check(error) => Some(error),
             Self::Raster(_) => None,
         }
     }
@@ -85,5 +89,11 @@ impl From<pptx_edit::structured::ExportFailure> for Error {
 impl From<betteroffice_fonts::FontError> for Error {
     fn from(error: betteroffice_fonts::FontError) -> Self {
         Self::FontSource(error)
+    }
+}
+
+impl From<ooxml_edit::CheckError> for Error {
+    fn from(error: ooxml_edit::CheckError) -> Self {
+        Self::Check(error)
     }
 }

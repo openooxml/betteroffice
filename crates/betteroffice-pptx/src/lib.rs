@@ -7,6 +7,7 @@ pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
+mod check;
 mod error;
 mod presentation;
 #[cfg(feature = "raster")]
