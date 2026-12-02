@@ -161,3 +161,31 @@ fn history_moved_below_the_checkpoint_is_stale() {
         ));
     }
 }
+
+#[test]
+fn a_replaced_branch_is_stale_even_when_its_inverse_matches() {
+    for mut workbook in [
+        Workbook::open(&source()).unwrap(),
+        Workbook::open_collaborative(&source(), 101).unwrap(),
+    ] {
+        set(&mut workbook, "A1", "0");
+        set(&mut workbook, "A1", "1");
+        let checkpoint = workbook.checkpoint("one").unwrap();
+        assert!(
+            workbook
+                .undo(CalculationOptions::default())
+                .unwrap()
+                .applied
+        );
+        set(&mut workbook, "A1", "2");
+        assert!(matches!(
+            workbook.restore(&checkpoint),
+            Err(Error::Checkpoint(CheckpointError::Stale { .. }))
+        ));
+        let sheet = workbook.model().sheet(SheetId(0)).unwrap();
+        assert_eq!(
+            sheet.cell(cell("A1")).unwrap().value,
+            CellValue::Number { value: 2.0 }
+        );
+    }
+}

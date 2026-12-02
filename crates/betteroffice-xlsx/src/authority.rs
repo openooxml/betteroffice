@@ -130,6 +130,7 @@ const MAX_UPDATE_DELETE_RANGES: usize = 1_000_000;
 /// workbook can hold is three orders of magnitude smaller.
 const MAX_CELL_FORMAT_BYTES: usize = 64 * 1024;
 const UNDO_CAPTURE_TIMEOUT_MS: u64 = 500;
+static AUTHORITY_INSTANCES: AtomicU64 = AtomicU64::new(0);
 const MAX_SHEET_NAME_CHARS: usize = 31;
 pub(crate) const MAX_STATE_VECTOR_ENTRIES: u32 = 65_536;
 
@@ -942,6 +943,7 @@ impl AppendedSheetItems {
 /// A position in the local undo stack and the document clock when it was taken.
 #[derive(Clone)]
 pub(crate) struct HistoryMark {
+    instance: u64,
     depth: usize,
     top: Option<(IdSet, IdSet)>,
     state: StateVector,
@@ -1020,6 +1022,8 @@ pub(crate) struct WorkbookAuthority {
     next_sheet_id: u64,
     undo_stack: Vec<StackItem<()>>,
     redo_stack: Vec<StackItem<()>>,
+    /// Names this history; a replaced authority starts another.
+    instance: u64,
     /// A standalone table follows its edits in the base, so only a shared
     /// document derives filter names and holds incoming filters to the source.
     collaborative: bool,
@@ -1317,6 +1321,7 @@ impl WorkbookAuthority {
             next_sheet_id,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            instance: AUTHORITY_INSTANCES.fetch_add(1, Ordering::Relaxed),
             collaborative: false,
         }
     }
@@ -2808,6 +2813,7 @@ impl WorkbookAuthority {
 
     pub(crate) fn history_mark(&self) -> HistoryMark {
         HistoryMark {
+            instance: self.instance,
             depth: self.undo_stack.len(),
             top: self
                 .undo_stack
@@ -2827,7 +2833,8 @@ impl WorkbookAuthority {
                 .is_some_and(|item| item.insertions() == inserted && item.deletions() == deleted),
             _ => false,
         };
-        (self.undo_stack.len() >= mark.depth && intact).then(|| self.undo_stack.len() - mark.depth)
+        (self.instance == mark.instance && self.undo_stack.len() >= mark.depth && intact)
+            .then(|| self.undo_stack.len() - mark.depth)
     }
 
     /// Whether a peer deleted something this replica inserted since `mark`, or this replica
@@ -2875,6 +2882,7 @@ impl WorkbookAuthority {
         let mut fork = self.hydrated_alike(doc);
         fork.snapshot_revision
             .store(self.snapshot_revision(), Ordering::Relaxed);
+        fork.instance = self.instance;
         fork.history = self.history.clone();
         fork.undo_stack = self.undo_stack.clone();
         fork.redo_stack = self.redo_stack.clone();

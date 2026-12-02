@@ -2112,6 +2112,7 @@ impl AuthoritySnapshotEncoder {
             next_sheet_id: _,
             undo_stack: _,
             redo_stack: _,
+            instance: _,
             collaborative: _,
         } = a;
         let mut preflight = BaseCursor::default();
@@ -2205,6 +2206,7 @@ impl WorkbookAuthority {
             next_sheet_id,
             undo_stack: _,
             redo_stack: _,
+            instance: _,
             collaborative: _,
         } = self;
         (

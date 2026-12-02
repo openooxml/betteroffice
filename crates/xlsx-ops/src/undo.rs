@@ -12,6 +12,14 @@ use crate::op::{Op, Transaction};
 pub struct UndoStack {
     undo: Vec<Vec<Op>>,
     redo: Vec<Vec<Op>>,
+    #[serde(skip)]
+    undo_ids: Vec<u64>,
+    #[serde(skip)]
+    redo_ids: Vec<u64>,
+    #[serde(skip)]
+    next_id: u64,
+    #[serde(skip)]
+    epoch: u64,
 }
 
 impl UndoStack {
@@ -26,7 +34,31 @@ impl UndoStack {
 
     #[doc(hidden)]
     pub fn from_recovery_stacks(undo: Vec<Vec<Op>>, redo: Vec<Vec<Op>>) -> Self {
-        Self { undo, redo }
+        let undo_ids = (0..undo.len() as u64).collect();
+        let redo_ids = (undo.len() as u64..(undo.len() + redo.len()) as u64).collect();
+        Self {
+            next_id: (undo.len() + redo.len()) as u64,
+            undo,
+            redo,
+            undo_ids,
+            redo_ids,
+            epoch: 0,
+        }
+    }
+
+    fn mint(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// The identity of the undo entry at `index`, unique for the life of the stack.
+    pub fn undo_entry_id(&self, index: usize) -> Option<u64> {
+        self.undo_ids.get(index).copied()
+    }
+
+    /// Counts the times history was cleared.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub fn can_undo(&self) -> bool {
@@ -48,6 +80,9 @@ impl UndoStack {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.undo_ids.clear();
+        self.redo_ids.clear();
+        self.epoch += 1;
     }
 
     /// apply a transaction's ops and record its inverse for undo; clears the
@@ -64,8 +99,11 @@ impl UndoStack {
         if inverse.is_empty() {
             return;
         }
+        let id = self.mint();
         self.undo.push(inverse);
+        self.undo_ids.push(id);
         self.redo.clear();
+        self.redo_ids.clear();
     }
 
     /// the ops the next `undo` would apply, so a caller that must clear a
@@ -85,6 +123,9 @@ impl UndoStack {
             return;
         }
         let tail = self.redo.split_off(self.redo.len() - count);
+        self.redo_ids.truncate(self.redo.len());
+        let id = self.mint();
+        self.redo_ids.push(id);
         self.redo.push(tail.into_iter().rev().flatten().collect());
     }
 
@@ -95,7 +136,9 @@ impl UndoStack {
         };
         let redo_inverse = apply_history_ops(wb, &ops)?;
         self.undo.pop();
+        let id = self.undo_ids.pop().unwrap_or_else(|| self.mint());
         self.redo.push(redo_inverse);
+        self.redo_ids.push(id);
         Ok(Some(ops))
     }
 
@@ -106,7 +149,9 @@ impl UndoStack {
         };
         let undo_inverse = apply_history_ops(wb, &ops)?;
         self.redo.pop();
+        let id = self.redo_ids.pop().unwrap_or_else(|| self.mint());
         self.undo.push(undo_inverse);
+        self.undo_ids.push(id);
         Ok(Some(ops))
     }
 }

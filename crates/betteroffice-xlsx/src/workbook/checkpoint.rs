@@ -1,5 +1,4 @@
 use ooxml_edit::{Checkpoint, CheckpointError, RestoreOutcome};
-use xlsx_ops::Op;
 
 use super::Workbook;
 use crate::authority::HistoryMark;
@@ -7,7 +6,8 @@ use crate::{CalculationOptions, Error, Result};
 
 pub(super) struct HistoryCheckpoint {
     depth: usize,
-    local_top: Option<Vec<Op>>,
+    entry: Option<u64>,
+    epoch: u64,
     shared: Option<HistoryMark>,
 }
 
@@ -28,14 +28,18 @@ impl Workbook {
             let authority = self.authority()?;
             HistoryCheckpoint {
                 depth: authority.undo_depth(),
-                local_top: None,
+                entry: None,
+                epoch: 0,
                 shared: Some(authority.history_mark()),
             }
         } else {
-            let (undo, _) = self.undo.recovery_stacks();
+            let depth = self.undo.undo_depth();
             HistoryCheckpoint {
-                depth: undo.len(),
-                local_top: undo.last().cloned(),
+                depth,
+                entry: depth
+                    .checked_sub(1)
+                    .and_then(|i| self.undo.undo_entry_id(i)),
+                epoch: self.undo.epoch(),
                 shared: None,
             }
         };
@@ -107,14 +111,66 @@ impl Workbook {
                 .ok_or_else(|| HistoryCheckpoint::stale(checkpoint))?;
             return Ok((steps, steps > 0 && authority.overlaps_since(shared)));
         }
-        let (undo, _) = self.undo.recovery_stacks();
+        let depth = self.undo.undo_depth();
         let intact = match mark.depth {
             0 => true,
-            depth => undo.get(depth - 1) == mark.local_top.as_ref(),
+            n => self.undo.undo_entry_id(n - 1) == mark.entry,
         };
-        if undo.len() < mark.depth || !intact {
+        if self.undo.epoch() != mark.epoch || depth < mark.depth || !intact {
             return Err(HistoryCheckpoint::stale(checkpoint));
         }
-        Ok((undo.len() - mark.depth, false))
+        Ok((depth - mark.depth, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::AuthoritySlot;
+    use super::*;
+    use crate::authority::WorkbookAuthority;
+    use crate::{CellInput, CellRef, SheetId};
+
+    fn source() -> Vec<u8> {
+        let model = crate::WorkbookModel::default();
+        let mut model = model;
+        model.sheets.push(crate::Sheet::new("Data"));
+        ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap()
+    }
+
+    fn edit(workbook: &mut Workbook, input: &str) {
+        let input = CellInput {
+            cell: CellRef::parse_a1("A1").unwrap(),
+            input: input.into(),
+        };
+        workbook
+            .edit_cells(SheetId(0), &[input], CalculationOptions::default())
+            .unwrap();
+    }
+
+    fn assert_stale(workbook: &mut Workbook, checkpoint: &Checkpoint) {
+        assert!(matches!(
+            workbook.restore(checkpoint),
+            Err(Error::Checkpoint(CheckpointError::Stale { .. }))
+        ));
+    }
+
+    #[test]
+    fn cleared_standalone_history_makes_an_empty_checkpoint_stale() {
+        let mut workbook = Workbook::open(&source()).unwrap();
+        let checkpoint = workbook.checkpoint("empty").unwrap();
+        edit(&mut workbook, "1");
+        workbook.undo.clear();
+        edit(&mut workbook, "2");
+        assert_stale(&mut workbook, &checkpoint);
+    }
+
+    #[test]
+    fn a_replaced_authority_makes_a_collaborative_checkpoint_stale() {
+        let mut workbook = Workbook::open_collaborative(&source(), 101).unwrap();
+        let checkpoint = workbook.checkpoint("empty").unwrap();
+        let replacement =
+            WorkbookAuthority::from_source(workbook.model(), Some(101), &[], None).unwrap();
+        workbook.authority = AuthoritySlot::built(replacement);
+        assert_stale(&mut workbook, &checkpoint);
     }
 }
