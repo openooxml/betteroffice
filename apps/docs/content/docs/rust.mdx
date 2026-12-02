@@ -197,6 +197,18 @@ It returns `CompareResult::Compared` with the redlined bytes, changes and diagno
 `CompareResult::Refused` with diagnostics, including a comparison the native save cannot
 write yet. Python does not offer it.
 
+`compare_xlsx(original, revised, &CompareOptions::new(author))` and
+`compare_pptx(original, revised, &CompareOptions::new(author))` open the original and
+register the differences as pending proposals by `author`: changed cell inputs and number
+formats of same-named sheets, or the text, position, size and notes of matched shapes, shape
+removals, slide deletions and slide order. What the proposals cannot carry, such as added or
+renamed sheets, shifted rows, added slides or shapes, pictures, tables and charts, is listed
+in `diagnostics`. Both are bounded by `CompareLimits` and refuse with `Error::Refused`.
+
+`accept_proposal_with(id, &AcceptOptions::attributed(date))` on `Presentation` also adds one
+comment per changed shape, by the proposal's `agent_id` at `date`, in the deck's comment
+flavor. `Workbook::accept_proposal_with` refuses attribution as `unsupported`.
+
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
 applies every step against that version as one transaction and one undo step.
