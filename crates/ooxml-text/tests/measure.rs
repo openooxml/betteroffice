@@ -1842,7 +1842,10 @@ fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
     );
 
     let decimal = measure_tabbed_field("decimal", TOC_LINE_WIDTH_TWIPS, 0);
-    assert_eq!(spans(&decimal), vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]);
+    assert_eq!(
+        spans(&decimal),
+        vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]
+    );
     approx(
         decimal["lines"][1]["width"].as_f64().unwrap(),
         TOC_LINE_WIDTH_PX,

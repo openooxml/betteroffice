@@ -205,7 +205,9 @@ pub(super) fn calculate_line_tab_width(
         && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
         && overshoot_twips > PEN_ON_STOP_TWIPS
         && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
-        && !declared.iter().any(|stop| stop.pos > pos && stop.val != "clear")
+        && !declared
+            .iter()
+            .any(|stop| stop.pos > pos && stop.val != "clear")
     {
         return TabAdvance {
             width: clamped_width,
