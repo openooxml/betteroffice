@@ -25,6 +25,30 @@ fn unit_of(anchor: &XlsxAnchor) -> String {
     }
 }
 
+/// Two anchors name one place when sheet identity and address agree, whatever the sheet is called.
+fn same_place(left: &XlsxAnchor, right: &XlsxAnchor) -> bool {
+    match (left, right) {
+        (
+            XlsxAnchor::Cell { sheet, a1 },
+            XlsxAnchor::Cell {
+                sheet: other,
+                a1: other_a1,
+            },
+        )
+        | (
+            XlsxAnchor::Range { sheet, a1 },
+            XlsxAnchor::Range {
+                sheet: other,
+                a1: other_a1,
+            },
+        ) => sheet.sheet_id == other.sheet_id && a1 == other_a1,
+        (XlsxAnchor::Sheet { sheet }, XlsxAnchor::Sheet { sheet: other }) => {
+            sheet.sheet_id == other.sheet_id
+        }
+        _ => left == right,
+    }
+}
+
 fn names(anchor: &XlsxAnchor, sheet_id: &str, cell: CellRef) -> bool {
     match anchor {
         XlsxAnchor::Sheet { sheet } => sheet.sheet_id == sheet_id,
@@ -77,6 +101,28 @@ impl Workbook {
                 continue;
             }
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            format!(
+                "{}{:?}",
+                sheet.name,
+                (
+                    &sheet.col_widths,
+                    &sheet.row_heights,
+                    &sheet.hidden_col_widths,
+                    &sheet.hidden_row_heights,
+                    &sheet.format,
+                    &sheet.col_styles,
+                    &sheet.row_styles,
+                    &sheet.merges,
+                    (
+                        &self.model.styles.fonts,
+                        &self.model.styles.fills,
+                        &self.model.styles.borders,
+                        &self.model.styles.cell_xfs,
+                        &self.model.styles.num_fmts,
+                    ),
+                )
+            )
+            .hash(&mut hasher);
             for (at, cell) in sheet.iter_cells() {
                 (at.row, at.col).hash(&mut hasher);
                 format!("{:?}{:?}", cell.value, cell.formula).hash(&mut hasher);
@@ -111,7 +157,8 @@ impl Workbook {
         }
         match baseline {
             Some(baseline) => {
-                let mut found = ooxml_edit::changed_since(&problems, &units, &baseline, unit_of);
+                let mut found =
+                    ooxml_edit::changed_since_by(&problems, &units, &baseline, unit_of, same_place);
                 for problem in &mut found {
                     if let ProblemKind::FormulaError { code } = &problem.kind
                         && !problem.preexisting
@@ -194,6 +241,7 @@ impl Workbook {
                 let DrawCmd::Text {
                     text,
                     font_size,
+                    x,
                     clip,
                     align,
                     bold,
@@ -213,10 +261,30 @@ impl Workbook {
                 if *ghost || *chart || rotation_deg.is_some() || *stacked || text.is_empty() {
                     continue;
                 }
-                let at = CellRef::new(
-                    geometry.row_at_y(viewport.y + clip.y + 0.5),
-                    geometry.col_at_x(viewport.x + clip.x + 0.5),
-                );
+                let row = geometry.row_at_y(viewport.y + clip.y + 0.5);
+                let anchored = |x: f32| geometry.col_at_x(viewport.x + x);
+                let col = match align {
+                    xlsx_render::Align::Left => anchored(*x + 0.5),
+                    xlsx_render::Align::Right => anchored(*x - 0.5),
+                    xlsx_render::Align::Center => anchored(*x),
+                };
+                let at = if sheet_ref
+                    .cell(CellRef::new(row, col))
+                    .is_some_and(|cell| !matches!(cell.value, CellValue::Empty))
+                {
+                    CellRef::new(row, col)
+                } else {
+                    let first = geometry.col_at_x(viewport.x + clip.x + 0.5);
+                    let last = geometry.col_at_x(viewport.x + clip.x + clip.w - 0.5);
+                    (first..=last)
+                        .map(|col| CellRef::new(row, col))
+                        .find(|at| {
+                            sheet_ref
+                                .cell(*at)
+                                .is_some_and(|cell| !matches!(cell.value, CellValue::Empty))
+                        })
+                        .unwrap_or(CellRef::new(row, col))
+                };
                 let anchor = XlsxAnchor::Cell {
                     sheet: identity.clone(),
                     a1: at.to_a1(),

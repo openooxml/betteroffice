@@ -139,3 +139,107 @@ fn checking_leaves_the_version_alone_and_unknown_versions_are_refused() {
         Error::Check(CheckError::UnknownVersion { .. })
     ));
 }
+
+fn cell(a1: &str) -> CellRef {
+    CellRef::parse_a1(a1).unwrap()
+}
+
+fn hashed_money(workbook: &mut Workbook, at: &str, input: &str) {
+    let options = CalculationOptions::default();
+    workbook
+        .edit_cell(SheetId(0), cell(at), input, options)
+        .unwrap();
+    workbook
+        .set_range_number_format(
+            SheetId(0),
+            CellRange::new(cell(at), cell(at)),
+            NumberFormatMutation::Custom {
+                pattern: "$#,##0.00".into(),
+            },
+            options,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_right_aligned_spill_names_the_cell_that_holds_the_text() {
+    let mut workbook = workbook();
+    let options = CalculationOptions::default();
+    workbook
+        .edit_cell(SheetId(0), cell("A1"), "x", options)
+        .unwrap();
+    workbook
+        .edit_cell(
+            SheetId(0),
+            cell("D1"),
+            "A long label that cannot fit in the free columns to its left",
+            options,
+        )
+        .unwrap();
+    workbook
+        .patch_range_style(
+            SheetId(0),
+            CellRange::new(cell("D1"), cell("D1")),
+            betteroffice_xlsx::StylePatch {
+                horizontal_alignment: Some(betteroffice_xlsx::HorizontalAlignment::Right),
+                ..Default::default()
+            },
+            options,
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::TextCutOff);
+    assert_eq!(a1(&found[0].anchor), "D1");
+}
+
+#[test]
+fn a_narrower_column_reports_the_hashes_it_already_had() {
+    let mut workbook = workbook();
+    hashed_money(&mut workbook, "B7", "12345678901");
+    let before = workbook.version();
+    assert_eq!(workbook.check(CheckScope::All).unwrap().len(), 1);
+    workbook
+        .apply_ops(
+            vec![Op::SetColWidth {
+                sheet: SheetId(0),
+                col: 1,
+                width: Some(3.0),
+            }],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::ChangedSince(before)).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::CellShowsHashes);
+    assert!(found[0].preexisting);
+}
+
+#[test]
+fn renaming_a_sheet_does_not_make_old_errors_new() {
+    let mut workbook = workbook();
+    let options = CalculationOptions::default();
+    workbook
+        .edit_cell(SheetId(0), cell("A1"), "=1/0", options)
+        .unwrap();
+    let before = workbook.version();
+    assert_eq!(workbook.check(CheckScope::All).unwrap().len(), 1);
+    workbook
+        .apply_ops(
+            vec![Op::RenameSheet {
+                sheet: SheetId(0),
+                name: "Renamed".into(),
+            }],
+            options,
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::ChangedSince(before)).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].kind,
+        ProblemKind::FormulaError {
+            code: "#DIV/0!".into()
+        }
+    );
+    assert!(found[0].preexisting);
+}
