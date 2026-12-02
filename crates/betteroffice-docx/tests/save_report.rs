@@ -1,4 +1,10 @@
-use betteroffice_docx::{Document, DroppedStructure, SaveOptions, SaveReport};
+// `structure_dropped` is deprecated; these tests pin that it keeps its meaning.
+#![allow(deprecated)]
+
+use betteroffice_docx::{
+    Document, Dropped, DroppedStructure, EditRequest, PartOutcomes, SaveOptions, SaveReport,
+};
+use serde_json::json;
 
 const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n";
 const NAMESPACES: &str = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14""#;
@@ -86,6 +92,7 @@ fn assert_nothing_reported(report: &SaveReport) {
         report.structure_dropped
     );
     assert!(!report.whole_model_write);
+    assert_eq!(report.dropped, Dropped::Nothing);
 }
 
 fn assert_whole_model_write(report: &SaveReport) {
@@ -178,6 +185,15 @@ fn a_model_edit_that_drops_a_smart_tag_does_not_report_nothing_dropped() {
         "the save dropped w:smartTag and reported nothing dropped: {:?}",
         report.structure_dropped
     );
+    assert!(
+        report
+            .dropped
+            .part(MAIN)
+            .and_then(|loss| loss.element("w:smartTag"))
+            .is_some(),
+        "{:?}",
+        report.dropped
+    );
 }
 
 #[test]
@@ -247,4 +263,284 @@ fn a_whole_write_in_the_save_plan_reports_the_structure_it_drops() {
             (1, "0000000B", "Tagged", &custom_xml[..]),
         ]
     );
+    let main = report.dropped.part(MAIN).expect("the main part's losses");
+    let places: Vec<(u32, Option<&str>)> = main
+        .places
+        .iter()
+        .map(|place| (place.ordinal, place.id.as_deref()))
+        .collect();
+    assert_eq!(places, [(0, Some("0000000A")), (1, Some("0000000B"))]);
+    assert!(main.element("w:smartTag").is_some(), "{main:?}");
+    assert!(main.element("w:customXml").is_some(), "{main:?}");
+}
+
+const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const FOOTER: &str = "word/footer1.xml";
+const COMMENTS: &str = "word/comments.xml";
+const COMMENTS_EXTENDED: &str = "word/commentsExtended.xml";
+const RICH_NAMESPACES: &str = concat!(
+    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+    r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,
+    r#"xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" "#,
+    r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" "#,
+    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
+    r#"mc:Ignorable="w14 w15 wps""#
+);
+const TEXT_FILL: &str =
+    "<w14:textFill><w14:solidFill><w14:srgbClr w14:val=\"FF0000\"/></w14:solidFill></w14:textFill>";
+
+/// A text effect, a fallback, a comment with `commentsExtended` and a footer.
+fn rich_docx() -> Vec<u8> {
+    rich_docx_with(true)
+}
+
+/// [`rich_docx`], without the comment when `comments` is false.
+fn rich_docx_with(comments: bool) -> Vec<u8> {
+    let commented = r#"<w:p w14:paraId="1A000003" w14:textId="2B000003"><w:commentRangeStart w:id="0"/><w:r><w:t>Commented</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#;
+    let body = [
+        format!(
+            r#"<w:p w14:paraId="1A000001" w14:textId="2B000001"><w:r><w:rPr>{TEXT_FILL}</w:rPr><w:t>Filled</w:t></w:r></w:p>"#
+        ),
+        r#"<w:p w14:paraId="1A000002" w14:textId="2B000002"><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:t>Choice</w:t></mc:Choice><mc:Fallback><w:t>Fallback</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>"#.to_owned(),
+        if comments { commented } else { "" }.to_owned(),
+        r#"<w:p w14:paraId="1A000004" w14:textId="2B000004"><w:r><w:t>Plain paragraph</w:t></w:r></w:p>"#.to_owned(),
+    ]
+    .concat();
+    let declaration = DECLARATION;
+    let comment_types = concat!(
+        r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#,
+        r#"<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/>"#,
+    );
+    let comment_relationships = concat!(
+        r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#,
+        r#"<Relationship Id="rIdCommentsEx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#,
+    );
+    let (comment_types, comment_relationships) = if comments {
+        (comment_types, comment_relationships)
+    } else {
+        ("", "")
+    };
+    let mut parts = vec![
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>{comment_types}</Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>{comment_relationships}</Relationships>"#
+            ),
+        ),
+        (
+            MAIN,
+            format!(
+                r#"{declaration}<w:document {RICH_NAMESPACES}><w:body>{body}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#
+            ),
+        ),
+        (
+            FOOTER,
+            format!(
+                r#"{declaration}<w:ftr {RICH_NAMESPACES}><w:p w14:paraId="1C000001" w14:textId="2D000001"><w:r><w:rPr>{TEXT_FILL}</w:rPr><w:t>Footer</w:t></w:r></w:p></w:ftr>"#
+            ),
+        ),
+    ];
+    if comments {
+        parts.push((
+            COMMENTS,
+            format!(
+                r#"{declaration}<w:comments {RICH_NAMESPACES}><w:comment w:id="0" w:author="Ada" w:date="2025-01-01T00:00:00Z" w:initials="A"><w:p w14:paraId="1E000001" w14:textId="2F000001"><w:r><w:rPr>{TEXT_FILL}</w:rPr><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#
+            ),
+        ));
+        parts.push((
+            COMMENTS_EXTENDED,
+            format!(
+                r#"{declaration}<w15:commentsEx {RICH_NAMESPACES}><w15:commentEx w15:paraId="1E000001" w15:done="0"/></w15:commentsEx>"#
+            ),
+        ));
+    }
+    ooxml_opc::rezip_parts(
+        &parts
+            .into_iter()
+            .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+}
+
+fn part_names(package: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = ooxml_opc::unzip_parts(package)
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    names.sort();
+    names
+}
+
+/// Asserts `report` patched exactly `word/document.xml` and lost nothing.
+fn assert_one_part_patched(source: &[u8], report: &SaveReport) {
+    assert!(!report.whole_model_write);
+    let identical: Vec<String> = part_names(source)
+        .into_iter()
+        .filter(|name| name != MAIN)
+        .collect();
+    assert_eq!(
+        report.parts,
+        PartOutcomes {
+            identical,
+            patched: vec![MAIN.to_owned()],
+            ..PartOutcomes::default()
+        }
+    );
+    assert_eq!(report.dropped, Dropped::Nothing);
+}
+
+fn loss(report: &SaveReport, part: &str, name: &str) -> (String, u32, u32) {
+    let loss = report
+        .dropped
+        .part(part)
+        .and_then(|loss| loss.element(name))
+        .unwrap_or_else(|| panic!("{part} does not report {name} lost: {:#?}", report.dropped));
+    (loss.namespace.clone(), loss.before, loss.after)
+}
+
+#[test]
+fn an_unedited_rich_save_keeps_every_part_identical() {
+    let source = rich_docx();
+    let report = report_of(&Document::open(&source).unwrap());
+    assert_eq!(report.bytes, source);
+    assert_eq!(report.parts, PartOutcomes::identical(part_names(&source)));
+    assert_eq!(report.dropped, Dropped::Nothing);
+    assert!(!report.whole_model_write);
+}
+
+#[test]
+fn a_whole_model_write_reports_each_part_and_what_it_lost() {
+    let source = rich_docx();
+    let mut document = Document::open(&source).unwrap();
+    document.model_mut();
+    let report = report_of(&document);
+
+    assert!(report.whole_model_write);
+    assert_eq!(report.parts.identical, ["_rels/.rels", COMMENTS]);
+    assert_eq!(
+        report.parts.rewritten,
+        [
+            "[Content_Types].xml",
+            "word/_rels/document.xml.rels",
+            COMMENTS_EXTENDED,
+            MAIN,
+            FOOTER,
+        ]
+    );
+    assert_eq!(
+        report.parts.added,
+        ["word/commentsExtensible.xml", "word/commentsIds.xml"]
+    );
+    assert!(report.parts.patched.is_empty() && report.parts.removed.is_empty());
+
+    let Dropped::Found { parts, unchecked } = &report.dropped else {
+        panic!(
+            "a whole write that lost structure reported {:?}",
+            report.dropped
+        );
+    };
+    assert!(unchecked.is_empty(), "{unchecked:?}");
+    let lossy: Vec<&str> = parts.iter().map(|loss| loss.part.as_str()).collect();
+    assert_eq!(lossy, [MAIN, FOOTER]);
+    assert_eq!(loss(&report, MAIN, "w14:textFill"), (W14.to_owned(), 1, 0));
+    assert_eq!(
+        loss(&report, MAIN, "mc:AlternateContent"),
+        (MC.to_owned(), 1, 0)
+    );
+    assert_eq!(loss(&report, MAIN, "mc:Fallback"), (MC.to_owned(), 1, 0));
+    assert_eq!(
+        loss(&report, FOOTER, "w14:textFill"),
+        (W14.to_owned(), 1, 0)
+    );
+    let attribute = report
+        .dropped
+        .part(MAIN)
+        .unwrap()
+        .attribute("w14:val")
+        .unwrap();
+    assert_eq!((attribute.before, attribute.after), (1, 0));
+    assert!(
+        report.structure_dropped.is_none(),
+        "the deprecated field keeps its meaning"
+    );
+}
+
+#[test]
+fn a_whole_model_write_that_rewrites_comments_checks_them() {
+    let source = rich_docx();
+    let mut document = Document::open(&source).unwrap();
+    document.model_mut().body.comments.as_mut().unwrap()[0].author = "Grace".to_owned();
+    let report = report_of(&document);
+
+    assert!(report.whole_model_write);
+    assert!(
+        report.parts.rewritten.iter().any(|part| part == COMMENTS),
+        "{:?}",
+        report.parts
+    );
+    assert!(
+        report
+            .parts
+            .rewritten
+            .iter()
+            .any(|part| part == COMMENTS_EXTENDED)
+    );
+    assert_eq!(
+        loss(&report, COMMENTS, "w14:textFill"),
+        (W14.to_owned(), 1, 0)
+    );
+    assert!(
+        report.dropped.part(COMMENTS_EXTENDED).is_none(),
+        "{:#?}",
+        report.dropped
+    );
+}
+
+#[test]
+fn a_session_save_of_one_paragraph_patches_only_the_main_part() {
+    // The native session save refuses a package with comments.
+    let source = rich_docx_with(false);
+    let mut document = Document::open(&source).unwrap();
+    let request = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": "1A000004" },
+            "at": "end",
+            "text": " typed",
+        }],
+    });
+    let request = EditRequest::from_json(&request.to_string())
+        .unwrap()
+        .unwrap();
+    assert!(document.apply_edits(&request).unwrap().unwrap().applied);
+    let report = report_of(&document);
+    assert_one_part_patched(&source, &report);
+    assert!(saved_main_part(&report.bytes).contains("Plain paragraph typed"));
+}
+
+#[test]
+fn a_logged_edit_of_one_paragraph_patches_only_the_main_part() {
+    let source = rich_docx();
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000004", "Plain edited")
+        .unwrap();
+    let report = report_of(&document);
+    assert_one_part_patched(&source, &report);
+    assert!(saved_main_part(&report.bytes).contains("Plain edited"));
 }
