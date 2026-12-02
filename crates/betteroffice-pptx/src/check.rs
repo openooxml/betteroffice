@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
+use pptx_edit::ShapeSnapshot;
 use pptx_edit::structured::PptxAnchor;
 use pptx_parse::ShapeNode;
 use pptx_render::{Primitive, RenderedSlide, Transform};
@@ -182,7 +183,7 @@ impl Presentation {
         out: &mut Vec<Problem>,
     ) -> Result<()> {
         let snapshot = self.snapshot()?;
-        let live: Vec<&str> = snapshot
+        let current: Vec<&str> = snapshot
             .slides
             .iter()
             .filter_map(|slide| slide.source_part_path.as_deref())
@@ -200,55 +201,54 @@ impl Presentation {
                 continue;
             };
             let relationships = package.relationships.get(&model.part_path);
+            let mut source: HashMap<u32, &pptx_parse::Shape> = HashMap::new();
             let mut nodes: Vec<&ShapeNode> = model.shapes.iter().collect();
             while let Some(node) = nodes.pop() {
                 match node {
                     ShapeNode::Group(group) => nodes.extend(group.children.iter()),
                     ShapeNode::Shape(shape) => {
-                        let Some(text) = &shape.text else { continue };
-                        let broken = text
-                            .paragraphs
-                            .iter()
-                            .flat_map(|paragraph| &paragraph.runs)
-                            .filter(|run| {
-                                run.properties.hyperlink_action.as_deref()
-                                    == Some("ppaction://hlinksldjump")
-                            })
-                            .filter_map(|run| run.properties.hyperlink_relationship_id.as_deref())
-                            .any(|id| {
-                                relationships
-                                    .and_then(|all| all.iter().find(|found| found.id == id))
-                                    .and_then(|found| found.resolved_target.as_deref())
-                                    .is_none_or(|target| !live.contains(&target))
-                            });
-                        if !broken {
-                            continue;
-                        }
-                        let shape_id = slide
-                            .shapes
-                            .iter()
-                            .find(|candidate| candidate.source_id == shape.base.id)
-                            .map(|candidate| candidate.id.clone());
-                        let anchor = match shape_id {
-                            Some(shape_id) => PptxAnchor::Shape {
-                                slide_id: slide_ids[index].clone(),
-                                shape_id,
-                            },
-                            None => PptxAnchor::Slide {
-                                slide_id: slide_ids[index].clone(),
-                            },
-                        };
-                        out.push(
-                            Problem::new(
-                                ProblemKind::BrokenLink,
-                                anchor,
-                                Severity::Warning,
-                                "a link jumps to a slide the deck does not have",
-                            )
-                            .page(index as u32 + 1),
-                        );
+                        source.insert(shape.base.id, shape);
                     }
                     _ => {}
+                }
+            }
+            let mut live: Vec<&ShapeSnapshot> = slide.shapes.iter().collect();
+            while let Some(candidate) = live.pop() {
+                live.extend(candidate.children.iter());
+                let Some(text) = source
+                    .get(&candidate.source_id)
+                    .and_then(|shape| shape.text.as_ref())
+                else {
+                    continue;
+                };
+                let broken = text
+                    .paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.runs)
+                    .filter(|run| {
+                        run.properties.hyperlink_action.as_deref()
+                            == Some("ppaction://hlinksldjump")
+                    })
+                    .filter_map(|run| run.properties.hyperlink_relationship_id.as_deref())
+                    .any(|id| {
+                        relationships
+                            .and_then(|all| all.iter().find(|found| found.id == id))
+                            .and_then(|found| found.resolved_target.as_deref())
+                            .is_none_or(|target| !current.contains(&target))
+                    });
+                if broken {
+                    out.push(
+                        Problem::new(
+                            ProblemKind::BrokenLink,
+                            PptxAnchor::Shape {
+                                slide_id: slide_ids[index].clone(),
+                                shape_id: candidate.id.clone(),
+                            },
+                            Severity::Warning,
+                            "a link jumps to a slide the deck does not have",
+                        )
+                        .page(index as u32 + 1),
+                    );
                 }
             }
         }

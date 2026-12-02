@@ -210,9 +210,8 @@ fn an_unchecked_version_is_refused() {
     ));
 }
 
-#[test]
-fn a_link_to_a_missing_slide_is_reported() {
-    let presentation = patched(|name, bytes| {
+fn broken_link_deck() -> Presentation {
+    patched(|name, bytes| {
         match name {
         "ppt/slides/slide1.xml" => Some(
             String::from_utf8(bytes)
@@ -235,7 +234,12 @@ fn a_link_to_a_missing_slide_is_reported() {
         ),
         _ => Some(bytes),
     }
-    });
+    })
+}
+
+#[test]
+fn a_link_to_a_missing_slide_is_reported() {
+    let presentation = broken_link_deck();
     let (_, title) = shape_named(&presentation, 0, "Title");
     let problems = presentation.check(CheckScope::All).unwrap();
     assert!(
@@ -378,6 +382,29 @@ fn a_picture_over_the_title_is_reported() {
     let problems = presentation.check(CheckScope::All).unwrap();
     assert!(
         on(&problems, ProblemKind::OverlapsTitle, &picture),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_removed_shape_no_longer_reports_its_broken_link() {
+    let presentation = broken_link_deck();
+    let (slide, title) = shape_named(&presentation, 0, "Title");
+    assert!(
+        presentation
+            .check(CheckScope::All)
+            .unwrap()
+            .iter()
+            .any(|problem| problem.kind == ProblemKind::BrokenLink)
+    );
+    presentation
+        .remove_shape(&EditCtx::local("check"), &slide, &title)
+        .unwrap();
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        !problems
+            .iter()
+            .any(|problem| problem.kind == ProblemKind::BrokenLink),
         "{problems:?}"
     );
 }
