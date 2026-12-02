@@ -459,6 +459,7 @@ fn refuse_deferrals(
                     kind: deferral.kind.clone(),
                 });
             }
+            Some(_) if deferral.block => {}
             Some(_)
                 if deferral.family == ProjectionFamily::Fields
                     && RETAINED_SOURCE_KINDS.contains(&deferral.kind.as_str()) => {}

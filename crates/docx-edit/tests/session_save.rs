@@ -138,6 +138,7 @@ fn typing_splices_only_the_edited_paragraph() {
     let source_xml = document_xml(&source);
     let root = |xml: &str| xml[..xml.find("<w:body>").unwrap()].to_owned();
     assert_eq!(root(&xml), root(&source_xml));
+    eprintln!("{}", session.paragraphs("body").unwrap());
     assert!(xml.contains("Epsilon typed plain"));
     assert!(xml.contains(&body().replace("Epsilon plain", "Epsilon typed plain")));
     let census = |parts: &BTreeMap<String, Vec<u8>>| {
@@ -480,4 +481,92 @@ fn refuses_merging_fields_into_a_paragraph_without_them() {
         .merge_paragraphs("body", &delta, None, None)
         .unwrap();
     refuses_an_unsourced("unsourcedField", &session);
+}
+
+#[test]
+fn typing_after_an_untouched_table_keeps_the_table() {
+    let source = package(&body().replacen(
+        "Gamma bold</w:t></w:r></w:p>",
+        &format!("Gamma bold</w:t></w:r></w:p>{TWO_CELL_TABLE}"),
+        1,
+    ));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 9, "typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+
+    assert!(xml.contains(&format!("{TWO_CELL_TABLE}<w:p")));
+    assert!(xml.contains("Epsilon typed plain"));
+    assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
+}
+
+#[test]
+fn refuses_typing_beside_a_shape_after_an_untouched_table() {
+    let session = open(&package(&body_with_table()));
+    let beta = key(&session, "body", "Beta");
+    session
+        .insert_text("body", &beta, 5, " still", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "shape"
+    ));
+}
+
+#[test]
+fn splitting_the_paragraph_after_a_table_keeps_the_table_before_both_halves() {
+    let session = open(&package(&body().replacen(
+        "Gamma bold</w:t></w:r></w:p>",
+        &format!("Gamma bold</w:t></w:r></w:p>{TWO_CELL_TABLE}"),
+        1,
+    )));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .split_paragraph("body", &epsilon, 9, None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+
+    let table = xml.find(TWO_CELL_TABLE).unwrap();
+    let (first, second) = (xml.find("Epsilon").unwrap(), xml.find("plain").unwrap());
+    assert!(table < first && first < second, "{xml}");
+}
+
+#[test]
+fn typing_after_an_untouched_content_control_keeps_it() {
+    let control = r#"<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent><w:p w14:paraId="1A000020"><w:r><w:t>Inside control</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let source = package(&body().replacen(
+        "Gamma bold</w:t></w:r></w:p>",
+        &format!("Gamma bold</w:t></w:r></w:p>{control}"),
+        1,
+    ));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 9, "typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+
+    assert!(xml.contains(&format!("{control}<w:p")));
+    assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
+}
+
+#[test]
+fn typing_after_a_body_level_bookmark_keeps_it() {
+    let marker = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:bookmarkEnd w:id="9"/>"#;
+    let source = package(&body().replacen(
+        "Gamma bold</w:t></w:r></w:p>",
+        &format!("Gamma bold</w:t></w:r></w:p>{marker}"),
+        1,
+    ));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 8, "typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+
+    assert!(xml.contains(&format!("{marker}<w:p")));
+    assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
 }

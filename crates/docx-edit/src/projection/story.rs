@@ -244,13 +244,20 @@ fn retain_container(
     kind: &str,
     source: Option<&BlockContent>,
 ) -> Lowered {
-    story.defer_here(family, kind);
     match source {
-        Some(source) => Lowered::Blocks(StoryProjection {
-            blocks: vec![source.clone()],
-            ..StoryProjection::default()
-        }),
-        None => Lowered::Deferred,
+        Some(source) => {
+            story
+                .result
+                .defer_block(family, kind, story.id, Some(story.state.paragraph_index));
+            Lowered::Blocks(StoryProjection {
+                blocks: vec![source.clone()],
+                ..StoryProjection::default()
+            })
+        }
+        None => {
+            story.defer_here(family, kind);
+            Lowered::Deferred
+        }
     }
 }
 
@@ -695,7 +702,7 @@ impl RawBlocks {
             };
             story
                 .result
-                .defer(ProjectionFamily::Markers, kind, story.id, paragraph);
+                .defer_block(ProjectionFamily::Markers, kind, story.id, paragraph);
             story.result.blocks.push(block);
         }
     }

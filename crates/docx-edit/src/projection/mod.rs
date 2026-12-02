@@ -150,6 +150,9 @@ pub struct ProjectionDeferral {
     pub kind: String,
     pub story_id: String,
     pub paragraph: Option<usize>,
+    /// Set for a source block kept verbatim before `paragraph`, not content inside it.
+    #[serde(skip)]
+    pub block: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -186,7 +189,21 @@ impl StoryProjection {
             kind: kind.to_owned(),
             story_id: story_id.to_owned(),
             paragraph,
+            block: false,
         });
+    }
+
+    fn defer_block(
+        &mut self,
+        family: ProjectionFamily,
+        kind: &str,
+        story_id: &str,
+        paragraph: Option<usize>,
+    ) {
+        self.defer(family, kind, story_id, paragraph);
+        if let Some(deferral) = self.deferred.last_mut() {
+            deferral.block = true;
+        }
     }
 
     fn append(&mut self, mut child: Self) {
@@ -1632,6 +1649,7 @@ mod tests {
                 kind: kind.to_owned(),
                 story_id: "body".to_owned(),
                 paragraph: Some(0),
+                block: kind == "rawBlock",
             }));
         }
     }
@@ -1677,6 +1695,7 @@ mod tests {
                 kind: kind.to_owned(),
                 story_id: "body".to_owned(),
                 paragraph: Some(0),
+                block: false,
             }));
         }
     }
