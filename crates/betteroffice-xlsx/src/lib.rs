@@ -33,6 +33,7 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+pub use ooxml_edit::{DryRunOptions, StepOutcome, TextChange};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -61,6 +62,7 @@ pub use types::{
 };
 #[doc(hidden)]
 pub use workbook::PeerHydration;
+pub use workbook::batch::dry_run::{DryCalculation, DryRun, DryRunOutcome, NewError};
 pub use workbook::batch::{
     CalculationRequest, CellGuard, DocumentVersion, EditApplication, EditCalculation, EditFailure,
     EditFailureCode, EditHistory, EditOperation, EditOutcome, EditPreview, EditReceipt,

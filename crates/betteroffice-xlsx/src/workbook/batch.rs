@@ -38,6 +38,8 @@ pub use ooxml_edit::EditHistory;
 pub use ooxml_edit::{DocumentVersion, EditFailureCode, EditSource, MAX_REQUEST_BYTES};
 use ooxml_edit::{MAX_STAGING_BYTES, MAX_STEPS};
 
+pub(crate) mod dry_run;
+
 /// Most target and guard cells one batch may address.
 const MAX_CELL_VISITS: u64 = 100_000;
 /// Most UTF-16 units of inputs, formulas and guard text one batch may carry.
@@ -169,6 +171,9 @@ pub enum EditOperation {
         match_case: bool,
         #[serde(default, skip_serializing_if = "ReplaceWithin::is_sheet")]
         within: ReplaceWithin,
+        /// Refuse the batch when more cells than this match.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_matches: Option<u32>,
     },
 }
 
@@ -991,6 +996,7 @@ impl Workbook {
                 look_in,
                 match_case,
                 within,
+                max_matches,
                 ..
             } => {
                 let sheet_ref = &self.model.sheets[resolved.sheet.0 as usize];
@@ -1131,6 +1137,14 @@ impl Workbook {
                     {
                         states.push((cell, state, format));
                     }
+                }
+                if let Some(max) = *max_matches
+                    && stats.matched > max
+                {
+                    return Err(at(
+                        EditFailureCode::LimitExceeded,
+                        ooxml_edit::too_many_matches(index, stats.matched, max),
+                    ));
                 }
                 stats.replaced = states.len() as u32;
                 replace = Some(stats);
