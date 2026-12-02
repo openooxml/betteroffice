@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use betteroffice_fonts::LastResortOffice;
+use std::collections::BTreeMap;
+
+use betteroffice_fonts::{
+    FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
+    resolve_metric_compat_family,
+};
 use xlsx_raster::RasterFonts;
 use xlsx_render::{DisplayList, DrawCmd};
 
@@ -24,7 +29,19 @@ pub(crate) struct FontRegistry {
     application: Vec<ApplicationFont>,
     source: HashMap<(String, bool, bool), Arc<[u8]>>,
     resolved: HashSet<(String, bool, bool, Vec<String>)>,
+    stand_ins: HashMap<(String, bool, bool), StandIn>,
+    runs: BTreeMap<(String, bool, bool), u32>,
 }
+
+/// The family the raster draws a requested one with, when it is another.
+struct StandIn {
+    requested: String,
+    used: String,
+    reason: SubstitutionReason,
+}
+
+/// The family the raster crate embeds and draws with when no face covers a run.
+const EMBEDDED_FAMILY: &str = "Carlito";
 
 impl Workbook {
     pub fn register_font(
@@ -77,14 +94,61 @@ impl Workbook {
         registry.fonts = fonts;
         registry.source.clear();
         registry.resolved.clear();
+        registry.stand_ins.clear();
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn raster_fonts(
         &self,
         display: &DisplayList,
     ) -> Result<MutexGuard<'_, FontRegistry>> {
+        self.raster_fonts_with(display, FontPolicy::Fallback)
+    }
+
+    /// Every family the workbook's cells and styles reference, with the scripts
+    /// of the text set in each, so a host can register faces before rendering.
+    pub fn fonts_used(&self) -> Vec<betteroffice_fonts::FontNeed> {
+        let model = self.model();
+        let styles = &model.styles;
+        let default_family = styles
+            .fonts
+            .first()
+            .and_then(|font| font.name.as_deref())
+            .unwrap_or("Calibri");
+        let mut entries: Vec<(String, Vec<String>)> = styles
+            .fonts
+            .iter()
+            .filter_map(|font| font.name.clone())
+            .map(|family| (family, Vec::new()))
+            .collect();
+        entries.push((default_family.to_owned(), Vec::new()));
+        for sheet in &model.sheets {
+            for (_, cell) in sheet.iter_cells() {
+                let family = cell
+                    .style
+                    .and_then(|style| styles.font_for(style))
+                    .and_then(|font| font.name.as_deref())
+                    .unwrap_or(default_family);
+                let scripts = match &cell.value {
+                    xlsx_model::CellValue::Text { value } => {
+                        ooxml_text::paragraph_scripts_with_han_fallback([value.as_str()], false)
+                    }
+                    _ => Vec::new(),
+                };
+                entries.push((family.to_owned(), scripts));
+            }
+        }
+        betteroffice_fonts::FontNeed::merge(entries)
+    }
+
+    pub(crate) fn raster_fonts_with(
+        &self,
+        display: &DisplayList,
+        policy: FontPolicy,
+    ) -> Result<MutexGuard<'_, FontRegistry>> {
         let mut registry = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        registry.runs.clear();
         for command in &display.commands {
             let DrawCmd::Text {
                 font_family,
@@ -102,9 +166,17 @@ impl Workbook {
                 let text = &text[piece.range.clone()];
                 (&piece.font_family, piece.bold, piece.italic, text)
             });
-            for (font_family, bold, italic, text) in std::iter::once(own).chain(runs) {
+            for (index, (font_family, bold, italic, text)) in
+                std::iter::once(own).chain(runs).enumerate()
+            {
                 let family = font_family.as_deref().unwrap_or("Calibri");
                 let requested = primary_family(family);
+                if index > 0 || pieces.is_empty() {
+                    *registry
+                        .runs
+                        .entry((requested.trim().to_lowercase(), bold, italic))
+                        .or_insert(0) += 1;
+                }
                 let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
                 let key = (family.trim().to_lowercase(), bold, italic, scripts.clone());
                 if registry.resolved.contains(&key) {
@@ -117,6 +189,43 @@ impl Workbook {
                     &scripts,
                     LastResortOffice::Word,
                 );
+                let supplied = registry
+                    .application
+                    .iter()
+                    .any(|font| font.family.trim().eq_ignore_ascii_case(requested.trim()));
+                if !supplied {
+                    let stand_in = match faces.first() {
+                        None if policy == FontPolicy::Strict => {
+                            return Err(Error::FontUnavailable {
+                                family: requested.trim().to_owned(),
+                            });
+                        }
+                        None => Some((EMBEDDED_FAMILY.to_owned(), SubstitutionReason::Fallback)),
+                        Some(face) if face.family.eq_ignore_ascii_case(requested.trim()) => None,
+                        Some(face) => {
+                            let metric = resolve_metric_compat_family(requested)
+                                .is_some_and(|family| family.eq_ignore_ascii_case(&face.family));
+                            Some((
+                                face.family.clone(),
+                                if metric {
+                                    SubstitutionReason::MetricCompatible
+                                } else {
+                                    SubstitutionReason::Fallback
+                                },
+                            ))
+                        }
+                    };
+                    if let Some((used, reason)) = stand_in {
+                        registry
+                            .stand_ins
+                            .entry((requested.trim().to_lowercase(), bold, italic))
+                            .or_insert_with(|| StandIn {
+                                requested: requested.trim().to_owned(),
+                                used,
+                                reason,
+                            });
+                    }
+                }
                 for face in faces {
                     if registry.fonts.registration_count() >= MAX_FONT_REGISTRATIONS {
                         break;
@@ -275,6 +384,26 @@ pub(crate) fn supplied_fonts(
 impl FontRegistry {
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
+    }
+
+    /// The stand-ins the last resolved display list drew, one per requested family and stand-in.
+    pub(crate) fn substitutions(&self) -> Vec<FontSubstitution> {
+        let mut merged: BTreeMap<(String, String), FontSubstitution> = BTreeMap::new();
+        for (key, runs) in &self.runs {
+            let Some(stand_in) = self.stand_ins.get(key) else {
+                continue;
+            };
+            merged
+                .entry((key.0.clone(), stand_in.used.clone()))
+                .and_modify(|entry| entry.runs = entry.runs.saturating_add(*runs))
+                .or_insert_with(|| FontSubstitution {
+                    requested: stand_in.requested.clone(),
+                    used: stand_in.used.clone(),
+                    reason: stand_in.reason,
+                    runs: *runs,
+                });
+        }
+        merged.into_values().collect()
     }
 }
 
