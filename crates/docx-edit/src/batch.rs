@@ -759,6 +759,8 @@ struct Planned {
     /// Fills the copy of the step's control that another story reading its part holds; it
     /// has no preview or receipt of its own.
     companion: bool,
+    /// The text a text step replaces and the text it writes in its place.
+    text_change: Option<(String, String)>,
 }
 
 impl Planned {
@@ -1297,6 +1299,14 @@ fn plan_selection<T: ReadTxn>(
         Ok((raw_start, raw_end))
     };
     let selected = selection.text();
+    let written = match replacement {
+        Replacement::Insert(..) | Replacement::Text(_) | Replacement::Rich(_) => inserted.concat(),
+        Replacement::Delete => String::new(),
+    };
+    let replaced = match replacement {
+        Replacement::Insert(..) => String::new(),
+        _ => selected.clone(),
+    };
     let (start, end) = (selection.start, selection.end);
     let (claims, effect, shape) = match replacement {
         Replacement::Insert(_, edge) => {
@@ -1407,6 +1417,7 @@ fn plan_selection<T: ReadTxn>(
         }
     };
     Ok(Planned {
+        text_change: Some((replaced, written)),
         index,
         story,
         target: resolved,
@@ -1513,6 +1524,7 @@ fn plan_insert_paragraphs<T: ReadTxn>(
     }
     let count = records.len() as u32;
     Ok(Planned {
+        text_change: None,
         index,
         story: target.story.clone(),
         target: requested,
@@ -1809,6 +1821,7 @@ fn plan_delete_paragraphs<T: ReadTxn>(
         return Err(unsupported("a comment is anchored in the span", &requested));
     }
     Ok(Planned {
+        text_change: None,
         index,
         story: story_id.to_owned(),
         target: requested,
@@ -1918,6 +1931,7 @@ fn plan_style<T: ReadTxn>(
     )
     .map_err(|message| unsupported(message, &requested))?;
     Ok(Planned {
+        text_change: None,
         index,
         story: target.story.clone(),
         target: requested,
@@ -2374,6 +2388,7 @@ fn plan_inline_fill<T: ReadTxn>(
         })
     });
     Ok(Planned {
+        text_change: None,
         index: fill.index,
         story,
         target: fill.resolved,
@@ -2553,6 +2568,7 @@ fn plan_block_fill<T: ReadTxn>(
         })
     });
     Ok(Planned {
+        text_change: None,
         index: fill.index,
         story: child.to_owned(),
         target: fill.resolved,
@@ -2638,6 +2654,7 @@ fn plan_section<T: ReadTxn>(
     let append = plan.append.is_some();
     let changed = !plan.paragraphs.is_empty() || plan.final_properties.is_some();
     Ok(Planned {
+        text_change: None,
         index,
         story: "body".to_owned(),
         target: requested,
@@ -2832,6 +2849,7 @@ fn plan_format<T: ReadTxn>(
         ));
     }
     Ok(Planned {
+        text_change: None,
         index,
         story,
         target: EditTarget::Range(selection.range()),
@@ -3258,6 +3276,8 @@ fn text_range(story: &str, first: &str, start: u32, last: &str, end: u32) -> Tex
         view: EditTextView::Accepted,
     }
 }
+
+pub(crate) mod dry_run;
 
 impl EditingDoc {
     fn plan(
@@ -4315,6 +4335,7 @@ mod direct_tests {
             source: EditSource::Host,
             direct: true,
             steps: vec![Planned {
+                text_change: None,
                 index: 0,
                 story: "body".to_owned(),
                 target: EditTarget::Range(text_range("body", "p", 0, "p", 5)),

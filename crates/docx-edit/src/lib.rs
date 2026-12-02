@@ -147,6 +147,7 @@ pub mod engine;
 pub mod frame_delta;
 pub mod session;
 
+pub use batch::dry_run::DryRun;
 pub use batch::{
     DocumentVersion, EditApplication, EditFailure, EditFailureCode, EditFailureReason, EditGuard,
     EditHistory, EditOperation, EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource,
@@ -175,6 +176,7 @@ pub use list_definitions::{
     CreatedListDefinition, LIST_DEF, LIST_DEFINITIONS, ListIdentity, ListKind,
     resolve_list_identity,
 };
+pub use ooxml_edit::{DryRunOptions, StepOutcome, TextChange};
 pub use op::{Loc, LocRange, OpError, OpResult, Receipt, SplitReceipt};
 pub use ops::paragraph::{
     INDENT_STEP_TWIPS, MergeDirection, ParaAttrDelta, ParaSelector, ResolvedStyleProjection,

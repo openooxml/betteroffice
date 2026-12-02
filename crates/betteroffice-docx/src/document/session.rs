@@ -9,13 +9,17 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::serializer::S13ParagraphIds;
+use docx_parse::serializer::{
+    S13ParagraphIds, S13SaveOptions, S13SaveRequest, SerializerDeterminism,
+    write_docx_s13_parts_with_report,
+};
+use ooxml_edit::DryRunOptions;
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    part_path, plain_run_template, story_paragraph_range,
+    part_path, plain_run_template, save_report, story_paragraph_range,
 };
-use crate::{Error, Result};
+use crate::{DryRun, Error, Result, SaveOptions};
 
 /// The Yrs client the source is seeded as, which every replica of it shares.
 const SEED_CLIENT_ID: u64 = 1;
@@ -153,6 +157,80 @@ impl Document {
                     .map_err(Error::SessionSave)?;
             }
             Ok(Ok(validation))
+        })
+    }
+
+    /// What [`Document::apply_edits`] would produce, per step and story and, with
+    /// `options.save_report`, as the report a save would return, without changing the document,
+    /// its version, its history or its collaborators. Calculation is not produced.
+    pub fn dry_run(
+        &self,
+        request: &EditRequest,
+        options: &DryRunOptions,
+    ) -> Result<std::result::Result<DryRun, EditRefusal>> {
+        if let Some(refusal) = self.stale(request) {
+            return Ok(Err(refusal));
+        }
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let replica = self.replica()?;
+            let mut session_request = request.clone();
+            session_request.expect_version = replica.doc.version();
+            let mut dry = match replica.doc.dry_run(&session_request, options)? {
+                Ok(dry) => dry,
+                Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
+            };
+            dry.base_version = self.version();
+            if !dry.would_apply {
+                return Ok(Ok(self.with_report(dry, options, None)?));
+            }
+            if let Outcome::Refused(refusal) = replica.run(&SessionOp::Batch(request.clone()))? {
+                return Ok(Err(self.refusal(refusal.failure)));
+            }
+            let saved = replica
+                .doc
+                .save_docx_request(&SessionSaveOptions::default())
+                .map_err(Error::SessionSave)?;
+            Ok(Ok(self.with_report(dry, options, saved)?))
+        })
+    }
+
+    fn with_report(
+        &self,
+        dry: docx_edit::DryRun,
+        options: &DryRunOptions,
+        saved: Option<S13SaveRequest>,
+    ) -> Result<DryRun> {
+        let save_report = if !options.save_report {
+            None
+        } else if let Some(saved) = saved {
+            let determinism = SerializerDeterminism {
+                seed: self.seed.clone(),
+                now: SaveOptions::default().now,
+            };
+            let request = S13SaveRequest {
+                determinism,
+                options: S13SaveOptions::default(),
+                numbering: saved
+                    .numbering
+                    .or_else(|| Some(self.model.numbering.clone())),
+                ..saved
+            };
+            let (bytes, report) = write_docx_s13_parts_with_report(
+                request,
+                &self.original_parts,
+                Some(&self.source),
+            )?;
+            Some(save_report(bytes, report, false))
+        } else {
+            Some(self.save_report()?)
+        };
+        Ok(DryRun {
+            base_version: dry.base_version,
+            would_apply: dry.would_apply,
+            steps: dry.steps,
+            affected: dry.affected,
+            calculation: None,
+            save_report,
         })
     }
 

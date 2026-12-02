@@ -78,6 +78,9 @@ pub struct SaveReport {
     pub whole_model_write: bool,
 }
 
+/// What a batch would produce: text per step, the stories it touches and the predicted save.
+pub type DryRun = ooxml_edit::DryRun<docx_edit::EditTarget, String, ooxml_edit::Absent, SaveReport>;
+
 /// Paragraphs a save wrote as their source bytes, counted, with the first ones described.
 #[derive(Clone, Debug)]
 pub struct KeptUnchanged {
