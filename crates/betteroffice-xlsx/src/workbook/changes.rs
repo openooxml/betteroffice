@@ -294,6 +294,14 @@ fn diff(
                 continue;
             }
             let (kind, left_input, right_input) = match (left, right) {
+                (None, Some(_)) if sheet.follows_array(*position) => {
+                    derived += 1;
+                    continue;
+                }
+                (Some(_), None) if old.follows_array(*position) => {
+                    derived += 1;
+                    continue;
+                }
                 (None, Some(right)) => (ChangeItemKind::Added, None, Some(right.input())),
                 (Some(left), None) => (ChangeItemKind::Removed, Some(left.input()), None),
                 (Some(left), Some(right))
@@ -358,4 +366,61 @@ fn diff(
     }
     builder.derived(derived);
     builder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(cells: &[((u32, u32), Option<&str>, f64)], spill_end: u32) -> SheetSnap {
+        SheetSnap {
+            id: "Totals".to_owned(),
+            key: "sheet:0".to_owned(),
+            name: "Totals".to_owned(),
+            cells: cells
+                .iter()
+                .map(|(at, formula, value)| {
+                    (
+                        *at,
+                        CellSnap {
+                            formula: formula.map(str::to_owned),
+                            value: CellValue::Number { value: *value },
+                        },
+                    )
+                })
+                .collect(),
+            spills: vec![((0, 3), (0, 3), (spill_end, 3))],
+        }
+    }
+
+    fn summarise(before: SheetSnap, after: SheetSnap) -> ChangeSummary<CellAnchor> {
+        diff(
+            &Projection {
+                sheets: vec![before],
+            },
+            &Projection {
+                sheets: vec![after],
+            },
+            &SummaryOptions::default(),
+        )
+    }
+
+    #[test]
+    fn spill_followers_that_appear_or_vanish_are_derived() {
+        let one = || sheet(&[((0, 3), Some("SEQUENCE(1)"), 1.0)], 0);
+        let three = || {
+            sheet(
+                &[
+                    ((0, 3), Some("SEQUENCE(1)"), 1.0),
+                    ((1, 3), None, 2.0),
+                    ((2, 3), None, 3.0),
+                ],
+                2,
+            )
+        };
+        for summary in [summarise(one(), three()), summarise(three(), one())] {
+            assert_eq!(summary.items, vec![]);
+            assert_eq!(summary.counts.derived, 2);
+        }
+    }
 }
