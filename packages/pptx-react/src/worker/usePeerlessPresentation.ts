@@ -21,7 +21,7 @@ import { generateCollaborationClientId } from '../collaborationClientId';
 import { createCommandFrameImages, createCommandFramePainter, type CommandFrameImages } from './commandFramePainter';
 import { createLocalEchoPainter } from './localEchoPainter';
 import {
-  createPeerlessViewStore, installCoveringFrame, peerlessEchoStores,
+  createPeerlessViewStore, installCoveringFrame, peerlessEchoStores, PptxCommandRefusedError,
   type PeerlessConfirmedFrame, type PeerlessViewSnapshot, type PeerlessViewStore,
 } from './peerlessViewStore';
 
@@ -112,7 +112,7 @@ const UNREPORTED_WRITES = new Set<string>(['registerFont', 'compositionStart']);
 const THUMBNAIL_IMAGE_DIMENSION = 512;
 
 export function usePeerlessPresentation(
-  props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>,
+  props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>, allowsSelection: () => boolean,
 ): { presentation: PeerlessPresentation | null; pending: PeerlessPresentation | null; failure: Error | null } {
   const fonts = useStableFonts(props.fonts);
   const collaboration = props.collaboration;
@@ -507,7 +507,8 @@ export function usePeerlessPresentation(
           paintEcho: (view) => paintLocal(view),
           restoreLine: (view) => paintLocal(view, true),
           resync: () => framePainter?.resync?.(),
-        }, { onError: (error) => callbacks.current.onError?.(new PptxWorkerEditorFailedError(error)) });
+        }, { onError: (error) => callbacks.current.onError?.(error instanceof PptxCommandRefusedError ? error
+          : new PptxWorkerEditorFailedError(error)) }, allowsSelection);
         const original = base;
         const getSnapshot = original.getSnapshot.bind(original);
         const subscribePresentation = original.subscribePresentation.bind(original);
@@ -798,7 +799,7 @@ export function usePeerlessPresentation(
       visualListeners.clear(); failureListeners.clear();
       if (!fatal) void session?.dispose().catch(() => {});
     };
-  }, [fileGeneration, canvas, warnFonts]);
+  }, [fileGeneration, canvas, warnFonts, allowsSelection]);
 
   useLayoutEffect(() => {
     const run = presentation?.fileGeneration === fileGeneration ? presentation : null;

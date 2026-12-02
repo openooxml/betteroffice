@@ -82,6 +82,8 @@ export { startHeapCounting, WASM32_MEMORY_LIMIT_BYTES, wasmModuleMemories, type 
 export { documentToYrs } from './documentToYrs';
 export { OPAQUE_SEED_BUDGET_BYTES, OpaqueSeedBudgetError, assertOpaqueSeedBudget, normalizeSeedError, } from './documentToYrs';
 export { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
+/** @internal */
+export { marksKeyToYrsAttrs, yrsAttrsToMarksKey } from './yrsToDocument';
 export * from './paragraphIdentity';
 export { proposalRevisionPreview, type DocxOccurrence, type DocxProposalFailure, type DocxProposalInput, type DocxProposalRecord, type DocxProposalRegistryState, type DocxProposalRequest, type DocxProposalResult, type DocxProposalSnapshot, type DocxProposalState, type DocxProposalStateRequest, type DocxProposalWithdrawRequest, } from './proposals';
 export { captureSessionSave, saveYrsDocx, writeSessionSave, type DocxDroppedStructure, type DocxKeptParagraph, type DocxSavedDocument, type DocxCommentSaveIdentity, type DocxCommentSaveBaseline, type DocxSaveOptions, type DocxSavedParagraph, type DocxSessionSave, } from './saveYrsDocx';

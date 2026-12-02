@@ -5,7 +5,7 @@ import type {
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
-import type { PptxCommandStore } from './commands/types';
+import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
@@ -191,6 +191,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onSaveRequest?: () => boolean | void | Promise<boolean | void>;
   /** Blocks user edits; navigation and selection remain available. */
   readOnly?: boolean;
+  /** Whether users can select text and shapes while `readOnly`; defaults to true. */
+  readOnlySelection?: boolean;
   /**
    * Replaces the toolbar: omit it for the default controls, pass `null` for
    * none, or pass chrome composed from the toolbar parts, which also renders
@@ -200,6 +202,11 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
+  /**
+   * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
+   * @experimental
+   */
+  hiddenToolbarCommands?: readonly PptxCommandId[];
   /**
    * Remaps or disables keyboard shortcuts; menus and tooltips follow.
    * @experimental

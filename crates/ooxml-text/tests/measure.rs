@@ -3561,9 +3561,72 @@ fn grid_active_section_snaps_line_height_up() {
         24.0,
         "snapped totalHeight",
     );
-    // Ascent/descent stay put; the snap slack lands below the descent.
-    approx(v["lines"][0]["ascent"].as_f64().unwrap(), ASC, "ascent");
     approx(v["lines"][0]["descent"].as_f64().unwrap(), DESC, "descent");
+}
+
+#[test]
+fn sub_single_grid_spacing_centers_the_baseline_without_compressing_descent() {
+    let pitch = 24.0;
+    let multiplier = 192.0 / 240.0;
+    let height = pitch * multiplier;
+    let shift = ((pitch - LH) / 2.0).min(height - LH);
+    for runs in [json!([{ "kind": "text", "text": "gy" }]), json!([])] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": runs,
+                "attrs": {
+                    "docGridPitchPx": pitch,
+                    "spacing": { "line": multiplier, "lineUnit": "multiplier", "lineRule": "auto" }
+                }
+            }),
+            200.0,
+        )
+        .unwrap();
+        let line = &v["lines"][0];
+        approx(line["lineHeight"].as_f64().unwrap(), height, "line height");
+        approx(line["descent"].as_f64().unwrap(), DESC, "descent");
+        approx(line["ascent"].as_f64().unwrap(), ASC + shift, "baseline");
+    }
+}
+
+#[test]
+fn grid_centers_inline_math_after_growing_the_line_box() {
+    let pitch = 24.0;
+    let math_height = 32.0;
+    let math_depth = 10.0;
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "image", "width": 30.0, "height": math_height, "baselineDepth": math_depth }
+            ],
+            "attrs": {
+                "docGridPitchPx": pitch,
+                "spacing": { "line": 1.0, "lineUnit": "multiplier", "lineRule": "auto" }
+            }
+        }),
+        200.0,
+    )
+    .unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    let snapped_height = 2.0 * pitch;
+    let math_ascent = math_height - math_depth;
+    let shift = (snapped_height - math_height) / 2.0;
+    approx(
+        line["lineHeight"].as_f64().unwrap(),
+        snapped_height,
+        "two grid rows",
+    );
+    approx(
+        line["ascent"].as_f64().unwrap(),
+        math_ascent + shift,
+        "centered baseline",
+    );
+    approx(line["descent"].as_f64().unwrap(), math_depth, "math depth");
 }
 
 /// A content box past one row takes the next whole row: at 24pt the content

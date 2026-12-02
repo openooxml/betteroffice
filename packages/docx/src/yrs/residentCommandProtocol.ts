@@ -213,14 +213,43 @@ export interface DocxEchoDamageDependency {
   omittedPrimitiveIds: readonly string[];
 }
 
+/** @internal One face of an echoed line that mixes fonts. */
+export interface DocxEchoGlyphFace {
+  /** Key of the glyph set this face's characters shape with. */
+  glyphSet: string;
+  fontId: number;
+  /** Face measurement takes line metrics from for these characters; see `DocxEchoGlyphLine.faces`. */
+  metrics: number;
+}
+
 /**
  * @internal The echoed line as the engine places it: one cluster per character, shaped through
  * one glyph set, at pen positions `round3(x + sum of advances)`.
  */
 export interface DocxEchoGlyphLine {
-  /** Key of the glyph set the line shapes with. */
+  /** Key of the glyph set the line shapes with (the first face's, when the line mixes fonts). */
   glyphSet: string;
   fontId: number;
+  /**
+   * The faces of a line whose characters take more than one font, or that resolve typed
+   * characters through the engine's font routing. The line keeps its height only while it holds
+   * exactly the line metrics faces it had; each character advances by its own face's glyph set.
+   */
+  faces?: readonly DocxEchoGlyphFace[];
+  /** Index into `faces` of each code point of the context text. */
+  charFaces?: readonly number[];
+  /** Index into `faces` of `next`, where it takes one of the line's faces (and may shape with the last character). */
+  nextFace?: number;
+  /** Characters typing may add, by the index into `faces` of the face each one takes. */
+  typed?: readonly string[];
+  /** UTF-16 span of the context text in the run typing goes into; typing elsewhere declines. */
+  typedRun?: readonly [start: number, end: number];
+  /** Extra advance after every character, in px as measurement adds it (an f32). */
+  letterSpacing?: number;
+  /** The f32 font size in px the glyph sets shape at, which auto-spacing sizes its gaps with. */
+  shapingSize?: number;
+  /** East Asian auto-spacing the paragraph turns off: bit 1 against Latin letters, bit 2 against digits. */
+  autoSpaceOff?: number;
   size: number;
   color: string;
   /** Bold requested from a regular face: `glyphSet` carries that face's widened outlines. */
@@ -241,11 +270,24 @@ export interface DocxEchoGlyphLine {
   /** Repainted region in device pixels, and the scale pages raster at. */
   device: DocxEchoRect;
   pixelRatio: number;
+  /** The table cell clip the engine paints the line's text inside, in page px, as its clip group names it. */
+  clip?: { x: number; y: number; w: number; h: number };
 }
 
 /** @internal Shaping facts of one font at one size, indexed by `alphabet`; see `echo_glyph_set_json`. */
 export interface DocxEchoGlyphSet {
   key: string;
+  /**
+   * The set this one grows: `alphabet` continues its alphabet, `kerning` and `unsafePairs` are
+   * the pairs the new characters add, and `outlines` the glyphs it lacked. The receiver drops a
+   * set whose base it does not hold.
+   */
+  extends?: string;
+  /**
+   * The set this whole one was built in place of, for the same font, size, kerning and language:
+   * the receiver drops it once no installed context names it.
+   */
+  replaces?: string;
   fontId: number;
   /** The outlines are widened: a bold request painted from this regular face. */
   syntheticBold?: boolean;
@@ -365,7 +407,12 @@ export interface DocxCommandPayloads {
   navigate: DocxNavigationIntent;
   selectPoint: DocxSelectionPointIntent;
   extendSelection: DocxSelectionPointIntent;
-  insertText: DocxSelectionIntent & { text: string };
+  /**
+   * With `replaceBefore`, the text right before a collapsed caret in its paragraph is expected to be exactly that, and
+   * the insertion replaces it in one edit that keeps the caret's stored formatting; the command is refused when other
+   * text is there. An input method's composition is typed this way, a step at a time.
+   */
+  insertText: DocxSelectionIntent & { text: string; replaceBefore?: string };
   replaceSelection: DocxSelectionIntent & { text: string };
   deleteBackward: DocxSelectionIntent & { count?: number };
   deleteForward: DocxSelectionIntent & { count?: number };
@@ -507,6 +554,8 @@ export interface PreparedDocxCommand {
   table?: DocxTableCommandTarget;
   paragraphChanges?: Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }>;
   sectionBreakProperties?: SectionProperties;
+  /** The typed text an `insertText` step with `replaceBefore` types over, or undoes when it empties it. */
+  typedOver?: DocxTypedText;
 }
 
 export type DocxCommandPreflightResult =
@@ -646,8 +695,22 @@ export interface DocxWorkerCommandState {
   proposals?: DocxProposalRegistry;
   /** Host versions in `(from, to]`, all produced by applied remote merges and none by a local command. */
   remoteMerges?: { from: number; to: number };
+  /** What the last local typing command wrote, until the next local command that edits or selects. */
+  typed?: DocxTypedText;
   /** The range the latest paste replaced and the document version right after it; any later edit makes it stale. */
   lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null } | null;
+}
+
+/** Sticky positions of the first and last characters one typing command wrote, and of the caret it left. */
+export interface DocxTypedText {
+  story: string;
+  first: Uint8Array;
+  last: Uint8Array;
+  /** UTF-16 length of the last character. */
+  lastLength: number;
+  caret: Uint8Array;
+  /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
+  undoes?: number;
 }
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,

@@ -408,6 +408,12 @@ pub struct ImageRun {
     pub inline_shape: Option<Box<ShapeBlock>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_chart: Option<Box<ChartBlock>>,
+    /// Laid-out OMML equation painted in place of an image; its bottom edge
+    /// sits `baseline_depth` below the baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_rule: Option<bool>,
@@ -1538,6 +1544,8 @@ impl PartialEq for ImageRun {
             hyperlink: _,
             inline_shape: _,
             inline_chart: _,
+            inline_math: _,
+            baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,
             is_deletion: _,
@@ -1583,6 +1591,8 @@ impl PartialEq for ImageRun {
             && self.hyperlink == other.hyperlink
             && self.inline_shape == other.inline_shape
             && self.inline_chart == other.inline_chart
+            && self.inline_math == other.inline_math
+            && self.baseline_depth == other.baseline_depth
             && self.horizontal_rule == other.horizontal_rule
             && self.is_insertion == other.is_insertion
             && self.is_deletion == other.is_deletion
@@ -2819,6 +2829,13 @@ pub struct NoteWindow {
 }
 
 impl NoteWindow {
+    /// Whether a page showing `window` of a note, or all of it without one, shows the
+    /// note's opening, where its label and backlink are.
+    #[doc(hidden)]
+    pub fn shows_start(window: Option<Self>) -> bool {
+        window.is_none_or(|window| window.block_start == 0 && window.line_start == 0)
+    }
+
     pub fn of(item: &NoteLayoutItemContract) -> Option<Self> {
         Self::from_parts(
             item.block_start,

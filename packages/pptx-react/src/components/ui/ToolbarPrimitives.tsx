@@ -267,6 +267,7 @@ export const ToolbarDropdownBase = forwardRef<DropdownHandle, ToolbarDropdownPro
     } | null>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const popupRef = useRef<HTMLDivElement>(null);
+    const registry = useOverflowRegistry();
     const chromeRef = useCommandChromeRef();
     const setPopupRef = useCallback(
       (element: HTMLDivElement | null) => {
@@ -275,6 +276,7 @@ export const ToolbarDropdownBase = forwardRef<DropdownHandle, ToolbarDropdownPro
       },
       [chromeRef]
     );
+    useLayoutEffect(() => () => registry?.rememberFocus(popupRef.current), [registry]);
     const popupId = useId();
     const kind = popup ?? detected;
     const described = useDisabledDescription(disabled, description);
