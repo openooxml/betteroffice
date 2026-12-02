@@ -246,8 +246,20 @@ pub fn changed_since<A: Clone + PartialEq>(
     baseline: &CheckBaseline<A>,
     unit_of: impl Fn(&A) -> String,
 ) -> Vec<Problem<A>> {
+    changed_since_by(current, current_units, baseline, unit_of, A::eq)
+}
+
+/// [`changed_since`] with `same_anchor` deciding whether two anchors name one place, for anchors
+/// whose equality includes details that can change without the place changing.
+pub fn changed_since_by<A: Clone>(
+    current: &[Problem<A>],
+    current_units: &BTreeMap<String, u64>,
+    baseline: &CheckBaseline<A>,
+    unit_of: impl Fn(&A) -> String,
+    same_anchor: impl Fn(&A, &A) -> bool,
+) -> Vec<Problem<A>> {
     let same = |left: &Problem<A>, right: &Problem<A>| {
-        left.kind == right.kind && left.anchor == right.anchor
+        left.kind == right.kind && same_anchor(&left.anchor, &right.anchor)
     };
     let mut dirty = BTreeSet::new();
     for problem in current {

@@ -7,7 +7,7 @@ mod version;
 
 pub use check::{
     CheckBaseline, CheckError, CheckHistory, CheckOptions, CheckScope, Problem, ProblemKind, Rect,
-    Severity, changed_since,
+    Severity, changed_since, changed_since_by,
 };
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
