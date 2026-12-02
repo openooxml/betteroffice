@@ -334,3 +334,50 @@ fn the_base_of_the_eighth_most_recent_batch_stays_summarisable() {
         EditFailureCode::StaleVersion
     );
 }
+
+#[test]
+fn a_replaced_sheet_is_a_removal_and_an_addition_not_a_rename() {
+    let mut workbook = standalone();
+    let before = workbook.version();
+    apply(
+        &mut workbook,
+        json!([inputs("sheet:1", "B2", json!([["x"]]))]),
+    );
+    workbook
+        .apply_ops(
+            vec![
+                Op::RemoveSheet { index: 0 },
+                Op::AddSheet {
+                    index: 0,
+                    name: "Budget".into(),
+                },
+            ],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    apply(
+        &mut workbook,
+        json!([inputs("sheet:0", "A1", json!([["7"]]))]),
+    );
+    let summary = workbook
+        .changes_since(&before, &SummaryOptions::default())
+        .unwrap()
+        .unwrap();
+    let find = |location: &str| {
+        summary
+            .items
+            .iter()
+            .find(|item| item.location == location)
+            .map(|item| (item.kind, item.before.clone(), item.after.clone()))
+    };
+    assert_eq!(
+        find("Sheet Budget"),
+        Some((ChangeItemKind::Added, None, Some("Budget".to_owned())))
+    );
+    assert_eq!(
+        find("Sheet Data"),
+        Some((ChangeItemKind::Removed, Some("Data".to_owned()), None))
+    );
+    assert_eq!(find("Budget!A1").map(|item| item.0), None);
+    assert!(summary.items.iter().all(|item| item.location.starts_with("Sheet ") || item.location.starts_with("Totals!")), "{:?}", summary.items);
+}

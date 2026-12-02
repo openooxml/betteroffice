@@ -182,7 +182,13 @@ impl Workbook {
                 .model
                 .sheets
                 .iter()
-                .map(|sheet| sheet.name.clone())
+                .enumerate()
+                .map(
+                    |(index, sheet)| match self.preserved.origins.get(index).copied().flatten() {
+                        Some(origin) => format!("source:{origin}"),
+                        None => format!("name:{}", sheet.name),
+                    },
+                )
                 .collect(),
         }
     }
@@ -264,20 +270,12 @@ fn diff(
         .collect();
     let mut derived = 0;
     let after_ids: BTreeSet<&str> = after.sheets.iter().map(|sheet| sheet.id.as_str()).collect();
-    let mut paired: BTreeSet<&str> = BTreeSet::new();
-    for (index, sheet) in after.sheets.iter().enumerate() {
+    for sheet in &after.sheets {
         let anchor = |cell: Option<String>| CellAnchor {
             sheet: sheet.key.clone(),
             cell,
         };
-        let renamed = before
-            .sheets
-            .get(index)
-            .filter(|candidate| !after_ids.contains(candidate.id.as_str()));
-        if let Some(candidate) = renamed.filter(|_| !old.contains_key(sheet.id.as_str())) {
-            paired.insert(candidate.id.as_str());
-        }
-        let Some(old) = old.get(sheet.id.as_str()).copied().or(renamed) else {
+        let Some(old) = old.get(sheet.id.as_str()).copied() else {
             builder.push(ChangeItem {
                 kind: ChangeItemKind::Added,
                 anchor: anchor(None),
@@ -362,9 +360,11 @@ fn diff(
             });
         }
     }
-    for sheet in before.sheets.iter().filter(|sheet| {
-        !after_ids.contains(sheet.id.as_str()) && !paired.contains(sheet.id.as_str())
-    }) {
+    for sheet in before
+        .sheets
+        .iter()
+        .filter(|sheet| !after_ids.contains(sheet.id.as_str()))
+    {
         builder.push(ChangeItem {
             kind: ChangeItemKind::Removed,
             anchor: CellAnchor {
