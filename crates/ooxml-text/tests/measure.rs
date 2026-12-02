@@ -1815,7 +1815,7 @@ fn field_wraps_whole_and_anchors_after_tabs() {
 const TOC_LINE_WIDTH_TWIPS: u32 = 8788;
 const TOC_LINE_WIDTH_PX: f64 = TOC_LINE_WIDTH_TWIPS as f64 / 15.0;
 
-fn measure_tabbed_field(alignment: &str, overshoot_twips: u32) -> Value {
+fn measure_tabbed_field(alignment: &str, line_width_twips: u32, overshoot_twips: u32) -> Value {
     measure_with(
         json!({
             "kind": "paragraph",
@@ -1824,16 +1824,16 @@ fn measure_tabbed_field(alignment: &str, overshoot_twips: u32) -> Value {
                 { "kind": "tab" },
                 { "kind": "field", "fallback": "0" }
             ],
-            "attrs": { "tabs": [{ "val": alignment, "pos": TOC_LINE_WIDTH_TWIPS + overshoot_twips, "leader": "dot" }] }
+            "attrs": { "tabs": [{ "val": alignment, "pos": line_width_twips + overshoot_twips, "leader": "dot" }] }
         }),
-        TOC_LINE_WIDTH_PX,
+        line_width_twips as f64 / 15.0,
     )
     .unwrap()
 }
 
 #[test]
 fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
-    let right = measure_tabbed_field("right", 0);
+    let right = measure_tabbed_field("right", TOC_LINE_WIDTH_TWIPS, 0);
     assert_eq!(spans(&right), vec![(0, 0, 2, 1)]);
     approx(
         right["lines"][0]["width"].as_f64().unwrap(),
@@ -1841,7 +1841,7 @@ fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
         "right tab anchors the field at the edge",
     );
 
-    let decimal = measure_tabbed_field("decimal", 0);
+    let decimal = measure_tabbed_field("decimal", TOC_LINE_WIDTH_TWIPS, 0);
     assert_eq!(spans(&decimal), vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]);
     approx(
         decimal["lines"][1]["width"].as_f64().unwrap(),
@@ -1852,7 +1852,7 @@ fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
 
 #[test]
 fn right_tab_thirty_twips_past_the_line_edge_still_wraps_the_field() {
-    let v = measure_tabbed_field("right", 30);
+    let v = measure_tabbed_field("right", TOC_LINE_WIDTH_TWIPS, 30);
     assert_eq!(spans(&v), vec![(0, 0, 1, 1), (2, 0, 2, 1)]);
     approx(
         v["lines"][0]["width"].as_f64().unwrap(),
@@ -1865,7 +1865,7 @@ fn right_tab_thirty_twips_past_the_line_edge_still_wraps_the_field() {
 fn tabs_just_past_the_line_edge_keep_the_field_on_the_line() {
     for alignment in ["right", "end", "decimal"] {
         for overshoot_twips in [1, 20] {
-            let v = measure_tabbed_field(alignment, overshoot_twips);
+            let v = measure_tabbed_field(alignment, TOC_LINE_WIDTH_TWIPS, overshoot_twips);
             assert_eq!(
                 spans(&v),
                 vec![(0, 0, 2, 1)],
@@ -1878,6 +1878,59 @@ fn tabs_just_past_the_line_edge_keep_the_field_on_the_line() {
             );
         }
     }
+}
+
+#[test]
+fn near_edge_tab_keeps_grid_advance_when_following_text_is_too_wide() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "000000000000" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        48.0 + 5.0 * W0,
+        "tab advances to the default grid before the text",
+    );
+}
+
+#[test]
+fn second_tab_wraps_when_the_pen_is_on_the_line_edge() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "0" },
+                { "kind": "tab" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v), vec![(0, 0, 2, 1), (3, 0, 3, 1)]);
+}
+
+#[test]
+fn near_edge_tab_thresholds_allow_for_rounding() {
+    let decimal = measure_tabbed_field("decimal", 7723, 0);
+    assert_eq!(
+        spans(&decimal),
+        vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]
+    );
+
+    let right = measure_tabbed_field("right", 7723, 20);
+    assert_eq!(spans(&right), vec![(0, 0, 2, 1)]);
 }
 
 // ---- list markers -------------------------------------------------------
@@ -3330,6 +3383,44 @@ fn centered_zone_splits_line_into_segments() {
         line_keys(&v, 0),
         BASE_LINE_KEYS.to_vec(),
         "bail emits nothing"
+    );
+}
+
+#[test]
+fn near_edge_tab_keeps_interior_stop_alignment_in_float_segments() {
+    let v = measure_block_floats(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "field", "fallback": "9" }
+            ],
+            "attrs": { "tabs": [{ "val": "decimal", "pos": 7510 }, { "val": "right", "pos": 9000 }] }
+        }),
+        600.0,
+        json!([{
+            "leftMargin": 0.0, "rightMargin": 0.0, "topY": 0.0, "bottomY": 16.0,
+            "segments": [
+                { "leftOffset": 0.0, "availableWidth": 200.0 },
+                { "leftOffset": 300.0, "availableWidth": 300.0 }
+            ]
+        }]),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v), vec![(0, 0, 0, 2), (1, 0, 4, 1)]);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        2.0 * W0,
+        "text before the decimal tab",
+    );
+    approx(
+        v["lines"][1]["width"].as_f64().unwrap(),
+        600.0,
+        "field reaches the right stop",
     );
 }
 

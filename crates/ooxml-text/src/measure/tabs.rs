@@ -180,14 +180,17 @@ pub(super) fn calculate_tab_width(
     };
 
     let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
+    let clamped_width = available_width_px - following_width_px;
     if matches!(kind, StopKind::End | StopKind::Decimal)
-        && overshoot_twips > 0.0
-        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS
+        && clamped_width >= 0.0
+        && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
+        && overshoot_twips > PEN_ON_STOP_TWIPS
+        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
+        && !declared.iter().any(|stop| stop.pos > pos && stop.val != "clear")
     {
-        let width = available_width_px - following_width_px;
         return TabAdvance {
-            width: width.max(0.0),
-            reserves_following: width >= 0.0,
+            width: clamped_width,
+            reserves_following: true,
         };
     }
 
