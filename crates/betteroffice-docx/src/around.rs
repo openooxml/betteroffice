@@ -123,6 +123,11 @@ impl Document {
             request.scale,
             request.max_width,
             request.max_height,
+            |scale| {
+                let extent =
+                    |size: f64| (size * f64::from(scale)).ceil().min(f64::from(u32::MAX)) as u32;
+                (extent(page_size.0), extent(page_size.1))
+            },
         )
         .map_err(Error::Render)?;
         let RenderedPage {

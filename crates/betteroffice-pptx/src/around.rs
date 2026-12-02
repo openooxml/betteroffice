@@ -184,6 +184,13 @@ impl Presentation {
             request.scale,
             request.max_width,
             request.max_height,
+            |scale| {
+                let extent = |size: f32| (size * scale).ceil() as u32;
+                (
+                    extent(rendered.display_list.width),
+                    extent(rendered.display_list.height),
+                )
+            },
         )
         .map_err(Error::Raster)?;
         let page = self.rasterize(
