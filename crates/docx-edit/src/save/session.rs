@@ -4,13 +4,17 @@ use std::fmt;
 use docx_parse::document::{DocumentBody, Section};
 use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
-use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
+use docx_parse::s9::{
+    S9DocumentBodyWire, S9PackageWire, S9ParseOptions, S9SectionWire,
+    parse_docx_s9_wire_parts_with_depth,
+};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
     S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
 };
+use docx_parse::xml::ParseLimits;
 use docx_parse::{BlockContent, S9DocumentWire};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -368,15 +372,17 @@ impl EditingDoc {
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
-        self.require_patches(&request, &body_part, &patch_kept)?;
+        self.require_patches(&mut request, &body_part, &patch_kept)?;
         Ok(Some(request))
     }
 
     /// Writes `request` to check that each paragraph in `kept` is written from its patch, as the
-    /// projection does not hold what the patch keeps.
+    /// projection does not hold what the patch keeps, then replaces those paragraphs in the
+    /// request's body with the ones read back from the written part, so the model a host adopts
+    /// holds what the save writes.
     fn require_patches(
         &self,
-        request: &S13SaveRequest,
+        request: &mut S13SaveRequest,
         body_part: &str,
         kept: &[PatchKept],
     ) -> Result<(), SessionSaveError> {
@@ -386,22 +392,80 @@ impl EditingDoc {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        let (_, report) =
+        let (bytes, report) =
             write_docx_s13_parts_with_report(request.clone(), &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
         let written = report.patched_paragraphs.get(body_part);
-        match kept
+        if let Some(kept) = kept
             .iter()
             .find(|kept| !written.is_some_and(|ordinals| ordinals.contains(&kept.ordinal)))
         {
-            Some(kept) => Err(Unsupported::Paragraph {
+            return Err(Unsupported::Paragraph {
                 family: kept.family,
                 kind: kept.kind.clone(),
                 paragraph: kept.paragraph,
             }
-            .into()),
-            None => Ok(()),
+            .into());
         }
+        let options = S9ParseOptions {
+            parse_headers_footers: false,
+            parse_notes: false,
+            detect_variables: false,
+            source_ordinals: true,
+            ..S9ParseOptions::default()
+        };
+        let (parsed, _, _) =
+            parse_docx_s9_wire_parts_with_depth(&bytes, options, &ParseLimits::default())
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let read_back: Vec<&BlockContent> = parsed
+            .document
+            .package
+            .document
+            .content
+            .iter()
+            .filter(|block| matches!(block, BlockContent::Paragraph(_)))
+            .collect();
+        let top_level = request
+            .document
+            .content
+            .iter()
+            .filter(|block| matches!(block, BlockContent::Paragraph(_)))
+            .count();
+        if read_back.len() != top_level {
+            return Err(SessionSaveError::Write(format!(
+                "the written body holds {} paragraphs for {top_level} projected",
+                read_back.len()
+            )));
+        }
+        let indices: BTreeSet<usize> = kept.iter().map(|kept| kept.paragraph).collect();
+        let mut index = 0;
+        for block in &mut request.document.content {
+            let BlockContent::Paragraph(paragraph) = block else {
+                continue;
+            };
+            if indices.contains(&index)
+                && let BlockContent::Paragraph(replacement) = read_back[index]
+            {
+                let mut replacement = replacement.clone();
+                let target = std::sync::Arc::make_mut(&mut replacement);
+                target.source_ordinal = paragraph.source_ordinal;
+                if paragraph.para_id.is_some() {
+                    target.para_id.clone_from(&paragraph.para_id);
+                }
+                *paragraph = replacement;
+            }
+            index += 1;
+        }
+        let content = &request.document.content;
+        let mut start = 0;
+        for section in request.document.sections.iter_mut().flatten() {
+            let end = start + section.content.len();
+            if let Some(blocks) = content.get(start..end) {
+                section.content.clone_from_slice(blocks);
+            }
+            start = end;
+        }
+        Ok(())
     }
 
     /// A write of only the main-document paragraphs `sources` addresses, each from its body

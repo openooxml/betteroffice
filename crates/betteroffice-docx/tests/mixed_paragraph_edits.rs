@@ -554,3 +554,79 @@ fn text_beside_a_comment_range_is_refused_because_the_save_cannot_write_comments
         }
     }
 }
+
+/// The XML of the first paragraph once `document` saves from its model alone.
+fn model_saved_paragraph(document: &mut Document) -> String {
+    document.model_mut();
+    let report = document.save_report().unwrap();
+    assert!(report.whole_model_write);
+    paragraph_xml(&report.bytes)
+}
+
+#[test]
+fn the_model_keeps_links_and_bookmarks_of_a_patched_paragraph() {
+    for (body, needle, with, kept) in [
+        (
+            LINK,
+            "the site",
+            "docs",
+            r#"<w:hyperlink r:id="rIdLink" w:history="1">"#,
+        ),
+        (
+            READ,
+            "before Friday",
+            "by Thursday",
+            r#"<w:bookmarkStart w:id="1" w:name="b1"/><w:bookmarkEnd w:id="1"/>"#,
+        ),
+        (
+            MARKED,
+            "wo th",
+            "X",
+            r#"<w:bookmarkStart w:id="2" w:name="b2"/>"#,
+        ),
+    ] {
+        let (mut document, saved) = edited(body, search(needle, with, false)).unwrap();
+        let from_session = paragraph_xml(&saved);
+        assert!(from_session.contains(kept), "{from_session}");
+
+        let structured = document
+            .export_structured(&betteroffice_docx::ExportOptions::new(
+                betteroffice_docx::RevisionView::Accepted,
+            ))
+            .unwrap();
+        let json = serde_json::to_string(&structured).unwrap();
+        let linked = |paragraph: &betteroffice_docx::Paragraph| {
+            paragraph.content.iter().any(|content| {
+                matches!(
+                    content,
+                    betteroffice_docx::ParagraphContent::Inline(
+                        betteroffice_docx::InlineNode::Hyperlink(_)
+                    )
+                )
+            })
+        };
+        let marked = |paragraph: &betteroffice_docx::Paragraph| {
+            paragraph.content.iter().any(|content| {
+                matches!(
+                    content,
+                    betteroffice_docx::ParagraphContent::Inline(
+                        betteroffice_docx::InlineNode::BookmarkStart(_)
+                    )
+                )
+            })
+        };
+        assert_eq!(linked(document.paragraphs()[0]), body != MARKED);
+        assert_eq!(marked(document.paragraphs()[0]), body != LINK);
+        assert_eq!(json.contains("example.com"), body != MARKED, "{json}");
+        let from_model = model_saved_paragraph(&mut document);
+        for part in [kept, with] {
+            assert!(from_model.contains(part), "{from_model}");
+        }
+        if body == READ {
+            assert!(
+                from_model.contains(r#"<w:hyperlink r:id="rIdLink" w:history="1">"#),
+                "{from_model}"
+            );
+        }
+    }
+}
