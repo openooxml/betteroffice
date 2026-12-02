@@ -1,5 +1,9 @@
 //! Font policy and the substitution report every render result shares.
 
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// What a render does when no face resolves for a requested family.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FontPolicy {
@@ -75,6 +79,8 @@ impl FontNeed {
 #[cfg(test)]
 mod tests {
     use super::FontNeed;
+    use alloc::borrow::ToOwned;
+    use alloc::vec;
 
     #[test]
     fn merge_joins_families_case_insensitively_and_sorts() {
