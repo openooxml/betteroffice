@@ -36,6 +36,7 @@ const BODY = [
   '<w:p w14:paraId="1A000005" w14:textId="2B000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000006"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
   '<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>',
+  '<w:p w14:paraId="1A000040" w14:textId="2B000040"><w:r><w:t xml:space="preserve">Read </w:t></w:r><w:hyperlink w:anchor="target" w:history="1"><w:r><w:t>the site</w:t></w:r></w:hyperlink><w:bookmarkStart w:id="1" w:name="b1"/><w:bookmarkEnd w:id="1"/><w:r><w:t xml:space="preserve"> before Friday.</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>',
 ].join('');
 const SECTION = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
@@ -54,7 +55,7 @@ const SWEEP: Record<string, string[]> = {
     'saved',
     'body paragraph # holding unprojected Fields/unsourcedField',
     'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/bookmarks',
+    'body paragraph # holding unprojected Fields/unsourcedField',
     'body paragraph # holding unprojected Markers/bookmarks',
   ],
   'comments': [
@@ -207,6 +208,8 @@ const EDITS: Record<string, Edit> = {
   'a suggested paragraph merge': (session, id) => session.mergeParagraphs('body', id('Gamma'), REVIEWER),
   'typing beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 0) }, 'New '),
   'a suggestion beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 19) }, 'more ', REVIEWER),
+  'a replacement after a link and a bookmark': (session, id) => session.replaceRange(range(id('Read'), 21, 27), 'Saturday'),
+  'a replacement before a link and a bookmark': (session, id) => session.replaceRange(range(id('Read'), 0, 4), 'See'),
   'accepting a source insertion': (session, id) => session.acceptChange(range(id('Zeta'), 5, 10)),
   'rejecting a source insertion': (session, id) => session.rejectChange(range(id('Zeta'), 5, 10)),
   'accepting a source deletion': (session, id) => session.acceptChange(range(id('Zeta'), 10, 17)),
@@ -309,6 +312,20 @@ describe('native session save', () => {
       expect(refusal(nativeSave(raw))).toBe('body paragraph # holding unprojected Fields/shape');
     } finally {
       session.destroy();
+    }
+  });
+
+  it('refuses an edit in a link and bookmark paragraph that its patch cannot place', () => {
+    for (const reviewer of [undefined, REVIEWER]) {
+      const { raw, session } = open(sourceDocx());
+      try {
+        const read = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Read'))!.paraId;
+        if (reviewer) session.replaceRange(range(read, 21, 27), 'Saturday', reviewer);
+        else session.insertText({ story: 'body', ...at(read, 27) }, ' or Saturday');
+        expect(refusal(nativeSave(raw))).toMatch(/^body paragraph # holding unprojected (Fields\/hyperlink|Markers\/bookmarks)$/);
+      } finally {
+        session.destroy();
+      }
     }
   });
 
