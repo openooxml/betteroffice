@@ -27,7 +27,7 @@ jobs:
   # Routing picks GitHub-hosted or self-hosted runners per job group; fork pull requests bypass routing.
   # Package tests and the Rust jobs prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
   # Native gate is not routed: self-hosted 8x16, never spilled, and GitHub-hosted for fork pull requests.
-  # Security audit and Native panic hooks are never routed and stay GitHub-hosted.
+  # Security audit (4x8) and Native panic hooks (8x16) are not routed either: self-hosted, never spilled, GitHub-hosted for fork pull requests.
   # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
   # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
   route:
