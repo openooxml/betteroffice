@@ -39,10 +39,13 @@ export function parseShard(spec: string): { current: number; total: number } {
   return { current, total };
 }
 
-export function shardTestMatch(spec = process.env.BETTEROFFICE_BROWSER_SHARD): RegExp[] | undefined {
+export function shardTestMatch(
+  spec = process.env.BETTEROFFICE_BROWSER_SHARD,
+  include: (file: string) => boolean = () => true,
+): RegExp[] | undefined {
   if (!spec) return undefined;
   const { current, total } = parseShard(spec);
-  return assignShards(browserFiles(), shardWeights(), total)[current - 1].map(
+  return assignShards(browserFiles(), shardWeights(), total)[current - 1].filter(include).map(
     (file) => new RegExp(`${resolve(root, file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`),
   );
 }
