@@ -546,3 +546,17 @@ fn strict_and_render_slide_still_refuse_after_a_fallback_png() {
         .render_png(target, &RenderOptions::default())
         .unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn repeated_fallback_exports_register_the_built_in_faces_once() {
+    let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+    let target = betteroffice_pptx::PngTarget { slide: 0 };
+    for _ in 0..3 {
+        presentation
+            .render_png(target, &RenderOptions::default())
+            .unwrap();
+    }
+    assert!(presentation.render_png(target, &strict()).is_err());
+    assert!(presentation.render_slide(0).is_err());
+}

@@ -92,10 +92,10 @@ impl Presentation {
     #[cfg(not(target_arch = "wasm32"))]
     fn register_backstop_fonts(&self) -> Result<bool> {
         use std::sync::atomic::Ordering;
+        let mut renderer = self.renderer();
         if self.backstop_faces.load(Ordering::Relaxed) > 0 {
             return Ok(true);
         }
-        let mut renderer = self.renderer();
         let before = renderer.fonts().font_count();
         for (bold, italic, bytes) in base_latin::faces() {
             renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
