@@ -9,7 +9,51 @@ const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-de
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
 fn deck() -> Presentation {
-    let mut presentation = Presentation::open(FIXTURE).unwrap();
+    deck_of(FIXTURE)
+}
+
+fn patched(edit: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>) -> Presentation {
+    let parts = ooxml_opc::unzip_parts(FIXTURE)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(name, bytes)| edit(&name, bytes).map(|bytes| (name, bytes)))
+        .collect::<Vec<_>>();
+    deck_of(&ooxml_opc::rezip_parts(&parts).unwrap())
+}
+
+fn text_edit(
+    part: &'static str,
+    edit: impl Fn(String) -> String,
+) -> impl Fn(&str, Vec<u8>) -> Option<Vec<u8>> {
+    move |name, bytes| {
+        Some(if name == part {
+            edit(String::from_utf8(bytes).unwrap()).into_bytes()
+        } else {
+            bytes
+        })
+    }
+}
+
+fn shape_named(presentation: &Presentation, slide: usize, name: &str) -> (String, String) {
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[slide];
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == name)
+        .unwrap();
+    (slide.id.clone(), shape.id.clone())
+}
+
+fn on(problems: &[betteroffice_pptx::Problem], kind: ProblemKind, shape: &str) -> bool {
+    problems.iter().any(|problem| {
+        problem.kind == kind
+            && matches!(&problem.anchor, PptxAnchor::Shape { shape_id, .. } if shape_id == shape)
+    })
+}
+
+fn deck_of(bytes: &[u8]) -> Presentation {
+    let mut presentation = Presentation::open(bytes).unwrap();
     for family in ["Arial", "Calibri", "Inter"] {
         for bold in [false, true] {
             presentation
@@ -164,4 +208,176 @@ fn an_unchecked_version_is_refused() {
         error,
         Error::Check(CheckError::UnknownVersion { .. })
     ));
+}
+
+#[test]
+fn a_link_to_a_missing_slide_is_reported() {
+    let presentation = patched(|name, bytes| {
+        match name {
+        "ppt/slides/slide1.xml" => Some(
+            String::from_utf8(bytes)
+                .unwrap()
+                .replacen(
+                    "<a:rPr lang=\"en-US\" sz=\"4400\" b=\"1\"><a:solidFill><a:srgbClr val=\"101828\"/></a:solidFill>",
+                    "<a:rPr lang=\"en-US\" sz=\"4400\" b=\"1\"><a:solidFill><a:srgbClr val=\"101828\"/></a:solidFill><a:hlinkClick r:id=\"rIdGone\" action=\"ppaction://hlinksldjump\"/>",
+                    1,
+                )
+                .into_bytes(),
+        ),
+        "ppt/slides/_rels/slide1.xml.rels" => Some(
+            String::from_utf8(bytes)
+                .unwrap()
+                .replace(
+                    "</Relationships>",
+                    "<Relationship Id=\"rIdGone\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slide99.xml\"/></Relationships>",
+                )
+                .into_bytes(),
+        ),
+        _ => Some(bytes),
+    }
+    });
+    let (_, title) = shape_named(&presentation, 0, "Title");
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        on(&problems, ProblemKind::BrokenLink, &title),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn small_text_in_an_opened_deck_is_reported() {
+    let presentation = patched(text_edit("ppt/slides/slide1.xml", |xml| {
+        let at = xml.find("name=\"Title\"").unwrap();
+        let (head, tail) = xml.split_at(at);
+        format!(
+            "{head}{}",
+            tail.replacen(
+                "anchor=\"t\"/>",
+                "anchor=\"t\"><a:normAutofit fontScale=\"20000\"/></a:bodyPr>",
+                1
+            )
+        )
+    }));
+    let (_, title) = shape_named(&presentation, 0, "Title");
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        on(
+            &problems,
+            ProblemKind::TextShrunkBelow { min_pt: 10.0 },
+            &title
+        ),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_picture_whose_media_is_missing_is_reported() {
+    let presentation =
+        patched(|name, bytes| (name != "ppt/media/betteroffice-mark.png").then_some(bytes));
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.kind == ProblemKind::PictureNotDrawn),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_range_anchor_selects_the_problems_of_its_shape() {
+    let presentation = deck();
+    let shape_id = small_box(&presentation, 0, "Cramped");
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let story = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.id == shape_id)
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone();
+    let range = PptxAnchor::Range(betteroffice_pptx::TextRange {
+        slide_id: slide.id.clone(),
+        shape_id: shape_id.clone(),
+        story_id: story,
+        start: 0,
+        end: 3,
+    });
+    let problems = presentation
+        .check(CheckScope::Anchors(vec![range]))
+        .unwrap();
+    assert!(
+        on(&problems, ProblemKind::TextOverflow, &shape_id),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_rotated_shape_is_tested_by_its_painted_frame() {
+    let presentation = patched(text_edit("ppt/slides/slide1.xml", |xml| {
+        xml.replacen(
+            "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"228600\" cy=\"6858000\"/>",
+            "<a:xfrm rot=\"5400000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"228600\" cy=\"6858000\"/>",
+            1,
+        )
+    }));
+    let (_, rail) = shape_named(&presentation, 0, "Cobalt rail");
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        on(&problems, ProblemKind::ShapeOffSlide, &rail),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_picture_over_the_title_is_reported() {
+    let presentation = patched(text_edit("ppt/slides/slide1.xml", |xml| {
+        let at = xml.find("name=\"Title\"").unwrap();
+        let (head, tail) = xml.split_at(at);
+        format!(
+            "{head}{}",
+            tail.replacen("<p:nvPr/>", "<p:nvPr><p:ph type=\"title\"/></p:nvPr>", 1)
+        )
+    }));
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let picture = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.media_part_path.is_some())
+        .unwrap()
+        .id
+        .clone();
+    let title = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Title")
+        .unwrap();
+    presentation
+        .move_shape(
+            &EditCtx::local("check"),
+            &slide.id,
+            &picture,
+            title.x,
+            title.y,
+        )
+        .unwrap();
+    presentation
+        .resize_shape(
+            &EditCtx::local("check"),
+            &slide.id,
+            &picture,
+            1_000_000,
+            1_000_000,
+        )
+        .unwrap();
+    presentation
+        .bring_shape_to_front(&EditCtx::local("check"), &slide.id, &picture)
+        .unwrap();
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        on(&problems, ProblemKind::OverlapsTitle, &picture),
+        "{problems:?}"
+    );
 }

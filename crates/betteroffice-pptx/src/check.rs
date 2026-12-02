@@ -3,8 +3,8 @@ use std::hash::{Hash, Hasher};
 
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
 use pptx_edit::structured::PptxAnchor;
-use pptx_parse::TextAutofit;
-use pptx_render::{Primitive, RenderedSlide, TextLinkTarget};
+use pptx_parse::ShapeNode;
+use pptx_render::{Primitive, RenderedSlide, Transform};
 
 use crate::{CheckScope, Presentation, Problem, Result};
 
@@ -31,6 +31,21 @@ impl Bounds {
         }
     }
 
+    fn painted(x: f32, y: f32, w: f32, h: f32, transform: &Transform) -> Self {
+        let turn = transform.rotation_deg.to_radians();
+        if turn == 0.0 || !turn.is_finite() {
+            return Self { x, y, w, h };
+        }
+        let (sin, cos) = (turn.sin().abs(), turn.cos().abs());
+        let (width, height) = (w * cos + h * sin, w * sin + h * cos);
+        Self {
+            x: x + w / 2.0 - width / 2.0,
+            y: y + h / 2.0 - height / 2.0,
+            w: width,
+            h: height,
+        }
+    }
+
     fn rect(self) -> Rect {
         Rect {
             x: self.x * PX_TO_PT,
@@ -47,9 +62,32 @@ fn slide_of(anchor: &PptxAnchor) -> String {
         | PptxAnchor::Shape { slide_id, .. }
         | PptxAnchor::Notes { slide_id, .. }
         | PptxAnchor::Comment { slide_id, .. } => slide_id.clone(),
-        PptxAnchor::Range(range) => range.story_id.clone(),
+        PptxAnchor::Range(range) => range.slide_id.clone(),
         PptxAnchor::SourcePart { part, .. } => part.clone(),
     }
+}
+
+/// Whether a problem at `problem` lies in what `anchor` names.
+fn selects(anchor: &PptxAnchor, problem: &PptxAnchor) -> bool {
+    match (anchor, problem) {
+        (
+            PptxAnchor::Shape { shape_id, .. },
+            PptxAnchor::Shape {
+                shape_id: found, ..
+            },
+        ) => anchor_slide(anchor) == anchor_slide(problem) && shape_id == found,
+        (
+            PptxAnchor::Range(range),
+            PptxAnchor::Shape {
+                shape_id: found, ..
+            },
+        ) => range.slide_id == slide_of(problem) && range.shape_id == *found,
+        _ => slide_of(anchor) == slide_of(problem),
+    }
+}
+
+fn anchor_slide(anchor: &PptxAnchor) -> String {
+    slide_of(anchor)
 }
 
 impl Presentation {
@@ -98,22 +136,18 @@ impl Presentation {
             slide_problems(
                 slide_id,
                 index as u32 + 1,
-                slide_ids.len(),
                 &rendered,
                 options,
+                &|asset| self.media_missing(asset),
                 &mut problems,
             );
         }
+        self.broken_links(&slide_ids, wanted.as_deref(), &mut problems)?;
         if let CheckScope::Anchors(anchors) = &scope {
             problems.retain(|problem| {
                 anchors
                     .iter()
-                    .any(|anchor| match (anchor, &problem.anchor) {
-                        (PptxAnchor::Shape { .. }, PptxAnchor::Shape { .. }) => {
-                            anchor == &problem.anchor
-                        }
-                        _ => slide_of(anchor) == slide_of(&problem.anchor),
-                    })
+                    .any(|anchor| selects(anchor, &problem.anchor))
             });
         }
         match baseline {
@@ -135,12 +169,99 @@ impl Presentation {
     }
 }
 
+impl Presentation {
+    fn media_missing(&self, asset: &str) -> bool {
+        !self.media().iter().any(|part| part.part_path == asset) && self.media_bytes(asset).is_err()
+    }
+
+    /// Slide jumps whose relationship names a part no current slide has.
+    fn broken_links(
+        &self,
+        slide_ids: &[String],
+        wanted: Option<&[usize]>,
+        out: &mut Vec<Problem>,
+    ) -> Result<()> {
+        let snapshot = self.snapshot()?;
+        let live: Vec<&str> = snapshot
+            .slides
+            .iter()
+            .filter_map(|slide| slide.source_part_path.as_deref())
+            .collect();
+        let package = self.package();
+        for (index, slide) in snapshot.slides.iter().enumerate() {
+            if wanted.is_some_and(|wanted| !wanted.contains(&index)) {
+                continue;
+            }
+            let Some(model) = slide
+                .source_part_path
+                .as_deref()
+                .and_then(|part| package.slides.iter().find(|model| model.part_path == part))
+            else {
+                continue;
+            };
+            let relationships = package.relationships.get(&model.part_path);
+            let mut nodes: Vec<&ShapeNode> = model.shapes.iter().collect();
+            while let Some(node) = nodes.pop() {
+                match node {
+                    ShapeNode::Group(group) => nodes.extend(group.children.iter()),
+                    ShapeNode::Shape(shape) => {
+                        let Some(text) = &shape.text else { continue };
+                        let broken = text
+                            .paragraphs
+                            .iter()
+                            .flat_map(|paragraph| &paragraph.runs)
+                            .filter(|run| {
+                                run.properties.hyperlink_action.as_deref()
+                                    == Some("ppaction://hlinksldjump")
+                            })
+                            .filter_map(|run| run.properties.hyperlink_relationship_id.as_deref())
+                            .any(|id| {
+                                relationships
+                                    .and_then(|all| all.iter().find(|found| found.id == id))
+                                    .and_then(|found| found.resolved_target.as_deref())
+                                    .is_none_or(|target| !live.contains(&target))
+                            });
+                        if !broken {
+                            continue;
+                        }
+                        let shape_id = slide
+                            .shapes
+                            .iter()
+                            .find(|candidate| candidate.source_id == shape.base.id)
+                            .map(|candidate| candidate.id.clone());
+                        let anchor = match shape_id {
+                            Some(shape_id) => PptxAnchor::Shape {
+                                slide_id: slide_ids[index].clone(),
+                                shape_id,
+                            },
+                            None => PptxAnchor::Slide {
+                                slide_id: slide_ids[index].clone(),
+                            },
+                        };
+                        out.push(
+                            Problem::new(
+                                ProblemKind::BrokenLink,
+                                anchor,
+                                Severity::Warning,
+                                "a link jumps to a slide the deck does not have",
+                            )
+                            .page(index as u32 + 1),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn slide_problems(
     slide_id: &str,
     page: u32,
-    slide_count: usize,
     rendered: &RenderedSlide,
     options: &CheckOptions,
+    media_missing: &dyn Fn(&str) -> bool,
     out: &mut Vec<Problem>,
 ) {
     let list = &rendered.display_list;
@@ -151,7 +272,7 @@ fn slide_problems(
     let tolerance = options.bounds_tolerance_pt / PX_TO_PT;
     let mut bounds: HashMap<&str, Bounds> = HashMap::new();
     let mut order: Vec<&str> = Vec::new();
-    let mut texted: Vec<&str> = Vec::new();
+    let mut seen: Vec<(&str, Layer)> = Vec::new();
 
     for primitive in &list.primitives {
         match primitive {
@@ -165,19 +286,15 @@ fn slide_problems(
                 lines,
                 overflow,
                 paragraphs,
+                transform,
                 ..
             } => {
-                let this = Bounds {
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
-                };
+                let this = Bounds::painted(*x, *y, *w, *h, transform);
                 add_bounds(&mut bounds, &mut order, id, this);
                 if lines.is_empty() {
                     continue;
                 }
-                texted.push(id);
+                seen.push((id, Layer::Text));
                 if *overflow {
                     let top = lines.iter().map(|line| line.y).fold(f32::MAX, f32::min);
                     let bottom = lines
@@ -204,11 +321,7 @@ fn slide_problems(
                 }
                 let scale = story_id
                     .as_deref()
-                    .and_then(|story| rendered.text_autofit(story))
-                    .and_then(|autofit| match autofit {
-                        TextAutofit::Normal { font_scale, .. } => font_scale,
-                        _ => None,
-                    });
+                    .and_then(|story| rendered.text_font_scale(story));
                 if scale.is_some_and(|scale| scale < 1.0) {
                     let smallest = paragraphs
                         .iter()
@@ -225,27 +338,8 @@ fn slide_problems(
                                 shape(id),
                                 Severity::Warning,
                                 format!(
-                                    "autofit shrank text to {smallest:.0} pt, below {:.0} pt",
+                                    "text was scaled down to {smallest:.0} pt, below {:.0} pt",
                                     options.min_font_pt
-                                ),
-                            )
-                            .page(page)
-                            .bounds(this.rect()),
-                        );
-                    }
-                }
-                for link in paragraphs.iter().flat_map(|paragraph| &paragraph.links) {
-                    if let TextLinkTarget::Slide { index } = &link.target
-                        && *index as usize >= slide_count
-                    {
-                        out.push(
-                            Problem::new(
-                                ProblemKind::BrokenLink,
-                                shape(id),
-                                Severity::Warning,
-                                format!(
-                                    "link points at slide {}, the deck has {slide_count}",
-                                    index + 1
                                 ),
                             )
                             .page(page)
@@ -260,18 +354,17 @@ fn slide_problems(
                 y,
                 w,
                 h,
+                transform,
                 ..
-            } => add_bounds(
-                &mut bounds,
-                &mut order,
-                id,
-                Bounds {
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
-                },
-            ),
+            } => {
+                add_bounds(
+                    &mut bounds,
+                    &mut order,
+                    id,
+                    Bounds::painted(*x, *y, *w, *h, transform),
+                );
+                seen.push((id, Layer::Shape));
+            }
             Primitive::Image {
                 shape_id: Some(id),
                 x,
@@ -279,16 +372,13 @@ fn slide_problems(
                 w,
                 h,
                 asset_id,
+                transform,
                 ..
             } => {
-                let this = Bounds {
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
-                };
+                let this = Bounds::painted(*x, *y, *w, *h, transform);
                 add_bounds(&mut bounds, &mut order, id, this);
-                if asset_id.is_none() {
+                seen.push((id, Layer::Shape));
+                if asset_id.as_deref().is_none_or(media_missing) {
                     out.push(
                         Problem::new(
                             ProblemKind::PictureNotDrawn,
@@ -336,9 +426,14 @@ fn slide_problems(
     if let Some(title) = list.title_shape.as_deref()
         && let Some(title_bounds) = bounds.get(title)
     {
+        let title_top = seen.iter().rposition(|(id, _)| *id == title).unwrap_or(0);
         let min = options.title_overlap_pt / PX_TO_PT;
-        for id in &texted {
-            if *id == title {
+        let mut reported: Vec<&str> = Vec::new();
+        for (at, (id, layer)) in seen.iter().enumerate() {
+            if *id == title || reported.contains(id) {
+                continue;
+            }
+            if *layer == Layer::Shape && at < title_top {
                 continue;
             }
             let other = bounds[id];
@@ -347,13 +442,14 @@ fn slide_problems(
             let overlap_y = (title_bounds.y + title_bounds.h).min(other.y + other.h)
                 - title_bounds.y.max(other.y);
             if overlap_x >= min && overlap_y >= min {
+                reported.push(id);
                 out.push(
                     Problem::new(
                         ProblemKind::OverlapsTitle,
                         shape(id),
                         Severity::Warning,
                         format!(
-                            "text box overlaps the title by {:.0} by {:.0} pt",
+                            "shape overlaps the title by {:.0} by {:.0} pt",
                             overlap_x * PX_TO_PT,
                             overlap_y * PX_TO_PT
                         ),
@@ -382,6 +478,12 @@ fn slide_problems(
             .page(page),
         );
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    Text,
+    Shape,
 }
 
 fn add_bounds<'a>(
