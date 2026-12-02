@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use betteroffice_docx::{
-    BlockContent, CheckScope, Document, EditRequest, Error, ImageScope, PngTarget, ProposalRequest,
-    RenderOptions, RenderedPage, get_paragraph_text,
+    BlockContent, CheckScope, Document, EditRequest, Error, PngTarget, RenderOptions, RenderedPage,
+    get_paragraph_text,
 };
 use docx_parse::formatting::TableMeasurement;
 use serde_json::json;
@@ -78,6 +78,7 @@ fn three_pages_docx() -> Vec<u8> {
     docx_with_body(&body)
 }
 
+#[cfg(feature = "render-path-counter")]
 fn plain_docx() -> Vec<u8> {
     let body: String = (1..=3)
         .map(|n| {
@@ -332,6 +333,7 @@ fn an_unreadable_paragraph_checks_as_the_saved_layout_does() {
 #[cfg(feature = "render-path-counter")]
 mod counted {
     use super::*;
+    use betteroffice_docx::{ImageScope, ProposalRequest};
 
     fn check_all(document: &Document) {
         document.check(CheckScope::All).unwrap();
