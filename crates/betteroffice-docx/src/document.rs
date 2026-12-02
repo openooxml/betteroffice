@@ -80,6 +80,8 @@ pub struct Document {
     session_checkpoint: Option<SessionCheckpoint>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
+    /// The Yrs client this replica edits as when it collaborates.
+    client_id: Option<u64>,
     version_nonce: u64,
     generation: u64,
     dirty: Dirty,
@@ -144,6 +146,24 @@ impl Document {
         Self::open_with_limits_and_options(bytes, limits, &OpenOptions::default())
     }
 
+    /// Opens a collaboration replica that edits as Yrs client `client_id`, which must be unique
+    /// among connected peers. Replicas opened from the same bytes share one base state.
+    pub fn open_collaborative(bytes: &[u8], client_id: u64) -> Result<Self> {
+        Self::open_collaborative_with_limits(bytes, client_id, &ParseLimits::default())
+    }
+
+    /// [`Document::open_collaborative`] under a caller-supplied parse budget.
+    pub fn open_collaborative_with_limits(
+        bytes: &[u8],
+        client_id: u64,
+        limits: &ParseLimits,
+    ) -> Result<Self> {
+        session::validate_client_id(client_id)?;
+        let mut document = Self::open_with_limits(bytes, limits)?;
+        document.client_id = Some(client_id);
+        Ok(document)
+    }
+
     fn open_with_limits_and_options(
         bytes: &[u8],
         limits: &ParseLimits,
@@ -181,6 +201,7 @@ impl Document {
                 session_edits: Vec::new(),
                 session_checkpoint: None,
                 session_plan: None,
+                client_id: None,
                 version_nonce: 0,
                 generation: 0,
                 dirty: Dirty::Clean,
@@ -360,7 +381,7 @@ impl Document {
                 client_id,
                 context,
             ),
-            (None, Some(para_id)) if self.dirty == Dirty::Session => {
+            (None, Some(para_id)) if self.dirty == Dirty::Session || self.client_id.is_some() => {
                 self.replace_located_text(Locator::Id(&para_id), &label, text, client_id, context)
             }
             (None, _) => Err(Error::UnsupportedParagraphEdit(label)),
@@ -375,13 +396,17 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        let session = context.suggesting.is_some() || self.dirty == Dirty::Session;
+        let collaborative = self.client_id.is_some();
+        let session = context.suggesting.is_some() || self.dirty == Dirty::Session || collaborative;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
                     let text_box = self.has_text_box_paragraph(id);
                     if context.suggesting.is_some() && text_box {
                         return Err(Error::SuggestingEditUnsupported);
+                    }
+                    if collaborative && text_box {
+                        return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
                     }
                     if session && !text_box {
                         return self.replace_in_session(locator, label, text, context);

@@ -175,6 +175,30 @@ impl EditingDoc {
             digest: source_digest,
         })
     }
+
+    /// Joins `seeded`, a replica seeded from `source`, as this empty replica under its own
+    /// client id, as a collaboration peer bootstraps.
+    // Used by betteroffice-docx; not part of the stable API.
+    #[doc(hidden)]
+    pub fn join_seeded(
+        &self,
+        seeded: &EditingDoc,
+        source: PackageBytes,
+        entropy: u64,
+    ) -> Result<(), PeerMetadataError> {
+        let state = seeded.encode_state_as_update_v1();
+        let metadata = seeded.encode_peer_metadata()?;
+        let bootstrap = self.prepare_peer_bootstrap(&state, &metadata, Some(source))?;
+        self.install_peer_bootstrap(bootstrap, entropy)?;
+        let written = self
+            .source_metadata()
+            .map(|source| source.read().comment_writes.snapshot())
+            .unwrap_or_default();
+        self.load_state_v1(&state)
+            .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
+        self.rebase_comment_writes(written);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

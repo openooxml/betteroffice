@@ -20,6 +20,21 @@ use crate::{Error, Result};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
+/// The Yrs client the source is seeded as, which every replica of it shares.
+const SEED_CLIENT_ID: u64 = 1;
+/// The largest client id a JavaScript peer encodes exactly.
+const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
+
+pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
+    if client_id == SEED_CLIENT_ID || client_id > MAX_CLIENT_ID {
+        return Err(Error::InvalidClientId {
+            client_id,
+            max: MAX_CLIENT_ID,
+        });
+    }
+    Ok(())
+}
+
 /// A version-token nonce no other document opened by this process shares.
 pub(super) fn version_nonce(seed: &str) -> u64 {
     let digest = u64::from_str_radix(&seed[..16], 16).unwrap_or_default();
@@ -38,6 +53,7 @@ enum SessionOp {
         text: String,
         context: EditCtx,
     },
+    Remote(Vec<u8>),
 }
 
 /// The editing session of a document's current state.
@@ -78,6 +94,14 @@ impl Replica {
                     .ok_or_else(|| Error::ParagraphNotFound(key.clone()))?;
                 Outcome::Resolved(self.doc.replace_range(context, range, text)?)
             }
+            SessionOp::Remote(update) => {
+                let before = self.doc.encode_state_as_update_v1();
+                self.doc.apply_update_v1(update)?;
+                if self.doc.holds_pending_update() {
+                    return Err(Error::MissingUpdateDependencies);
+                }
+                Outcome::Synced(self.doc.encode_state_as_update_v1() != before)
+            }
         })
     }
 }
@@ -88,6 +112,8 @@ enum Outcome {
     Unchanged(EditApplication),
     Refused(EditRefusal),
     Resolved(Receipt),
+    /// Whether a remote update changed the state.
+    Synced(bool),
 }
 
 fn resolve_context() -> EditCtx {
@@ -157,8 +183,51 @@ impl Document {
                 Ok(Ok(application))
             }
             Outcome::Refused(refusal) => Ok(Err(self.refusal(refusal.failure))),
-            Outcome::Resolved(_) => unreachable!("a batch is applied, unchanged or refused"),
+            Outcome::Resolved(_) | Outcome::Synced(_) => {
+                unreachable!("a batch is applied, unchanged or refused")
+            }
         }
+    }
+
+    /// The Yrs client this document edits as: its collaboration client id, or the seed's.
+    pub fn client_id(&self) -> u64 {
+        self.client_id.unwrap_or(SEED_CLIENT_ID)
+    }
+
+    pub fn is_collaborative(&self) -> bool {
+        self.client_id.is_some()
+    }
+
+    /// The Yrs state vector of the editing session.
+    pub fn encode_state_vector_v1(&self) -> Result<Vec<u8>> {
+        self.read_session(|doc| Ok(doc.encode_state_vector_v1()))
+    }
+
+    /// The editing session's whole state, the seeded source included, as one Yrs update.
+    pub fn encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
+        self.read_session(|doc| Ok(doc.encode_state_as_update_v1()))
+    }
+
+    /// The Yrs update a peer at `remote_state_vector` lacks.
+    pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
+        self.read_session(|doc| Ok(doc.encode_diff_v1(remote_state_vector)?))
+    }
+
+    /// Applies a peer's Yrs update and returns whether it changed the document. The update is
+    /// adopted only when it integrates completely and the session save can write the result;
+    /// otherwise the error is returned and the document is unchanged.
+    pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
+        if self.client_id.is_none() {
+            return Err(Error::NotCollaborative);
+        }
+        match self.commit(|_| Ok(SessionOp::Remote(update.to_vec())))? {
+            Outcome::Synced(changed) => Ok(changed),
+            _ => unreachable!("a remote update is synced"),
+        }
+    }
+
+    fn read_session<T>(&self, read: impl FnOnce(&EditingDoc) -> Result<T>) -> Result<T> {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || read(&self.replica()?.doc))
     }
 
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
@@ -240,8 +309,10 @@ impl Document {
             let op = op(&replica.doc)?;
             let before = replica.doc.version();
             let outcome = replica.run(&op)?;
-            if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_))
-                || replica.doc.version() == before
+            if matches!(
+                outcome,
+                Outcome::Refused(_) | Outcome::Unchanged(_) | Outcome::Synced(false)
+            ) || (!matches!(outcome, Outcome::Synced(_)) && replica.doc.version() == before)
             {
                 return Ok(outcome);
             }
@@ -291,15 +362,25 @@ impl Document {
         if self.dirty == Dirty::ModelChanged || self.session_baseline.is_none() {
             return Err(Error::SessionConflict);
         }
-        let doc = EditingDoc::new(1);
+        let seeded = EditingDoc::new(SEED_CLIENT_ID);
         seed_from_docx_with_generation_and_limits(
-            &doc,
+            &seeded,
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
         )
         .map_err(|error| Error::Edit(EditError::InvalidUpdate(error)))?;
-        doc.prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
+        seeded.prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
+        let doc = match self.client_id {
+            None => seeded,
+            Some(client_id) => {
+                let peer = EditingDoc::new(client_id);
+                peer.join_seeded(&seeded, self.source.clone().into(), client_id)
+                    .map_err(|error| Error::Edit(EditError::InvalidUpdate(error.to_string())))?;
+                peer.prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
+                peer
+            }
+        };
         let base = doc.encode_state_vector_v1();
         match &self.session_checkpoint {
             Some(checkpoint) => doc.restore_checkpoint(checkpoint)?,
