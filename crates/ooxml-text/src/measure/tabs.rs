@@ -190,9 +190,24 @@ fn next_tab_stop(
 /// Distance from `from_x_px` to the next default-grid line, a full stride
 /// when already sitting exactly on one.
 fn default_grid_advance(from_x_px: f32, interval: f32) -> f32 {
-    let stride_px = twips_to_px(interval);
-    let advance = stride_px - (from_x_px % stride_px);
-    if advance <= 0.0 { stride_px } else { advance }
+    if interval == DEFAULT_TAB_INTERVAL_TWIPS {
+        let stride_px = twips_to_px(interval);
+        let advance = stride_px - (from_x_px % stride_px);
+        return if advance <= 0.0 { stride_px } else { advance };
+    }
+
+    let interval = f64::from(interval);
+    let tolerance = f64::from(PEN_ON_STOP_TWIPS);
+    let offset = (f64::from(from_x_px) * 15.0).rem_euclid(interval);
+    let remaining = interval - offset;
+    let advance = if offset <= tolerance {
+        interval
+    } else if remaining <= tolerance {
+        interval + remaining
+    } else {
+        remaining
+    };
+    (advance / 15.0) as f32
 }
 
 /// What one tab resolved to: its advance, and whether the stop it landed on
@@ -291,7 +306,10 @@ pub(super) fn calculate_line_tab_width(
 
     // following content wider than the span: give up on the stop and use the
     // default grid instead
-    if width < 1.0 {
+    if width < 1.0
+        && (interval == DEFAULT_TAB_INTERVAL_TWIPS
+            || matches!(kind, StopKind::Center | StopKind::End))
+    {
         return TabAdvance::start(default_grid_advance(current_x_px, interval));
     }
     if kind == StopKind::End && width > available_width_px + 1e-3 {
@@ -317,6 +335,39 @@ mod tests {
         TabStopIn {
             pos,
             val: "clear".to_string(),
+        }
+    }
+
+    #[test]
+    fn default_grid_fallback_spends_a_stop_within_pen_tolerance() {
+        let interval = 368.0;
+        let stride = interval / 15.0;
+        let end_stop = [TabStopIn {
+            pos: 5600.0,
+            val: "end".to_string(),
+        }];
+        for (grid_x, declared) in [(368.0, end_stop.as_slice()), (1104.0, &[][..])] {
+            for offset in [-0.001, 0.0, 0.001, 0.5] {
+                let pen = grid_x + offset;
+                let advance = calculate_tab_width(pen, declared, 0.0, 20.0, 400.0, interval);
+                assert!(!advance.reserves_following);
+                if offset.abs() <= 0.001 {
+                    assert!(advance.width >= stride, "pen {pen}: {advance:?}");
+                }
+                assert!((pen + advance.width - (grid_x + stride)).abs() < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_subpixel_tabs_keep_their_next_uncleared_stop() {
+        for interval in [5.0, 10.0] {
+            let declared = [clear_stop(4.0 * interval)];
+            let mut pen = 0.0;
+            for stop in [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0] {
+                pen += calculate_tab_width(pen, &declared, 0.0, 0.0, 400.0, interval).width;
+                assert!((pen - twips_to_px(stop * interval)).abs() < 1e-4);
+            }
         }
     }
 
