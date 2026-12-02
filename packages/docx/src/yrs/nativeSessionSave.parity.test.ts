@@ -46,6 +46,143 @@ function sourceDocx(): Uint8Array {
   ])));
 }
 
+const SAVED = 'saved';
+const SWEEP: Record<string, string[]> = {
+  'bookmarks-fields': [
+    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedField',
+    'body paragraph # holding unprojected Markers/bookmarks',
+    'body paragraph # holding unprojected Markers/bookmarks',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'comments': [
+    'comments',
+    'comments',
+    'comments',
+    'comments',
+    'comments',
+  ],
+  'content-controls': [
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+  ],
+  'field-code-marks': [
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'hyperlinks': [
+    'body paragraph # holding unprojected Fields/hyperlink',
+    'body paragraph # holding unprojected Fields/hyperlink',
+    'body paragraph # holding unprojected Fields/hyperlink',
+    'body paragraph # holding unprojected Fields/hyperlink',
+    'body paragraph # holding unprojected Fields/hyperlink',
+  ],
+  'images': [
+    'body paragraph # holding unprojected Fields/image',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Fields/image',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'lists': [
+    'saved',
+    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'math': [
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+  ],
+  'notes': [
+    'an edit to word/endnotes.xml',
+    'body paragraph # holding unprojected Markers/ins',
+    'an edit to word/footnotes.xml',
+    'an edit to word/footnotes.xml',
+    'body paragraph # holding unprojected Markers/del',
+  ],
+  'opaque-drawings': [
+    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/del',
+  ],
+  'page-break-beside-field': [
+    'body paragraph # holding unprojected Fields/pageBreak',
+    'body paragraph # holding unprojected Fields/pageBreak',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+  ],
+  'pagination-flags': [
+    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'rtl-cjk': [
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+  ],
+  'sections-headers': [
+    'body paragraph # holding unprojected Markers/del',
+    'a section edit',
+    'body paragraph # holding unprojected Markers/del',
+    'an edit to word/header3.xml',
+    'an edit to word/header1.xml',
+  ],
+  'sections-next-column': [
+    'saved',
+    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'shapes': [
+    'body paragraph # holding unprojected Fields/shape',
+    'body paragraph # holding unprojected Fields/shape',
+    'body paragraph # holding unprojected Fields/shape',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Fields/shape',
+  ],
+  'tables': [
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Tables/table',
+  ],
+  'tracked-changes': [
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+  ],
+  'tracked-moves': [
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+  ],
+};
+
 type Raw = ReturnType<typeof createEditSession> & { save_docx_native(): Uint8Array };
 type Edit = (session: YrsSession, paraId: (text: string) => string) => void;
 
@@ -78,12 +215,20 @@ function differences(native: Uint8Array, typescript: Uint8Array): string[] {
   });
 }
 
+const REFUSAL = 'the native session save does not write ';
+
 function nativeSave(raw: Raw): Uint8Array | string {
   try {
     return raw.save_docx_native();
   } catch (error) {
     return String(error);
   }
+}
+
+function refusal(native: Uint8Array | string): string | undefined {
+  if (typeof native !== 'string') return undefined;
+  if (!native.startsWith(REFUSAL)) throw new Error(`native save failed: ${native}`);
+  return native.slice(REFUSAL.length).replace(/paragraph \d+/g, 'paragraph #');
 }
 
 async function bothSaves(raw: Raw, session: YrsSession) {
@@ -140,28 +285,38 @@ describe('native session save', () => {
     try {
       const beta = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Beta'))!.paraId;
       session.insertText({ story: 'body', ...at(beta, 4) }, ' still');
-      expect(nativeSave(raw)).toContain('Fields/shape');
+      expect(refusal(nativeSave(raw))).toBe('body paragraph # holding unprojected Fields/shape');
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('refuses a typed tab that saveYrsDocx writes', async () => {
+    const { raw, session } = open(sourceDocx());
+    try {
+      const epsilon = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Epsilon'))!.paraId;
+      session.insertText({ story: 'body', ...at(epsilon, 0) }, 'A\tB');
+      const { native, typescript } = await bothSaves(raw, session);
+      expect(refusal(native)).toBe('body paragraph # holding unprojected Fields/unsourcedTab');
+      expect(new TextDecoder().decode(unzipContainer(typescript)['word/document.xml'])).toContain('<w:tab/>');
     } finally {
       session.destroy();
     }
   });
 
   it('writes the same parts as saveYrsDocx on every seed parity fixture it does not refuse', async () => {
-    const saved: string[] = [];
-    const refused: string[] = [];
+    const outcomes: Record<string, string[]> = {};
     const failures: string[] = [];
     for (const fixture of seedParityFixtures()) {
       const next = random(`native-save:${fixture}`);
+      outcomes[fixture] = [];
       for (let trial = 0; trial < 5; trial += 1) {
         const { raw, session } = open(buildFixtureDocx(fixture));
         try {
           for (let batch = 0; batch <= trial; batch += 1) edit(session, next);
           const { native, typescript } = await bothSaves(raw, session);
-          if (typeof native === 'string') {
-            refused.push(`${fixture}#${trial}: ${native}`);
-            continue;
-          }
-          saved.push(`${fixture}#${trial}`);
+          outcomes[fixture].push(refusal(native) ?? SAVED);
+          if (typeof native === 'string') continue;
           const found = differences(native, typescript);
           if (found.length) failures.push(`${fixture}#${trial}\n${found.join('\n')}`);
         } finally {
@@ -169,8 +324,7 @@ describe('native session save', () => {
         }
       }
     }
-    console.log(`native session save: ${saved.length} saved [${saved.join(', ')}]; ${refused.length} refused\n${refused.join('\n')}`);
     expect(failures, failures.join('\n\n')).toEqual([]);
-    expect(saved.length).toBeGreaterThan(0);
+    expect(outcomes, JSON.stringify(outcomes, null, 2)).toEqual(SWEEP);
   }, 120_000);
 });
