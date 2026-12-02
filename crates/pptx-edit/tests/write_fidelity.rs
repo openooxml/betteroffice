@@ -819,6 +819,45 @@ fn text_typed_into_the_new_half_of_a_split_takes_no_run_properties_from_the_old_
 }
 
 #[test]
+fn splitting_a_text_box_on_a_duplicated_source_slide_succeeds() {
+    let deck = open();
+    let slide_id = deck.snapshot().unwrap().slides[1].id.clone();
+    let ctx = context();
+    deck.add_text_box(
+        &ctx,
+        &slide_id,
+        &ShapeDraft {
+            name: "Added note".into(),
+            rect: ShapeRect {
+                x: 100_000,
+                y: 200_000,
+                width: 3_000_000,
+                height: 500_000,
+            },
+            text: "Note".into(),
+            style: TextStyle::default(),
+            autofit: None,
+            text_insets: None,
+        },
+    )
+    .unwrap();
+    let copy = deck.duplicate_slide(&ctx, &slide_id, 2).unwrap();
+    let snapshot = deck.snapshot().unwrap();
+    let slide = &snapshot.slides[2];
+    assert_eq!(slide.id, copy.slide_id);
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Added note")
+        .unwrap();
+    let story = &shape.text_stories[0];
+
+    deck.insert_paragraph_break(&ctx, &story.id, 2).unwrap();
+
+    assert_eq!(deck.story(&story.id).unwrap().plain_text(), "No\nte");
+}
+
+#[test]
 fn duplicating_a_joined_story_keeps_its_paragraph_properties_and_sources() {
     let deck = DeckSession::open(&replacement_source(&["First", "Second"]), 18).unwrap();
     let story = replacement_story(&deck);

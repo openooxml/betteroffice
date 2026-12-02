@@ -714,6 +714,14 @@ impl DeckSession {
     }
 
     fn source_paragraph_xml(&self, story_id: &str) -> EditResult<Vec<String>> {
+        self.source_paragraph_xml_from_snapshot(&self.snapshot()?, story_id)
+    }
+
+    fn source_paragraph_xml_from_snapshot(
+        &self,
+        snapshot: &crate::DeckSnapshot,
+        story_id: &str,
+    ) -> EditResult<Vec<String>> {
         fn find_shape<'a>(
             shapes: &'a [crate::ShapeSnapshot],
             story_id: &str,
@@ -726,11 +734,11 @@ impl DeckSession {
                 }
             })
         }
-        for slide in self.snapshot()?.slides {
+        for slide in &snapshot.slides {
             let Some(shape) = find_shape(&slide.shapes, story_id) else {
                 continue;
             };
-            let Some(part) = slide.source_part_path else {
+            let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
             let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
@@ -745,7 +753,7 @@ impl DeckSession {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,
             };
-            return pptx_parse::text_paragraph_xml(&self.package, &part, &path, &target)
+            return pptx_parse::text_paragraph_xml(&self.package, part, &path, &target)
                 .map_err(|error| EditError::Write(error.to_string()));
         }
         Ok(Vec::new())
@@ -1107,9 +1115,9 @@ impl DeckSession {
         story_id: &str,
         index: u32,
     ) -> EditResult<TextReceipt> {
-        let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
-        let source_xml = self.source_paragraph_xml(story_id)?;
-        let (story, has_fields, inherited) = {
+        let snapshot = self.snapshot()?;
+        let fields = crate::target::field_paragraphs(&self.package, &snapshot, story_id);
+        let (story, has_fields, properties, own_xml, inherited) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1141,26 +1149,25 @@ impl DeckSession {
                     .map_err(|error| EditError::Json(error.to_string()))?;
                 Some((marker, properties.clone(), sources))
             };
-            // The leading half saves with the paragraph's own properties, kept
-            // as a template of its `a:pPr` alone rather than a source record,
-            // so it borrows no run languages or links: from the paragraph's
-            // template, its first source, or the original paragraph its id
-            // names (a table cell's paragraph ids use its stored story key).
-            let stored =
-                crate::table::storage_key(&txn, story_id).unwrap_or_else(|_| story_id.into());
+            // A properties-only template keeps source run languages and links out of new text.
             let own_xml = map_string(&properties, &txn, "preservedXml")
                 .or_else(|| sources.first().and_then(|source| source.xml.clone()))
                 .or_else(|| {
-                    map_string(&properties, &txn, PARA_ID)?
-                        .strip_prefix(&format!("para:{stored}:"))?
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| source_xml.get(index).cloned())
+                    let stored = crate::table::storage_key(&txn, story_id).ok()?;
+                    let prefix = format!("para:{stored}:");
+                    let source_index = |id: &str| id.strip_prefix(&prefix)?.parse::<usize>().ok();
+                    let index = sources
+                        .first()
+                        .and_then(|source| source_index(&source.id))
+                        .or_else(|| source_index(&map_string(&properties, &txn, PARA_ID)?))?;
+                    self.source_paragraph_xml_from_snapshot(&snapshot, story_id)
+                        .ok()?
+                        .into_iter()
+                        .nth(index)
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
-            (story, has_fields, (properties, own_xml, inherited))
+            (story, has_fields, properties, own_xml, inherited)
         };
-        let (properties, own_xml, inherited) = inherited;
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
         let pilcrow = story.insert_embed_with_attributes(
