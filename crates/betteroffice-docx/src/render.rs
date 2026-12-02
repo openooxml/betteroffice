@@ -79,6 +79,8 @@ pub(crate) struct CachedLayout {
     pub(crate) display_list: DisplayList,
     pub(crate) pages: Vec<Value>,
     pub(crate) depth: usize,
+    #[cfg_attr(not(feature = "render-path-counter"), allow(dead_code))]
+    from_model: bool,
     skips: OnceLock<Vec<PageSkips>>,
 }
 
@@ -89,11 +91,12 @@ pub(crate) struct PageSkips {
 }
 
 impl CachedLayout {
-    fn new(display_list: DisplayList, pages: Vec<Value>, depth: usize) -> Self {
+    fn new(display_list: DisplayList, pages: Vec<Value>, depth: usize, from_model: bool) -> Self {
         Self {
             display_list,
             pages,
             depth,
+            from_model,
             skips: OnceLock::new(),
         }
     }
@@ -239,19 +242,21 @@ impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             validate_scale(options)?;
-            if let Some(layout) = self.layout_cache.peek(self.generation) {
-                return self.render_cached(&layout, target, options);
-            }
-            if !self.renders_from_model() {
-                let layout = self.layout_cached()?;
-                return self.render_cached(&layout, target, options);
-            }
-            let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
-                return self.render_png_saved(target, options);
+            let layout = if let Some(layout) = self.layout_cache.peek(self.generation) {
+                layout
+            } else if !self.renders_from_model() {
+                self.layout_cached()?
+            } else if let Ok(layout) = self.cache_layout(|| self.layout_from_model()) {
+                layout
+            } else {
+                let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
+                    return self.render_png_saved(target, options);
+                };
+                #[cfg(feature = "render-path-counter")]
+                MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
+                return rendered;
             };
-            #[cfg(feature = "render-path-counter")]
-            MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
-            rendered
+            self.render_cached(&layout, target, options)
         })
     }
 
@@ -261,6 +266,10 @@ impl Document {
         target: PngTarget,
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
+        #[cfg(feature = "render-path-counter")]
+        if layout.from_model {
+            MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
+        }
         docx_parse::nesting::with_nesting_stack(layout.depth, || {
             self.render_display_list_scaled(&layout.display_list, target.page, options.scale)
         })
@@ -269,6 +278,14 @@ impl Document {
     /// The layout of the current version, computed once per version. Shared by `check`,
     /// `render_png` and any later reader of the pages (`locate`, `render_around`).
     pub(crate) fn layout_cached(&self) -> Result<Arc<CachedLayout>> {
+        self.cache_layout(|| self.layout_current())
+    }
+
+    /// The cached layout of the current version, or the one `compute` returns, stored.
+    fn cache_layout(
+        &self,
+        compute: impl FnOnce() -> Result<CachedLayout>,
+    ) -> Result<Arc<CachedLayout>> {
         let mut slot = self
             .layout_cache
             .slot
@@ -279,7 +296,16 @@ impl Document {
         {
             return Ok(Arc::clone(layout));
         }
-        let layout = Arc::new(self.layout_current()?);
+        let layout = Arc::new(compute()?);
+        #[cfg(feature = "render-path-counter")]
+        {
+            self.layout_cache.passes.fetch_add(1, Ordering::Relaxed);
+            if layout.from_model {
+                self.layout_cache
+                    .model_passes
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
         *slot = Some((self.generation, Arc::clone(&layout)));
         Ok(layout)
     }
@@ -288,21 +314,15 @@ impl Document {
     /// from a save: after an edit the model can differ from the saved parts (a session edit
     /// drops page breaks of untouched paragraphs, a logged edit changes shape descriptions).
     fn layout_current(&self) -> Result<CachedLayout> {
-        #[cfg(feature = "render-path-counter")]
-        self.layout_cache.passes.fetch_add(1, Ordering::Relaxed);
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.renders_from_model()
                 && let Ok(layout) = self.layout_from_model()
             {
-                #[cfg(feature = "render-path-counter")]
-                self.layout_cache
-                    .model_passes
-                    .fetch_add(1, Ordering::Relaxed);
                 return Ok(layout);
             }
             let bytes = self.save()?;
             let (display_list, pages, depth) = self.display_list_of_bytes(&bytes)?;
-            Ok(CachedLayout::new(display_list, pages, depth))
+            Ok(CachedLayout::new(display_list, pages, depth, false))
         })
     }
 
@@ -319,7 +339,7 @@ impl Document {
         .map_err(render_error)?;
         let depth = self.source_depth;
         let (display_list, pages) = self.layout_seeded(&engine, &package, depth)?;
-        Ok(CachedLayout::new(display_list, pages, depth))
+        Ok(CachedLayout::new(display_list, pages, depth, true))
     }
 
     /// How many layouts this document has computed, and how many of those read the model.
@@ -462,7 +482,7 @@ impl Document {
         })
     }
 
-    /// How many [`Document::render_png`] calls on this thread laid out from the model.
+    /// How many [`Document::render_png`] calls on this thread painted a layout of the model.
     // Test hook; not part of the stable API.
     #[cfg(feature = "render-path-counter")]
     #[doc(hidden)]

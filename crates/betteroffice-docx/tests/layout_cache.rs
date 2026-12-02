@@ -451,11 +451,23 @@ mod counted {
     #[test]
     fn a_render_after_a_check_of_an_unedited_document_reuses_the_layout() {
         let document = open(&three_pages_docx());
-        let before = Document::model_renders();
         check_all(&document);
         let rendered = png(&document, 1);
-        assert_eq!(Document::model_renders(), before, "no second layout");
         assert_eq!(document.layout_passes(), (1, 1));
         assert!(rendered == saved_png(&document, 1));
+    }
+
+    #[test]
+    fn renders_of_an_unedited_document_without_a_check_lay_out_once() {
+        let document = open(&three_pages_docx());
+        let before = Document::model_renders();
+        let rendered: Vec<_> = (0..3).map(|page| png(&document, page)).collect();
+        assert_eq!(document.layout_passes(), (1, 1));
+        assert_eq!(Document::model_renders() - before, 3);
+        check_all(&document);
+        assert_eq!(document.layout_passes(), (1, 1));
+        for (page, rendered) in rendered.iter().enumerate() {
+            assert!(*rendered == saved_png(&document, page), "page {page}");
+        }
     }
 }
