@@ -596,3 +596,56 @@ fn many_small_batches_continue_one_session() {
     assert!(document_xml(&saved).contains("<w:t>Omega</w:t>"));
     assert_save_losing(&source, &saved, &[]);
 }
+
+fn resolve(document: &mut Document, accept: bool) -> betteroffice_docx::Receipt {
+    let target = ChangeTarget::Range(StoryRange::new("body", 0, "Alpha bold".len() as u32));
+    if accept {
+        document.accept_change(&target).unwrap()
+    } else {
+        document.reject_change(&target).unwrap()
+    }
+}
+
+#[test]
+fn resolving_a_range_without_tracked_changes_changes_nothing() {
+    let source = package();
+    for accept in [true, false] {
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        assert!(resolve(&mut document, accept).revision_ids.is_empty());
+        assert_eq!(document.version(), version, "{accept}");
+        assert_eq!(document.save().unwrap(), source, "{accept}");
+    }
+}
+
+#[test]
+fn a_no_op_after_an_edit_keeps_the_version() {
+    let mut document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let version = document.version();
+    let saved = document.save().unwrap();
+
+    for accept in [true, false] {
+        assert!(resolve(&mut document, accept).revision_ids.is_empty());
+        assert_eq!(document.version(), version, "{accept}");
+    }
+    let empty = request(&document, json!([insert_text("1A000005", "")]));
+    let unchanged = document.apply_edits(&empty).unwrap().unwrap();
+    assert!(!unchanged.applied);
+    assert_eq!(unchanged.version, version);
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), saved);
+
+    let revert = request(
+        &document,
+        json!([{
+            "op": "replaceText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": "1A000005" },
+            "text": "Epsilon plain",
+        }]),
+    );
+    assert!(document.apply_edits(&revert).unwrap().unwrap().applied);
+    assert_ne!(document.version(), version);
+    assert!(texts(&document).contains(&"Epsilon plain".to_owned()));
+}

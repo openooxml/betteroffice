@@ -230,25 +230,26 @@ impl Document {
     }
 
     /// Runs the op `op` builds on the session of the current state and adopts the result only
-    /// when the session save can write it.
+    /// when it changed the session and the session save can write it.
     fn commit(&mut self, op: impl FnOnce(&EditingDoc) -> Result<SessionOp>) -> Result<Outcome> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica()?;
             let op = op(&replica.doc)?;
+            let before = replica.doc.version();
             let outcome = replica.run(&op)?;
-            if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_)) {
+            if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_))
+                || replica.doc.version() == before
+            {
                 return Ok(outcome);
             }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
-            let request = replica
+            let Some(request) = replica
                 .doc
                 .save_docx_request(&SessionSaveOptions::default())
                 .map_err(Error::SessionSave)?
-                .ok_or_else(|| {
-                    Error::Edit(EditError::InvalidUpdate(
-                        "the editing session did not save".to_owned(),
-                    ))
-                })?;
+            else {
+                return Ok(outcome);
+            };
             let model = &mut self.model;
             model.body = request.document;
             model.headers = request.header_entries;
