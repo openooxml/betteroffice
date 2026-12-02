@@ -1129,7 +1129,9 @@ fn splitting_a_joined_cell_paragraph_uses_the_first_source_margin() {
         "R0C0Se\ncon\nd"
     );
     assert_eq!(
-        table.rows[1].cells[0].text.paragraphs[1].properties.margin_left,
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
         Some(3000)
     );
 }
@@ -1175,7 +1177,9 @@ fn splitting_a_joined_cell_paragraph_on_a_duplicate_skips_the_absorbed_margin() 
         panic!("table")
     };
     assert_ne!(
-        table.rows[1].cells[0].text.paragraphs[1].properties.margin_left,
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
         Some(6000)
     );
 }
