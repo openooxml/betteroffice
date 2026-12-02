@@ -5,7 +5,7 @@
 //! paragraph remains authored exactly as it appeared in the source package.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -369,6 +369,7 @@ fn write_parts(
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
+        context.note_patched("word/document.xml");
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
         return Ok((bytes, context.take_report()));
@@ -395,7 +396,11 @@ fn write_parts(
                 .ok_or_else(|| save_error("unsafe section XML patch"))?;
             package.set_text("word/document.xml", patched);
             update_core_part(&request.options, &mut package, &request.determinism.now);
-            return Ok((rezip_package(&package, source)?, S13SaveReport::default()));
+            let report = S13SaveReport {
+                patched_parts: BTreeSet::from(["word/document.xml".to_owned()]),
+                ..S13SaveReport::default()
+            };
+            return Ok((rezip_package(&package, source)?, report));
         }
     }
     apply_paragraph_id_assignments(&mut request, &paragraph_ids, &relationships, &package)?;
@@ -531,6 +536,9 @@ fn write_parts(
     }
 
     let mut context = SerializerContext::new(&request.determinism)?;
+    for path in patched_parts.keys() {
+        context.note_patched(path.clone());
+    }
     context.package_depth = depth;
     context.set_document_source(
         package
@@ -555,7 +563,10 @@ fn write_parts(
             &selective.changed_para_ids,
             &mut context,
         )? {
-            Some(patched) => patched,
+            Some(patched) => {
+                context.note_patched("word/document.xml");
+                patched
+            }
             None => {
                 context.field_spans = FieldSpans::from_document(
                     &original,
@@ -1650,6 +1661,8 @@ impl StoryParts<'_> {
             if written.whole {
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &written.xml, &touched, context);
+            } else {
+                context.note_patched(path);
             }
             return Ok(written.xml);
         }
@@ -1666,6 +1679,7 @@ impl StoryParts<'_> {
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
+                context.note_patched(path);
                 Ok(written.xml)
             }
             Err(error) if strict => Err(error),

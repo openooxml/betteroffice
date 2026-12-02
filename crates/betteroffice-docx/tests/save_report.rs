@@ -263,6 +263,8 @@ fn a_whole_write_in_the_save_plan_reports_the_structure_it_drops() {
             (1, "0000000B", "Tagged", &custom_xml[..]),
         ]
     );
+    assert_eq!(report.parts.rewritten, [MAIN], "{:?}", report.parts);
+    assert!(report.parts.patched.is_empty(), "{:?}", report.parts);
     let main = report.dropped.part(MAIN).expect("the main part's losses");
     let places: Vec<(u32, Option<&str>)> = main
         .places

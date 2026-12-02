@@ -3,15 +3,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use docx_parse::serializer::{DroppedStructure, S13SaveRequest};
+use docx_parse::serializer::DroppedStructure;
 use quick_xml::NsReader;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
-const COMMENTS_PART: &str = "word/comments.xml";
-const MAIN_PART: &str = "word/document.xml";
 
 /// Every part of the source and saved packages, by what the save did to it; each sorted by path.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,50 +144,6 @@ pub enum UncheckedReason {
     Unreadable { message: String },
 }
 
-/// The source parts a save request writes as patched source bytes rather than whole.
-// Used by betteroffice-docx; not part of the stable API.
-#[doc(hidden)]
-pub fn patched_parts(request: &S13SaveRequest, source: &[(String, Vec<u8>)]) -> BTreeSet<String> {
-    let mut patched = BTreeSet::new();
-    if request
-        .selective
-        .as_ref()
-        .is_some_and(|selective| selective.source_paragraphs.is_some())
-    {
-        patched.insert(MAIN_PART.to_owned());
-        return patched;
-    }
-    let Some(ids) = &request.paragraph_ids else {
-        return patched;
-    };
-    if ids
-        .section_edits
-        .as_ref()
-        .is_some_and(|sections| sections.only_sections)
-    {
-        patched.insert(MAIN_PART.to_owned());
-        return patched;
-    }
-    let name = |part: &str| part.trim_start_matches('/').to_owned();
-    patched.extend(ids.patched_parts.iter().map(|part| name(&part.part)));
-    // The writer writes a part whole instead when it cannot apply its table patches.
-    let spliced = ids.spliced_parts.iter().filter(|part| {
-        part.table_patches.is_empty()
-            || (request.selective.is_none()
-                && !patched.contains(&name(&part.part))
-                && source
-                    .iter()
-                    .find(|(path, _)| *path == name(&part.part))
-                    .is_some_and(|(_, bytes)| {
-                        format!("{:x}", Sha256::digest(bytes)) == part.sha256.to_ascii_lowercase()
-                    }))
-    });
-    let spliced: Vec<String> = spliced.map(|part| name(&part.part)).collect();
-    patched.extend(spliced);
-    patched.remove(COMMENTS_PART);
-    patched
-}
-
 /// The part names of `package`, read from its directory without inflating any part.
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
@@ -204,8 +156,9 @@ pub fn part_names(package: &[u8]) -> Result<Vec<String>, String> {
     Ok(names.into_inner())
 }
 
-/// Sorts every part by outcome and checks the ones a save wrote: rewritten parts, and parts
-/// `places` names, are compared with their source by an element and attribute census.
+/// Sorts every part by outcome and checks the ones a save wrote. A changed part the writer did
+/// not report in `patched` was written whole; rewritten parts, and parts `places` names, are
+/// compared with their source by an element and attribute census.
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
 pub fn package_report(
@@ -604,5 +557,87 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<Dropped>(json).unwrap(), dropped);
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use docx_parse::serializer::{S13SaveRequest, write_docx_s13_parts_with_report};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    const MAIN: &str = "word/document.xml";
+
+    fn source() -> String {
+        let paragraphs = [
+            r#"<w:p><w:r><w:t>keep</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p>"#,
+            r#"<w:p><w:hyperlink w:anchor="target"><w:r><w:t>linked</w:t></w:r></w:hyperlink></w:p>"#,
+        ]
+        .concat();
+        format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{paragraphs}</w:body></w:document>"#
+        )
+    }
+
+    /// A save of paragraph 1 edited, planned as a splice of `planned` source paragraphs.
+    fn save(planned: &[u32]) -> (Vec<(String, Vec<u8>)>, Vec<u8>, BTreeSet<String>) {
+        let source = source();
+        let content: Vec<_> = ["keep", "new", "linked"]
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, text)| {
+                json!({
+                    "type": "paragraph", "sourceOrdinal": ordinal,
+                    "content": [{ "type": "run", "content": [{ "type": "text", "text": text }] }],
+                })
+            })
+            .collect();
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": { "seed": "0".repeat(64), "now": "2030-01-02T03:04:05.006Z" },
+            "document": { "content": content },
+            "options": { "updateModifiedDate": false },
+            "paragraphIds": { "splicedParts": [{
+                "part": MAIN,
+                "sha256": format!("{:x}", Sha256::digest(source.as_bytes())),
+                "paragraphs": planned, "changed": [1],
+            }]},
+        }))
+        .unwrap();
+        let parts = vec![
+            (
+                "[Content_Types].xml".to_owned(),
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
+            ),
+            (
+                "_rels/.rels".to_owned(),
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+            ),
+            (MAIN.to_owned(), source.into_bytes()),
+        ];
+        let (bytes, report) = write_docx_s13_parts_with_report(request, &parts, None).unwrap();
+        (parts, bytes, report.patched_parts)
+    }
+
+    #[test]
+    fn a_spliced_part_is_patched() {
+        let (parts, bytes, patched) = save(&[0, 1, 2]);
+        let (outcomes, dropped) = package_report(&parts, &bytes, &patched, Vec::new()).unwrap();
+        assert_eq!(outcomes.patched, [MAIN]);
+        assert_eq!(dropped, Dropped::Nothing);
+    }
+
+    #[test]
+    fn a_splice_the_writer_abandons_is_rewritten_and_checked() {
+        let (parts, bytes, patched) = save(&[0, 1, 2, 99]);
+        let (outcomes, dropped) = package_report(&parts, &bytes, &patched, Vec::new()).unwrap();
+        assert_eq!(outcomes.rewritten, [MAIN], "{outcomes:?}");
+        assert!(outcomes.patched.is_empty());
+        let loss = dropped.part(MAIN).unwrap_or_else(|| panic!("{dropped:?}"));
+        let hyperlink = loss.element("w:hyperlink").unwrap();
+        assert_eq!((hyperlink.before, hyperlink.after), (1, 0));
+        assert!(loss.attribute("w:anchor").is_some(), "{loss:?}");
     }
 }

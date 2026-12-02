@@ -1619,3 +1619,23 @@ fn paragraph_patch_s13_counts_changed_inheritance_as_restyle() {
         );
     }
 }
+
+#[test]
+fn paragraph_patch_s13_report_names_the_parts_it_spliced() {
+    let (source, request) = mixed_request(HYPERLINK);
+    let report = saved_report(&source, request);
+    assert_eq!(
+        report.patched_parts,
+        std::collections::BTreeSet::from(["word/document.xml".to_owned()])
+    );
+}
+
+#[test]
+fn paragraph_patch_s13_report_leaves_out_a_part_whose_splice_fell_back_to_a_whole_write() {
+    let (source, mut request) = mixed_request(HYPERLINK);
+    request.paragraph_ids.as_mut().unwrap().spliced_parts[0]
+        .paragraphs
+        .push(99);
+    let report = saved_report(&source, request);
+    assert!(report.patched_parts.is_empty(), "{:?}", report.patched_parts);
+}

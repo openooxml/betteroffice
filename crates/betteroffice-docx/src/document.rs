@@ -12,7 +12,7 @@ use docx_edit::content_controls::{
     ContentControlQuery, ContentControlsOptions, ContentControlsSnapshot,
     find_package_content_controls, list_package_content_controls,
 };
-use docx_edit::save::report::{Dropped, PartOutcomes, package_report, patched_parts};
+use docx_edit::save::report::{Dropped, PartOutcomes, package_report};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
     export_package_structured,
@@ -692,13 +692,12 @@ impl Document {
                     self.session_plan.clone(),
                 );
                 let whole_model_write = request.paragraph_ids.is_none();
-                let patched = patched_parts(&request, &self.original_parts);
                 let (bytes, report) = write_docx_s13_parts_with_report(
                     request,
                     &self.original_parts,
                     Some(&self.source),
                 )?;
-                return self.written_report(bytes, report, whole_model_write, &patched);
+                return self.written_report(bytes, report, whole_model_write);
             }
             if self.dirty == Dirty::Clean
                 && !options.update_modified_date
@@ -715,12 +714,11 @@ impl Document {
                 options.modified_by,
                 paragraph_ids,
             );
-            let patched = patched_parts(&request, &self.original_parts);
             #[cfg(test)]
             session_save_tests::count_package_write();
             let (bytes, report) =
                 write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
-            self.written_report(bytes, report, whole_model_write, &patched)
+            self.written_report(bytes, report, whole_model_write)
         })
     }
 
@@ -745,12 +743,11 @@ impl Document {
         bytes: Vec<u8>,
         report: S13SaveReport,
         whole_model_write: bool,
-        patched: &BTreeSet<String>,
     ) -> Result<SaveReport> {
         let (parts, dropped) = package_report(
             &self.original_parts,
             &bytes,
-            patched,
+            &report.patched_parts,
             report.structure_dropped.clone(),
         )
         .map_err(|message| Error::Parse(docx_parse::ParseError::Container(message)))?;
@@ -1687,6 +1684,7 @@ mod save_report_tests {
                     kept("word/document.xml", 7),
                 ],
                 structure_dropped: vec![dropped("word/footer1.xml"), dropped("word/document.xml")],
+                ..S13SaveReport::default()
             },
             false,
             PartOutcomes::default(),

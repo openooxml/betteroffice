@@ -58,6 +58,9 @@ pub struct S13SaveReport {
     pub kept_unchanged: BTreeMap<String, u32>,
     pub kept_paragraphs: Vec<KeptParagraph>,
     pub structure_dropped: Vec<DroppedStructure>,
+    /// Parts written as their source bytes with only some spans rewritten; every other part
+    /// whose bytes changed was written whole.
+    pub patched_parts: BTreeSet<String>,
 }
 
 /// The `w:dir` and `w:bdo` elements open where a paragraph is being written, and how many of
@@ -178,6 +181,7 @@ pub struct SerializerContext {
     kept_unchanged: BTreeMap<String, u32>,
     kept_paragraphs: Vec<KeptParagraph>,
     structure_dropped: Vec<DroppedStructure>,
+    patched_parts: BTreeSet<String>,
     paragraph_ids: BTreeSet<u32>,
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
@@ -247,6 +251,7 @@ impl SerializerContext {
             kept_unchanged: BTreeMap::new(),
             kept_paragraphs: Vec::new(),
             structure_dropped: Vec::new(),
+            patched_parts: BTreeSet::new(),
             paragraph_ids: BTreeSet::new(),
             deletion: false,
             in_control: false,
@@ -420,7 +425,13 @@ impl SerializerContext {
             kept_unchanged,
             kept_paragraphs,
             structure_dropped,
+            patched_parts: std::mem::take(&mut self.patched_parts),
         }
+    }
+
+    /// Records that `part` was written as its source bytes with only some spans rewritten.
+    pub(crate) fn note_patched(&mut self, part: impl Into<String>) {
+        self.patched_parts.insert(part.into());
     }
 
     pub fn allocate_hex_id(&mut self) -> String {

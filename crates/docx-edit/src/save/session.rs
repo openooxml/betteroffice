@@ -15,7 +15,7 @@ use docx_parse::{BlockContent, S9DocumentWire};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::report::{Dropped, PartOutcomes, package_report, part_names, patched_parts};
+use super::report::{Dropped, PartOutcomes, package_report, part_names};
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
 use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
@@ -274,13 +274,16 @@ impl EditingDoc {
             });
         };
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        let patched = patched_parts(&request, &original_parts);
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let (parts, dropped) =
-            package_report(&original_parts, &bytes, &patched, report.structure_dropped)
-                .map_err(SessionSaveError::Write)?;
+        let (parts, dropped) = package_report(
+            &original_parts,
+            &bytes,
+            &report.patched_parts,
+            report.structure_dropped,
+        )
+        .map_err(SessionSaveError::Write)?;
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {

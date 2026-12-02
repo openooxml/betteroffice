@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use docx_parse::serializer::{S13SaveRequest, SerializerDeterminism};
 use docx_parse::{
@@ -37,7 +37,7 @@ impl Document {
             return Ok(self.source_report());
         }
 
-        self.written_report(bytes, report, true, &BTreeSet::new())
+        self.written_report(bytes, report, true)
     }
 
     fn model_matches_source(&self, request: &S13SaveRequest) -> bool {
