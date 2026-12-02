@@ -369,3 +369,87 @@ fn bullet_only_changes_report_the_formatting() {
     );
     assert!(formatting_diagnosed(&revised));
 }
+
+/// Appends plain text to the first text shape of the original slide `slide`, after `shift`
+/// moves slides or removes shapes, and optionally bolds the appended text.
+fn shifted_text_edit(slide: usize, shift: impl Fn(&Presentation), bold: bool) -> Vec<u8> {
+    edited(|presentation| {
+        let snapshot = presentation.snapshot().unwrap();
+        let target = &snapshot.slides[slide];
+        let story = &text_shape(&target.shapes, 0).text_stories[0];
+        let first: String = story.paragraphs[0]
+            .runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect();
+        let end = first.encode_utf16().count() as u32;
+        let style = story.paragraphs[0].runs.last().unwrap().style.clone();
+        presentation
+            .insert_text(&ctx(), &story.id, end, " more", &style)
+            .unwrap();
+        if bold {
+            presentation
+                .format_text(
+                    &ctx(),
+                    &story.id,
+                    end + 1,
+                    end + 5,
+                    &betteroffice_pptx::TextStylePatch {
+                        bold: Some(style.bold != Some(true)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        shift(presentation);
+    })
+}
+
+fn formatting_codes(revised: &[u8]) -> Vec<CompareDiagnostic> {
+    compare_pptx(DECK, revised, &options())
+        .unwrap()
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| matches!(diagnostic, CompareDiagnostic::TextFormattingChanged { .. }))
+        .collect()
+}
+
+#[test]
+fn moved_slides_and_removed_shapes_keep_text_checks_on_their_story() {
+    let move_last_first = |presentation: &Presentation| {
+        let snapshot = presentation.snapshot().unwrap();
+        presentation
+            .move_slide(&ctx(), &snapshot.slides[2].id, 0)
+            .unwrap();
+    };
+    let remove_first_shape = |presentation: &Presentation| {
+        let snapshot = presentation.snapshot().unwrap();
+        let slide = &snapshot.slides[1];
+        let text = text_shape(&slide.shapes, 0);
+        let earlier = slide
+            .shapes
+            .iter()
+            .take_while(|shape| shape.id != text.id)
+            .last()
+            .expect("a shape before the text shape");
+        presentation
+            .remove_shape(&ctx(), &slide.id, &earlier.id)
+            .unwrap();
+    };
+    assert_eq!(
+        formatting_codes(&shifted_text_edit(2, move_last_first, false)),
+        []
+    );
+    assert_eq!(
+        formatting_codes(&shifted_text_edit(1, remove_first_shape, false)),
+        []
+    );
+    assert_eq!(
+        formatting_codes(&shifted_text_edit(2, move_last_first, true)).len(),
+        1
+    );
+    assert_eq!(
+        formatting_codes(&shifted_text_edit(1, remove_first_shape, true)).len(),
+        1
+    );
+}

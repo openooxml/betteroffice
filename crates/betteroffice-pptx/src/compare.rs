@@ -151,14 +151,22 @@ pub struct PptxCompare {
     pub diagnostics_truncated: usize,
 }
 
+#[derive(Clone)]
+struct TextCheck {
+    slide: String,
+    shape: String,
+    story: String,
+    revised: StorySnapshot,
+}
+
 struct Context<'a> {
     original: &'a Presentation,
     revised: &'a Presentation,
     diagnostics: Vec<CompareDiagnostic>,
     dropped: usize,
     max_diagnostics: usize,
-    /// Revised stories whose text is proposed, by slide and original shape id.
-    text_checks: Vec<(String, String, StorySnapshot)>,
+    /// Revised stories whose text is proposed, by slide, shape and story id in the original.
+    text_checks: Vec<TextCheck>,
 }
 
 impl Context<'_> {
@@ -532,9 +540,12 @@ fn shape_differences(
         match story_edits(old, new) {
             Some(story) => {
                 edits.extend(story);
-                context
-                    .text_checks
-                    .push((slide.to_owned(), shape(), new.clone()));
+                context.text_checks.push(TextCheck {
+                    slide: slide.to_owned(),
+                    shape: shape(),
+                    story: old.id.clone(),
+                    revised: new.clone(),
+                });
             }
             None => context.diagnose(CompareDiagnostic::TextStructureChanged {
                 slide: slide.to_owned(),
@@ -593,7 +604,7 @@ fn check_text_format(
     let checks: Vec<_> = context
         .text_checks
         .iter()
-        .filter(|(on, ..)| on == slide)
+        .filter(|check| check.slide == slide)
         .cloned()
         .collect();
     if checks.is_empty() {
@@ -602,12 +613,18 @@ fn check_text_format(
     let Ok(preview) = presentation.preview_proposal(id) else {
         return;
     };
-    for (slide, shape, revised) in checks {
+    for TextCheck {
+        slide,
+        shape,
+        story,
+        revised,
+    } in checks
+    {
         let previewed = preview
             .snapshot
             .slides
             .iter()
-            .find_map(|candidate| find_story(&candidate.shapes, &revised.id));
+            .find_map(|candidate| find_story(&candidate.shapes, &story));
         if previewed.is_none_or(|story| story_format(story) != story_format(&revised)) {
             context.diagnose(CompareDiagnostic::TextFormattingChanged { slide, shape });
         }
