@@ -15145,7 +15145,15 @@ fn print_display_list_refits_high_unpinned_arial_10_defaults() {
         let xml = format!(
             r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{sheet_pr}<sheetFormatPr defaultRowHeight="{declared}"{format_attrs}/><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2" ht="20.75" customHeight="1"/></sheetData>{page_setup}</worksheet>"#
         );
-        let parts = synthetic_print_parts(family, f64::from(size), &xml);
+        let mut parts = synthetic_print_parts(family, f64::from(size), &xml);
+        let (_, styles) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/styles.xml")
+            .unwrap();
+        *styles = String::from_utf8(std::mem::take(styles))
+            .unwrap()
+            .replace(r#"fontId="0""#, r#"fontId="1""#)
+            .into_bytes();
         let metrics = betteroffice_xlsx::PrintMetrics {
             default_row_height_pt: declared,
             font_size_pt: size,

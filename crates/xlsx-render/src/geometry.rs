@@ -529,7 +529,7 @@ fn autofit_rows(
         let size = autofit_font_size(styles, style, normal);
         if arial_default_pt.is_some()
             && !has_taller_font
-            && size > normal.size_pt
+            && autofit_font_size(styles, Some(style.unwrap_or(0)), normal) > normal.size_pt
             && !sheet.row_hidden(row)
         {
             has_taller_font = true;

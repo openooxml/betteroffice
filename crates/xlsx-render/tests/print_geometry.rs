@@ -144,6 +144,36 @@ fn print_default_row_heights_with_larger_fonts() {
 }
 
 #[test]
+fn print_keeps_default_row_heights_with_a_larger_implicit_cell_font() {
+    let mut styles = styles("Arial", &[10.0, 11.0]);
+    styles.fonts[1].name = Some("Calibri".into());
+    styles.cell_xfs.swap(0, 1);
+    let workbook = Workbook {
+        sheets: vec![sheet(15.0)],
+        styles,
+        ..Workbook::default()
+    };
+    let parsed = print_workbook_from_source(
+        &workbook,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetFormatPr defaultRowHeight="15"/><sheetData>
+                <row r="1"><c r="A1"><v>1</v></c></row>
+                <row r="2"/>
+            </sheetData>
+        </worksheet>"#,
+    );
+    let (family, custom_rows) = parsed.package.source_print_custom_rows(0).unwrap();
+    let grid = GridGeometry::for_print_with_custom_rows(
+        &parsed.workbook.sheets[0],
+        &parsed.workbook.styles,
+        &metrics("Arial", 10.0, 15.0),
+        Some((family, |row| custom_rows.contains(&row))),
+    );
+    assert_pt(row_pt(&grid, 0), 15.0);
+    assert_pt(row_pt(&grid, 1), 15.0);
+}
+
+#[test]
 fn print_shrinks_a_calibri_default_row_well_below_the_font() {
     for (declared, printed) in [(11.25, 10.0), (12.0, 11.0), (12.5, 12.0), (12.75, 12.0)] {
         let styles = styles("Calibri", &[11.0]);
@@ -249,14 +279,8 @@ fn print_row_heights_land_on_whole_device_pixels() {
     assert_pt(row_pt(&grid, 1), 20.0);
 }
 
-fn calibri_print_grid(sheet_pr: &str, page_setup: &str, metrics: &PrintMetrics) -> GridGeometry {
-    let declared = f64::from(metrics.default_row_height_pt);
-    let workbook = Workbook {
-        sheets: vec![sheet(declared)],
-        styles: styles("Calibri", &[11.0]),
-        ..Workbook::default()
-    };
-    let mut parts = xlsx_parse::serialize_workbook(&workbook).unwrap();
+fn print_workbook_from_source(workbook: &Workbook, sheet_xml: &str) -> xlsx_parse::ParsedWorkbook {
+    let mut parts = xlsx_parse::serialize_workbook(workbook).unwrap();
     let (_, styles_xml) = parts
         .iter_mut()
         .find(|(path, _)| path == "xl/styles.xml")
@@ -269,14 +293,28 @@ fn calibri_print_grid(sheet_pr: &str, page_setup: &str, metrics: &PrintMetrics) 
         )
         .replace(
             "</styleSheet>",
-            r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
+            concat!(
+                r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/>"#,
+                "</cellStyles></styleSheet>",
+            ),
         )
         .into_bytes();
-    let (_, sheet_xml) = parts
+    let (_, sheet_part) = parts
         .iter_mut()
         .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
         .unwrap();
-    *sheet_xml = format!(
+    *sheet_part = sheet_xml.as_bytes().to_vec();
+    xlsx_parse::parse_workbook_with_owned_package(parts).unwrap()
+}
+
+fn calibri_print_grid(sheet_pr: &str, page_setup: &str, metrics: &PrintMetrics) -> GridGeometry {
+    let declared = f64::from(metrics.default_row_height_pt);
+    let workbook = Workbook {
+        sheets: vec![sheet(declared)],
+        styles: styles("Calibri", &[11.0]),
+        ..Workbook::default()
+    };
+    let sheet_xml = format!(
         r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
             {sheet_pr}<sheetFormatPr defaultRowHeight="{declared}"/><sheetData>
                 <row r="1" ht="99.95" customHeight="1"/>
@@ -286,9 +324,8 @@ fn calibri_print_grid(sheet_pr: &str, page_setup: &str, metrics: &PrintMetrics) 
                 <row r="5" ht="99.95" customHeight="1" hidden="1"/>
             </sheetData>{page_setup}
         </worksheet>"#
-    )
-    .into_bytes();
-    let parsed = xlsx_parse::parse_workbook_with_owned_package(parts).unwrap();
+    );
+    let parsed = print_workbook_from_source(&workbook, &sheet_xml);
     let rows = parsed.package.source_print_custom_rows(0);
     GridGeometry::for_print_with_custom_rows(
         &parsed.workbook.sheets[0],
