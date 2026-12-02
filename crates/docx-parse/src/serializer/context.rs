@@ -58,6 +58,8 @@ pub struct S13SaveReport {
     pub kept_unchanged: BTreeMap<String, u32>,
     pub kept_paragraphs: Vec<KeptParagraph>,
     pub structure_dropped: Vec<DroppedStructure>,
+    /// The ordinals of the paragraphs written from their precise patch, by part.
+    pub patched_paragraphs: BTreeMap<String, BTreeSet<u32>>,
 }
 
 /// The `w:dir` and `w:bdo` elements open where a paragraph is being written, and how many of
@@ -178,6 +180,7 @@ pub struct SerializerContext {
     kept_unchanged: BTreeMap<String, u32>,
     kept_paragraphs: Vec<KeptParagraph>,
     structure_dropped: Vec<DroppedStructure>,
+    patched_paragraphs: BTreeMap<String, BTreeSet<u32>>,
     paragraph_ids: BTreeSet<u32>,
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
@@ -247,6 +250,7 @@ impl SerializerContext {
             kept_unchanged: BTreeMap::new(),
             kept_paragraphs: Vec::new(),
             structure_dropped: Vec::new(),
+            patched_paragraphs: BTreeMap::new(),
             paragraph_ids: BTreeSet::new(),
             deletion: false,
             in_control: false,
@@ -349,6 +353,14 @@ impl SerializerContext {
         self.warnings.push(warning.into());
     }
 
+    /// Records the paragraphs of `part` a save wrote from their precise patch.
+    pub(crate) fn note_patched(&mut self, part: &str, ordinals: impl IntoIterator<Item = u32>) {
+        self.patched_paragraphs
+            .entry(part.to_owned())
+            .or_default()
+            .extend(ordinals);
+    }
+
     pub(crate) fn count_paragraph_replace(&mut self, reason: &str) {
         *self
             .paragraph_replace_counts
@@ -415,11 +427,13 @@ impl SerializerContext {
         let kept_unchanged = self.kept_unchanged.clone();
         let kept_paragraphs = self.kept_paragraphs.clone();
         let structure_dropped = self.structure_dropped.clone();
+        let patched_paragraphs = std::mem::take(&mut self.patched_paragraphs);
         S13SaveReport {
             warnings: self.take_warnings(),
             kept_unchanged,
             kept_paragraphs,
             structure_dropped,
+            patched_paragraphs,
         }
     }
 

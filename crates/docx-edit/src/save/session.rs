@@ -29,6 +29,11 @@ const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
 const STORY_DEFERRALS_KEPT: [&str; 3] = ["sectionRanges", "rawBlock", "bookmarks"];
 const RETAINED_SOURCE_KINDS: [&str; 4] = ["field", "tab", "break", "noteRef"];
+/// Content the projection leaves to a paragraph's precise patch, which keeps it as source XML.
+const PATCH_KEPT_KINDS: [(ProjectionFamily, &str); 2] = [
+    (ProjectionFamily::Fields, "hyperlink"),
+    (ProjectionFamily::Markers, "bookmarks"),
+];
 /// Blocks the projection keeps as source bytes, which a paragraph write leaves alone.
 const SOURCE_CONTAINER_KINDS: [&str; 3] = ["table", "blockSdt", "rawBlock"];
 
@@ -318,7 +323,8 @@ impl EditingDoc {
         let written = written_body_paragraphs(&plan, &body_part)?;
         let output = self.project_document(&projection_input(options, None))?;
         let keys = self.body_keys()?;
-        refuse_deferrals(&output, &keys, &written, &[])?;
+        let patched = patched_body_ordinals(&plan, &body_part);
+        let patch_kept = refuse_deferrals(&output, &keys, &written, &[], &patched)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
@@ -362,7 +368,40 @@ impl EditingDoc {
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
+        self.require_patches(&request, &body_part, &patch_kept)?;
         Ok(Some(request))
+    }
+
+    /// Writes `request` to check that each paragraph in `kept` is written from its patch, as the
+    /// projection does not hold what the patch keeps.
+    fn require_patches(
+        &self,
+        request: &S13SaveRequest,
+        body_part: &str,
+        kept: &[PatchKept],
+    ) -> Result<(), SessionSaveError> {
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let source = source.bytes();
+        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        let (_, report) =
+            write_docx_s13_parts_with_report(request.clone(), &original_parts, Some(&source))
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let written = report.patched_paragraphs.get(body_part);
+        match kept
+            .iter()
+            .find(|kept| !written.is_some_and(|ordinals| ordinals.contains(&kept.ordinal)))
+        {
+            Some(kept) => Err(Unsupported::Paragraph {
+                family: kept.family,
+                kind: kept.kind.clone(),
+                paragraph: kept.paragraph,
+            }
+            .into()),
+            None => Ok(()),
+        }
     }
 
     /// A write of only the main-document paragraphs `sources` addresses, each from its body
@@ -403,7 +442,13 @@ impl EditingDoc {
                 })?;
             written.changed.insert(paragraph.clone());
         }
-        refuse_deferrals(&output, &keys, &written, &SOURCE_CONTAINER_KINDS)?;
+        refuse_deferrals(
+            &output,
+            &keys,
+            &written,
+            &SOURCE_CONTAINER_KINDS,
+            &BTreeMap::new(),
+        )?;
         refuse_spanning_fields(&output, &keys, &written)?;
         let ProjectionOutput {
             document,
@@ -545,12 +590,40 @@ fn written_body_paragraphs(
     Ok(written)
 }
 
+/// A written paragraph holding content only its patch keeps.
+struct PatchKept {
+    ordinal: u32,
+    family: ProjectionFamily,
+    kind: String,
+    paragraph: usize,
+}
+
+/// The source ordinal of each body paragraph the plan writes from a patch, by session key.
+fn patched_body_ordinals(plan: &ParagraphSavePlan, body_part: &str) -> BTreeMap<String, u32> {
+    plan.spliced_parts
+        .iter()
+        .filter(|part| part.part == body_part)
+        .flat_map(|part| {
+            part.paragraphs
+                .iter()
+                .filter(|(ordinal, _)| {
+                    part.paragraph_patches
+                        .iter()
+                        .any(|patch| patch.ordinal == *ordinal)
+                })
+                .map(|(ordinal, key)| (key.clone(), *ordinal))
+        })
+        .collect()
+}
+
 fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
     written: &WrittenParagraphs,
     kept_containers: &[&str],
-) -> Result<(), Unsupported> {
+    patched: &BTreeMap<String, u32>,
+) -> Result<Vec<PatchKept>, Unsupported> {
+    let mut patch_kept = Vec::new();
     for deferral in &output.deferred {
         if deferral.story_id != BODY_STORY
             || (deferral.paragraph.is_some() && kept_containers.contains(&deferral.kind.as_str()))
@@ -574,6 +647,17 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
+                    if let Some(&ordinal) = patched.get(key)
+                        && PATCH_KEPT_KINDS.contains(&(deferral.family, deferral.kind.as_str()))
+                    {
+                        patch_kept.push(PatchKept {
+                            ordinal,
+                            family: deferral.family,
+                            kind: deferral.kind.clone(),
+                            paragraph,
+                        });
+                        continue;
+                    }
                     return Err(if deferral.kind == "sectionRanges" {
                         Unsupported::Sections
                     } else {
@@ -587,7 +671,7 @@ fn refuse_deferrals(
             }
         }
     }
-    Ok(())
+    Ok(patch_kept)
 }
 
 fn refuse_spanning_fields(

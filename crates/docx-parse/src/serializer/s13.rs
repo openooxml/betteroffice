@@ -1964,6 +1964,9 @@ impl StoryParts<'_> {
                     count_replace(context, &part.part, 0, &reason)?;
                 }
             }
+            if !model_only {
+                context.note_patched(&part.part, patched.keys().copied());
+            }
             return Ok(StoryWrite {
                 xml: spliced,
                 spliced: true,
@@ -2004,6 +2007,9 @@ impl StoryParts<'_> {
                 }
             });
         if let Some(replaced) = replaced {
+            if !model_only {
+                context.note_patched(&part.part, patched.keys().copied());
+            }
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
                     record_kept(

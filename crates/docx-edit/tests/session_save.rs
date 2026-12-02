@@ -743,3 +743,42 @@ fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
         Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
     ));
 }
+
+const LINKED: &str = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Read </w:t></w:r><w:hyperlink w:anchor="target" w:history="1"><w:r><w:t>the site</w:t></w:r></w:hyperlink><w:bookmarkStart w:id="1" w:name="b1"/><w:bookmarkEnd w:id="1"/><w:r><w:t xml:space="preserve"> before Friday.</w:t></w:r></w:p>"#;
+
+#[test]
+fn replacing_text_after_a_link_and_a_bookmark_writes_the_paragraph_from_its_patch() {
+    let source = package(&format!("{}{LINKED}", body()));
+    let session = open(&source);
+    let read = key(&session, "body", "Read");
+    session
+        .replace_range("body", &read, 21, &read, 27, "Saturday", None, None)
+        .unwrap();
+    let saved = save(&session);
+
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let xml = document_xml(&saved.bytes);
+    assert!(
+        xml.contains(&LINKED.replace("Friday.", "Saturday.")),
+        "{xml}"
+    );
+    assert!(xml.contains(UNTOUCHED));
+    let (before, after) = (parts(&source), parts(&saved.bytes));
+    let census = |parts: &BTreeMap<String, Vec<u8>>| {
+        element_census(&parts.clone().into_iter().collect::<Vec<_>>()).unwrap()
+    };
+    assert_eq!(losses(&census(&before), &census(&after)), vec![]);
+}
+
+#[test]
+fn refuses_a_link_edit_its_patch_cannot_express() {
+    let session = open(&package(&format!("{}{LINKED}", body())));
+    let read = key(&session, "body", "Read");
+    session
+        .replace_range("body", &read, 3, &read, 8, "d the", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "hyperlink" || kind == "bookmarks"
+    ));
+}
