@@ -5,7 +5,6 @@
 //! update, and adopts both as one commit, or returns a refusal with nothing changed.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fmt;
 
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::Error as _;
@@ -33,78 +32,29 @@ use super::{
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::{CalculationOptions, Error, Result};
 
-const MAX_STEPS: usize = 128;
+/// `none` is experimental: standalone history replays inverse operations, so undoing an older
+/// step that wrote the same cell still overwrites it.
+pub use ooxml_edit::EditHistory;
+pub use ooxml_edit::{DocumentVersion, EditFailureCode, EditSource, MAX_REQUEST_BYTES};
+use ooxml_edit::{MAX_STAGING_BYTES, MAX_STEPS};
+
 /// Most target and guard cells one batch may address.
 const MAX_CELL_VISITS: u64 = 100_000;
 /// Most UTF-16 units of inputs, formulas and guard text one batch may carry.
 const MAX_TEXT_UNITS: u64 = 1_048_576;
-/// Largest encoded authority a batch stages a copy of.
-const MAX_STAGING_BYTES: usize = 256 * 1024 * 1024;
 /// Most cells each calculation diagnostics list reports.
 pub(super) const MAX_DIAGNOSTIC_CELLS: usize = 10_000;
-/// Largest JSON request the `*_json` entry points decode.
-pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest JSON response a read, search, validation or application returns.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-/// An opaque, session-scoped optimistic-concurrency token. Compare for equality only.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct DocumentVersion(String);
-
-impl DocumentVersion {
-    pub(super) fn new(nonce: &str, changes: u64) -> Self {
-        Self(format!("{nonce}-{changes}"))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for DocumentVersion {
-    fn from(token: String) -> Self {
-        Self(token)
-    }
-}
-
-impl From<&str> for DocumentVersion {
-    fn from(token: &str) -> Self {
-        Self(token.to_owned())
-    }
-}
-
-impl fmt::Display for DocumentVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+/// The version of the state `changes` commits after the authority nonce `nonce`.
+pub(super) fn version_token(nonce: &str, changes: u64) -> DocumentVersion {
+    DocumentVersion::from(format!("{nonce}-{changes}"))
 }
 
 /// A random nonce naming one authority, independent of its client id and of other instances.
 pub(super) fn mint_nonce() -> String {
     yrs::uuid_v4().replace('-', "")
-}
-
-/// Who asked for a batch. Provenance only: it neither grants permission nor selects history.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditSource {
-    #[default]
-    Host,
-    Agent,
-}
-
-/// How an applied batch enters undo history.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditHistory {
-    /// Exactly one undo step.
-    #[default]
-    Separate,
-    /// No undo step; existing undo and redo entries stay. Standalone history replays inverse
-    /// operations, so undoing an older step that wrote the same cell still overwrites it.
-    /// Experimental: its interaction with standalone undo may change in a minor release.
-    None,
 }
 
 /// Conditions on one cell's current state; an absent field imposes none.
@@ -310,60 +260,17 @@ pub struct EditRequest {
     pub steps: Vec<EditStep>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum EditFailureCode {
-    StaleVersion,
-    MissingTarget,
-    ContentMismatch,
-    OverlappingSteps,
-    LockedTarget,
-    Unsupported,
-    InvalidStep,
-    LimitExceeded,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditFailure {
-    pub code: EditFailureCode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conflicting_step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<RangeTarget>,
-    pub message: String,
-}
-
-impl EditFailure {
-    fn at(mut self, step_index: u32) -> Self {
-        self.step_index = Some(step_index);
-        self
-    }
-}
+pub type EditFailure = ooxml_edit::EditFailure<RangeTarget>;
 
 /// A policy refusal; the workbook is untouched at `version`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditRefusal {
-    pub version: DocumentVersion,
-    pub failure: EditFailure,
-}
+pub type EditRefusal = ooxml_edit::EditRefusal<EditFailure>;
 
 pub(super) fn failure(
     code: EditFailureCode,
     message: String,
     target: Option<RangeTarget>,
 ) -> EditFailure {
-    EditFailure {
-        code,
-        step_index: None,
-        conflicting_step_index: None,
-        target,
-        message,
-    }
+    EditFailure::new(code, message, target)
 }
 
 pub(super) fn refusal(version: DocumentVersion, failure: EditFailure) -> EditRefusal {
@@ -452,13 +359,7 @@ pub struct EditCalculation {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditValidation {
-    pub base_version: DocumentVersion,
-    pub would_apply: bool,
-    pub previews: Vec<EditPreview>,
-}
+pub type EditValidation = ooxml_edit::EditValidation<EditPreview>;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -481,14 +382,7 @@ pub type EditOutcome = std::result::Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &std::result::Result<T, EditRefusal>,
 ) -> serde_json::Result<String> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
-    }
-    serde_json::to_string(&value)
+    ooxml_edit::outcome_json(outcome)
 }
 
 /// The properties a style patch writes, clears included.
@@ -1614,7 +1508,7 @@ impl Workbook {
             .collect();
         let application = EditApplication {
             base_version,
-            version: DocumentVersion::new(&self.version_nonce, self.committed_changes + 1),
+            version: version_token(&self.version_nonce, self.committed_changes + 1),
             applied: true,
             source,
             receipts,

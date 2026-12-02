@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
+use ooxml_edit::{NoDetail, StaleProposal};
 use serde::{Deserialize, Serialize};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -1517,12 +1518,8 @@ fn peer_error(error: crate::peer::PeerError) -> EngineError {
 
 fn proposal_error(error: crate::ProposalError) -> EngineError {
     match error {
-        crate::ProposalError::Stale(targets) => EngineError::message(
-            serde_json::json!({
-                "code": "staleProposal", "targets": targets,
-            })
-            .to_string(),
-        ),
+        crate::ProposalError::Stale(targets) => json(StaleProposal::new(NoDetail {}, targets))
+            .map_or_else(|error| error, EngineError::message),
         crate::ProposalError::PictureMediaTooLarge { total_bytes, limit_bytes } => EngineError::message(
             serde_json::json!({
                 "code": "proposalPictureMediaTooLarge", "totalBytes": total_bytes, "limitBytes": limit_bytes,

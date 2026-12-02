@@ -20,6 +20,7 @@ unstable-track-moves = []
 unstable-track-visibility = []
 
 [dependencies]
+ooxml-edit.workspace = true
 quick-xml = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

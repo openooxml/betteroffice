@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -36,45 +36,15 @@ use crate::{
     deterministic, story_ref,
 };
 
-const MAX_STEPS: usize = 128;
+pub use ooxml_edit::{DocumentVersion, EditFailureCode, EditHistory, EditSource, TargetEdge};
+use ooxml_edit::{MAX_STAGING_BYTES, MAX_STEPS};
+pub(crate) use ooxml_edit::{mint_nonce, outcome_json, version_token};
+
 const MAX_INSERTED_UNITS: usize = 1_048_576;
 const MAX_INSERTED_PARAGRAPHS: usize = 1_024;
-const MAX_STAGING_BYTES: usize = 256 * 1024 * 1024;
+
 /// Transaction origin of batches that stay out of local undo history.
 pub(crate) const HOST_ORIGIN: &str = "host";
-
-/// An opaque, session-scoped optimistic-concurrency token. Compare for equality only.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct DocumentVersion(String);
-
-impl DocumentVersion {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for DocumentVersion {
-    fn from(token: String) -> Self {
-        Self(token)
-    }
-}
-
-impl From<&str> for DocumentVersion {
-    fn from(token: &str) -> Self {
-        Self(token.to_owned())
-    }
-}
-
-impl fmt::Display for DocumentVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-pub(crate) fn version_token(nonce: u64, epoch: u64) -> DocumentVersion {
-    DocumentVersion(format!("{nonce:016x}-{epoch}"))
-}
 
 pub(crate) struct HostEditGuard<'a>(&'a AtomicU32);
 
@@ -89,66 +59,6 @@ impl Drop for HostEditGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-static NONCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn clock_entropy() -> u64 {
-    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos() as u64)
-            .unwrap_or_default()
-    }
-    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-    {
-        0
-    }
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
-pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
-    let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    splitmix64(
-        splitmix64(sequence ^ client_id.rotate_left(32))
-            ^ splitmix64(entropy)
-            ^ splitmix64(clock_entropy()),
-    )
-}
-
-/// Who asked for a batch. Provenance only: history and revision authorship are separate.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditSource {
-    #[default]
-    Host,
-    Agent,
-}
-
-/// How an applied batch enters local undo history.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditHistory {
-    /// Exactly one undo step, whatever the capture mode.
-    #[default]
-    Separate,
-    /// Outside undo history; existing undo and redo entries stay.
-    None,
-}
-
-/// Which end of a target an insertion goes to.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TargetEdge {
-    Start,
-    End,
 }
 
 /// Refuses a step unless its target currently reads exactly `text` (accepted view for
@@ -587,22 +497,6 @@ impl<'a> BatchStep<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum EditFailureCode {
-    StaleVersion,
-    MissingTarget,
-    AmbiguousTarget,
-    ContentMismatch,
-    OverlappingSteps,
-    LockedTarget,
-    TrackedRevisionConflict,
-    Unsupported,
-    InvalidStep,
-    LimitExceeded,
-}
-
 /// Why a step was refused, beside its failure code: content-control reasons, and a target in a
 /// table cell that a live table names while its story is missing or removed.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -662,54 +556,17 @@ pub struct ResolvedControl {
     pub anchor: Anchor,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditFailure {
-    pub code: EditFailureCode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<EditFailureReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conflicting_step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<Box<EditTarget>>,
-    pub message: String,
-}
-
-impl EditFailure {
-    fn at(mut self, step_index: u32) -> Self {
-        self.step_index = Some(step_index);
-        self
-    }
-
-    fn because(mut self, reason: EditFailureReason) -> Self {
-        self.reason = Some(reason);
-        self
-    }
-}
+pub type EditFailure = ooxml_edit::EditFailure<Box<EditTarget>, EditFailureReason>;
 
 /// A policy refusal; the document is untouched at `version`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditRefusal {
-    pub version: DocumentVersion,
-    pub failure: EditFailure,
-}
+pub type EditRefusal = ooxml_edit::EditRefusal<EditFailure>;
 
 pub(crate) fn failure(
     code: EditFailureCode,
     message: String,
     target: Option<EditTarget>,
 ) -> EditFailure {
-    EditFailure {
-        code,
-        reason: None,
-        step_index: None,
-        conflicting_step_index: None,
-        target: target.map(Box::new),
-        message,
-    }
+    EditFailure::new(code, message, target.map(Box::new))
 }
 
 /// The refusal of a step aimed at a table cell that a live table names while its story is missing
@@ -771,13 +628,7 @@ pub struct EditPreview {
     pub control: Option<ResolvedControl>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditValidation {
-    pub base_version: DocumentVersion,
-    pub would_apply: bool,
-    pub previews: Vec<EditPreview>,
-}
+pub type EditValidation = ooxml_edit::EditValidation<EditPreview>;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -789,20 +640,6 @@ pub struct EditApplication {
     pub source: EditSource,
     pub changed_stories: Vec<String>,
     pub receipts: Vec<EditReceipt>,
-}
-
-/// JSON of a policy outcome: the success body or the refusal, tagged with `ok`.
-pub(crate) fn outcome_json<T: Serialize, R: Serialize>(
-    outcome: &Result<T, R>,
-) -> Result<String, serde_json::Error> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
-    }
-    serde_json::to_string(&value)
 }
 
 enum Effect {
@@ -4028,6 +3865,7 @@ fn rehearse(
 #[cfg(test)]
 mod direct_tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     use yrs::{Any, Map};
 

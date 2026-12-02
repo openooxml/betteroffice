@@ -187,7 +187,7 @@ error and changes nothing.
 `Document::propose` stages a `ProposalRequest` of batch steps for review without changing
 the document, and refuses one that `apply_edits` would refuse. `proposals`,
 `preview_proposal` and, with `raster`, `render_proposal` show it; `accept_proposal` applies
-it, `accept_proposal_tracked` records it as tracked changes by its author at a given date,
+it, `accept_proposal_tracked` records it as tracked changes by its `agent_id` at a given date,
 and `reject_proposal` drops it. A proposal whose target paragraphs changed since is refused
 as stale unless forced. Proposals belong to one replica and are not synced.
 
@@ -342,6 +342,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 | `betteroffice-fonts-cjk` | Embedded CJK faces through `betteroffice-fonts-cjk-sc`, `betteroffice-fonts-cjk-tc`, `betteroffice-fonts-cjk-jp`, `betteroffice-fonts-cjk-kr` and `betteroffice-fonts-cjk-serif-sc`, one crate per face. Enabled by the `fonts-cjk` feature. |
 | `betteroffice-ooxml-text` | Shared text shaping, measurement, line breaking, and bidirectional text. |
 | `betteroffice-ooxml-diff` | The bounded token LCS diff behind PPTX proposal previews and DOCX comparison. |
+| `betteroffice-ooxml-edit` | The edit versions, refusals, outcomes and proposal ids the DOCX, XLSX and PPTX editors share. |
 | `betteroffice-drawingml` | The DrawingML colors, themes, shape models, and preset geometry shared by all three formats. |
 | `betteroffice-metafile` | Bounded EMF, EMF+ and WMF replay into vector drawings and SVG. |
 | `betteroffice-ooxml-raster` | The tiny-skia helpers the raster backends share: PNG encoding, colors, paths, and glyph outlines. For native builds. |

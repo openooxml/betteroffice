@@ -83,7 +83,7 @@ fn suggested(mut step: Value) -> Value {
 
 fn proposal(edits: Value) -> ProposalRequest {
     ProposalRequest {
-        author: AUTHOR.to_owned(),
+        agent_id: AUTHOR.to_owned(),
         note: None,
         edits: serde_json::from_value::<Vec<EditStep>>(edits).unwrap(),
     }
@@ -149,7 +149,7 @@ fn proposing_and_previewing_leave_the_document_unchanged() {
     let proposed = document
         .propose(proposal(json!([append("1A000005", " more")])))
         .unwrap();
-    assert_eq!(proposed.author, AUTHOR);
+    assert_eq!(proposed.agent_id, AUTHOR);
     assert_eq!(proposed.changes.len(), 1);
     let change = &proposed.changes[0];
     assert_eq!(change.kind, ProposalChangeKind::Changed);
@@ -466,7 +466,7 @@ fn invalid_proposals_are_refused_up_front() {
         proposal(json!([])),
         proposal(json!([replace("1A000005", "Epsilon plain")])),
         ProposalRequest {
-            author: " ".to_owned(),
+            agent_id: " ".to_owned(),
             ..proposal(json!([append("1A000005", "x")]))
         },
     ] {

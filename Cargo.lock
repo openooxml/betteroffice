@@ -123,6 +123,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-font-preflight",
  "betteroffice-ooxml-text",
@@ -320,6 +321,14 @@ name = "betteroffice-ooxml-diff"
 version = "0.6.0"
 
 [[package]]
+name = "betteroffice-ooxml-edit"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "betteroffice-ooxml-fidelity"
 version = "0.6.0"
 dependencies = [
@@ -407,6 +416,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-pptx-parse",
@@ -662,6 +672,7 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
@@ -691,6 +702,7 @@ dependencies = [
 name = "betteroffice-xlsx-engine"
 version = "0.0.0"
 dependencies = [
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-font-preflight",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
@@ -714,6 +726,7 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.6.0"
 dependencies = [
+ "betteroffice-ooxml-edit",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",

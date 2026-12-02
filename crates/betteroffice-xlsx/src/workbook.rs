@@ -1255,7 +1255,7 @@ impl Workbook {
     /// remote update, undo, redo and value-changing recalculation moves it; selection, the
     /// active sheet and proposals do not.
     pub fn version(&self) -> DocumentVersion {
-        DocumentVersion::new(&self.version_nonce, self.committed_changes)
+        batch::version_token(&self.version_nonce, self.committed_changes)
     }
 
     #[doc(hidden)]

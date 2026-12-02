@@ -7,11 +7,10 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use ooxml_drawingml::{ShapeFill, ShapeOutline};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
@@ -30,11 +29,13 @@ use crate::{
     ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
 };
 
-const MAX_STEPS: usize = 128;
+pub use ooxml_edit::{
+    DocumentVersion, EditFailureCode, EditHistory, EditSource, MAX_REQUEST_BYTES, TargetEdge,
+};
+use ooxml_edit::{MAX_STAGING_BYTES, MAX_STEPS};
+pub(crate) use ooxml_edit::{mint_nonce, version_token};
+
 const MAX_INSERTED_UNITS: usize = 1_048_576;
-const MAX_STAGING_BYTES: usize = 256 * 1024 * 1024;
-/// Largest request a read, search or batch accepts, measured as JSON.
-pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
 /// Charges serialized JSON sizes against a byte allowance.
 pub(crate) struct ByteBudget {
@@ -68,99 +69,6 @@ impl ByteBudget {
         }
         fits
     }
-}
-
-/// An opaque, session-scoped optimistic-concurrency token. Compare for equality only.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct DocumentVersion(String);
-
-impl DocumentVersion {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for DocumentVersion {
-    fn from(token: String) -> Self {
-        Self(token)
-    }
-}
-
-impl From<&str> for DocumentVersion {
-    fn from(token: &str) -> Self {
-        Self(token.to_owned())
-    }
-}
-
-impl fmt::Display for DocumentVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-pub(crate) fn version_token(nonce: u64, epoch: u64) -> DocumentVersion {
-    DocumentVersion(format!("{nonce:016x}-{epoch}"))
-}
-
-static NONCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn clock_entropy() -> u64 {
-    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos() as u64)
-            .unwrap_or_default()
-    }
-    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-    {
-        0
-    }
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
-pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
-    let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    splitmix64(
-        splitmix64(sequence ^ client_id.rotate_left(32))
-            ^ splitmix64(entropy)
-            ^ splitmix64(clock_entropy()),
-    )
-}
-
-/// Who asked for a batch. Provenance only: it selects neither permissions nor history.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditSource {
-    #[default]
-    Host,
-    Agent,
-}
-
-/// How an applied batch enters local undo history.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditHistory {
-    /// Exactly one undo step, whatever the capture mode.
-    #[default]
-    Separate,
-    /// Outside undo history; existing undo and redo entries stay.
-    None,
-}
-
-/// Which end of a target an insertion goes to.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TargetEdge {
-    Start,
-    End,
 }
 
 /// A required field that may be `null`.
@@ -328,20 +236,6 @@ pub struct EditRequest {
     pub steps: Vec<EditStep>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum EditFailureCode {
-    StaleVersion,
-    MissingTarget,
-    AmbiguousTarget,
-    ContentMismatch,
-    OverlappingSteps,
-    Unsupported,
-    InvalidStep,
-    LimitExceeded,
-}
-
 /// What a failure, preview or receipt refers to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -366,33 +260,10 @@ impl From<TextTarget> for EditTarget {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditFailure {
-    pub code: EditFailureCode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conflicting_step_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<Box<EditTarget>>,
-    pub message: String,
-}
-
-impl EditFailure {
-    fn at(mut self, step_index: u32) -> Self {
-        self.step_index = Some(step_index);
-        self
-    }
-}
+pub type EditFailure = ooxml_edit::EditFailure<Box<EditTarget>>;
 
 /// A policy refusal; the deck is untouched at `version`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditRefusal {
-    pub version: DocumentVersion,
-    pub failure: EditFailure,
-}
+pub type EditRefusal = ooxml_edit::EditRefusal<EditFailure>;
 
 /// Characters a failure message keeps.
 const MAX_MESSAGE_CHARS: usize = 512;
@@ -411,16 +282,11 @@ pub(crate) fn failure(
         message.truncate(cut);
         message.push('…');
     }
-    EditFailure {
-        code,
-        step_index: None,
-        conflicting_step_index: None,
-        target: target
-            .filter(|target| ByteBudget::new(MAX_ECHOED_TARGET_BYTES).charge(target))
-            .cloned()
-            .map(Box::new),
-        message,
-    }
+    let target = target
+        .filter(|target| ByteBudget::new(MAX_ECHOED_TARGET_BYTES).charge(target))
+        .cloned()
+        .map(Box::new);
+    EditFailure::new(code, message, target)
 }
 
 /// `text` quoted for a diagnostic, cut to its first 64 characters so a refusal stays small.
@@ -467,13 +333,7 @@ pub struct EditPreview {
     pub would_change: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditValidation {
-    pub base_version: DocumentVersion,
-    pub would_apply: bool,
-    pub previews: Vec<EditPreview>,
-}
+pub type EditValidation = ooxml_edit::EditValidation<EditPreview>;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -496,14 +356,7 @@ pub type EditOutcome = Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &Result<T, EditRefusal>,
 ) -> Result<String, serde_json::Error> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
-    }
-    serde_json::to_string(&value)
+    ooxml_edit::outcome_json(outcome)
 }
 
 /// A text range or boundary a step writes, in the captured state.

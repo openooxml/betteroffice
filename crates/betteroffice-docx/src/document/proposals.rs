@@ -64,7 +64,7 @@ impl Document {
     }
 
     /// [`Document::accept_proposal`] with every edit recorded as a tracked change by the
-    /// proposal's author at `date`.
+    /// proposal's agent at `date`.
     pub fn accept_proposal_tracked(
         &mut self,
         id: &str,

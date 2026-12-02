@@ -192,6 +192,7 @@ dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "foldhash 0.2.0",
@@ -330,6 +331,14 @@ name = "betteroffice-ooxml-diff"
 version = "0.6.0"
 
 [[package]]
+name = "betteroffice-ooxml-edit"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "betteroffice-ooxml-raster"
 version = "0.6.0"
 dependencies = [
@@ -388,6 +397,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-edit",
  "betteroffice-ooxml-text",
  "betteroffice-pptx-parse",
  "serde",
@@ -448,6 +458,7 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
+ "betteroffice-ooxml-edit",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -480,6 +491,7 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.6.0"
 dependencies = [
+ "betteroffice-ooxml-edit",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",

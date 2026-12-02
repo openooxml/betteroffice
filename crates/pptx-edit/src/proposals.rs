@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use ooxml_edit::{MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS, ProposalIds};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
@@ -314,7 +315,7 @@ pub type ProposalResult<T> = Result<T, ProposalError>;
 
 #[derive(Default)]
 pub(crate) struct ProposalStore {
-    next_id: u64,
+    ids: ProposalIds,
     pending: Vec<Proposal>,
     baselines: HashMap<String, ProposalBaseline>,
     /// Memoized previews of pending proposals, keyed on proposal id and the
@@ -337,11 +338,11 @@ struct ProposalBaseline {
 
 impl ProposalStore {
     pub(crate) fn counters(&self) -> (u64, usize) {
-        (self.next_id, self.pending.len())
+        (self.ids.last(), self.pending.len())
     }
 
     pub(crate) fn adopt_counter(&mut self, counter: u64) {
-        self.next_id = counter;
+        self.ids = ProposalIds::after(counter);
     }
 }
 
@@ -357,16 +358,16 @@ impl DeckSession {
     pub fn propose(&self, request: ProposalRequest) -> ProposalResult<Proposal> {
         if request.agent_id.trim().is_empty()
             || request.edits.is_empty()
-            || request.edits.len() > 256
+            || request.edits.len() > MAX_PROPOSAL_EDITS
         {
-            return Err(ProposalError::Invalid(
-                "an agent and 1 to 256 edits are required".into(),
-            ));
+            return Err(ProposalError::Invalid(format!(
+                "an agent and 1 to {MAX_PROPOSAL_EDITS} edits are required"
+            )));
         }
-        if self.proposals.borrow().pending.len() >= 64 {
-            return Err(ProposalError::Invalid(
-                "64 proposals are already pending".into(),
-            ));
+        if self.proposals.borrow().pending.len() >= MAX_PENDING_PROPOSALS {
+            return Err(ProposalError::Invalid(format!(
+                "{MAX_PENDING_PROPOSALS} proposals are already pending"
+            )));
         }
         let before = self.snapshot()?;
         let ProposalStage {
@@ -377,9 +378,8 @@ impl DeckSession {
         } = self.preview_edits(&request.edits, false)?;
         let changes = changes_for(&before, &snapshot, &resolved)?;
         let mut store = self.proposals.borrow_mut();
-        store.next_id += 1;
         let proposal = Proposal {
-            id: format!("p{}", store.next_id),
+            id: store.ids.allocate(),
             agent_id: request.agent_id,
             note: request.note,
             edits: request.edits,

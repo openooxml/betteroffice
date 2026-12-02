@@ -32,6 +32,7 @@ xlsx-model.workspace = true
 xlsx-parse.workspace = true
 xlsx-calc.workspace = true
 xlsx-ops.workspace = true
+ooxml-edit.workspace = true
 xlsx-render.workspace = true
 xlsx-raster = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
