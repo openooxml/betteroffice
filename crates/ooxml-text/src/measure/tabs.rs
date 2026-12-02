@@ -33,6 +33,7 @@ use super::input::TabStopIn;
 pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
 /// Two positions closer than this count as the same stop.
 const STOP_COINCIDENCE_TWIPS: f32 = 20.0;
+const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 /// A pen this close to a stop rests *on* it: an `end` stop parks the pen exactly
 /// on itself, and the twips-px-twips round trip in f32 reads a whisker short.
 /// The observed error is 1e-4 twips and authored stops are whole twips apart,
@@ -157,15 +158,33 @@ impl TabAdvance {
     }
 }
 
-/// Advance a tab occupies starting from `current_x_px`, in content-area
-/// coordinates. `following_width_px` is the inline width of the runs after
-/// the tab, which `end` and `center` stops anchor on.
 pub(super) fn calculate_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
     following_width_px: f32,
     available_width_px: f32,
+) -> TabAdvance {
+    calculate_line_tab_width(
+        current_x_px,
+        declared,
+        left_indent_twips,
+        following_width_px,
+        available_width_px,
+        false,
+    )
+}
+
+/// Advance a tab occupies starting from `current_x_px`, in content-area
+/// coordinates. `following_width_px` is the inline width of the runs after
+/// the tab, which `end` and `center` stops anchor on.
+pub(super) fn calculate_line_tab_width(
+    current_x_px: f32,
+    declared: &[TabStopIn],
+    left_indent_twips: f32,
+    following_width_px: f32,
+    available_width_px: f32,
+    line_edge_is_paragraph_edge: bool,
 ) -> TabAdvance {
     let current_x_twips = px_to_twips(current_x_px);
     let grid = compute_tab_stops(declared, left_indent_twips);
@@ -177,6 +196,24 @@ pub(super) fn calculate_tab_width(
     else {
         return TabAdvance::start(default_grid_advance(current_x_px));
     };
+
+    let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
+    let clamped_width = available_width_px - following_width_px;
+    if line_edge_is_paragraph_edge
+        && matches!(kind, StopKind::End | StopKind::Decimal)
+        && clamped_width >= 1.0
+        && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
+        && overshoot_twips > PEN_ON_STOP_TWIPS
+        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
+        && !declared
+            .iter()
+            .any(|stop| stop.pos > pos && stop.val != "clear")
+    {
+        return TabAdvance {
+            width: clamped_width,
+            reserves_following: true,
+        };
+    }
 
     let mut width = twips_to_px(pos) - current_x_px;
     match kind {

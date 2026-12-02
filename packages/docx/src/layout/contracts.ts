@@ -22,8 +22,22 @@ export function resolveHeaderFooter(
   const firstHeader = firstHeaderRef ? (headers?.get(firstHeaderRef.rId) ?? null) : null;
   const firstFooter = firstFooterRef ? (footers?.get(firstFooterRef.rId) ?? null) : null;
   if (!section?.titlePg) {
-    header ??= firstHeader;
-    footer ??= firstFooter;
+    const body = document?.package.document;
+    const sections = body?.sections ?? [];
+    const authored =
+      sections.length > 1 && section === sections.at(-1)?.properties
+        ? (body?.finalSectionProperties ?? section)
+        : section;
+    if (
+      authored?.headerReferences?.some((ref) => ref.type === 'first' && ref.rId === firstHeaderRef?.rId)
+    ) {
+      header ??= firstHeader;
+    }
+    if (
+      authored?.footerReferences?.some((ref) => ref.type === 'first' && ref.rId === firstFooterRef?.rId)
+    ) {
+      footer ??= firstFooter;
+    }
   }
   return { header, footer, firstHeader, firstFooter };
 }

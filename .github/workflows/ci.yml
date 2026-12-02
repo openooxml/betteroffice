@@ -627,12 +627,86 @@ jobs:
           python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
           pytest -q bindings/python-docx/tests/test_deep_nesting.py
 
-  native:
-    name: Native gate
+  native-build:
+    name: Native bindings build
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
-    timeout-minutes: 90
-    env:
-      DENO_VERSION: "2.9.0"
+    timeout-minutes: 60
+    outputs:
+      artifact-name: ${{ steps.artifact.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings
+          key: native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check the bundled Latin faces stay out of the native bindings
+        run: node scripts/native-feature-guard.mjs
+
+      - name: Build and test
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build
+          (cd packages/fonts && bunx tsup)
+          for package in $(node scripts/native-bindings.mjs --paths); do
+            bunx napi build --cwd "$package" --platform --release -- --locked
+            bun run --cwd "$package" --if-present build:js
+            bun test "$package/index.test.ts"
+          done
+
+      - name: Test default and depth-128 DOCX native addons
+        env:
+          BETTEROFFICE_REQUIRE_NESTING_128: "1"
+        run: |
+          bun test bindings/docx-native/deepNesting.test.ts
+          bun scripts/build-docx-native-nesting-128.ts
+          bun test bindings/docx-native/deepNesting128.test.ts
+
+      - name: Check generated declarations
+        run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
+
+      - name: Record the native artifact commit
+        id: artifact
+        env:
+          ARTIFACT_NAME: native-bindings-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > native-bindings.sha
+          printf 'name=%s\n' "$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the native bindings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            native-bindings.sha
+            bindings/*-native/index.js
+            bindings/*-native/betteroffice-*-native.*.node
+            bindings/*-native/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  native-parity:
+    name: Native crate and WASM parity
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 45
+    outputs:
+      artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -646,10 +720,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            bindings
-          key: native
+          key: native-parity
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
@@ -671,6 +742,113 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build wasm for parity
+        run: |
+          bun run --filter @betteroffice/xlsx build:wasm
+          bun run --filter @betteroffice/pptx build:wasm
+          bun run --filter @betteroffice/docx build:wasm
+
+      - name: Build the font packages and decoder
+        run: bun run build:fonts
+
+      - name: Check the crate save against the product save
+        env:
+          DOCX_CRATE_PARITY_DIR: ${{ runner.temp }}/docx-crate-parity
+        run: |
+          bun test bindings/engine-parity/docx-crate-save.test.ts
+          cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
+
+      - name: Check native DOCX revision IDs against the product save
+        env:
+          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
+        run: |
+          bun_status=0
+          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
+          cargo_status=0
+          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
+          exit $(( bun_status || cargo_status ))
+
+      - name: Record the WASM artifact commit
+        id: artifact
+        env:
+          ARTIFACT_NAME: native-wasm-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > native-wasm.sha
+          printf 'name=%s\n' "$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the WASM and font outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            native-wasm.sha
+            packages/xlsx/src/wasm/generated
+            packages/pptx/src/wasm/generated
+            packages/docx/src/wasm/generated
+            packages/fonts/dist
+            packages/fonts-*/dist
+            packages/fonts/src/decoder/fontpack.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  native-packages:
+    name: Native package tests
+    needs: [native-build, native-parity]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 60
+    env:
+      DENO_VERSION: "2.9.0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download the native bindings
+        id: native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-build.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-build.outputs.artifact-name }}
+          path: .
+
+      - name: Download the WASM and font outputs
+        id: wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-parity.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-parity.outputs.artifact-name }}
+          path: .
+
+      - name: Verify the build artifacts
+        env:
+          NATIVE_DOWNLOAD: ${{ steps.native.outcome }}
+          WASM_DOWNLOAD: ${{ steps.wasm.outcome }}
+        run: |
+          verify() {
+            local artifact=$1 download=$2
+            if [[ "$download" != success || ! -s "$artifact.sha" ]]; then
+              echo "::error::$artifact artifact or commit file is missing. Rerun its build job."
+              exit 1
+            fi
+            if [[ "$(cat "$artifact.sha")" != "$GITHUB_SHA" ]]; then
+              echo "::error::$artifact artifact commit does not match $GITHUB_SHA."
+              exit 1
+            fi
+          }
+          verify native-bindings "$NATIVE_DOWNLOAD"
+          verify native-wasm "$WASM_DOWNLOAD"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
       - name: Restore the Deno binary
         uses: actions/cache@v6.1.0
         with:
@@ -683,35 +861,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Check the bundled Latin faces stay out of the native bindings
-        run: node scripts/native-feature-guard.mjs
-
-      - name: Build wasm for parity
-        run: |
-          bun run --filter @betteroffice/xlsx build:wasm
-          bun run --filter @betteroffice/pptx build:wasm
-          bun run --filter @betteroffice/docx build:wasm
-
-      - name: Build and test
-        env:
-          NODE_OPTIONS: --max-old-space-size=8192
-        run: |
-          bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build
-          (cd packages/fonts && bunx tsup)
-          for package in $(node scripts/native-bindings.mjs --paths); do
-            bunx napi build --cwd "$package" --platform --release -- --locked
-            bun run --cwd "$package" --if-present build:js
-            bun test "$package/index.test.ts"
-          done
-
-      - name: Test default and depth-128 DOCX native addons
-        env:
-          BETTEROFFICE_REQUIRE_NESTING_128: "1"
-        run: |
-          bun test bindings/docx-native/deepNesting.test.ts
-          bun scripts/build-docx-native-nesting-128.ts
-          bun test bindings/docx-native/deepNesting128.test.ts
 
       - name: Check native declarations
         env:
@@ -762,10 +911,7 @@ jobs:
           done < "$RUNNER_TEMP/docx-declarations.txt"
 
       - name: Test the xlsx packages on the native engine
-        run: |
-          bun run build:docx-wasm
-          bun run build:fonts
-          bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts
+        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts
 
       - name: Check engine surface
         run: |
@@ -794,26 +940,6 @@ jobs:
         run: |
           bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
           bun test bindings/raw-surface.test.ts
-
-      - name: Check the crate save against the product save
-        env:
-          DOCX_CRATE_PARITY_DIR: ${{ runner.temp }}/docx-crate-parity
-        run: |
-          bun test bindings/engine-parity/docx-crate-save.test.ts
-          cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
-
-      - name: Check native DOCX revision IDs against the product save
-        env:
-          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
-        run: |
-          bun_status=0
-          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
-          cargo_status=0
-          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
-          exit $(( bun_status || cargo_status ))
-
-      - name: Check generated declarations
-        run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
 
       - name: Check runtimes
         run: |
@@ -844,6 +970,20 @@ jobs:
           done
           cp scripts/native-bindings-smoke.mjs "$smoke_dir/smoke.mjs"
           deno run --no-config --node-modules-dir=manual --allow-read --allow-env --allow-ffi "$smoke_dir/smoke.mjs" "$PWD"
+
+  native:
+    name: Native gate
+    needs: [native-build, native-packages, native-parity]
+    if: ${{ always() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check native job results
+        env:
+          NATIVE_BUILD_RESULT: ${{ needs.native-build.result }}
+          NATIVE_PACKAGES_RESULT: ${{ needs.native-packages.result }}
+          NATIVE_PARITY_RESULT: ${{ needs.native-parity.result }}
+        run: '[[ "$NATIVE_BUILD_RESULT" == "success" && "$NATIVE_PACKAGES_RESULT" == "success" && "$NATIVE_PARITY_RESULT" == "success" ]]'
 
   native-hooks:
     name: Native panic hooks
