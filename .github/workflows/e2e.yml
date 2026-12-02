@@ -57,8 +57,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: browser:4:self corpus:self
-          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:2:self rust:2:self' || '' }}
+          ROUTE_GROUPS: browser:6:self corpus:self
+          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:4:self rust:2:self' || '' }}
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
           BO_CI_SH_LIMIT: ${{ vars.BO_CI_SH_LIMIT }}
@@ -224,8 +224,12 @@ jobs:
             name: Browser editors (2/3)
           - shard: 3
             name: Browser editors (3/3)
-    env:
-      BETTEROFFICE_BROWSER_SHARD: ${{ matrix.shard }}/3
+          - shard: 4
+            plugins: 1/2
+            name: Browser plugin hosts (1/2)
+          - shard: 5
+            plugins: 2/2
+            name: Browser plugin hosts and DOCX harness (2/2)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -278,16 +282,21 @@ jobs:
           exit 1
 
       - name: Run the production editors in Chromium
+        if: matrix.shard <= 3
+        env:
+          BETTEROFFICE_BROWSER_SHARD: ${{ matrix.shard }}/3
         run: bunx playwright test --config e2e/browser/playwright.config.ts --pass-with-no-tests
 
       - name: Run the editor plugin hosts in Chromium
+        if: matrix.shard >= 4
+        env:
+          BETTEROFFICE_BROWSER_SHARD: ${{ matrix.plugins }}
         run: bunx playwright test --config e2e/browser/plugin-host/playwright.config.ts --pass-with-no-tests
 
       - name: Run the harness-gated docx editor in Chromium
-        if: matrix.shard == 3
+        if: matrix.shard == 5
         env:
           DOCX_PEERLESS_HARNESS: '1'
-          BETTEROFFICE_BROWSER_SHARD: ''
           BETTEROFFICE_BROWSER_OUTPUT: ${{ runner.temp }}/browser-results/harness
         run: |
           bun run --filter @betteroffice/docx-react build

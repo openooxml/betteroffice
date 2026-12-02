@@ -820,8 +820,8 @@ describe('native package release wiring', () => {
     const parityJob = ci.jobs['native-parity'];
     const packageJob = ci.jobs['native-packages'];
     expect(ci.jobs.native.strategy).toBeUndefined();
+    for (const job of [buildJob, parityJob]) expect(job.strategy).toBeUndefined();
     for (const job of [buildJob, parityJob, packageJob]) {
-      expect(job.strategy).toBeUndefined();
       expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
       const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
       expect(bun.with['bun-version']).toBe('1.4.3');
@@ -870,6 +870,7 @@ describe('native package release wiring', () => {
     expect(nesting.run).toBe('bun test bindings/docx-native/deepNesting.test.ts\nbun scripts/build-docx-native-nesting-128.ts\nbun test bindings/docx-native/deepNesting128.test.ts\n');
     expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(nesting));
     const nativeDeclarations = packageJob.steps.find((step: any) => step.name === 'Check native declarations');
+    expect(nativeDeclarations.if).toBe("matrix.format == 'xlsx'");
     expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsup)');
     expect(nativeDeclarations.run).toContain('cmp "packages/xlsx/dist/$file" "bindings/xlsx-native/dist/$file"');
     expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsup)');
@@ -882,6 +883,7 @@ describe('native package release wiring', () => {
     expect(wasm.run).toContain('bun run --filter @betteroffice/pptx build:wasm');
     expect(wasm.run).toContain('bun run --filter @betteroffice/docx build:wasm');
     const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
+    expect(parity.if).toBe("matrix.format == 'pptx'");
     expect(parity.run).toBe(
       'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts\nbun test bindings/raw-surface.test.ts\n'
     );
@@ -903,30 +905,31 @@ describe('native package release wiring', () => {
     const xlsx = packageJob.steps.find(
       (step: any) => step.name === 'Test the xlsx packages on the native engine'
     );
+    expect(xlsx.if).toBe("matrix.format == 'xlsx'");
     expect(xlsx.run).toContain(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts'
     );
-    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(parity));
     const docx = packageJob.steps.find(
       (step: any) => step.name === 'Test the docx packages on the native engine'
     );
+    expect(docx.if).toBe("matrix.format == 'docx'");
     expect(docx.run).toBe(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/'
     );
-    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docx));
     const pptx = packageJob.steps.find(
       (step: any) => step.name === 'Test the pptx packages on the native engine'
     );
+    expect(pptx.if).toBe("matrix.format == 'pptx'");
     expect(pptx.run).toContain(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/pptx/ packages/pptx-i18n/ packages/pptx-react/'
     );
     const agents = packageJob.steps.find(
       (step: any) => step.name === 'Test the agents package on the native engine'
     );
+    expect(agents.if).toBe("matrix.format == 'pptx'");
     expect(agents.run).toBe('bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/');
-    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docx));
-    expect(packageJob.steps.indexOf(docx)).toBeLessThan(packageJob.steps.indexOf(agents));
     const surface = packageJob.steps.find((step: any) => step.name === 'Check engine surface');
+    expect(surface.if).toBe("matrix.format == 'pptx'");
     expect(surface.run).toContain('bun scripts/check-engine-surface.ts pptx-metafile');
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     expect(root.scripts.test).not.toContain('bindings');
@@ -942,6 +945,8 @@ describe('native package release wiring', () => {
     expect(declarations.run).toBe("git diff --exit-code -- 'bindings/*-native/index.d.ts'");
     expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(declarations));
     const smoke = packageJob.steps.find((step: any) => step.name === 'Check runtimes');
+    expect(smoke.if).toBe("matrix.format == 'xlsx'");
+    expect(packageJob.steps.indexOf(nativeDeclarations)).toBeLessThan(packageJob.steps.indexOf(smoke));
     expect(smoke.run).toContain('bun scripts/native-export-keys.ts > "$BETTEROFFICE_EXPORT_KEYS"');
     expect(smoke.run).toContain('if [ -d "$package/dist" ]; then cp -R "$package/dist" "$package_dir/"; fi');
     expect(smoke.run).toContain('node scripts/native-bindings-smoke.mjs');

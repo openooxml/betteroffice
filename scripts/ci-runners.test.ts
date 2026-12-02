@@ -270,8 +270,8 @@ describe('CI runner routing', () => {
       for (const step of job.steps) expect(step['continue-on-error'], `${name}: ${step.name ?? step.uses}`).toBe(true);
       const env = routingEnv(router);
       expect(env.ROUTE_GROUPS, name).toBe(file === 'ci.yml'
-        ? 'packages python native_viewer package_tests:2:self rust:2:self'
-        : 'browser:4:self corpus:self');
+        ? 'packages python native_viewer package_tests:4:self rust:2:self'
+        : 'browser:6:self corpus:self');
       expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
       expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
       const groups = groupsOf(router);
@@ -319,6 +319,42 @@ describe('CI runner routing', () => {
         expect(groups, `${router.name}: ${event}`).toEqual([expected]);
       }
     }
+  });
+
+  test('package tests run on four shards with lint and Wasm depth coverage on separate legs', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml package-tests')!;
+    expect(job.name).toBe('Package tests (${{ matrix.shard }}/4)');
+    expect(job.strategy.matrix).toEqual({ shard: [1, 2, 3, 4] });
+    const suite = job.steps.find((step: any) => step.name === 'Test');
+    expect(suite.run).toBe('bun run test --shard=${{ matrix.shard }}/4');
+    expect(suite.if).toBeUndefined();
+    expect(job.steps.find((step: any) => step.name === 'Lint the workflows').if).toBe('matrix.shard == 1');
+    expect(job.steps.find((step: any) => step.name === 'Test DOCX at depth 128 on Wasm').if).toBe('matrix.shard == 2');
+  });
+
+  test('the browser matrix keeps three production shards and two plugin-host shards, the second with the DOCX harness', () => {
+    const { job } = jobs.find(({ name }) => name === 'e2e.yml browser')!;
+    expect(job.name).toBe('${{ matrix.name }}');
+    expect(combinations(job.strategy.matrix)).toEqual([
+      { shard: 1, name: 'Browser editors (1/3)' },
+      { shard: 2, name: 'Browser editors (2/3)' },
+      { shard: 3, name: 'Browser editors (3/3)' },
+      { shard: 4, plugins: '1/2', name: 'Browser plugin hosts (1/2)' },
+      { shard: 5, plugins: '2/2', name: 'Browser plugin hosts and DOCX harness (2/2)' },
+    ]);
+    expect(job.env?.BETTEROFFICE_BROWSER_SHARD).toBeUndefined();
+    const editors = job.steps.find((step: any) => step.name === 'Run the production editors in Chromium');
+    expect(editors.if).toBe('matrix.shard <= 3');
+    expect(editors.env.BETTEROFFICE_BROWSER_SHARD).toBe('${{ matrix.shard }}/3');
+    const plugins = job.steps.find((step: any) => step.name === 'Run the editor plugin hosts in Chromium');
+    expect(plugins.if).toBe('matrix.shard >= 4');
+    expect(plugins.env.BETTEROFFICE_BROWSER_SHARD).toBe('${{ matrix.plugins }}');
+    const harness = job.steps.find((step: any) => step.name === 'Run the harness-gated docx editor in Chromium');
+    expect(harness.if).toBe('matrix.shard == 5');
+    expect(harness.env.DOCX_PEERLESS_HARNESS).toBe('1');
+    expect(harness.env.BETTEROFFICE_BROWSER_SHARD).toBeUndefined();
+    const report = job.steps.find((step: any) => step.name === 'Upload browser report and failure traces');
+    expect(report.with.name).toBe('e2e-browser-${{ matrix.shard }}');
   });
 
   test('route outputs select GitHub-hosted runners and the fork path and overrides take priority', () => {
@@ -470,7 +506,14 @@ describe('CI runner routing', () => {
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml native')!;
     expect(workflow.on.pull_request).toBeNull();
     expect(build['timeout-minutes']).toBe(60);
-    expect(packages['timeout-minutes']).toBe(60);
+    expect(packages.name).toBe('Native package tests (${{ matrix.format }})');
+    expect(packages.strategy['fail-fast']).toBe(false);
+    expect(packages['timeout-minutes']).toBe('${{ matrix.timeout }}');
+    expect(combinations(packages.strategy.matrix)).toEqual([
+      { format: 'docx', timeout: 40 },
+      { format: 'xlsx', timeout: 35 },
+      { format: 'pptx', timeout: 35 },
+    ]);
     expect(parity['timeout-minutes']).toBe(45);
     expect(build.needs).toBeUndefined();
     expect(parity.needs).toBeUndefined();
