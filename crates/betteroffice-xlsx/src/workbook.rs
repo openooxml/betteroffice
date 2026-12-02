@@ -3920,7 +3920,7 @@ impl Workbook {
     /// display list for `sheet` with ghost pairs for pending proposals; a
     /// proposal cell whose base drifted paints its committed text instead.
     pub fn display_list_for(&self, sheet: SheetId, viewport: &Viewport) -> Result<DisplayList> {
-        self.display_list_within(sheet, viewport, Budget::Complete, true)
+        self.display_list_within(sheet, viewport, Budget::Complete, true, true)
             .map(|(display_list, _)| display_list)
     }
 
@@ -3935,7 +3935,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(None), true)
+        self.display_list_within(sheet, viewport, Budget::Frame(None), true, true)
     }
 
     /// [`Self::display_list_frame_for`] with the frame's conditional formats
@@ -3946,7 +3946,7 @@ impl Workbook {
         viewport: &Viewport,
         clock: &dyn crate::FrameClock,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)), true)
+        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)), true, true)
     }
 
     fn display_list_within(
@@ -3955,12 +3955,18 @@ impl Workbook {
         viewport: &Viewport,
         budget: Budget<'_>,
         pinned: bool,
+        proposals: bool,
     ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
         let geometry = self.sheet_geometry(sheet)?;
         let mut ghosts: BTreeMap<(u32, u32), GhostEdit> = BTreeMap::new();
-        for proposal in self.proposals.list() {
+        let staged = if proposals {
+            self.proposals.list()
+        } else {
+            &[]
+        };
+        for proposal in staged {
             let drifted: BTreeSet<_> = proposal
                 .edits
                 .iter()

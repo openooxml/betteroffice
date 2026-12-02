@@ -246,7 +246,7 @@ impl Workbook {
                 height,
             };
             let (display, _) =
-                self.display_list_within(sheet, &viewport, Budget::Complete, false)?;
+                self.display_list_within(sheet, &viewport, Budget::Complete, false, false)?;
             #[cfg(feature = "fonts")]
             let fonts = self.raster_fonts(&display)?;
             let measure = |family: &str, bold: bool, italic: bool, text: &str, size: f32| {

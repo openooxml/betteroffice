@@ -384,3 +384,28 @@ fn moving_a_cell_to_another_used_style_reports_its_problem_again() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].preexisting);
 }
+
+#[test]
+fn a_pending_proposal_leaves_the_committed_hashes_reported() {
+    let mut workbook = workbook();
+    hashed_money(&mut workbook, "B7", "12345678901");
+    workbook
+        .propose(
+            betteroffice_xlsx::ProposalRequest {
+                agent_id: "agent".into(),
+                note: None,
+                edits: vec![betteroffice_xlsx::ProposalEditInput {
+                    sheet: SheetId(0),
+                    cell: cell("B7"),
+                    input: "1".into(),
+                    number_format: None,
+                }],
+            },
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::CellShowsHashes);
+    assert_eq!(a1(&found[0].anchor), "B7");
+}
