@@ -58,6 +58,7 @@ impl DeckSession {
             version: self.version(),
             steps: applied,
             overlapped,
+            redo: None,
         })
     }
 

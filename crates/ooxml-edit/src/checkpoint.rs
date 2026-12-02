@@ -46,10 +46,14 @@ impl Checkpoint {
 pub struct RestoreOutcome {
     /// The document version after the restore.
     pub version: DocumentVersion,
-    /// Own history steps undone; zero when nothing changed since the checkpoint.
+    /// History steps undone; zero when nothing changed since the checkpoint. A format that
+    /// restores whole states reports one.
     pub steps: usize,
     /// A collaborator edited something the restore changed back.
     pub overlapped: bool,
+    /// Where the format has no redo, a checkpoint of the state before the restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo: Option<Checkpoint>,
 }
 
 /// Why a checkpoint could not be restored.

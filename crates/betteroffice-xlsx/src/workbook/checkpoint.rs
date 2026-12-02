@@ -83,6 +83,7 @@ impl Workbook {
             version: self.version(),
             steps: done,
             overlapped,
+            redo: None,
         })
     }
 
