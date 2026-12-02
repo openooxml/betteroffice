@@ -67,3 +67,53 @@ impl DeckSession {
         self.unwatch_peers(checkpoint.id());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ooxml_edit::CheckpointError;
+
+    use crate::{DeckSession, EditCtx, EditError};
+
+    fn session() -> DeckSession {
+        let mut package = pptx_parse::PptxPackage::default();
+        package.presentation.width_emu = 9144000;
+        package.presentation.height_emu = 6858000;
+        DeckSession::from_package_with_fingerprint(package, "checkpoints".to_owned(), 7).unwrap()
+    }
+
+    fn add_slide(session: &DeckSession) {
+        session
+            .insert_slide(&EditCtx::local("test"), 0, None)
+            .unwrap();
+        session.add_undo_barrier();
+    }
+
+    fn assert_stale(session: &DeckSession, checkpoint: &ooxml_edit::Checkpoint) {
+        assert!(matches!(
+            session.restore_checkpoint(checkpoint),
+            Err(EditError::Checkpoint(CheckpointError::Stale { .. }))
+        ));
+    }
+
+    #[test]
+    fn cleared_history_makes_an_empty_checkpoint_stale() {
+        let session = session();
+        let checkpoint = session.checkpoint("empty").unwrap();
+        add_slide(&session);
+        session.clear_undo_history();
+        add_slide(&session);
+        assert_stale(&session, &checkpoint);
+        assert_eq!(session.slide_ids().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_replaced_branch_makes_a_checkpoint_stale() {
+        let session = session();
+        add_slide(&session);
+        add_slide(&session);
+        let checkpoint = session.checkpoint("two").unwrap();
+        assert!(session.undo());
+        add_slide(&session);
+        assert_stale(&session, &checkpoint);
+    }
+}

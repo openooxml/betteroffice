@@ -109,6 +109,7 @@ impl DeckSession {
 
 /// A position in the local undo stack.
 pub(crate) struct HistoryMark {
+    epoch: u64,
     depth: usize,
     top: Option<(IdSet, IdSet)>,
 }
@@ -118,6 +119,7 @@ pub struct DeckUndoManager {
     inner: yrs::undo::UndoManager<()>,
     kept: Arc<AtomicBool>,
     client_id: u64,
+    epoch: u64,
     tables: HashMap<String, IdSet>,
     #[cfg(any(feature = "engine", test))]
     history: Option<HistoryObserver>,
@@ -401,6 +403,7 @@ impl DeckUndoManager {
             clock,
             kept,
             client_id,
+            epoch: 0,
             tables: HashMap::new(),
             #[cfg(any(feature = "engine", test))]
             history: None,
@@ -543,6 +546,7 @@ impl DeckUndoManager {
         self.inner.reset();
         let stack = self.inner.undo_stack();
         HistoryMark {
+            epoch: self.epoch,
             depth: stack.len(),
             top: stack
                 .last()
@@ -559,7 +563,8 @@ impl DeckUndoManager {
                 .is_some_and(|item| item.insertions() == inserted && item.deletions() == deleted),
             _ => false,
         };
-        (stack.len() >= mark.depth && intact).then(|| stack.len() - mark.depth)
+        (self.epoch == mark.epoch && stack.len() >= mark.depth && intact)
+            .then(|| stack.len() - mark.depth)
     }
 
     pub(crate) fn merge_redo(&mut self, doc: &Doc, count: usize) -> EditResult<()> {
@@ -600,6 +605,7 @@ impl DeckUndoManager {
     pub fn clear(&mut self) {
         self.inner.clear_all();
         self.inner.reset();
+        self.epoch += 1;
         self.tables.clear();
     }
 
