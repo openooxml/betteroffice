@@ -418,16 +418,11 @@ export function wrapSession(
       ? (JSON.parse(docxSourceKeys.metadata) as DocumentBody)
       : undefined;
     const margins = JSON.parse(session.section_margins_json()) as { final?: SectionProperties };
-    const authored = facade.listSections().find(
-      (section) => section.closingParagraphId === 'final'
-    )?.authored;
     return {
       ...(resolvedFinalSectionProperties(parts.body) ??
         resolvedFinalSectionProperties(properties.metadata?.body) ??
         resolvedFinalSectionProperties(source)),
       ...margins.final,
-      headerReferences: authored?.headerReferences,
-      footerReferences: authored?.footerReferences,
     };
   };
 

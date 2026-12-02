@@ -81,7 +81,7 @@ test.skip('review_p1_inherited_first_header_skips_body_pages_and_reaches_the_nex
   }).toEqual({ middleHeader: null, lastFirstHeader: firstHeader });
 });
 
-test('review_p2_the_last_paragraph_determines_whether_the_final_first_header_falls_back', () => {
+test('review_p2_the_final_section_object_and_body_metadata_determine_first_header_authorship', () => {
   const first: SectionProperties = { titlePg: true, headerReferences: [firstReference] };
   const resolvedFinal: SectionProperties = { headerReferences: [firstReference] };
   const cover: Paragraph = { type: 'paragraph', content: [], sectionProperties: first };
@@ -112,15 +112,13 @@ test('review_p2_the_last_paragraph_determines_whether_the_final_first_header_fal
     });
   });
 
-  const authored = { section: firstHeader, copy: firstHeader };
-  const inherited = { section: null, copy: null };
-  expect(outcomes).toEqual([
-    [authored, authored, authored],
-    [inherited, inherited, inherited],
-  ]);
+  const fallback = { section: firstHeader, copy: firstHeader };
+  const inherited = { section: null, copy: firstHeader };
+  const expected = [fallback, inherited, fallback];
+  expect(outcomes).toEqual([expected, expected]);
 });
 
-test('review_p5_splitting_the_final_section_preserves_authorship_of_first_headers', async () => {
+test('review_p5_splitting_the_final_section_keeps_first_header_fallback_for_the_new_section', async () => {
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const referenceXml = `<w:headerReference w:type="first" r:id="${firstReference.rId}"/>`;
@@ -149,12 +147,13 @@ test('review_p5_splitting_the_final_section_preserves_authorship_of_first_header
 
       const sections = session.listSections();
       expect(sections).toHaveLength(3);
-      const expectedReferences = ownsFirst ? [firstReference] : [];
+      const split = sections[1]!;
+      const final = sections[2]!;
+      expect(split.authored.headerReferences ?? []).toEqual([firstReference]);
+      expect(final.authored.headerReferences ?? []).toEqual(ownsFirst ? [firstReference] : []);
       for (const section of sections.slice(1)) {
-        expect(section.authored.headerReferences ?? []).toEqual(expectedReferences);
         expect(section.resolved.headerReferences).toEqual([firstReference]);
       }
-      const final = sections[2]!;
       const splitDocument: Document = {
         package: {
           ...document.package,
@@ -165,6 +164,7 @@ test('review_p5_splitting_the_final_section_preserves_authorship_of_first_header
           },
         },
       };
+      expect(resolveHeaderFooter(splitDocument, split.resolved).header).toBe(band);
       expect(resolveHeaderFooter(splitDocument, final.resolved).header).toBe(ownsFirst ? band : null);
     } finally { session.destroy(); }
   }

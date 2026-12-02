@@ -1,5 +1,4 @@
 import type { Document, HeaderFooter, SectionProperties } from '../types/document';
-import { sectionPropertiesEqual } from '../yrs/sections';
 
 export const DEFAULT_PAGE_HEIGHT_PX = 1056;
 
@@ -22,19 +21,13 @@ export function resolveHeaderFooter(
   let footer = footerRef ? (footers?.get(footerRef.rId) ?? null) : null;
   const firstHeader = firstHeaderRef ? (headers?.get(firstHeaderRef.rId) ?? null) : null;
   const firstFooter = firstFooterRef ? (footers?.get(firstFooterRef.rId) ?? null) : null;
-  if (section && !section.titlePg) {
+  if (!section?.titlePg) {
     const body = document?.package.document;
-    const final = body?.sections?.at(-1);
-    const closing = body?.content.at(-1);
-    const authoredFinal =
-      (closing?.type === 'paragraph' ? closing.sectionProperties : undefined) ??
-      body?.finalSectionProperties;
-    const isFinal = final
-      ? section.sectionId === undefined
-        ? sectionPropertiesEqual(section, final.properties)
-        : section.sectionId === (final.properties.sectionId ?? final.id)
-      : authoredFinal !== undefined;
-    const authored = isFinal ? authoredFinal : section;
+    const sections = body?.sections ?? [];
+    const authored =
+      sections.length > 1 && section === sections.at(-1)?.properties
+        ? (body?.finalSectionProperties ?? section)
+        : section;
     if (
       authored?.headerReferences?.some((ref) => ref.type === 'first' && ref.rId === firstHeaderRef?.rId)
     ) {
