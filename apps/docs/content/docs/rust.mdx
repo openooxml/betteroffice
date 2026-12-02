@@ -322,6 +322,17 @@ skipped and counted in `skipped_images`.
 PPTX saves preserve untouched parts and patch edited slides to retain unsupported
 XML. The ZIP container is rebuilt, so the complete file may differ byte for byte.
 
+## Layout check
+
+`check(CheckScope::All)` on `Document`, `Presentation` and `Workbook` lists layout
+problems with an anchor, page, bounds and severity: PPTX text overflow, shapes off
+the slide and substituted fonts, XLSX cells that show `####` and formula errors,
+DOCX tables or images wider than the text area, and pictures not drawn.
+`CheckScope::ChangedSince(version)` reports problems in what changed since a
+version that an earlier `check(All)` of the same handle recorded, and refuses
+other versions with `CheckError::UnknownVersion`. `check_with` takes
+`CheckOptions` thresholds.
+
 ## Format APIs
 
 | Crate | What it is |
