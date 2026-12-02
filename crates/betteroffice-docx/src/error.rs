@@ -3,6 +3,48 @@ use std::fmt;
 const SUGGESTING_EDIT_UNSUPPORTED: &str =
     "suggesting (tracked-change) edits are not supported by this call";
 
+const MIXED_PARAGRAPH_HINT: &str =
+    "edit its text with apply_edits: a ReplaceText step on a Range or Search target";
+
+/// What keeps a paragraph from being a plain single-run paragraph.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ParagraphEditReason {
+    /// Several runs, or one with its own revision or format history.
+    MixedRuns,
+    Hyperlink,
+    Bookmark,
+    Field,
+    ContentControl,
+    TrackedChange,
+    Comment,
+    /// A run holding a tab, break, image or another non-text item.
+    NonTextRun,
+    Other,
+}
+
+impl ParagraphEditReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::MixedRuns => "several runs",
+            Self::Hyperlink => "a hyperlink",
+            Self::Bookmark => "a bookmark",
+            Self::Field => "a field",
+            Self::ContentControl => "a content control",
+            Self::TrackedChange => "a tracked change",
+            Self::Comment => "a comment",
+            Self::NonTextRun => "a tab, break, image or other non-text item",
+            Self::Other => "content it cannot rewrite",
+        }
+    }
+}
+
+impl fmt::Display for ParagraphEditReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -22,7 +64,14 @@ pub enum Error {
         index: usize,
         len: usize,
     },
+    /// The paragraph cannot be located for a whole-text replacement.
     UnsupportedParagraphEdit(String),
+    /// `replace_paragraph_text*` refuses a paragraph that is not one plain run; range edits through
+    /// `Document::apply_edits` edit it.
+    MixedParagraphEdit {
+        paragraph: String,
+        reason: ParagraphEditReason,
+    },
     /// The edit context is in suggesting mode, which a text box paragraph edit cannot save.
     SuggestingEditUnsupported,
     /// The native session save refused or failed to write the session's edits.
@@ -82,6 +131,10 @@ impl fmt::Display for Error {
                     "paragraph {id:?} is not a plain single-run paragraph"
                 )
             }
+            Self::MixedParagraphEdit { paragraph, reason } => write!(
+                formatter,
+                "paragraph {paragraph:?} is not a plain single-run paragraph ({reason}); {MIXED_PARAGRAPH_HINT}"
+            ),
             Self::SuggestingEditUnsupported => formatter.write_str(SUGGESTING_EDIT_UNSUPPORTED),
             Self::SessionSave(error) => error.fmt(formatter),
             Self::SessionConflict => {
@@ -137,6 +190,7 @@ impl std::error::Error for Error {
             | Self::AmbiguousParagraph(_)
             | Self::ParagraphIndexOutOfRange { .. }
             | Self::UnsupportedParagraphEdit(_)
+            | Self::MixedParagraphEdit { .. }
             | Self::SuggestingEditUnsupported
             | Self::SessionConflict
             | Self::NotCollaborative

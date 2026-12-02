@@ -47,8 +47,8 @@ use sha2::{Digest, Sha256};
 
 use crate::types::DEFAULT_SERIALIZATION_TIME;
 use crate::{
-    DocumentModel, DocumentStructure, Error, KeptUnchanged, LayoutResult, OpenOptions, Result,
-    SaveOptions, SaveReport,
+    DocumentModel, DocumentStructure, Error, KeptUnchanged, LayoutResult, OpenOptions,
+    ParagraphEditReason, Result, SaveOptions, SaveReport,
 };
 
 mod model_save;
@@ -1368,6 +1368,48 @@ fn plain_run_template(paragraph: &Paragraph) -> Option<RunTemplate> {
     )))
 }
 
+/// What keeps `paragraph` from being a plain single-run paragraph.
+pub(crate) fn plain_run_refusal(paragraph: &Paragraph) -> ParagraphEditReason {
+    let mut reason = None;
+    let mut note = |found: ParagraphEditReason| {
+        reason = reason.or(Some(found));
+    };
+    for content in &paragraph.content {
+        match content {
+            ParagraphContent::Inline(InlineNode::Hyperlink(_)) => {
+                note(ParagraphEditReason::Hyperlink)
+            }
+            ParagraphContent::Inline(InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_)) => {
+                note(ParagraphEditReason::Bookmark)
+            }
+            ParagraphContent::Inline(InlineNode::SimpleField(_) | InlineNode::ComplexField(_)) => {
+                note(ParagraphEditReason::Field)
+            }
+            ParagraphContent::Inline(InlineNode::InlineSdt(_)) => {
+                note(ParagraphEditReason::ContentControl)
+            }
+            ParagraphContent::Tracked(_) | ParagraphContent::Inline(InlineNode::Tracked(_)) => {
+                note(ParagraphEditReason::TrackedChange)
+            }
+            ParagraphContent::CommentRange(_) => note(ParagraphEditReason::Comment),
+            ParagraphContent::Inline(InlineNode::Run(run)) => {
+                for item in &run.content {
+                    match item {
+                        RunContent::Text { .. } => {}
+                        RunContent::FieldChar { .. } | RunContent::InstrText { .. } => {
+                            note(ParagraphEditReason::Field)
+                        }
+                        RunContent::CommentReference { .. } => note(ParagraphEditReason::Comment),
+                        _ => note(ParagraphEditReason::NonTextRun),
+                    }
+                }
+            }
+            _ => note(ParagraphEditReason::Other),
+        }
+    }
+    reason.unwrap_or(ParagraphEditReason::MixedRuns)
+}
+
 fn edit_plain_paragraph(
     paragraph: &mut Paragraph,
     label: &str,
@@ -1375,8 +1417,10 @@ fn edit_plain_paragraph(
     client_id: u64,
     context: &EditCtx,
 ) -> Result<(Receipt, String)> {
-    let template = plain_run_template(paragraph)
-        .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
+    let template = plain_run_template(paragraph).ok_or_else(|| Error::MixedParagraphEdit {
+        paragraph: label.to_owned(),
+        reason: plain_run_refusal(paragraph),
+    })?;
     let current = get_paragraph_text(paragraph);
     let style = paragraph
         .formatting
@@ -1637,6 +1681,7 @@ mod save_report_tests {
                     kept("word/document.xml", 7),
                 ],
                 structure_dropped: vec![dropped("word/footer1.xml"), dropped("word/document.xml")],
+                ..S13SaveReport::default()
             },
             false,
         );

@@ -101,7 +101,9 @@ fn map_error(error: CoreError) -> PyErr {
             PyKeyError::new_err(message)
         }
         CoreError::ParagraphIndexOutOfRange { .. } => PyIndexError::new_err(message),
-        CoreError::UnsupportedParagraphEdit(_) => UnsupportedEditError::new_err(message),
+        CoreError::UnsupportedParagraphEdit(_) | CoreError::MixedParagraphEdit { .. } => {
+            UnsupportedEditError::new_err(message)
+        }
         CoreError::Layout(_) | CoreError::DisplayList(_) => LayoutError::new_err(message),
         CoreError::Font(_) | CoreError::Image(_) => PyValueError::new_err(message),
         CoreError::ResourceLimit(_)

@@ -18,7 +18,7 @@ mod types;
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
-pub use error::Error;
+pub use error::{Error, ParagraphEditReason};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
 pub use types::{

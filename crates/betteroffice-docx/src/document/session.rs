@@ -14,9 +14,9 @@ use docx_parse::serializer::S13ParagraphIds;
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    part_path, plain_run_template, story_paragraph_range,
+    part_path, plain_run_refusal, plain_run_template, story_paragraph_range,
 };
-use crate::{Error, Result};
+use crate::{Error, ParagraphEditReason, Result};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -163,6 +163,29 @@ impl Document {
     /// Applies every step of `request` or none, through the editing session. A step in
     /// suggesting mode records an attributed tracked change. A batch the save cannot write is
     /// refused with [`Error::SessionSave`] and changes nothing.
+    ///
+    /// Text steps (`ReplaceText`, `InsertText`, `DeleteText`, `FormatText`) on a `Range` or
+    /// `Search` target edit any paragraph and keep what lies outside the range;
+    /// [`Document::replace_paragraph_text`] only covers plain single-run paragraphs. For a
+    /// range that meets structure:
+    ///
+    /// | The range | Direct | Suggesting |
+    /// | --- | --- | --- |
+    /// | spans runs | the new text takes the first covered run's formatting | each old run goes in one `w:del` with its `w:rPr`; one `w:ins` takes the first run's formatting |
+    /// | lies inside a hyperlink | the link is kept, its text replaced | refused: `Unsupported::Paragraph` |
+    /// | enters or leaves a hyperlink | refused: `Unsupported::Paragraph` | refused |
+    /// | lies beside or inside a bookmark | the bookmark is kept | refused: `Unsupported::Paragraph` |
+    /// | crosses a bookmark boundary | refused: `Unsupported::Paragraph` | refused |
+    /// | includes a field or content control | refused: `EditFailureCode::Unsupported`, naming it | refused |
+    /// | lies beside a field | written; the field is kept | written |
+    /// | lies beside a content control | refused: `Unsupported::Paragraph` | refused |
+    /// | overlaps another author's revision | refused: `TrackedRevisionConflict` | refused |
+    /// | lies beside another author's revision | written; the revision is kept | written |
+    /// | lies in a paragraph with a comment | refused: `Unsupported::Comments` | refused |
+    ///
+    /// The native save writes a paragraph with a hyperlink or bookmark only from a precise
+    /// patch of its source XML, so an edit the patch cannot place without ambiguity, such as
+    /// typing at the end of such a paragraph, is refused too, and nothing is dropped silently.
     pub fn apply_edits(
         &mut self,
         request: &EditRequest,
@@ -257,37 +280,59 @@ impl Document {
         context: &EditCtx,
     ) -> Result<Receipt> {
         let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
+        let mixed = |reason| Error::MixedParagraphEdit {
+            paragraph: label.to_owned(),
+            reason,
+        };
         let target = match (self.unique_located(locator, label), locator) {
             (Ok(paragraph), _) => {
-                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                plain_run_template(paragraph).ok_or_else(|| mixed(plain_run_refusal(paragraph)))?;
                 match (paragraph.source_ordinal, &paragraph.para_id) {
                     (Some(ordinal), _) => SessionTarget::Ordinal(ordinal),
                     (None, Some(para_id)) => SessionTarget::ParaId(para_id.clone()),
                     (None, None) => return Err(unsupported()),
                 }
             }
-            (Err(Error::ParagraphNotFound(_)), Locator::Id(key)) => SessionTarget::Key {
-                key: key.to_owned(),
-                plain: self
-                    .paragraphs()
-                    .into_iter()
-                    .filter(|paragraph| plain_run_template(paragraph).is_some())
-                    .filter_map(|paragraph| paragraph.para_id.clone())
-                    .collect(),
-            },
+            (Err(Error::ParagraphNotFound(_)), Locator::Id(key)) => {
+                let mut plain = BTreeSet::new();
+                let mut mixed_reasons = BTreeMap::new();
+                for paragraph in self.paragraphs() {
+                    let Some(para_id) = paragraph.para_id.clone() else {
+                        continue;
+                    };
+                    if plain_run_template(paragraph).is_some() {
+                        plain.insert(para_id);
+                    } else {
+                        mixed_reasons.insert(para_id, plain_run_refusal(paragraph));
+                    }
+                }
+                SessionTarget::Key {
+                    key: key.to_owned(),
+                    plain,
+                    mixed: mixed_reasons,
+                }
+            }
             (Err(error), _) => return Err(error),
         };
         self.resolve(|session| {
             let identity = target
                 .find(&session.paragraph_identities())
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
-            if let SessionTarget::Key { plain, .. } = &target
+            if let SessionTarget::Key {
+                plain,
+                mixed: reasons,
+                ..
+            } = &target
                 && !identity
                     .ooxml_para_id
                     .as_ref()
                     .is_some_and(|para_id| plain.contains(para_id))
             {
-                return Err(unsupported());
+                return Err(identity
+                    .ooxml_para_id
+                    .as_ref()
+                    .and_then(|para_id| reasons.get(para_id))
+                    .map_or_else(unsupported, |reason| mixed(*reason)));
             }
             let ParagraphRef::Session { story, para_id } = identity.paragraph else {
                 return Err(Error::ParagraphNotFound(label.to_owned()));
@@ -501,6 +546,7 @@ enum SessionTarget {
     Key {
         key: String,
         plain: BTreeSet<String>,
+        mixed: BTreeMap<String, ParagraphEditReason>,
     },
 }
 

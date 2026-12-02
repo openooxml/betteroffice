@@ -553,12 +553,6 @@ impl ParagraphView {
         position == offset
     }
 
-    pub fn has_atom_in(&self, start: u32, end: u32) -> bool {
-        self.spans
-            .iter()
-            .any(|span| span.atom && span.view < end && start < span.view + span.len)
-    }
-
     pub fn has_stamped_in(&self, start: u32, end: u32) -> bool {
         self.spans
             .iter()
