@@ -2542,6 +2542,33 @@ pub(crate) struct Seen {
 
 pub(crate) type SeenCell = Arc<Mutex<Option<Seen>>>;
 
+/// The keys and Word paragraph IDs of a [`Seen`].
+#[derive(Clone)]
+pub(crate) struct SeenIds {
+    ids: HashSet<u32>,
+    keys: HashSet<String>,
+}
+
+impl EditingDoc {
+    /// What this replica has seen, if it read its identities yet.
+    pub(crate) fn seen_ids(&self) -> Option<SeenIds> {
+        self.seen_cell()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Seen::reserved)
+    }
+
+    /// Reserves another replica's seen identities here too.
+    pub(crate) fn reserve_seen(&self, seen: &SeenIds) {
+        let txn = self.yrs_doc().transact();
+        self.with_seen(&txn, |own| {
+            own.ids.extend(&seen.ids);
+            own.keys.extend(seen.keys.iter().cloned());
+        });
+    }
+}
+
 impl Seen {
     pub(crate) fn scan<T: ReadTxn>(txn: &T) -> Self {
         let mut seen = Self::default();
@@ -2565,6 +2592,13 @@ impl Seen {
     pub(crate) fn inherit(&mut self, other: &Self) {
         self.ids.extend(&other.ids);
         self.keys.extend(other.keys.iter().cloned());
+    }
+
+    fn reserved(&self) -> SeenIds {
+        SeenIds {
+            ids: self.ids.clone(),
+            keys: self.keys.clone(),
+        }
     }
 
     fn add(&mut self, pilcrow: &Pilcrow) {

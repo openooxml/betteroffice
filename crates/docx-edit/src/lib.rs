@@ -73,6 +73,7 @@ use yrs::{
 use crate::sticky_positions::{sticky_index, sticky_offset};
 
 mod batch;
+mod checkpoint;
 mod comment_references;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 mod compare;
@@ -197,6 +198,8 @@ pub use seed::{
     opaque_seed_budget_exceeded, seed_docx_preview, seed_from_docx, seed_from_docx_with_generation,
 };
 // Used by betteroffice-docx; not part of the stable API.
+#[doc(hidden)]
+pub use checkpoint::SessionCheckpoint;
 #[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};

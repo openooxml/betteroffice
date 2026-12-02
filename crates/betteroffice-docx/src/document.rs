@@ -18,7 +18,7 @@ use docx_edit::structured::{
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
-    SegmentContent, SpliceAnchor, StoryRange, StorySegment,
+    SegmentContent, SessionCheckpoint, SpliceAnchor, StoryRange, StorySegment,
     seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
@@ -76,7 +76,8 @@ pub struct Document {
     /// What a save writes when the model holds only the session edits; `None` once it cannot.
     session_baseline: Option<SavedFields>,
     session_edits: Vec<SessionEdit>,
-    session_ops: Vec<session::SessionOp>,
+    /// The editing session after the last session edit, which the next one continues.
+    session_checkpoint: Option<SessionCheckpoint>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
     version_nonce: u64,
@@ -178,7 +179,7 @@ impl Document {
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 session_edits: Vec::new(),
-                session_ops: Vec::new(),
+                session_checkpoint: None,
                 session_plan: None,
                 version_nonce: 0,
                 generation: 0,

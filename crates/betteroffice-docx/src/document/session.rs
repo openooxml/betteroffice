@@ -23,8 +23,9 @@ pub(super) fn version_nonce(seed: &str) -> u64 {
     digest ^ OPENED.fetch_add(1, Ordering::Relaxed).rotate_left(32)
 }
 
-/// An edit the editing session holds, replayed in order over a fresh seed.
-pub(super) enum SessionOp {
+/// An edit run on the editing session.
+#[cfg_attr(test, derive(Clone))]
+enum SessionOp {
     Batch(EditRequest),
     Accept(ChangeTarget),
     Reject(ChangeTarget),
@@ -40,10 +41,14 @@ pub(super) enum SessionOp {
 struct Replica {
     doc: EditingDoc,
     undo: UndoSession,
+    /// The state vector of the seeded source, which checkpoints are taken against.
+    base: Vec<u8>,
 }
 
 impl Replica {
     fn run(&self, op: &SessionOp) -> Result<Outcome> {
+        #[cfg(test)]
+        tests::count_run();
         Ok(match op {
             SessionOp::Batch(request) => {
                 let mut request = request.clone();
@@ -74,6 +79,7 @@ impl Replica {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 enum Outcome {
     Applied(EditApplication),
     Unchanged(EditApplication),
@@ -83,12 +89,6 @@ enum Outcome {
 
 fn resolve_context() -> EditCtx {
     EditCtx::local(String::new(), String::new())
-}
-
-fn replay_failed(index: usize) -> Error {
-    Error::Edit(EditError::InvalidUpdate(format!(
-        "session edit {index} did not replay as it applied"
-    )))
 }
 
 impl Document {
@@ -239,11 +239,16 @@ impl Document {
             if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_)) {
                 return Ok(outcome);
             }
+            let checkpoint = replica.doc.checkpoint(&replica.base)?;
             let request = replica
                 .doc
                 .save_docx_request(&SessionSaveOptions::default())
                 .map_err(Error::SessionSave)?
-                .ok_or_else(|| replay_failed(self.session_ops.len()))?;
+                .ok_or_else(|| {
+                    Error::Edit(EditError::InvalidUpdate(
+                        "the editing session did not save".to_owned(),
+                    ))
+                })?;
             let model = &mut self.model;
             model.body = request.document;
             model.headers = request.header_entries;
@@ -257,7 +262,7 @@ impl Document {
                 model.numbering = numbering;
             }
             self.session_plan = request.paragraph_ids;
-            self.session_ops.push(op);
+            self.session_checkpoint = Some(checkpoint);
             self.authored_ids.clear();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -265,8 +270,9 @@ impl Document {
         })
     }
 
-    /// The editing session of the current state: the source seeded as a save seeds it, with
-    /// every logged edit replayed.
+    /// The editing session of the current state: the source seeded as a save seeds it, then
+    /// continued from the last session edit's checkpoint, or with the logged direct edits
+    /// replayed before the first.
     fn replica(&self) -> Result<Replica> {
         if self.dirty == Dirty::ModelChanged || self.session_baseline.is_none() {
             return Err(Error::SessionConflict);
@@ -280,21 +286,22 @@ impl Document {
         )
         .map_err(|error| Error::Edit(EditError::InvalidUpdate(error)))?;
         doc.prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
-        let identities = doc.paragraph_identities();
-        let body_part = body_part(&identities);
-        for edit in &self.session_edits {
-            edit.replay(&doc, &identities, &body_part)?;
-        }
-        let replica = Replica {
-            doc,
-            undo: UndoSession::new(),
-        };
-        for (index, op) in self.session_ops.iter().enumerate() {
-            if !matches!(replica.run(op)?, Outcome::Applied(_) | Outcome::Resolved(_)) {
-                return Err(replay_failed(index));
+        let base = doc.encode_state_vector_v1();
+        match &self.session_checkpoint {
+            Some(checkpoint) => doc.restore_checkpoint(checkpoint)?,
+            None => {
+                let identities = doc.paragraph_identities();
+                let body_part = body_part(&identities);
+                for edit in &self.session_edits {
+                    edit.replay(&doc, &identities, &body_part)?;
+                }
             }
         }
-        Ok(replica)
+        Ok(Replica {
+            doc,
+            undo: UndoSession::new(),
+            base,
+        })
     }
 
     fn stale(&self, request: &EditRequest) -> Option<EditRefusal> {
@@ -359,5 +366,202 @@ impl SessionTarget {
         });
         let identity = found.next()?;
         found.next().is_none().then(|| identity.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use docx_edit::{
+        ChangeTarget, EditApplication, EditCtx, EditRequest, ParagraphRef, project_story,
+    };
+    use serde_json::{Value, json};
+
+    use super::{Document, Outcome, SessionOp};
+
+    thread_local! {
+        static RUNS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count_run() {
+        RUNS.with(|runs| runs.set(runs.get() + 1));
+    }
+
+    fn package() -> Vec<u8> {
+        let paragraph = |id: &str, text: &str| {
+            format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+        };
+        let body = [
+            paragraph("1A000001", "Alpha"),
+            paragraph("1A000002", "Bravo"),
+            r#"<w:p w14:paraId="1A000004" w:rsidR="00A1B2C3"><w:r w:rsidRPr="00D4E5F6"><w:t>Gam</w:t></w:r><w:r><w:t>ma</w:t></w:r></w:p>"#.to_owned(),
+            r#"<w:p w14:paraId="1A000003"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#.to_owned(),
+        ]
+        .concat();
+        let parts = [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned(),
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
+            ),
+            (
+                "word/document.xml",
+                format!(
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+                ),
+            ),
+        ];
+        ooxml_opc::rezip_parts(
+            &parts
+                .into_iter()
+                .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
+    fn batch(steps: Value) -> SessionOp {
+        let request = json!({ "expectVersion": "", "steps": steps });
+        SessionOp::Batch(
+            EditRequest::from_json(&request.to_string())
+                .unwrap()
+                .unwrap(),
+        )
+    }
+
+    fn paragraph(para_id: &str) -> Value {
+        json!({ "kind": "paragraph", "story": "body", "paraId": para_id })
+    }
+
+    fn suggest() -> Value {
+        json!({ "author": "Reviewer", "date": "2026-01-01T00:00:00Z" })
+    }
+
+    fn application(outcome: &Outcome) -> &EditApplication {
+        match outcome {
+            Outcome::Applied(application) => application,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What an outcome reports apart from its replica's version tokens.
+    fn reported(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Applied(application) => {
+                format!(
+                    "{:?} {:?}",
+                    application.changed_stories, application.receipts
+                )
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Step `step` of a cycle of edits, built from what the session reported for earlier steps.
+    fn step(step: usize, outcomes: &[Outcome]) -> SessionOp {
+        let back = |back: usize| application(&outcomes[outcomes.len() - back]);
+        let inserted = |at: usize| back(at).receipts[0].new_paragraphs[0].para_id.clone();
+        let revision = |at: usize| back(at).receipts[0].revision_ids[0].clone();
+        match step % 14 {
+            0 => batch(json!([{
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000002" },
+                "at": "end",
+                "paragraphs": [{ "text": format!("Inserted {step}") }],
+            }])),
+            1 => batch(json!([{
+                "op": "insertText", "target": paragraph("1A000001"), "at": "end",
+                "text": format!(" {step}"),
+            }])),
+            2 => batch(json!([{
+                "op": "replaceText", "target": paragraph(&inserted(2)),
+                "text": format!("Suggested {step}"), "suggest": suggest(),
+            }])),
+            3 => SessionOp::Reject(ChangeTarget::Revision(revision(1))),
+            4 => SessionOp::Replace {
+                story: "body".to_owned(),
+                key: inserted(4),
+                text: format!("Replaced {step}"),
+                context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z").suggesting(),
+            },
+            5 => batch(json!([{
+                "op": "insertText", "target": paragraph("1A000001"), "at": "end",
+                "text": format!(" suggested {step}"), "suggest": suggest(),
+            }])),
+            6 => SessionOp::Reject(ChangeTarget::Revision(revision(1))),
+            7 => batch(json!([{
+                "op": "replaceText", "target": paragraph("1A000002"),
+                "text": format!("Bravo {step}"), "suggest": suggest(),
+            }])),
+            8 => SessionOp::Accept(ChangeTarget::Revision(revision(1))),
+            9 => batch(json!([{
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000002" },
+                "at": "end",
+                "paragraphs": [{ "text": format!("Deleted {step}") }],
+            }])),
+            10 => batch(json!([{
+                "op": "deleteParagraphs", "story": "body",
+                "firstParaId": inserted(1), "lastParaId": inserted(1),
+            }])),
+            11 => batch(json!([{
+                "op": "replaceText", "target": paragraph("1A000001"), "text": "Alpha",
+            }])),
+            12 => batch(json!([{
+                "op": "insertText", "target": paragraph("1A000004"), "at": "end",
+                "text": format!(" {step}"),
+            }])),
+            _ => batch(json!([{
+                "op": "replaceText", "target": paragraph("1A000004"), "text": "Gamma",
+            }])),
+        }
+    }
+
+    #[test]
+    fn a_checkpointed_session_continues_as_one_live_session() {
+        let mut document = Document::open(&package()).unwrap();
+        document
+            .replace_paragraph_text("1A000002", "Bravo direct")
+            .unwrap();
+        let live = document.replica().unwrap();
+        let mut outcomes = vec![];
+        for index in 0..224 {
+            let op = step(index, &outcomes);
+            let expected = live.run(&op).unwrap();
+            RUNS.with(|runs| runs.set(0));
+            let actual = document.commit(|_| Ok(op)).unwrap();
+            assert_eq!(RUNS.with(Cell::get), 1, "step {index}");
+            assert_eq!(reported(&actual), reported(&expected), "step {index}");
+            outcomes.push(actual);
+        }
+
+        let restored = document.replica().unwrap();
+        assert_eq!(
+            restored.doc.encode_state_vector_v1(),
+            live.doc.encode_state_vector_v1()
+        );
+        let identities = live.doc.paragraph_identities();
+        assert_eq!(restored.doc.paragraph_identities(), identities);
+        for identity in identities.paragraphs {
+            if let ParagraphRef::Session { story, .. } = identity.paragraph {
+                assert_eq!(
+                    project_story(&restored.doc, &story).unwrap(),
+                    project_story(&live.doc, &story).unwrap(),
+                    "{story}"
+                );
+            }
+        }
+        let options = Default::default();
+        let saved = live.doc.save_docx_request(&options).unwrap().unwrap();
+        assert_eq!(
+            restored.doc.save_docx_request(&options).unwrap().unwrap(),
+            saved
+        );
+        assert_eq!(document.model.body, saved.document);
+        assert_eq!(document.session_plan, saved.paragraph_ids);
     }
 }

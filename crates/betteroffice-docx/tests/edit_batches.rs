@@ -556,3 +556,43 @@ fn suggests_replacing_the_text_of_a_paragraph_a_batch_inserted() {
         assert_eq!(texts(&reopened), texts(&document), "{by_index}");
     }
 }
+
+#[test]
+fn many_small_batches_continue_one_session() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let (mut typed, mut keys) = (String::from("Epsilon plain"), BTreeSet::new());
+    for index in 0..200 {
+        let step = if index % 10 == 0 {
+            json!({
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000001" },
+                "at": "end",
+                "paragraphs": [{ "text": format!("Inserted {index}") }],
+            })
+        } else {
+            typed.push_str(&format!(" {index}"));
+            insert_text("1A000005", &format!(" {index}"))
+        };
+        let batch = request(&document, json!([step]));
+        let applied = document.apply_edits(&batch).unwrap().unwrap();
+        keys.extend(
+            applied.receipts[0]
+                .new_paragraphs
+                .iter()
+                .map(|p| p.para_id.clone()),
+        );
+    }
+    assert_eq!(keys.len(), 20);
+    let first = keys.first().unwrap().clone();
+    let batch = request(&document, json!([suggested_replace(&first, "Omega")]));
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    assert_eq!(applied.receipts[0].revision_ids.len(), 1);
+    let saved = document.save().unwrap();
+
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(texts(&reopened), texts(&document));
+    assert!(texts(&reopened).contains(&typed));
+    assert!(document_xml(&saved).contains("<w:t>Omega</w:t>"));
+    assert_save_losing(&source, &saved, &[]);
+}

@@ -1193,6 +1193,18 @@ impl EditingDoc {
         lock_provenance(&self.provenance).clone()
     }
 
+    /// The edit provenance, without the binding to the latest outgoing diff.
+    pub(crate) fn provenance_checkpoint(&self) -> Provenance {
+        Provenance {
+            outgoing: None,
+            ..self.provenance_snapshot()
+        }
+    }
+
+    pub(crate) fn restore_provenance(&self, provenance: Provenance) {
+        *lock_provenance(&self.provenance) = provenance;
+    }
+
     pub(crate) fn clear_edit_provenance(&self) {
         *lock_provenance(&self.provenance) = Provenance::default();
     }
