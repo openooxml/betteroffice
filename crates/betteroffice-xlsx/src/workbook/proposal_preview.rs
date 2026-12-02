@@ -1,5 +1,7 @@
 //! A pending proposal's outcome, computed on a copy of the model.
 
+#[cfg(feature = "raster")]
+use std::borrow::Cow;
 use std::collections::HashSet;
 #[cfg(feature = "raster")]
 use std::sync::Arc;
@@ -15,15 +17,14 @@ use xlsx_render::{
     GridGeometry, RenderError, build_display_list_with_geometry_and_formats, scaled,
 };
 
-use xlsx_calc::{RecalcResult, rebuild_and_recalc_all_with_seed};
+use xlsx_calc::RecalcResult;
 use xlsx_ops::Proposal;
 use xlsx_parse::DefinedFunctionNames;
 
 use super::proposals::proposal_targets;
-use super::staging::rewrites_table_references;
 use super::{
-    CellRef, CellValue, SheetId, Workbook, WorkbookModel, models_semantically_equal, shown_input,
-    with_shared_model,
+    CellRef, CellValue, SheetId, Workbook, WorkbookModel, models_semantically_equal,
+    recalculate_committed_cell_inputs, shown_input, with_shared_model,
 };
 #[cfg(feature = "raster")]
 use super::{png_viewport, validate_range};
@@ -142,11 +143,22 @@ impl Workbook {
                 self.painted_text_runs(sheet, at)
             }
         };
-        let limited: Vec<_> = recalc
-            .iter()
-            .flat_map(|recalc| &recalc.limited_cells)
-            .map(|&(sheet, cell)| CellAddress { sheet, cell })
-            .collect();
+        let (now_serial, limited): (_, Cow<'_, [CellAddress]>) = match recalc {
+            Some(recalc) => (
+                calculation.now_serial,
+                Cow::Owned(
+                    recalc
+                        .limited_cells
+                        .into_iter()
+                        .map(|(sheet, cell)| CellAddress { sheet, cell })
+                        .collect(),
+                ),
+            ),
+            None => (
+                self.calculated_now,
+                Cow::Borrowed(self.last_calculation.limited_cells.as_slice()),
+            ),
+        };
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
             &after,
@@ -160,7 +172,7 @@ impl Workbook {
             |chart| self.outcome_chart_space(&after, &owner, chart),
             |rows, cols| {
                 let (mut formats, _) = crate::conditional::Cache::default().effects(
-                    (0, calculation.now_serial),
+                    (0, now_serial),
                     &limited,
                     &after,
                     sheet,
@@ -228,6 +240,15 @@ impl Workbook {
     /// What accepting proposal `id` without force leaves, by the rules `accept_proposal` follows.
     fn proposal_outcome(&self, id: &str, options: CalculationOptions) -> Result<Outcome> {
         let proposal = self.pending_proposal(id)?;
+        let unchanged = |proposal| Outcome {
+            proposal,
+            model: self.model.clone(),
+            written: HashSet::new(),
+            recalc: None,
+        };
+        if proposal.edits.is_empty() {
+            return Ok(unchanged(proposal));
+        }
         self.refuse_stale_proposal(&proposal, false)?;
         let mut before = self.model.clone();
         if self.is_collaborative() {
@@ -236,31 +257,55 @@ impl Workbook {
         let mut after = before.clone();
         let staged = self.stage_proposal(&proposal, &mut after, options)?;
         if staged.ops.is_empty() || models_semantically_equal(&after, &before) {
-            return Ok(Outcome {
-                proposal,
-                model: before,
-                written: HashSet::new(),
-                recalc: None,
-            });
+            return Ok(unchanged(proposal));
         }
         if let Some(refreshed) = self.moved_results(&proposal, &after, options)? {
             return Err(Error::StaleProposal(proposal_targets(&refreshed)));
         }
-        let inverse: Vec<_> = staged.inverses.iter().rev().flatten().cloned().collect();
+        let mut prepared = self.prepare_proposal_commit(after, staged.ops, staged.inverses)?;
+        let alternate = self.cell_alternate_preview_hint(
+            staged.touched.iter().map(|(sheet, ..)| *sheet),
+            prepared.model.styles != self.model.styles,
+        )?;
+        let mut graph = (self.graph.is_some() || alternate != Some(true))
+            .then(|| self.copy_cell_graph(self.graph.as_ref()));
+        let previous = self.graph.as_ref().or(graph.as_ref());
+        let precalculate = alternate.unwrap_or_else(|| {
+            self.has_alternate_formula_cells(previous.expect("graph initialized"))
+        });
+        let tables_changed =
+            prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let seeds: Vec<_> = staged
             .touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
             .collect();
-        let recalc = if rewrites_table_references(&inverse) || self.model.tables != after.tables {
-            rebuild_and_recalc_all_with_seed(&mut after, options.now_serial, self.rand_seed).1
-        } else {
-            self.calculate_standalone_cell_preview(&mut after, &staged.touched, &seeds, options)
-                .1
-        };
+        let precalculated = precalculate.then(|| {
+            self.recalculate_prepared_cells(
+                &mut prepared,
+                &staged.touched,
+                &seeds,
+                tables_changed,
+                options,
+                graph.as_ref(),
+            )
+            .1
+        });
+        self.validate_prepared_alternate_preview(&prepared.model, &prepared.ops)?;
+        let recalc = precalculated.unwrap_or_else(|| {
+            recalculate_committed_cell_inputs(
+                &mut prepared.model,
+                &mut graph,
+                &staged.touched,
+                &seeds,
+                tables_changed,
+                options,
+                self.rand_seed,
+            )
+        });
         Ok(Outcome {
             proposal,
-            model: after,
+            model: prepared.model,
             written: seeds.into_iter().collect(),
             recalc: Some(recalc),
         })

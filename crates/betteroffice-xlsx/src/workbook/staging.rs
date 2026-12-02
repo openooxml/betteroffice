@@ -39,23 +39,19 @@ enum PreparedAuthority {
     },
 }
 
-/// Whether ops with these inverses rewrote formulas or names that refer to a table.
-pub(super) fn rewrites_table_references(inverse: &[Op]) -> bool {
-    inverse.iter().any(|op| {
-        matches!(
-            op,
-            Op::RestoreTableColumn {
-                formulas,
-                defined_names,
-                ..
-            } if !formulas.is_empty() || !defined_names.is_empty()
-        )
-    })
-}
-
 impl PreparedCommit {
+    /// Whether the ops rewrote formulas or names that refer to a table.
     pub(super) fn table_references_rewritten(&self) -> bool {
-        rewrites_table_references(&self.inverse)
+        self.inverse.iter().any(|op| {
+            matches!(
+                op,
+                Op::RestoreTableColumn {
+                    formulas,
+                    defined_names,
+                    ..
+                } if !formulas.is_empty() || !defined_names.is_empty()
+            )
+        })
     }
 
     pub(super) fn rewritten_table_cells(&self) -> impl Iterator<Item = (SheetId, CellRef)> + '_ {
@@ -215,25 +211,7 @@ impl Workbook {
             }
             _ => None,
         };
-        let alternate_preview = self.needs_alternate_preview();
-        if alternate_preview {
-            let mut preserved = self.preserved.clone();
-            for op in &ops {
-                match *op {
-                    Op::AddSheet { index, .. } => preserved.insert(index),
-                    Op::RemoveSheet { index } => preserved.remove(index),
-                    Op::MoveSheet { from, to } => preserved.move_sheet(from, to),
-                    Op::InsertRows { sheet, .. }
-                    | Op::DeleteRows { sheet, .. }
-                    | Op::InsertCols { sheet, .. }
-                    | Op::DeleteCols { sheet, .. }
-                    | Op::MoveRows { sheet, .. }
-                    | Op::MoveCols { sheet, .. } => preserved.shift(sheet, op),
-                    _ => {}
-                }
-            }
-            self.validate_alternate_preview(&model, &preserved)?;
-        }
+        let alternate_preview = self.validate_prepared_alternate_preview(&model, &ops)?;
         let recorded = history == CommitHistory::Separate;
         let hidden_sizes = match &mut authority {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
