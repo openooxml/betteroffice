@@ -1,9 +1,11 @@
-//! Edit versions, refusals, outcomes and proposal ids shared by the format editors.
+//! Edit versions, refusals, outcomes, proposal ids and attribution shared by the format editors.
 
+mod attribution;
 mod failure;
 mod proposal;
 mod version;
 
+pub use attribution::{AcceptOptions, Attribution, MAX_NOTE_SIDE_CHARS, change_note};
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
