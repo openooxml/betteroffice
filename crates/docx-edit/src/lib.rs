@@ -2830,6 +2830,18 @@ impl EditingDoc {
     }
 }
 
+/// The Yrs clients whose blocks or deletions a peer update carries, in ascending order.
+pub fn update_clients(bytes: &[u8]) -> EditResult<Vec<u64>> {
+    let update = decode_peer_update_v1(bytes)?;
+    let mut clients: BTreeSet<u64> = update
+        .state_vector()
+        .iter()
+        .map(|(client, _)| client.get())
+        .collect();
+    clients.extend(update.delete_set().iter().map(|(client, _)| client.get()));
+    Ok(clients.into_iter().collect())
+}
+
 pub(crate) fn decode_peer_update_v1(bytes: &[u8]) -> EditResult<Update> {
     if bytes.len() > MAX_UPDATE_BYTES {
         return Err(EditError::InvalidUpdate(format!(

@@ -1538,6 +1538,7 @@ impl Workbook {
                 ),
             )));
         }
+        self.remember_version();
         let update = match self.commit_prepared(prepared) {
             Ok(update) => update,
             Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
@@ -1554,6 +1555,7 @@ impl Workbook {
         self.last_calculation = calculation_result(&recalculated);
         self.calculated_now = request.calculation.now_serial;
         self.publish(update);
+        self.remember_version();
         Ok(Ok(application))
     }
 

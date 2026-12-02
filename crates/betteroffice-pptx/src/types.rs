@@ -31,6 +31,9 @@ pub use pptx_edit::{
     UpdateSubscription,
 };
 pub use pptx_edit::{
+    ChangeCounts, ChangeItem, ChangeItemKind, ChangeSummary, ShapeAnchor, SummaryOptions,
+};
+pub use pptx_edit::{
     Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
     ProposalPreview, ProposalRequest, ProposalResult, ProposalShapeChange, ProposalShapeChangeKind,
     ProposalShapeOrder, ProposalStripEntry, ProposalStripStatus, ProposalTextChange,

@@ -51,6 +51,8 @@ use crate::{
     SaveOptions, SaveReport,
 };
 
+mod changes;
+pub use changes::{ParagraphAnchor, summarize_compare};
 mod model_save;
 mod proposals;
 mod session;
@@ -87,6 +89,7 @@ pub struct Document {
     proposals: docx_edit::ProposalStore,
     version_nonce: u64,
     generation: u64,
+    change_log: changes::ChangeLog,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     #[cfg(feature = "raster")]
@@ -208,6 +211,7 @@ impl Document {
                 proposals: docx_edit::ProposalStore::default(),
                 version_nonce: 0,
                 generation: 0,
+                change_log: changes::ChangeLog::default(),
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
                 #[cfg(feature = "raster")]
@@ -424,6 +428,7 @@ impl Document {
                 (Err(error), _) => return Err(error),
                 (Ok(_), _) => {}
             }
+            let pending = self.begin_change();
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
             let edited_id = paragraph.para_id.clone();
@@ -435,6 +440,7 @@ impl Document {
                 self.dirty = Dirty::LoggedEdits;
             }
             self.generation += 1;
+            self.end_change(pending, changes::Actor::local(self.client_id()));
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored =

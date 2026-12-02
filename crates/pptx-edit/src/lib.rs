@@ -36,6 +36,9 @@ mod source_run_properties;
 mod staging;
 mod story;
 mod story_owners;
+mod summary;
+pub use ooxml_edit::{ChangeCounts, ChangeItem, ChangeItemKind, ChangeSummary, SummaryOptions};
+pub use summary::ShapeAnchor;
 pub mod structured;
 mod table;
 mod target;
@@ -128,6 +131,7 @@ pub struct DeckSession {
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
     story_owners: story_owners::StoryOwners,
+    change_log: RefCell<summary::ChangeLog>,
 }
 
 fn watch_epoch(doc: &Doc) -> EditResult<(Arc<AtomicU64>, UpdateSubscription)> {
@@ -250,6 +254,7 @@ impl DeckSession {
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
             story_owners: Default::default(),
+            change_log: Default::default(),
         })
     }
 

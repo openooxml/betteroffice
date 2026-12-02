@@ -33,6 +33,7 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+pub use ooxml_edit::{ChangeCounts, ChangeItem, ChangeItemKind, ChangeSummary, SummaryOptions};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -59,6 +60,7 @@ pub use types::{
     SaveWarning, SaveWarningCode, SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell,
     UpdateEvent, UpdateOrigin,
 };
+pub use workbook::CellAnchor;
 #[doc(hidden)]
 pub use workbook::PeerHydration;
 pub use workbook::batch::{

@@ -15,10 +15,11 @@ mod font;
 mod render;
 mod types;
 
-pub use document::{Document, render_docx_markdown};
+pub use document::{Document, ParagraphAnchor, render_docx_markdown, summarize_compare};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
 pub use error::Error;
+pub use ooxml_edit::{ChangeCounts, ChangeItem, ChangeItemKind, ChangeSummary, SummaryOptions};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
 pub use types::{

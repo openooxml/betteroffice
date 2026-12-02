@@ -2,12 +2,17 @@
 
 mod failure;
 mod proposal;
+mod summary;
 mod version;
 
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
 pub use proposal::{NoDetail, ProposalIds, STALE_PROPOSAL_CODE, StaleProposal};
+pub use summary::{
+    ChangeCounts, ChangeItem, ChangeItemKind, ChangeSummary, MAX_SUMMARY_ITEMS,
+    MAX_SUMMARY_LOCATIONS, SummaryBuilder, SummaryOptions, changed_span, clip,
+};
 pub use version::{
     DocumentVersion, EditHistory, EditSource, TargetEdge, mint_nonce, version_token,
 };

@@ -55,6 +55,8 @@ pub enum Error {
     /// A structured export refused its options.
     Export(docx_edit::structured::ExportFailure),
     Proposal(docx_edit::ProposalError),
+    /// A change summary of a comparison that returned diagnostics instead of a document.
+    CompareRefused,
 }
 
 impl fmt::Display for Error {
@@ -115,6 +117,9 @@ impl fmt::Display for Error {
             Self::Render(error) => formatter.write_str(error),
             Self::Export(failure) => failure.fmt(formatter),
             Self::Proposal(error) => error.fmt(formatter),
+            Self::CompareRefused => {
+                formatter.write_str("the comparison was refused, so it has no changes to summarise")
+            }
         }
     }
 }
@@ -142,6 +147,7 @@ impl std::error::Error for Error {
             | Self::NotCollaborative
             | Self::InvalidClientId { .. }
             | Self::MissingUpdateDependencies
+            | Self::CompareRefused
             | Self::Font(_)
             | Self::Image(_)
             | Self::ResourceLimit(_)

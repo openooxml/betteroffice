@@ -13,7 +13,7 @@ use docx_parse::serializer::S13ParagraphIds;
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    part_path, plain_run_template, story_paragraph_range,
+    changes, part_path, plain_run_template, story_paragraph_range,
 };
 use crate::{Error, Result};
 
@@ -306,6 +306,15 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica()?;
             let op = op(&replica.doc)?;
+            let actor = match &op {
+                SessionOp::Remote(update) => {
+                    let mut clients = docx_edit::update_clients(update)?;
+                    clients
+                        .retain(|client| *client != SEED_CLIENT_ID && *client != self.client_id());
+                    changes::Actor::remote(clients)
+                }
+                _ => changes::Actor::local(self.client_id()),
+            };
             let before = replica.doc.version();
             let outcome = replica.run(&op)?;
             if matches!(
@@ -323,6 +332,7 @@ impl Document {
             else {
                 return Ok(outcome);
             };
+            let pending = self.begin_change();
             let baseline = self
                 .session_baseline
                 .as_ref()
@@ -350,6 +360,7 @@ impl Document {
             self.authored_ids.clear();
             self.dirty = Dirty::Session;
             self.generation += 1;
+            self.end_change(pending, actor);
             Ok(outcome)
         })
     }

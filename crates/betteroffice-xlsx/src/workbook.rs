@@ -1,4 +1,6 @@
 pub(crate) mod batch;
+mod changes;
+pub use changes::CellAnchor;
 #[cfg(test)]
 mod chart_cache_tests;
 pub mod charts;
@@ -525,6 +527,7 @@ pub struct Workbook {
     version_nonce: String,
     /// Changes committed since the nonce was minted; the other half.
     committed_changes: u64,
+    change_log: Mutex<changes::ChangeLog>,
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
     conditional_cache: Mutex<crate::conditional::Cache>,
@@ -1154,6 +1157,7 @@ impl Workbook {
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,
             committed_changes: 0,
+            change_log: Mutex::new(changes::ChangeLog::default()),
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
@@ -8568,6 +8572,7 @@ impl Workbook {
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,
             committed_changes: 0,
+            change_log: Mutex::new(changes::ChangeLog::default()),
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),

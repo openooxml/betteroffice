@@ -589,6 +589,7 @@ impl Plan {
 struct Staged {
     stage: DeckSession,
     update: Update,
+    snapshot: DeckSnapshot,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -1515,7 +1516,11 @@ impl DeckSession {
             );
         }
         self.rehearse(&base, &bytes, &stage, &staged)?;
-        Ok(Ok(Some(Staged { stage, update })))
+        Ok(Ok(Some(Staged {
+            stage,
+            update,
+            snapshot: staged,
+        })))
     }
 
     fn check_commit(&self, plan: &Plan) -> Result<(), EditRefusal> {
@@ -1593,6 +1598,13 @@ impl DeckSession {
             EditHistory::None => Adoption::Untracked,
         };
         self.adopt(&staged.stage, staged.update, adoption)?;
-        Ok(Ok(plan.application(true, self.version())))
+        let version = self.version();
+        self.remember_states(
+            plan.base_version.clone(),
+            plan.before.clone(),
+            version.clone(),
+            staged.snapshot,
+        );
+        Ok(Ok(plan.application(true, version)))
     }
 }

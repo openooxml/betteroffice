@@ -10,14 +10,15 @@ use pptx_edit::structured::{
     PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
 };
 use pptx_edit::{
-    CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
-    DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
-    FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft, ReadOutcome,
-    ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeReceipt,
-    ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    CaretAnchor, ChangeSummary, CommandReadResponse, CommentFlavor, CommentReceipt,
+    CommentSnapshot, DeckSession, DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome,
+    EditRefusal, EditRequest, FindOutcome, FindRequest, HistoryReceipt, PictureDraft,
+    PresetShapeDraft, ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeAnchor, ShapeDraft,
+    ShapeFill, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
+    SummaryOptions, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt,
+    TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -494,6 +495,17 @@ impl Presentation {
     /// Applies every step or none against `expect_version`, as one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> Result<EditOutcome> {
         Ok(self.session.apply_edits(request)?)
+    }
+
+    /// The slide and shape changes from the deck at `version` to now, one item per changed
+    /// shape text or position. `version` must be the base or result of one of the last 8
+    /// applied batches; otherwise the request is refused as stale.
+    pub fn changes_since(
+        &self,
+        version: &DocumentVersion,
+        options: &SummaryOptions,
+    ) -> Result<std::result::Result<ChangeSummary<ShapeAnchor>, EditRefusal>> {
+        Ok(self.session.changes_since(version, options)?)
     }
 
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].

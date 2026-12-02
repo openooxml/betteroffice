@@ -197,6 +197,14 @@ It returns `CompareResult::Compared` with the redlined bytes, changes and diagno
 `CompareResult::Refused` with diagnostics, including a comparison the native save cannot
 write yet. Python does not offer it.
 
+`changes_since(&version, &SummaryOptions::default())` on `Document`, `Workbook` and
+`Presentation` lists what changed since an earlier version as a `ChangeSummary`: one
+`ChangeItem` per paragraph, cell or shape, with a location label, before and after text and,
+for tracked DOCX changes, the author. Caps set `truncated`. A version the document no longer
+holds is refused as stale; XLSX and PPTX hold the base and result of the last 8 applied
+batches. `summarize_compare(original, &result, &options)` gives the same summary for a
+`compare_docx` result.
+
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
 applies every step against that version as one transaction and one undo step.

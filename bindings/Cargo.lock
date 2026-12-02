@@ -106,6 +106,7 @@ dependencies = [
  "betteroffice-ooxml-edit",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
+ "serde",
  "serde_json",
  "sha2",
 ]
