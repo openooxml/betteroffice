@@ -1,4 +1,4 @@
-#![cfg(feature = "fonts")]
+#![cfg(all(feature = "fonts", feature = "raster"))]
 
 use betteroffice_docx::fonts::FontSubstitution;
 use betteroffice_docx::{
