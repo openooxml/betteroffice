@@ -4,14 +4,15 @@ use std::fmt;
 use docx_parse::document::{DocumentBody, Section};
 use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
-use docx_parse::s9::{S9DocumentBodyWire, S9SectionWire};
+use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
-    write_docx_s13_parts_with_report,
+    S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
+    S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
 };
 use docx_parse::{BlockContent, S9DocumentWire};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
@@ -19,13 +20,17 @@ use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
     SplicedPart,
 };
-use crate::projection::{ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput};
+use crate::projection::{
+    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
+};
 use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
 const STORY_DEFERRALS_KEPT: [&str; 3] = ["sectionRanges", "rawBlock", "bookmarks"];
 const RETAINED_SOURCE_KINDS: [&str; 4] = ["field", "tab", "break", "noteRef"];
+/// Blocks the projection keeps as source bytes, which a paragraph write leaves alone.
+const SOURCE_CONTAINER_KINDS: [&str; 3] = ["table", "blockSdt", "rawBlock"];
 
 /// How [`EditingDoc::save_docx_with_options`] stamps the package.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +39,13 @@ pub struct SessionSaveOptions {
     pub now: String,
     pub update_modified_date: bool,
     pub modified_by: Option<String>,
+    /// The serializer seed; `None` uses the SHA-256 of the source package.
+    pub seed: Option<String>,
+    /// Word ids for session revisions, by session revision id; others are numbered at save.
+    pub revision_ids: BTreeMap<String, RevisionNumbers>,
+    /// Writes only these main-document paragraphs, by source location, instead of the
+    /// session's paragraph plan.
+    pub source_paragraphs: Option<S13SourceParagraphs>,
 }
 
 impl Default for SessionSaveOptions {
@@ -42,8 +54,21 @@ impl Default for SessionSaveOptions {
             now: DEFAULT_NOW.to_owned(),
             update_modified_date: false,
             modified_by: None,
+            seed: None,
+            revision_ids: BTreeMap::new(),
+            source_paragraphs: None,
         }
     }
+}
+
+/// The Word ids of one session revision's deletion and insertion.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionNumbers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insertion: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<u32>,
 }
 
 /// The package a session save wrote and what it changed, kept or dropped.
@@ -274,14 +299,26 @@ impl EditingDoc {
         {
             return Ok(None);
         }
+        let determinism = SerializerDeterminism {
+            seed: options
+                .seed
+                .clone()
+                .unwrap_or_else(|| format!("{:x}", Sha256::digest(&*source))),
+            now: options.now.clone(),
+        };
+        if let Some(sources) = &options.source_paragraphs {
+            return self
+                .source_paragraphs_request(options, sources, determinism)
+                .map(Some);
+        }
         self.refuse_session_state()?;
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document(&ProjectionInput::default())?;
+        let output = self.project_document(&projection_input(options, None))?;
         let keys = self.body_keys()?;
-        refuse_deferrals(&output, &keys, &written)?;
+        refuse_deferrals(&output, &keys, &written, &[])?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
@@ -319,19 +356,68 @@ impl EditingDoc {
             &keys,
             &synthetic,
             &ordinals,
-            SerializerDeterminism {
-                seed: format!("{:x}", Sha256::digest(&*source)),
-                now: options.now.clone(),
-            },
-            S13SaveOptions {
-                update_modified_date: options.update_modified_date,
-                modified_by: options.modified_by.clone(),
-            },
+            determinism,
+            save_options(options),
             plan.into(),
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
         Ok(Some(request))
+    }
+
+    /// A write of only the main-document paragraphs `sources` addresses, each from its body
+    /// block in the projection; every other byte keeps the source.
+    fn source_paragraphs_request(
+        &self,
+        options: &SessionSaveOptions,
+        sources: &S13SourceParagraphs,
+        determinism: SerializerDeterminism,
+    ) -> Result<S13SaveRequest, SessionSaveError> {
+        let output = self.project_document(&projection_input(
+            options,
+            Some(BTreeSet::from([BODY_STORY.to_owned()])),
+        ))?;
+        let keys = self.body_keys()?;
+        let content = &output.document.package.document.content;
+        let mut written = WrittenParagraphs {
+            spliced: true,
+            seeded: keys.iter().cloned().collect(),
+            ..WrittenParagraphs::default()
+        };
+        for source in &sources.paragraphs {
+            let paragraph = content
+                .get(..source.block)
+                .filter(|_| matches!(content.get(source.block), Some(BlockContent::Paragraph(_))))
+                .map(|before| {
+                    before
+                        .iter()
+                        .filter(|block| matches!(block, BlockContent::Paragraph(_)))
+                        .count()
+                })
+                .and_then(|index| keys.get(index))
+                .ok_or_else(|| {
+                    SessionSaveError::Write(format!(
+                        "body block {} is not a session paragraph",
+                        source.block
+                    ))
+                })?;
+            written.changed.insert(paragraph.clone());
+        }
+        refuse_deferrals(&output, &keys, &written, &SOURCE_CONTAINER_KINDS)?;
+        refuse_spanning_fields(&output, &keys, &written)?;
+        let ProjectionOutput {
+            document,
+            session_revision_placeholders,
+            ..
+        } = output;
+        let mut request = package_request(document.package, determinism, save_options(options));
+        request.selective = Some(S13SelectiveSave {
+            changed_para_ids: Vec::new(),
+            source_paragraphs: Some(sources.clone()),
+        });
+        assign_session_revision_ids(&mut request, &session_revision_placeholders)
+            .map_err(SessionSaveError::RevisionIds)?;
+        Ok(request)
     }
 
     fn refuse_session_state(&self) -> Result<(), Unsupported> {
@@ -463,9 +549,12 @@ fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
     written: &WrittenParagraphs,
+    kept_containers: &[&str],
 ) -> Result<(), Unsupported> {
     for deferral in &output.deferred {
-        if deferral.story_id != BODY_STORY {
+        if deferral.story_id != BODY_STORY
+            || (deferral.paragraph.is_some() && kept_containers.contains(&deferral.kind.as_str()))
+        {
             continue;
         }
         match deferral.paragraph {
@@ -589,6 +678,56 @@ fn only_breaks(paragraph: &Paragraph) -> bool {
     })
 }
 
+fn projection_input(
+    options: &SessionSaveOptions,
+    root_stories: Option<BTreeSet<String>>,
+) -> ProjectionInput {
+    ProjectionInput {
+        root_stories,
+        revision_ids: options
+            .revision_ids
+            .iter()
+            .map(|(id, numbers)| {
+                let ids = ProjectionRevisionIds {
+                    insertion: numbers.insertion.map(f64::from),
+                    deletion: numbers.deletion.map(f64::from),
+                };
+                (id.clone(), ids)
+            })
+            .collect(),
+        ..ProjectionInput::default()
+    }
+}
+
+fn save_options(options: &SessionSaveOptions) -> S13SaveOptions {
+    S13SaveOptions {
+        update_modified_date: options.update_modified_date,
+        modified_by: options.modified_by.clone(),
+    }
+}
+
+fn package_request(
+    package: S9PackageWire,
+    determinism: SerializerDeterminism,
+    options: S13SaveOptions,
+) -> S13SaveRequest {
+    S13SaveRequest {
+        determinism,
+        document: body_from_wire(package.document),
+        header_entries: package.header_entries.unwrap_or_default(),
+        footer_entries: package.footer_entries.unwrap_or_default(),
+        footnotes: package.footnotes.unwrap_or_default(),
+        endnotes: package.endnotes.unwrap_or_default(),
+        footnote_separators: package.footnote_separators.unwrap_or_default(),
+        endnote_separators: package.endnote_separators.unwrap_or_default(),
+        relationship_entries: package.relationship_entries,
+        numbering: Some(package.numbering),
+        options,
+        selective: None,
+        paragraph_ids: None,
+    }
+}
+
 fn save_request(
     document: S9DocumentWire,
     keys: &[String],
@@ -598,9 +737,9 @@ fn save_request(
     options: S13SaveOptions,
     paragraph_ids: S13ParagraphIds,
 ) -> Result<S13SaveRequest, SessionSaveError> {
-    let package = document.package;
-    let mut body = body_from_wire(package.document);
-    let paragraphs = body
+    let mut request = package_request(document.package, determinism, options);
+    let paragraphs = request
+        .document
         .content
         .iter()
         .filter(|block| matches!(block, BlockContent::Paragraph(_)))
@@ -612,7 +751,7 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
-    body.content.retain_mut(|block| {
+    request.document.content.retain_mut(|block| {
         let BlockContent::Paragraph(paragraph) = block else {
             return true;
         };
@@ -627,21 +766,8 @@ fn save_request(
         }
         true
     });
-    Ok(S13SaveRequest {
-        determinism,
-        document: body,
-        header_entries: package.header_entries.unwrap_or_default(),
-        footer_entries: package.footer_entries.unwrap_or_default(),
-        footnotes: package.footnotes.unwrap_or_default(),
-        endnotes: package.endnotes.unwrap_or_default(),
-        footnote_separators: package.footnote_separators.unwrap_or_default(),
-        endnote_separators: package.endnote_separators.unwrap_or_default(),
-        relationship_entries: package.relationship_entries,
-        numbering: Some(package.numbering),
-        options,
-        selective: None,
-        paragraph_ids: Some(paragraph_ids),
-    })
+    request.paragraph_ids = Some(paragraph_ids);
+    Ok(request)
 }
 
 fn body_from_wire(wire: S9DocumentBodyWire) -> DocumentBody {

@@ -17,27 +17,32 @@ use yrs::{ReadTxn, Transact};
 
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
-use self::options::UnsupportedPolicy;
 use self::package::InspectionBudget;
 use self::xml::{Namespaces, SourceParagraph};
 use crate::batch::{
     BatchStep, EditGuard, EditHistory, EditSource, EditSuggestion, RichReplacement,
 };
+use crate::save::session::{SessionSaveError, SessionSaveOptions};
 use crate::structured::Severity;
 use crate::structured::source::sha256;
 use crate::target::{EditTextView, StoryView, TextAtom};
 use crate::{EditError, EditResult, EditingDoc, UndoSession};
+use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 
-pub(crate) use options::{CompareLimits, CompareOptions, CompareOptionsWire};
+pub(crate) use crate::save::session::RevisionNumbers;
+pub use options::{CompareLimits, CompareOptions, Granularity, UnsupportedPolicy};
+pub(crate) use options::{CompareOptionsWire, ResolvedOptions};
 pub(crate) use verify::ComparePostconditions;
 
 const BODY: &str = "body";
+/// The client id of the session the original is opened and compared in, as `compareDocx` uses.
+const COMPARE_CLIENT_ID: u64 = 1;
 /// The client id of the private session the revised package is read into.
 const REVISED_CLIENT_ID: u64 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum CompareInput {
+pub enum CompareInput {
     Original,
     Revised,
     Output,
@@ -47,7 +52,7 @@ pub(crate) enum CompareInput {
 /// paragraph-local UTF-16 range.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CompareLocation {
+pub struct CompareLocation {
     pub input: CompareInput,
     pub part: Option<String>,
     pub path: Option<Vec<u32>>,
@@ -71,7 +76,8 @@ pub(crate) fn location(
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum CompareDiagnosticCode {
+#[non_exhaustive]
+pub enum CompareDiagnosticCode {
     InvalidOptions,
     InvalidDocx,
     ExistingRevisions,
@@ -101,7 +107,7 @@ pub(crate) enum CompareDiagnosticCode {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CompareDiagnostic {
+pub struct CompareDiagnostic {
     pub code: CompareDiagnosticCode,
     pub severity: Severity,
     pub message: String,
@@ -110,7 +116,7 @@ pub(crate) struct CompareDiagnostic {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum ChangeKind {
+pub enum ChangeKind {
     Insertion,
     Deletion,
     Replacement,
@@ -119,7 +125,7 @@ pub(crate) enum ChangeKind {
 /// Paragraph-local UTF-16 range of an input's body paragraph.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CompareTextSpan {
+pub struct CompareTextSpan {
     pub part: String,
     pub part_sha256: String,
     pub path: Vec<u32>,
@@ -130,21 +136,11 @@ pub(crate) struct CompareTextSpan {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ComparedChange {
+pub struct ComparedChange {
     pub id: String,
     pub kind: ChangeKind,
     pub original: CompareTextSpan,
     pub revised: CompareTextSpan,
-}
-
-/// The serialized ids of one session revision's deletion and insertion.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RevisionNumbers {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub insertion: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deletion: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -172,37 +168,78 @@ pub(crate) enum CompareOutcome {
     Applied(Box<CompareApplied>),
 }
 
-/// A final result as bridge JSON, `noop` marking a successful one that changed nothing: refused
-/// when the complete response would exceed `max_bytes`.
-fn result_json(
+/// A comparison's final result and its bridge JSON, `noop` marking a successful one that changed
+/// nothing.
+pub(crate) struct Settled {
     ok: bool,
     noop: bool,
-    changes: &[ComparedChange],
-    diagnostics: &[CompareDiagnostic],
-    max_bytes: usize,
-) -> Result<String, serde_json::Error> {
-    let json = serde_json::to_string(&match (ok, noop) {
-        (true, true) => {
-            json!({ "ok": true, "noop": true, "changes": changes, "diagnostics": diagnostics })
+    changes: Vec<ComparedChange>,
+    diagnostics: Vec<CompareDiagnostic>,
+    pub(crate) json: String,
+}
+
+impl Settled {
+    /// Settles a result, refused instead when its JSON would exceed `max_bytes`.
+    fn new(
+        ok: bool,
+        noop: bool,
+        changes: Vec<ComparedChange>,
+        diagnostics: Vec<CompareDiagnostic>,
+        max_bytes: usize,
+    ) -> Result<Self, serde_json::Error> {
+        let json = serde_json::to_string(&match (ok, noop) {
+            (true, true) => {
+                json!({ "ok": true, "noop": true, "changes": changes, "diagnostics": diagnostics })
+            }
+            (true, false) => json!({ "ok": true, "changes": changes, "diagnostics": diagnostics }),
+            (false, _) => json!({ "ok": false, "diagnostics": diagnostics }),
+        })?;
+        let size = json.len();
+        if size <= max_bytes {
+            return Ok(Self {
+                ok,
+                noop,
+                changes,
+                diagnostics,
+                json,
+            });
         }
-        (true, false) => json!({ "ok": true, "changes": changes, "diagnostics": diagnostics }),
-        (false, _) => json!({ "ok": false, "diagnostics": diagnostics }),
-    })?;
-    let size = json.len();
-    if size > max_bytes {
-        return serde_json::to_string(&json!({
-            "ok": false,
-            "diagnostics": [CompareDiagnostic {
-                code: CompareDiagnosticCode::LimitExceeded,
-                severity: Severity::Error,
-                message: format!(
-                    "the comparison result needs {size} bytes, more than maxResultBytes ({max_bytes})"
-                ),
-                locations: Vec::new(),
-            }],
-        }));
+        let diagnostics = vec![CompareDiagnostic {
+            code: CompareDiagnosticCode::LimitExceeded,
+            severity: Severity::Error,
+            message: format!(
+                "the comparison result needs {size} bytes, more than maxResultBytes ({max_bytes})"
+            ),
+            locations: Vec::new(),
+        }];
+        let json = serde_json::to_string(&json!({ "ok": false, "diagnostics": diagnostics }))?;
+        Ok(Self {
+            ok: false,
+            noop: false,
+            changes: Vec::new(),
+            diagnostics,
+            json,
+        })
     }
-    Ok(json)
+
+    /// The typed result: `original` when nothing changed, else `saved`.
+    fn into_result(self, original: &[u8], saved: Option<Vec<u8>>) -> CompareResult {
+        match (self.ok, saved) {
+            (true, Some(docx)) if !self.noop => CompareResult::Compared {
+                docx,
+                changes: self.changes,
+                diagnostics: self.diagnostics,
+            },
+            (true, None) if self.noop => CompareResult::Compared {
+                docx: original.to_vec(),
+                changes: self.changes,
+                diagnostics: self.diagnostics,
+            },
+            _ => CompareResult::Refused {
+                diagnostics: self.diagnostics,
+            },
+        }
+    }
 }
 
 impl CompareOutcome {
@@ -210,16 +247,14 @@ impl CompareOutcome {
     /// changes, whose result [`CompareApplied::finish`] returns.
     pub(crate) fn to_json(&self, limits: &CompareLimits) -> Result<String, serde_json::Error> {
         match self {
-            Self::Refused(diagnostics) => result_json(
-                false,
-                false,
-                &[],
-                &diagnostics.items,
+            Self::Refused(diagnostics) | Self::Unchanged(diagnostics) => Settled::new(
+                matches!(self, Self::Unchanged(_)),
+                matches!(self, Self::Unchanged(_)),
+                Vec::new(),
+                diagnostics.items.clone(),
                 limits.max_result_bytes,
-            ),
-            Self::Unchanged(diagnostics) => {
-                result_json(true, true, &[], &diagnostics.items, limits.max_result_bytes)
-            }
+            )
+            .map(|settled| settled.json),
             Self::Applied(applied) => serde_json::to_string(&json!({
                 "ok": true,
                 "noop": false,
@@ -627,7 +662,7 @@ struct Inputs<'a> {
     revised: &'a Package,
     original_body: &'a Body,
     revised_body: &'a Body,
-    options: &'a CompareOptions,
+    options: &'a ResolvedOptions,
 }
 
 /// An aligned paragraph pair whose text differs, with its differing stretches.
@@ -939,7 +974,7 @@ fn inspect_bodies(
 fn inspect_comparison(
     (doc, original_bytes): (&EditingDoc, &[u8]),
     (revised_doc, revised_bytes): (&EditingDoc, &[u8]),
-    options: &CompareOptions,
+    options: &ResolvedOptions,
     diagnostics: &mut Diagnostics,
 ) -> Result<ComparisonInspection, Stop> {
     let limits = &options.limits;
@@ -1001,7 +1036,7 @@ pub(crate) struct ComparePlan {
 fn plan_comparison(
     inspection: &ComparisonInspection,
     revised_doc: &EditingDoc,
-    options: &CompareOptions,
+    options: &ResolvedOptions,
 ) -> ComparePlan {
     let (original, revised) = (&inspection.original, &inspection.revised);
     let suggest = EditSuggestion {
@@ -1130,7 +1165,7 @@ impl CompareApplied {
         mut self,
         bytes: &[u8],
         limits: &CompareLimits,
-    ) -> Result<String, serde_json::Error> {
+    ) -> Result<Settled, serde_json::Error> {
         if let Err(found) = verify::verify_saved_comparison(bytes, &self.postconditions, limits) {
             for diagnostic in found {
                 if self
@@ -1147,11 +1182,11 @@ impl CompareApplied {
                 }
             }
         }
-        result_json(
+        Settled::new(
             !self.diagnostics.blocked,
             false,
-            &self.changes,
-            &self.diagnostics.items,
+            self.changes,
+            self.diagnostics.items,
             limits.max_result_bytes,
         )
     }
@@ -1161,18 +1196,18 @@ impl CompareApplied {
         mut self,
         message: &str,
         limits: &CompareLimits,
-    ) -> Result<String, serde_json::Error> {
+    ) -> Result<Settled, serde_json::Error> {
         let _ = self.diagnostics.block(
             CompareDiagnosticCode::SerializationFailed,
             format!("the compared document could not be saved: {message}"),
             Vec::new(),
         );
         self.diagnostics.blocked = true;
-        result_json(
+        Settled::new(
             false,
             false,
-            &[],
-            &self.diagnostics.items,
+            Vec::new(),
+            self.diagnostics.items,
             limits.max_result_bytes,
         )
     }
@@ -1186,7 +1221,7 @@ fn apply_comparison(
     undo: &UndoSession,
     plan: ComparePlan,
     original: (&Package, &[u8]),
-    options: &CompareOptions,
+    options: &ResolvedOptions,
     diagnostics: &mut Diagnostics,
 ) -> EditResult<Result<(Vec<ComparedChange>, SaveManifest, ComparePostconditions), Stop>> {
     let (package, original_bytes) = original;
@@ -1307,7 +1342,7 @@ pub(crate) fn compare_into(
     undo: &UndoSession,
     original_bytes: &[u8],
     revised_bytes: &[u8],
-    options: &CompareOptions,
+    options: &ResolvedOptions,
 ) -> EditResult<CompareOutcome> {
     let empty = {
         let txn = doc.yrs_doc().transact();
@@ -1385,27 +1420,150 @@ pub(crate) fn compare_into(
 /// Parses bridge options: `Ok(Err(diagnostic))` when they are well-formed but unusable.
 pub(crate) fn parse_options(
     json: &str,
-) -> Result<Result<CompareOptions, CompareDiagnostic>, serde_json::Error> {
+) -> Result<Result<ResolvedOptions, CompareDiagnostic>, serde_json::Error> {
     let wire: CompareOptionsWire = serde_json::from_str(json)?;
-    Ok(
-        CompareOptions::resolve(wire).map_err(|message| CompareDiagnostic {
-            code: CompareDiagnosticCode::InvalidOptions,
-            severity: Severity::Error,
-            message,
-            locations: Vec::new(),
-        }),
+    Ok(ResolvedOptions::resolve(wire).map_err(invalid_options))
+}
+
+fn invalid_options(message: String) -> CompareDiagnostic {
+    CompareDiagnostic {
+        code: CompareDiagnosticCode::InvalidOptions,
+        severity: Severity::Error,
+        message,
+        locations: Vec::new(),
+    }
+}
+
+/// The refusal for unusable options.
+fn refused(diagnostic: CompareDiagnostic) -> Result<Settled, serde_json::Error> {
+    Settled::new(
+        false,
+        false,
+        Vec::new(),
+        vec![diagnostic],
+        options::CEILINGS.max_result_bytes,
     )
 }
 
 /// The refusal JSON for unusable options.
 pub(crate) fn refused_json(diagnostic: CompareDiagnostic) -> Result<String, serde_json::Error> {
-    result_json(
-        false,
-        false,
-        &[],
-        &[diagnostic],
-        options::CEILINGS.max_result_bytes,
-    )
+    refused(diagnostic).map(|settled| settled.json)
+}
+
+/// Saves the applied comparison in `doc` with the native session save: only the compared
+/// paragraphs are written, with the comparison's revision ids, seed and clock.
+fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, SessionSaveError> {
+    let manifest = &applied.manifest;
+    if doc.source_index().is_none() {
+        doc.retain_source_docx(applied.postconditions.original.as_slice());
+    }
+    let options = SessionSaveOptions {
+        now: manifest.now.clone(),
+        seed: Some(manifest.seed.clone()),
+        revision_ids: manifest.revision_ids.clone(),
+        source_paragraphs: Some(S13SourceParagraphs {
+            part_sha256: manifest.part_sha256.clone(),
+            paragraphs: manifest
+                .paragraphs
+                .iter()
+                .map(|paragraph| S13SourceParagraph {
+                    path: paragraph.path.clone(),
+                    block: paragraph.block,
+                })
+                .collect(),
+        }),
+        ..SessionSaveOptions::default()
+    };
+    doc.save_docx_with_options(&options).map(|save| save.bytes)
+}
+
+/// The result of [`compare_docx`]: a redline, or a refusal as data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompareResult {
+    /// The original with the differences as tracked changes; with none, the original bytes.
+    Compared {
+        docx: Vec<u8>,
+        changes: Vec<ComparedChange>,
+        diagnostics: Vec<CompareDiagnostic>,
+    },
+    /// Blocking diagnostics; no document is returned.
+    Refused { diagnostics: Vec<CompareDiagnostic> },
+}
+
+/// Compares two DOCX packages and returns the original with the revised body text differences
+/// as tracked changes by `options.author` at `options.date`. Only text in body paragraphs of
+/// unchanged structure is compared; any other difference, unusable options, or a save the
+/// native writer refuses returns diagnostics. `Err` is an internal failure.
+pub fn compare_docx(
+    original: &[u8],
+    revised: &[u8],
+    options: &CompareOptions,
+) -> EditResult<CompareResult> {
+    let options =
+        ResolvedOptions::resolve(CompareOptionsWire::from(options)).map_err(invalid_options);
+    let (settled, saved) = settle_comparison(original, revised, options)?;
+    Ok(settled.into_result(original, saved))
+}
+
+/// [`compare_docx`] with bridge JSON options, returning the final result as bridge JSON and the
+/// saved redline, if any. Malformed options are an `Err`.
+// Used by the native compare parity test; not part of the stable API.
+#[doc(hidden)]
+pub fn compare_docx_json(
+    original: &[u8],
+    revised: &[u8],
+    options: &str,
+) -> EditResult<(String, Option<Vec<u8>>)> {
+    let options = parse_options(options).map_err(internal)?;
+    let (settled, saved) = settle_comparison(original, revised, options)?;
+    Ok((settled.json, saved))
+}
+
+fn internal(error: serde_json::Error) -> EditError {
+    EditError::InvalidUpdate(error.to_string())
+}
+
+/// Runs a comparison in a private session and saves any redline with the native session save.
+fn settle_comparison(
+    original: &[u8],
+    revised: &[u8],
+    options: Result<ResolvedOptions, CompareDiagnostic>,
+) -> EditResult<(Settled, Option<Vec<u8>>)> {
+    let options = match options {
+        Ok(options) => options,
+        Err(diagnostic) => return Ok((refused(diagnostic).map_err(internal)?, None)),
+    };
+    let doc = EditingDoc::new(COMPARE_CLIENT_ID);
+    let limits = &options.limits;
+    let settled = match compare_into(&doc, &UndoSession::new(), original, revised, &options)? {
+        CompareOutcome::Refused(diagnostics) => Settled::new(
+            false,
+            false,
+            Vec::new(),
+            diagnostics.items,
+            limits.max_result_bytes,
+        ),
+        CompareOutcome::Unchanged(diagnostics) => Settled::new(
+            true,
+            true,
+            Vec::new(),
+            diagnostics.items,
+            limits.max_result_bytes,
+        ),
+        CompareOutcome::Applied(applied) => {
+            return match save_applied(&doc, &applied) {
+                Ok(bytes) => Ok((
+                    applied.finish(&bytes, limits).map_err(internal)?,
+                    Some(bytes),
+                )),
+                Err(error) => Ok((
+                    applied.fail(&error.to_string(), limits).map_err(internal)?,
+                    None,
+                )),
+            };
+        }
+    };
+    Ok((settled.map_err(internal)?, None))
 }
 
 #[cfg(test)]

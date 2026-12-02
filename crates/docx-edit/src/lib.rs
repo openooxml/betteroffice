@@ -75,8 +75,7 @@ use crate::sticky_positions::{sticky_index, sticky_offset};
 mod batch;
 mod checkpoint;
 mod comment_references;
-#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-mod compare;
+pub mod compare;
 pub mod content_controls;
 mod control_source;
 mod control_values;

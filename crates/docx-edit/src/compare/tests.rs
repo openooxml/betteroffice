@@ -89,7 +89,7 @@ fn docx(body: &str) -> Vec<u8> {
     zip(&parts(body))
 }
 
-fn options(extra: &str) -> CompareOptions {
+fn options(extra: &str) -> ResolvedOptions {
     parse_options(&format!(
         r#"{{"author":{},"date":"{DATE}"{extra}}}"#,
         serde_json::to_string(AUTHOR).unwrap()
@@ -101,7 +101,7 @@ fn options(extra: &str) -> CompareOptions {
 fn compare(
     original: &[u8],
     revised: &[u8],
-    options: &CompareOptions,
+    options: &ResolvedOptions,
 ) -> (EditingDoc, CompareOutcome) {
     let doc = EditingDoc::new(9);
     let outcome = compare_into(&doc, &UndoSession::new(), original, revised, options).unwrap();
@@ -851,11 +851,11 @@ fn limits_and_diagnostics_are_bounded() {
             CompareDiagnosticCode::DiagnosticsTruncated
         ]
     );
-    let json = result_json(
+    let settled = Settled::new(
         true,
         false,
-        &[],
-        &[CompareDiagnostic {
+        Vec::new(),
+        vec![CompareDiagnostic {
             code: CompareDiagnosticCode::MetadataDifference,
             severity: Severity::Info,
             message: "x".repeat(64),
@@ -864,7 +864,11 @@ fn limits_and_diagnostics_are_bounded() {
         32,
     )
     .unwrap();
-    assert!(json.contains("limit-exceeded") && json.contains("\"ok\":false"));
+    assert!(settled.json.contains("limit-exceeded") && settled.json.contains("\"ok\":false"));
+    assert!(matches!(
+        settled.into_result(&[], None),
+        CompareResult::Refused { diagnostics } if diagnostics[0].code == CompareDiagnosticCode::LimitExceeded
+    ));
 }
 
 #[test]
@@ -1128,6 +1132,41 @@ fn revision_ids_follow_the_original_annotation_ids() {
 }
 
 #[test]
+fn the_native_save_writes_the_comparison_revision_ids() {
+    let bookmarked = r#"<w:p><w:bookmarkStart w:id="41" w:name="kept"/><w:r><w:t>Anchor</w:t></w:r><w:bookmarkEnd w:id="41"/></w:p>"#;
+    let original = docx(&[bookmarked.to_owned(), p("old words"), p("keep this")].concat());
+    let revised = docx(&[bookmarked.to_owned(), p("new words"), p("keep that")].concat());
+    let (doc, outcome) = compare(&original, &revised, &options(""));
+    let CompareOutcome::Applied(applied) = outcome else {
+        panic!("expected changes");
+    };
+    let ids: Vec<RevisionNumbers> = applied.manifest.revision_ids.values().copied().collect();
+    let bytes = save_applied(&doc, &applied).unwrap();
+    let xml = String::from_utf8(unzip(&bytes)["word/document.xml"].clone()).unwrap();
+    let mut expected: Vec<u32> = ids
+        .iter()
+        .flat_map(|ids| [ids.deletion, ids.insertion])
+        .flatten()
+        .collect();
+    expected.sort_unstable();
+    let mut written: Vec<u32> = ["<w:ins ", "<w:del "]
+        .iter()
+        .flat_map(|open| xml.match_indices(open).map(|(at, _)| at))
+        .map(|at| {
+            let id = at + xml[at..].find(r#"w:id=""#).unwrap() + r#"w:id=""#.len();
+            xml[id..id + xml[id..].find('"').unwrap()].parse().unwrap()
+        })
+        .collect();
+    written.sort_unstable();
+    assert_eq!(written, expected, "{xml}");
+    assert_eq!(expected, vec![42, 43, 44, 45]);
+    let limits = options("").limits;
+    let result: serde_json::Value =
+        serde_json::from_str(&applied.finish(&bytes, &limits).unwrap().json).unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+}
+
+#[test]
 fn a_late_batch_refusal_applies_nothing() {
     let opaque = r#"<bofx:block xmlns:bofx="urn:fidelity" bofx:value="kept"/>"#;
     let table = format!(
@@ -1348,7 +1387,7 @@ fn every_outcome_respects_the_result_limits() {
         panic!("expected changes");
     };
     let result: serde_json::Value =
-        serde_json::from_str(&applied.finish(&original, &limited.limits).unwrap()).unwrap();
+        serde_json::from_str(&applied.finish(&original, &limited.limits).unwrap().json).unwrap();
     assert_eq!(result["ok"], false);
     assert_eq!(result["diagnostics"][0]["code"], "diagnostics-truncated");
     let within = |max_result_bytes: usize| CompareLimits {
@@ -1363,7 +1402,7 @@ fn every_outcome_respects_the_result_limits() {
         let CompareOutcome::Applied(applied) = outcome else {
             panic!("expected changes");
         };
-        applied.finish(&good, limits).unwrap()
+        applied.finish(&good, limits).unwrap().json
     };
     let full = finish(&within(usize::MAX));
     assert_eq!(

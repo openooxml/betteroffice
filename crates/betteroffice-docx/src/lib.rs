@@ -25,6 +25,11 @@ pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
 
+pub use docx_edit::compare::{
+    ChangeKind, CompareDiagnostic, CompareDiagnosticCode, CompareInput, CompareLimits,
+    CompareLocation, CompareOptions, CompareResult, CompareTextSpan, ComparedChange, Granularity,
+    UnsupportedPolicy,
+};
 pub use docx_edit::content_controls;
 pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
@@ -54,6 +59,20 @@ pub use docx_parse::{
 };
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Compares two DOCX packages and returns the original with the revised body text differences
+/// as tracked changes by `options.author` at `options.date`, byte-identical to the JavaScript
+/// `compareDocx`. Other differences, unusable options and saves the native writer refuses
+/// return [`CompareResult::Refused`]; `Err` is an internal failure.
+pub fn compare_docx(
+    original: &[u8],
+    revised: &[u8],
+    options: &CompareOptions,
+) -> Result<CompareResult> {
+    Ok(docx_edit::compare::compare_docx(
+        original, revised, options,
+    )?)
+}
 
 #[cfg(not(feature = "fonts"))]
 mod open_options;
