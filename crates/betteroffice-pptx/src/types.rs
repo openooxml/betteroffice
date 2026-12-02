@@ -9,6 +9,12 @@ pub use pptx_edit::structured::{
     snapshot_outcome_json,
 };
 pub use pptx_edit::{
+    AcceptOptions, Attribution, Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind,
+    ProposalEdit, ProposalError, ProposalPreview, ProposalRequest, ProposalResult,
+    ProposalShapeChange, ProposalShapeChangeKind, ProposalShapeOrder, ProposalStripEntry,
+    ProposalStripStatus, ProposalTextChange, ProposalTextChangeKind,
+};
+pub use pptx_edit::{
     BackgroundGuard, DocumentVersion, EditApplication, EditFailure, EditFailureCode, EditHistory,
     EditOutcome, EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep,
     EditTarget, EditValidation, FillGuard, FindMatch, FindOutcome, FindRequest, FindResponse,
@@ -29,12 +35,6 @@ pub use pptx_edit::{
     TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
     TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
     UpdateSubscription,
-};
-pub use pptx_edit::{
-    Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
-    ProposalPreview, ProposalRequest, ProposalResult, ProposalShapeChange, ProposalShapeChangeKind,
-    ProposalShapeOrder, ProposalStripEntry, ProposalStripStatus, ProposalTextChange,
-    ProposalTextChangeKind,
 };
 pub use pptx_parse::{
     BlipEffect, Bullet, Comment, CommentAuthor, GraphicFrame, GraphicFrameData, GroupShape,

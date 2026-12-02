@@ -157,6 +157,16 @@ impl Presentation {
         Ok(self.session.accept_proposal(id, force)?)
     }
 
+    /// Accepts with options; with attribution, each changed shape gets a comment by the
+    /// proposal's agent at the given date, in the deck's [`Self::comment_flavor`].
+    pub fn accept_proposal_with(
+        &self,
+        id: &str,
+        options: &crate::AcceptOptions,
+    ) -> Result<crate::ProposalAcceptance> {
+        Ok(self.session.accept_proposal_with(id, options)?)
+    }
+
     pub fn reject_proposal(&self, id: &str) -> bool {
         self.session.reject_proposal(id)
     }

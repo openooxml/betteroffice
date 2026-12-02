@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ooxml_edit::{MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS, ProposalIds};
+pub use ooxml_edit::{AcceptOptions, Attribution};
+use ooxml_edit::{MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS, ProposalIds, change_note};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
@@ -486,7 +487,28 @@ impl DeckSession {
     }
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> ProposalResult<ProposalAcceptance> {
-        let (outcome, snapshot) = self.accept_proposal_inner(id, force)?;
+        self.accept_proposal_with(
+            id,
+            &AcceptOptions {
+                force,
+                attribution: None,
+            },
+        )
+    }
+
+    /// Accepts with options. With attribution, every changed shape (or slide, for slide-level
+    /// changes) on a slide that remains gets one comment by the proposal's agent at the given
+    /// date, in the deck's comment flavor, applied in the same step as the edits.
+    pub fn accept_proposal_with(
+        &self,
+        id: &str,
+        options: &AcceptOptions,
+    ) -> ProposalResult<ProposalAcceptance> {
+        if let Some(attribution) = &options.attribution {
+            attribution.validate().map_err(ProposalError::Invalid)?;
+        }
+        let (outcome, snapshot) =
+            self.accept_proposal_inner(id, options.force, options.attribution.as_ref())?;
         Ok(ProposalAcceptance {
             proposal_id: outcome.proposal_id,
             applied: outcome.applied,
@@ -499,7 +521,7 @@ impl DeckSession {
         id: &str,
         force: bool,
     ) -> ProposalResult<CompactProposalAcceptance> {
-        self.accept_proposal_inner(id, force)
+        self.accept_proposal_inner(id, force, None)
             .map(|(outcome, _)| outcome)
     }
 
@@ -507,6 +529,7 @@ impl DeckSession {
         &self,
         id: &str,
         force: bool,
+        attribution: Option<&Attribution>,
     ) -> ProposalResult<(CompactProposalAcceptance, DeckSnapshot)> {
         let proposal = self.pending_proposal(id)?;
         let before = self.snapshot()?;
@@ -522,6 +545,16 @@ impl DeckSession {
         } = self.preview_edits(&proposal.edits, force)?;
         let applied = before != snapshot;
         if applied {
+            if let Some(attribution) = attribution {
+                let changes = changes_for(&before, &snapshot, &resolved)?;
+                attribute(
+                    &preview,
+                    &snapshot,
+                    &proposal.agent_id,
+                    attribution,
+                    &changes,
+                )?;
+            }
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
                 matches!(
@@ -714,6 +747,104 @@ impl DeckSession {
             resolved,
         })
     }
+}
+
+fn initials(agent: &str) -> String {
+    let initials: String = agent
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(3)
+        .flat_map(char::to_uppercase)
+        .collect();
+    if initials.is_empty() {
+        agent.chars().take(1).collect()
+    } else {
+        initials
+    }
+}
+
+fn points(emu: i64) -> String {
+    let points = emu as f64 / 12_700.0;
+    let rounded = (points * 10.0).round() / 10.0;
+    format!("{rounded}")
+}
+
+fn attribution_note(change: &ProposalChange) -> String {
+    let name = change
+        .after
+        .as_ref()
+        .or(change.before.as_ref())
+        .map_or("slide", |shape| shape.name.as_str());
+    match change.kind {
+        Some(ProposalChangeKind::Inserted) => return format!("Added {name}"),
+        Some(ProposalChangeKind::Deleted) => return format!("Removed {name}"),
+        Some(ProposalChangeKind::Moved) => return "Moved slide".to_owned(),
+        _ => {}
+    }
+    let mut notes = Vec::new();
+    if change.old_text != change.new_text {
+        notes.push(change_note(&change.old_text, &change.new_text));
+    }
+    if let (Some(old), Some(new)) = (&change.before, &change.after) {
+        if (old.x, old.y) != (new.x, new.y) {
+            notes.push(format!(
+                "Moved from ({}, {}) to ({}, {}) pt",
+                points(old.x),
+                points(old.y),
+                points(new.x),
+                points(new.y)
+            ));
+        }
+        if (old.width, old.height) != (new.width, new.height) {
+            notes.push(format!(
+                "Resized from {} × {} to {} × {} pt",
+                points(old.width),
+                points(old.height),
+                points(new.width),
+                points(new.height)
+            ));
+        }
+    }
+    if notes.is_empty() {
+        format!("Changed {name}")
+    } else {
+        notes.join("; ")
+    }
+}
+
+/// Adds one comment per changed target that `after` still holds a slide for.
+fn attribute(
+    session: &DeckSession,
+    after: &DeckSnapshot,
+    agent: &str,
+    attribution: &Attribution,
+    changes: &[ProposalChange],
+) -> ProposalResult<()> {
+    let context = EditCtx::local(agent);
+    let initials = initials(agent);
+    for change in changes.iter().filter(|change| {
+        change.kind.is_some() || change.before != change.after || change.old_text != change.new_text
+    }) {
+        if !after.slides.iter().any(|slide| slide.id == change.slide_id) {
+            continue;
+        }
+        let (x, y) = change
+            .after
+            .as_ref()
+            .or(change.before.as_ref())
+            .map_or((0, 0), |shape| (shape.x, shape.y));
+        session.add_comment(
+            &context,
+            &change.slide_id,
+            agent,
+            &initials,
+            &attribution_note(change),
+            &attribution.date,
+            x,
+            y,
+        )?;
+    }
+    Ok(())
 }
 
 fn resolve_edit(
