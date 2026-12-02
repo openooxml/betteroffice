@@ -1042,7 +1042,10 @@ struct TextMatch {
     new: Range<usize>,
 }
 
-/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs.
+const MATCH_BUDGET: usize = 1 << 20;
+
+/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs;
+/// past [`MATCH_BUDGET`] steps an unmatched middle is left as replaced.
 fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
     fn visit(
         before: &[char],
@@ -1050,6 +1053,7 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
         source: usize,
         live: usize,
         matches: &mut Vec<TextMatch>,
+        budget: &mut usize,
     ) {
         let shorter = before.len().min(after.len());
         let prefix = before
@@ -1074,7 +1078,7 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
         let new_middle = &after[prefix..after.len() - suffix];
         if !old_middle.is_empty()
             && !new_middle.is_empty()
-            && let Some((x, y)) = edit_midpoint(old_middle, new_middle)
+            && let Some((x, y)) = edit_midpoint(old_middle, new_middle, budget)
             && (x > 0 || y > 0)
             && (x < old_middle.len() || y < new_middle.len())
         {
@@ -1084,6 +1088,7 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
                 source + prefix,
                 live + prefix,
                 matches,
+                budget,
             );
             visit(
                 &old_middle[x..],
@@ -1091,6 +1096,7 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
                 source + prefix + x,
                 live + prefix + y,
                 matches,
+                budget,
             );
         }
         if suffix > 0 {
@@ -1103,11 +1109,16 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
     }
 
     let mut matches = Vec::new();
-    visit(original, current, 0, 0, &mut matches);
+    let mut budget = MATCH_BUDGET;
+    visit(original, current, 0, 0, &mut matches, &mut budget);
     matches
 }
 
-fn edit_midpoint(original: &[char], current: &[char]) -> Option<(usize, usize)> {
+fn edit_midpoint(
+    original: &[char],
+    current: &[char],
+    budget: &mut usize,
+) -> Option<(usize, usize)> {
     let (old_len, new_len) = (original.len() as isize, current.len() as isize);
     let limit = (old_len + new_len + 1) / 2;
     let offset = limit + 1;
@@ -1135,10 +1146,12 @@ fn edit_midpoint(original: &[char], current: &[char]) -> Option<(usize, usize)> 
                 forward[index - 1] + 1
             };
             let mut y = x - diagonal;
+            let start = x;
             while x < old_len && y < new_len && original[x as usize] == current[y as usize] {
                 x += 1;
                 y += 1;
             }
+            *budget = budget.checked_sub(1 + (x - start) as usize)?;
             forward[index] = x;
             if x > old_len {
                 forward_end += 2;
@@ -1164,6 +1177,7 @@ fn edit_midpoint(original: &[char], current: &[char]) -> Option<(usize, usize)> 
                 backward[index - 1] + 1
             };
             let mut y = x - diagonal;
+            let start = x;
             while x < old_len
                 && y < new_len
                 && original[(old_len - x - 1) as usize] == current[(new_len - y - 1) as usize]
@@ -1171,6 +1185,7 @@ fn edit_midpoint(original: &[char], current: &[char]) -> Option<(usize, usize)> 
                 x += 1;
                 y += 1;
             }
+            *budget = budget.checked_sub(1 + (x - start) as usize)?;
             backward[index] = x;
             if x > old_len {
                 backward_end += 2;
@@ -1298,5 +1313,17 @@ mod tests {
             .unwrap()
             .is_some()
         );
+    }
+
+    #[test]
+    fn source_text_matching_stops_at_its_budget() {
+        let original: Vec<char> = format!("x{}y", "a".repeat(200_000)).chars().collect();
+        let current: Vec<char> = format!("x{}y", "b".repeat(200_000)).chars().collect();
+        let matches = source_text_matches(&original, &current);
+        let ranges: Vec<_> = matches
+            .iter()
+            .map(|m| (m.old.clone(), m.new.clone()))
+            .collect();
+        assert_eq!(ranges, [(0..1, 0..1), (200_001..200_002, 200_001..200_002)]);
     }
 }
