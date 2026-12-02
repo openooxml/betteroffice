@@ -322,6 +322,7 @@ version = "0.6.0"
 name = "betteroffice-ooxml-fidelity"
 version = "0.6.0"
 dependencies = [
+ "betteroffice-ooxml-diff",
  "quick-xml",
  "serde_json",
  "thiserror",

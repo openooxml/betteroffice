@@ -149,6 +149,12 @@
       "id": 34345860,
       "signed_at": "2026-11-29T13:13:08Z",
       "pull_request_no": 2891
+    },
+    {
+      "name": "Joakim-T",
+      "id": 9702419,
+      "signed_at": "2026-12-02T18:12:11Z",
+      "pull_request_no": 3003
     }
   ]
 }
