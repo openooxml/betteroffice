@@ -158,3 +158,39 @@ fn caps_set_truncated_while_counts_stay_whole() {
     assert_eq!(summary.counts.total, 2);
     assert!(summary.items[0].after.as_deref().unwrap().ends_with('…'));
 }
+
+#[test]
+fn a_move_below_the_label_precision_is_still_reported() {
+    let presentation = Presentation::open(FIXTURE).unwrap();
+    let (first, _) = first_two_stories(&presentation);
+    let target = ShapeTarget {
+        slide_id: first.slide_id.clone(),
+        shape_id: first.shape_id.clone(),
+    };
+    let place = |x: i64| EditStep::SetShapeRect {
+        target: target.clone(),
+        rect: ShapeRect {
+            x,
+            y: 914_400,
+            width: 1_828_800,
+            height: 914_400,
+        },
+        expect: None,
+    };
+    let version = presentation.version();
+    presentation
+        .apply_edits(&request(version, vec![place(914_400)]))
+        .unwrap()
+        .unwrap();
+    let before = presentation.version();
+    presentation
+        .apply_edits(&request(before.clone(), vec![place(914_400 + 3000)]))
+        .unwrap()
+        .unwrap();
+    let summary = presentation
+        .changes_since(&before, &SummaryOptions::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.items.len(), 1);
+    assert!(summary.items[0].location.ends_with("(position)"));
+}

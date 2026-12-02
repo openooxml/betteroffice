@@ -145,7 +145,13 @@ fn places<'a>(deck: &'a DeckSnapshot) -> BTreeMap<(&'a str, &'a str), Place<'a>>
 
 fn inches(emu: i64) -> String {
     let value = emu as f64 / EMU_PER_INCH;
-    format!("{}", (value * 100.0).round() / 100.0)
+    format!("{}", (value * 10_000.0).round() / 10_000.0)
+}
+
+fn moved(before: &ShapeSnapshot, after: &ShapeSnapshot) -> bool {
+    (before.x, before.y, before.width, before.height)
+        != (after.x, after.y, after.width, after.height)
+        || before.rotation_deg != after.rotation_deg
 }
 
 fn geometry(shape: &ShapeSnapshot) -> String {
@@ -246,7 +252,7 @@ fn diff(
                 Some(b.to_owned()),
             ));
         }
-        if geometry(previous.shape) != geometry(place.shape) {
+        if moved(previous.shape, place.shape) {
             builder.push(item(
                 ChangeItemKind::Modified,
                 place.slide_id,
