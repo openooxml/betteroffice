@@ -1131,6 +1131,22 @@ impl Presentation {
         self.with_fonts(rendered)
     }
 
+    /// Every family the deck's text asks for, with the scripts it uses, so a
+    /// host can register faces before rendering.
+    pub fn fonts_used(&self) -> Result<Vec<betteroffice_fonts::FontNeed>> {
+        let scopes = (0..self.slide_ids()?.len())
+            .map(|index| slide_scope(&self.session, index))
+            .collect::<Result<Vec<_>>>()?;
+        let requests = self
+            .renderer()
+            .requested_font_faces_with_scripts(self.session.package(), &scopes)?;
+        Ok(betteroffice_fonts::FontNeed::merge(
+            requests
+                .into_iter()
+                .map(|request| (request.family, request.scripts)),
+        ))
+    }
+
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
     fn with_fonts(&self, rendered: RenderedSlide) -> Result<RenderedSlide> {
