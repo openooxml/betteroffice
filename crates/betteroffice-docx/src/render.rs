@@ -5,15 +5,15 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use betteroffice_fonts::FontPolicy;
 use docx_layout::display_list::DisplayList;
-use docx_parse::notes::Note;
-use docx_parse::s9::S9SectionWire;
 use docx_raster::{
     ImageCache, ImageMap, ImageScope, RenderResources, RenderedPage, scoped_image_key,
 };
 use serde_json::{Number, Value, json};
 
-use crate::{Document, DocumentModel, Error, ParseLimits, Result};
+use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
+use crate::{Document, Error, ParseLimits, Result};
 
 #[cfg(feature = "render-path-counter")]
 std::thread_local! {
@@ -33,11 +33,15 @@ pub struct PngTarget {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderOptions {
     pub scale: f32,
+    pub fonts: FontPolicy,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0 }
+        Self {
+            scale: 1.0,
+            fonts: FontPolicy::default(),
+        }
     }
 }
 
@@ -106,63 +110,6 @@ fn validate_scale(options: &RenderOptions) -> Result<()> {
     Ok(())
 }
 
-fn json_error(error: serde_json::Error) -> Error {
-    Error::Render(error.to_string())
-}
-
-fn render_error(message: String) -> Error {
-    if let Some(part) = docx_parse::nesting::nesting_depth_part(&message) {
-        docx_parse::ParseError::ResourceLimit {
-            kind: "nestingDepth",
-            part: part.to_owned(),
-        }
-        .into()
-    } else {
-        Error::Render(message)
-    }
-}
-
-/// The package fields a region layout request reads, serialized as in the parsed package.
-fn layout_package(model: &DocumentModel) -> Result<Value> {
-    let notes = |notes: &[Note]| -> Vec<Value> {
-        notes
-            .iter()
-            .map(|note| json!({"id": note.id, "noteType": note.note_type}))
-            .collect()
-    };
-    let mut document = serde_json::Map::new();
-    if let Some(sections) = &model.body.sections {
-        let sections: Vec<S9SectionWire> = sections
-            .iter()
-            .map(|section| S9SectionWire {
-                id: section.id.clone(),
-                properties: section.properties.clone(),
-                content_start: 0,
-                content_end: 0,
-            })
-            .collect();
-        let sections = serde_json::to_value(sections).map_err(json_error)?;
-        document.insert("sections".to_owned(), sections);
-    }
-    if let Some(properties) = &model.body.final_section_properties {
-        let properties = serde_json::to_value(properties).map_err(json_error)?;
-        document.insert("finalSectionProperties".to_owned(), properties);
-    }
-    let theme = serde_json::to_value(&model.theme).map_err(json_error)?;
-    let settings = serde_json::to_value(&model.settings).map_err(json_error)?;
-    let mut package = json!({
-        "document": document,
-        "theme": theme,
-        "settings": settings,
-        "footnotes": notes(&model.footnotes),
-        "endnotes": notes(&model.endnotes),
-    });
-    if let Some(styles) = &model.styles {
-        package["styles"] = serde_json::to_value(styles).map_err(json_error)?;
-    }
-    Ok(package)
-}
-
 impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
@@ -195,19 +142,20 @@ impl Document {
             self.source_depth,
         )
         .map_err(render_error)?;
-        let converted = self.seeded_display_list(&engine, &package, |request, chains| {
-            engine
-                .layout_document_with_regions_retained(request)
-                .map_err(render_error)?;
-            Ok(engine.retained_page_display_list(chains, target.page).ok())
-        })?;
+        let converted =
+            self.seeded_display_list(&engine, &package, options.fonts, |request, chains| {
+                engine
+                    .layout_document_with_regions_retained(request)
+                    .map_err(render_error)?;
+                Ok(engine.retained_page_display_list(chains, target.page).ok())
+            })?;
         let Some((display_list, unreadable)) = converted else {
             return Ok(None);
         };
         if !unreadable.is_empty() {
             return Ok(None);
         }
-        self.render_display_list_scaled(&display_list, target.page, options.scale)
+        self.render_display_list_scaled(&display_list, target.page, options, false)
             .map(Some)
     }
 
@@ -235,19 +183,20 @@ impl Document {
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                 .map_err(render_error)?;
-            let display_list = self.seeded_display_list(&engine, &package, |request, chains| {
-                let output = engine
-                    .layout_document_with_regions_json(request)
-                    .map_err(render_error)?;
-                let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
-                    .map_err(|error| match error {
-                        docx_parse::ParseError::Canonical(message) => Error::Render(message),
-                        error => error.into(),
-                    })?;
-                output["fontChains"] = json!(chains);
-                docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
-            })?;
-            self.render_display_list_scaled(&display_list, target.page, options.scale)
+            let display_list =
+                self.seeded_display_list(&engine, &package, options.fonts, |request, chains| {
+                    let output = engine
+                        .layout_document_with_regions_json(request)
+                        .map_err(render_error)?;
+                    let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
+                        .map_err(|error| match error {
+                            docx_parse::ParseError::Canonical(message) => Error::Render(message),
+                            error => error.into(),
+                        })?;
+                    output["fontChains"] = json!(chains);
+                    docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
+                })?;
+            self.render_display_list_scaled(&display_list, target.page, options, false)
         })
     }
 
@@ -263,37 +212,19 @@ impl Document {
         &self,
         engine: &docx_edit::EngineSession,
         package: &Value,
+        policy: FontPolicy,
         layout: impl FnOnce(&str, &BTreeMap<String, Vec<u32>>) -> Result<T>,
     ) -> Result<T> {
         let mut request = docx_edit::layout_request::region_layout_request(package, 24.0);
         request["measurement"] = docx_edit::layout_request::measurement(package);
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        let requirements = engine_requirements(engine, &request)?;
         #[cfg(feature = "fonts")]
-        let chains = {
-            let requirements = engine
-                .layout_font_requirements_json(&request.to_string())
-                .map_err(Error::Render)?;
-            let requirements: Vec<serde_json::Value> = serde_json::from_str(&requirements)
-                .map_err(|error| Error::Render(error.to_string()))?;
-            let requirements: Vec<_> = requirements
-                .iter()
-                .map(|value| docx_layout::measure_blocks::FontRequirement {
-                    key: value["key"].as_str().unwrap_or_default().to_owned(),
-                    family: value["family"].as_str().unwrap_or("Calibri").to_owned(),
-                    bold: value["bold"].as_bool().unwrap_or(false),
-                    italic: value["italic"].as_bool().unwrap_or(false),
-                    scripts: value["scripts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|script| script.as_str().map(str::to_owned))
-                        .collect(),
-                    characters: Default::default(),
-                })
-                .collect();
-            fonts.resolve(&self.font_manager, &requirements)?;
-            fonts.layout_chains(&requirements)
-        };
+        fonts.resolve(&self.font_manager, &requirements)?;
+        fonts.backstop(&requirements, policy);
+        fonts.note_runs(&requirements);
+        #[cfg(feature = "fonts")]
+        let chains = fonts.layout_chains(&requirements);
         #[cfg(not(feature = "fonts"))]
         let chains: BTreeMap<String, Vec<u32>> = fonts
             .chains
@@ -333,8 +264,24 @@ impl Document {
         display_list: &DisplayList,
         page_ordinal: usize,
     ) -> Result<RenderedPage> {
+        self.render_display_list_png_with_options(
+            display_list,
+            page_ordinal,
+            &RenderOptions::default(),
+        )
+    }
+
+    /// [`Document::render_display_list_png`] under `options`, whose `scale` and
+    /// `fonts` apply; the substitutions count the page's text runs.
+    pub fn render_display_list_png_with_options(
+        &self,
+        display_list: &DisplayList,
+        page_ordinal: usize,
+        options: &RenderOptions,
+    ) -> Result<RenderedPage> {
+        validate_scale(options)?;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            self.render_display_list_scaled(display_list, page_ordinal, 1.0)
+            self.render_display_list_scaled(display_list, page_ordinal, options, true)
         })
     }
 
@@ -342,8 +289,10 @@ impl Document {
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,
-        scale: f32,
+        options: &RenderOptions,
+        count_text_runs: bool,
     ) -> Result<RenderedPage> {
+        let scale = options.scale;
         if let Some(page) = display_list.pages.get(page_ordinal)
             && let (Some(width), Some(height)) = (
                 page_pixels(&page.width, scale),
@@ -353,7 +302,9 @@ impl Document {
             validate_render_size(width, height)?;
         }
         #[cfg(feature = "fonts")]
-        self.prepare_display_fonts(display_list, page_ordinal)?;
+        self.prepare_display_fonts(display_list, page_ordinal, options.fonts, count_text_runs)?;
+        #[cfg(not(feature = "fonts"))]
+        let _ = count_text_runs;
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         let mut images = self
             .images
@@ -367,7 +318,7 @@ impl Document {
             ..
         } = &mut *fonts;
         let resources = RenderResources::new(store, chains, &self.images.entries);
-        docx_raster::render_page_cached_scaled(
+        let mut rendered = docx_raster::render_page_cached_scaled(
             display_list,
             page_ordinal,
             &resources,
@@ -375,6 +326,8 @@ impl Document {
             &mut images,
             scale,
         )
-        .map_err(Error::Render)
+        .map_err(Error::Render)?;
+        rendered.substitutions = fonts.substitutions();
+        Ok(rendered)
     }
 }
