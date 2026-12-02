@@ -1,0 +1,20 @@
+[package]
+name = "betteroffice-ooxml-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+description = "Edit versions, refusals, outcomes and proposal ids shared by the BetterOffice format editors."
+readme = "README.md"
+keywords = ["ooxml", "edit", "docx", "xlsx", "pptx"]
+categories = ["data-structures", "encoding"]
+
+[lib]
+name = "ooxml_edit"
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

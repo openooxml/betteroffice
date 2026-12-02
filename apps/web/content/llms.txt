@@ -65,6 +65,7 @@ Per-layer crates for single pipeline stages:
 - [betteroffice-pptx-raster](https://crates.io/crates/betteroffice-pptx-raster): paints a PPTX display list to PNG.
 - [betteroffice-ooxml-text](https://crates.io/crates/betteroffice-ooxml-text): shared text shaping, measurement and line breaking.
 - [betteroffice-ooxml-diff](https://crates.io/crates/betteroffice-ooxml-diff): the token diff behind proposal previews and DOCX comparison.
+- [betteroffice-ooxml-edit](https://crates.io/crates/betteroffice-ooxml-edit): the edit refusals, outcomes and proposal ids shared by the format editors.
 - [betteroffice-drawingml](https://crates.io/crates/betteroffice-drawingml): shared DrawingML colors, themes and geometry.
 - [betteroffice-ooxml-raster](https://crates.io/crates/betteroffice-ooxml-raster): shared PNG encoding, color parsing, path and glyph outline helpers for the raster crates.
 - [betteroffice-metafile](https://crates.io/crates/betteroffice-metafile): EMF, EMF+ and WMF replay into vector drawings and SVG.

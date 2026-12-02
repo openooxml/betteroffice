@@ -27,7 +27,7 @@ impl EditSessionCore {
             .preview(id, doc, &fork, |edit| stage(&fork, edit))
     }
 
-    /// Applies proposal `id` as one undo step, as tracked changes by its author at
+    /// Applies proposal `id` as one undo step, as tracked changes by its agent at
     /// `tracked_date` when given, and removes it. A stale proposal is refused unless `force`.
     pub fn accept_proposal(
         &self,
@@ -114,7 +114,7 @@ mod tests {
 
     fn request(edits: Value) -> ProposalRequest {
         ProposalRequest {
-            author: "Agent".to_owned(),
+            agent_id: "Agent".to_owned(),
             note: Some("tidy".to_owned()),
             edits: steps(edits),
         }
@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tracked_acceptance_records_suggestions_by_the_author() {
+    fn a_tracked_acceptance_records_suggestions_by_the_agent() {
         let (session, ids) = session();
         session
             .propose(request(json!([append(&ids[0], " more")])))
@@ -315,7 +315,7 @@ mod tests {
             Err(ProposalError::Invalid(_))
         ));
         let mut anonymous = request(json!([append(&ids[0], "x")]));
-        anonymous.author = " ".to_owned();
+        anonymous.agent_id = " ".to_owned();
         assert!(matches!(
             session.propose(anonymous),
             Err(ProposalError::Invalid(_))

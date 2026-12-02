@@ -6,6 +6,7 @@ use betteroffice_xlsx::{
     RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo, SnapshotBudget,
     StylePatch, UpdateEvent, UpdateSubscription, Viewport, Workbook, WorkbookSnapshotEncoder,
 };
+use ooxml_edit::StaleProposal;
 use serde::{Deserialize, Serialize};
 
 fn range_png_options(args: &str) -> Result<RenderOptions, String> {
@@ -320,14 +321,12 @@ struct RejectResult {
     removed: bool,
 }
 
-/// A stale acceptance, sent as JSON so the sheet of each drifted cell survives the boundary.
+/// What a stale acceptance reports beside its targets, so the sheet of each drifted cell
+/// survives the boundary.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StaleProposal {
-    code: &'static str,
+struct StaleDetail {
     message: String,
     cells: Vec<String>,
-    targets: Vec<StaleTarget>,
 }
 
 #[derive(Serialize)]
@@ -1487,10 +1486,13 @@ impl Session {
         let Ok(info) = self.workbook.sheet_info() else {
             return message;
         };
-        let stale = StaleProposal {
-            code: "staleProposal",
+        let detail = StaleDetail {
             cells: cells.iter().map(|address| address.cell.to_a1()).collect(),
-            targets: cells
+            message,
+        };
+        let stale = StaleProposal::new(
+            detail,
+            cells
                 .iter()
                 .map(|address| StaleTarget {
                     sheet: address.sheet.0,
@@ -1504,9 +1506,8 @@ impl Session {
                     a1: address.cell.to_a1(),
                 })
                 .collect(),
-            message,
-        };
-        serde_json::to_string(&stale).unwrap_or(stale.message)
+        );
+        serde_json::to_string(&stale).unwrap_or(stale.detail.message)
     }
 
     pub fn version() -> &'static str {

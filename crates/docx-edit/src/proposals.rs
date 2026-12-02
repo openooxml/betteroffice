@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use ooxml_edit::ProposalIds;
+pub use ooxml_edit::{MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::Transact;
@@ -15,13 +17,11 @@ use crate::{
     ReadParagraphsRequest, SearchScope, TextTarget,
 };
 
-pub const MAX_PENDING_PROPOSALS: usize = 64;
-pub const MAX_PROPOSAL_EDITS: usize = 256;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposalRequest {
-    pub author: String,
+    /// Who proposes; an accepted tracked proposal records its changes by this name.
+    pub agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub edits: Vec<EditStep>,
@@ -50,7 +50,7 @@ pub struct ProposalChange {
 #[serde(rename_all = "camelCase")]
 pub struct Proposal {
     pub id: String,
-    pub author: String,
+    pub agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub edits: Vec<EditStep>,
@@ -116,7 +116,7 @@ impl From<EditError> for ProposalError {
 /// Pending proposals and the baseline of each one's target paragraphs. Local to one replica.
 #[derive(Clone, Debug, Default)]
 pub struct ProposalStore {
-    next_id: u64,
+    ids: ProposalIds,
     pending: Vec<Proposal>,
     baselines: BTreeMap<String, Baseline>,
 }
@@ -164,12 +164,12 @@ impl ProposalStore {
         request: ProposalRequest,
         stage: impl FnOnce(&EditRequest) -> Result<EditApplication, E>,
     ) -> Result<Proposal, E> {
-        if request.author.trim().is_empty()
+        if request.agent_id.trim().is_empty()
             || request.edits.is_empty()
             || request.edits.len() > MAX_PROPOSAL_EDITS
         {
             return Err(ProposalError::Invalid(format!(
-                "an author and 1 to {MAX_PROPOSAL_EDITS} edits are required"
+                "an agent and 1 to {MAX_PROPOSAL_EDITS} edits are required"
             ))
             .into());
         }
@@ -180,10 +180,9 @@ impl ProposalStore {
             .into());
         }
         let staged = stage_edits(doc, staged, &request.edits, stage)?;
-        self.next_id += 1;
         let proposal = Proposal {
-            id: format!("p{}", self.next_id),
-            author: request.author,
+            id: self.ids.allocate(),
+            agent_id: request.agent_id,
             note: request.note,
             edits: request.edits,
             changes: staged.changes,
@@ -235,7 +234,7 @@ impl ProposalStore {
     }
 
     /// The batch that accepts proposal `id` in `doc`: its edits as proposed, or with
-    /// `tracked_date` each records a tracked change by the proposal's author at that date. A
+    /// `tracked_date` each records a tracked change by the proposal's agent at that date. A
     /// stale proposal is refused unless `force`, which applies the edits as written, so a deleted
     /// span covers the paragraphs between its ends now.
     pub fn accept_request(
@@ -258,7 +257,7 @@ impl ProposalStore {
             }
         }
         let suggest = tracked_date.map(|date| EditSuggestion {
-            author: proposal.author.clone(),
+            author: proposal.agent_id.clone(),
             date: date.to_owned(),
         });
         Ok(EditRequest {
