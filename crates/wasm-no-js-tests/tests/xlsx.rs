@@ -65,12 +65,14 @@ fn edit_and_save(mut workbook: Workbook) -> String {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_workbook_opens_edits_and_saves() {
     let sheet = edit_and_save(Workbook::open(&package()).unwrap());
-    assert!(sheet.contains("<v>5</v>"));
+    assert!(sheet.contains(r#"<c r="A1"><v>5</v></c>"#));
+    assert!(sheet.contains("<f>A1*2</f><v>10</v>"));
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_collaborative_workbook_opens_edits_and_saves() {
     let sheet = edit_and_save(Workbook::open_collaborative(&package(), 7).unwrap());
-    assert!(sheet.contains("<v>5</v>"));
+    assert!(sheet.contains(r#"<c r="A1"><v>5</v></c>"#));
+    assert!(sheet.contains("<f>A1*2</f><v>10</v>"));
 }
