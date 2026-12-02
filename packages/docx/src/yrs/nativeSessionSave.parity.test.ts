@@ -12,6 +12,7 @@ import {
 import { wrapSession } from './yrsSessionFacade';
 
 const CLIENT = 48101;
+const REVIEWER = { name: 'Reviewer', date: '2026-01-01T00:00:00Z' };
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const NS = [
@@ -34,6 +35,7 @@ const BODY = [
   '<w:p w14:paraId="1A000003" w14:textId="2B000003"><w:r><w:rPr><w:b/><w15:collapsed/></w:rPr><w:t>Gamma bold</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000005" w14:textId="2B000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000006"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+  '<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>',
   '<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>',
 ].join('');
 const SECTION = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
@@ -53,7 +55,7 @@ const SWEEP: Record<string, string[]> = {
     'body paragraph # holding unprojected Fields/unsourcedField',
     'body paragraph # holding unprojected Markers/bookmarks',
     'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/bookmarks',
   ],
   'comments': [
     'comments',
@@ -63,18 +65,18 @@ const SWEEP: Record<string, string[]> = {
     'comments',
   ],
   'content-controls': [
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
+    'body paragraph # holding unprojected StoriesAux/blockSdt',
   ],
   'field-code-marks': [
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Fields/spanningField',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
   ],
   'hyperlinks': [
     'body paragraph # holding unprojected Fields/hyperlink',
@@ -85,17 +87,17 @@ const SWEEP: Record<string, string[]> = {
   ],
   'images': [
     'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
     'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Fields/image',
+    'body paragraph # holding unprojected Fields/image',
+    'body paragraph # holding unprojected Fields/image',
   ],
   'lists': [
     'saved',
-    'body paragraph # holding unprojected Markers/ins',
     'saved',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'saved',
+    'saved',
   ],
   'math': [
     'a whole write of word/document.xml',
@@ -106,31 +108,31 @@ const SWEEP: Record<string, string[]> = {
   ],
   'notes': [
     'an edit to word/endnotes.xml',
-    'body paragraph # holding unprojected Markers/ins',
+    'saved',
     'an edit to word/footnotes.xml',
     'an edit to word/footnotes.xml',
-    'body paragraph # holding unprojected Markers/del',
+    'saved',
   ],
   'opaque-drawings': [
     'body paragraph # holding unprojected Fields/opaqueDrawing',
     'body paragraph # holding unprojected Fields/opaqueDrawing',
     'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'saved',
   ],
   'page-break-beside-field': [
     'body paragraph # holding unprojected Fields/pageBreak',
     'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Fields/pageBreak',
+    'body paragraph # holding unprojected Fields/pageBreak',
+    'body paragraph # holding unprojected Fields/pageBreak',
   ],
   'pagination-flags': [
-    'body paragraph # holding unprojected Markers/ins',
     'saved',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'rtl-cjk': [
     'a whole write of word/document.xml',
@@ -140,45 +142,45 @@ const SWEEP: Record<string, string[]> = {
     'a whole write of word/document.xml',
   ],
   'sections-headers': [
-    'body paragraph # holding unprojected Markers/del',
+    'saved',
     'a section edit',
-    'body paragraph # holding unprojected Markers/del',
+    'a section edit',
     'an edit to word/header3.xml',
     'an edit to word/header1.xml',
   ],
   'sections-next-column': [
     'saved',
-    'body paragraph # holding unprojected Markers/ins',
+    'a section edit',
     'saved',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/ins',
+    'a section edit',
+    'a section edit',
   ],
   'shapes': [
     'body paragraph # holding unprojected Fields/shape',
     'body paragraph # holding unprojected Fields/shape',
     'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Fields/shape',
     'body paragraph # holding unprojected Fields/shape',
   ],
   'tables': [
-    'body paragraph # holding unprojected Markers/del',
-    'saved',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/del',
-    'an edit inside a table cell or content control',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
+    'body paragraph # holding unprojected Tables/table',
   ],
   'tracked-changes': [
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/rPrChange',
+    'body paragraph # holding unprojected Markers/rPrChange',
+    'body paragraph # holding unprojected Markers/del',
   ],
   'tracked-moves': [
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
     'body paragraph # holding unprojected Markers/del',
   ],
 };
@@ -198,6 +200,25 @@ const EDITS: Record<string, Edit> = {
   'a paragraph split': (session, id) => session.splitParagraph({ story: 'body', ...at(id('Alpha'), 5) }),
   'a paragraph merge': (session, id) => session.mergeParagraphs('body', id('Gamma')),
   'typing beside a field': (session, id) => session.insertText({ story: 'body', ...at(id('Page'), 0) }, 'On '),
+  'a suggested insertion': (session, id) => session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER),
+  'a suggested deletion': (session, id) => session.deleteRange(range(id('Epsilon'), 0, 8), REVIEWER),
+  'a suggested replacement': (session, id) => session.replaceRange(range(id('Gamma'), 0, 5), 'Omega', REVIEWER),
+  'a suggested paragraph split': (session, id) => session.splitParagraph({ story: 'body', ...at(id('Alpha'), 5) }, REVIEWER),
+  'a suggested paragraph merge': (session, id) => session.mergeParagraphs('body', id('Gamma'), REVIEWER),
+  'typing beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 0) }, 'New '),
+  'a suggestion beside source revisions': (session, id) => session.insertText({ story: 'body', ...at(id('Zeta'), 19) }, 'more ', REVIEWER),
+  'accepting a source insertion': (session, id) => session.acceptChange(range(id('Zeta'), 5, 10)),
+  'rejecting a source insertion': (session, id) => session.rejectChange(range(id('Zeta'), 5, 10)),
+  'accepting a source deletion': (session, id) => session.acceptChange(range(id('Zeta'), 10, 17)),
+  'rejecting a source deletion': (session, id) => session.rejectChange(range(id('Zeta'), 10, 17)),
+  'accepting a suggestion': (session, id) => {
+    session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER);
+    session.acceptChange(range(id('Epsilon'), 8, 14));
+  },
+  'rejecting a suggestion': (session, id) => {
+    session.deleteRange(range(id('Epsilon'), 0, 8), REVIEWER);
+    session.rejectChange(range(id('Epsilon'), 0, 8));
+  },
 };
 
 function parts(bytes: Uint8Array): Map<string, string> {

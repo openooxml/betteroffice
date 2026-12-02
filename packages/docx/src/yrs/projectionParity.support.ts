@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import { assertSafeTree, decodeS9Blocks, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
+import { isSessionRevisionInfo } from '../docx/sessionRevisionIds';
 import type {
   BlockContent, Document, ParagraphContent, RunContent, Shape, StructuredFieldContent, StructuredFieldTree,
 } from '../types/document';
@@ -1085,6 +1086,17 @@ function rootDefersKeys(storyId: string, deferred: readonly Deferral[]): boolean
     entry.family === 'storiesAux' && (entry.kind === 'headerFooterStory' || entry.kind === 'noteStory'));
 }
 
+function sessionRevisionPlaceholders(document: Document): number[] {
+  const ids = new Set<number>();
+  const visit = (value: unknown): void => {
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return;
+    if (isSessionRevisionInfo(value)) ids.add((value as { id: number }).id);
+    for (const child of Array.isArray(value) ? value : Object.values(value)) visit(child);
+  };
+  for (const block of document.package.document.content) if (block.type === 'paragraph') visit(block);
+  return [...ids].sort((a, b) => a - b);
+}
+
 export function check(
   session: YrsSession,
   ts: Document,
@@ -1112,7 +1124,8 @@ export function check(
   }
   const packageSite = { storyId: '<package>', paragraph: null };
   comparison.compare([], native.paragraphSessionKeys.slice(offset), packageSite, 'paragraphSessionKeys');
-  comparison.compare([], native.sessionRevisionPlaceholders, packageSite, 'sessionRevisionPlaceholders');
+  comparison.compare(sessionRevisionPlaceholders(ts), native.sessionRevisionPlaceholders, packageSite,
+    'sessionRevisionPlaceholders');
   comparison.compare([], native.createdListSites, packageSite, 'createdListSites');
   for (const [storyId, story] of actual) {
     if (dirtyProjectionStory(storyId) !== storyId) continue;
