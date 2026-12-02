@@ -37,7 +37,7 @@ impl Presentation {
             Err(Error::Render(pptx_render::RenderError::NoFont))
                 if options.fonts == FontPolicy::Fallback && self.register_backstop_fonts()? =>
             {
-                self.render_slide(target.slide)?
+                self.render_slide_with(target.slide, true)?
             }
             rendered => rendered?,
         };
@@ -91,10 +91,17 @@ impl Presentation {
     /// Registers the built-in face as the fallback when the deck has no fonts; false when none is built in.
     #[cfg(not(target_arch = "wasm32"))]
     fn register_backstop_fonts(&self) -> Result<bool> {
+        use std::sync::atomic::Ordering;
+        if self.backstop_faces.load(Ordering::Relaxed) > 0 {
+            return Ok(true);
+        }
         let mut renderer = self.renderer();
+        let before = renderer.fonts().font_count();
         for (bold, italic, bytes) in base_latin::faces() {
             renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
         }
+        let added = renderer.fonts().font_count() - before;
+        self.backstop_faces.store(added, Ordering::Relaxed);
         Ok(true)
     }
 

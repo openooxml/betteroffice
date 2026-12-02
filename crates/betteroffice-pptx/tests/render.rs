@@ -527,3 +527,22 @@ fn png_targets_use_zero_based_indexes_with_default_scale() {
         .is_err()
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn strict_and_render_slide_still_refuse_after_a_fallback_png() {
+    let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+    let target = betteroffice_pptx::PngTarget { slide: 0 };
+    presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+    let error = presentation.render_png(target, &strict()).unwrap_err();
+    assert!(error.to_string().contains("no font"), "{error}");
+    let Err(error) = presentation.render_slide(0) else {
+        panic!("render_slide drew with the built-in face");
+    };
+    assert!(error.to_string().contains("no font"), "{error}");
+    presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+}
