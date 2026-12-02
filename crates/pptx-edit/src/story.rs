@@ -1156,10 +1156,10 @@ impl DeckSession {
                     let stored = crate::table::storage_key(&txn, story_id).ok()?;
                     let prefix = format!("para:{stored}:");
                     let source_index = |id: &str| id.strip_prefix(&prefix)?.parse::<usize>().ok();
-                    let index = sources
-                        .first()
-                        .and_then(|source| source_index(&source.id))
-                        .or_else(|| source_index(&map_string(&properties, &txn, PARA_ID)?))?;
+                    let index = match sources.first() {
+                        Some(source) => source_index(&source.id),
+                        None => source_index(&map_string(&properties, &txn, PARA_ID)?),
+                    }?;
                     self.source_paragraph_xml_from_snapshot(&snapshot, story_id)
                         .ok()?
                         .into_iter()
