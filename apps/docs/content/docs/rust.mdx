@@ -167,7 +167,8 @@ fill.
 A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
 `save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
 paragraphs are spliced in, and an unedited session returns its source bytes. Tracked
-insertions and deletions in body paragraphs are written. Edits it cannot write yet, such
+insertions and deletions in body paragraphs are written, and so is a paragraph with a
+hyperlink or bookmark when the edit fits a precise patch of its source XML. Edits it cannot write yet, such
 as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
 return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
 
@@ -177,6 +178,15 @@ tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
 `replace_paragraph_text_with` records tracked changes. A batch the native save cannot
 write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
 borrowed, these edits return `Error::SessionConflict`.
+
+`apply_edits` is the way to edit text in any paragraph: a `ReplaceText`, `InsertText`,
+`DeleteText` or `FormatText` step on a `Range` or `Search` target keeps the formatting, links
+and bookmarks outside the range, and a `suggest` records the edit as tracked changes.
+`replace_paragraph_text` is a convenience for plain single-run paragraphs; on any other it
+returns `Error::MixedParagraphEdit` with the reason and a pointer to this step. A range that
+includes a field or content control, overlaps another author's revision, or crosses a
+hyperlink or bookmark edge is refused with a named reason and changes nothing; the rules are
+tabled on `Document::apply_edits`.
 
 `Document::open_collaborative(bytes, client_id)` opens a Yrs replica: replicas opened from
 the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update_v1` and

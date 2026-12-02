@@ -112,8 +112,8 @@ chains return an error.
 ## Editing and layout
 
 - `replace_paragraph_text` rewrites a single-run paragraph, or returns
-  `Error::UnsupportedParagraphEdit`; the re-exported `EditingDoc` exposes typed
-  editing operations.
+  `Error::MixedParagraphEdit`, which points at `apply_edits` for any other paragraph; the
+  re-exported `EditingDoc` exposes typed editing operations.
 - Pagination accepts a measured `LayoutInput` and returns layout and a display
   list. `docx_edit::EngineSession` provides document lowering, measurement and
   retained layout.
