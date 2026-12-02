@@ -12,7 +12,9 @@ description = "Runs open, edit and save of every native facade where no JavaScri
 doc = false
 
 [dev-dependencies]
-betteroffice-docx = { workspace = true, default-features = false }
+betteroffice-docx = { path = "../betteroffice-docx", default-features = false }
+betteroffice-pptx = { path = "../betteroffice-pptx", default-features = false }
+betteroffice-xlsx.workspace = true
 docx-edit.workspace = true
 ooxml-opc.workspace = true
 sha2 = "0.10"

@@ -662,6 +662,8 @@ dependencies = [
  "betteroffice-docx",
  "betteroffice-docx-edit",
  "betteroffice-opc",
+ "betteroffice-pptx",
+ "betteroffice-xlsx",
  "sha2",
  "wasm-bindgen-test",
 ]
