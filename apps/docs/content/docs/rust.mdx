@@ -57,6 +57,11 @@ match workbook.apply_edits(&request)? {
 }
 ```
 
+`Workbook::dry_run`, `Presentation::dry_run` and `Document::dry_run` return each step's
+text changes without changing anything; XLSX adds the `EditCalculation` with new formula
+errors listed apart, and `DryRunOptions { save_report: true, .. }` adds the DOCX
+`SaveReport`. A `replaceText` step takes `maxMatches` and is refused when more cells match.
+
 Batches do not insert or delete rows, columns or sheets, and refuse writes to
 merged-cell followers, array-formula cells and locked cells of protected sheets.
 Formats on a protected sheet need its protection to allow formatting cells.
