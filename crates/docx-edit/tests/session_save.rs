@@ -402,3 +402,82 @@ fn refuses_a_table_property_edit() {
         .unwrap();
     assert_eq!(refusal(&session), Unsupported::NestedParagraph);
 }
+
+const TABBED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Zeta</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>tabbed</w:t></w:r></w:p>"#;
+
+fn refuses_an_unsourced(kind: &str, session: &EditSessionCore) {
+    assert!(matches!(
+        refusal(session),
+        Unsupported::Paragraph { kind: ref refused, .. } if refused == kind
+    ));
+}
+
+#[test]
+fn refuses_a_tab_typed_into_a_paragraph_without_tabs() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 0, "A\tB", None, None)
+        .unwrap();
+    refuses_an_unsourced("unsourcedTab", &session);
+}
+
+#[test]
+fn refuses_a_tab_typed_into_a_new_paragraph() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    let split: Value = serde_json::from_str(
+        &session
+            .split_paragraph("body", &epsilon, 13, None, None)
+            .unwrap(),
+    )
+    .unwrap();
+    let second = split["secondParaId"].as_str().unwrap();
+    session
+        .insert_text("body", second, 0, "A\tB", None, None)
+        .unwrap();
+    refuses_an_unsourced("unsourcedTab", &session);
+}
+
+#[test]
+fn refuses_a_second_tab_beside_a_source_tab() {
+    let session = open(&package(&format!("{}{TABBED}", body())));
+    let zeta = key(&session, "body", "Zeta");
+    session
+        .insert_text("body", &zeta, 0, "\t", None, None)
+        .unwrap();
+    refuses_an_unsourced("unsourcedTab", &session);
+}
+
+#[test]
+fn typing_beside_a_source_tab_keeps_it() {
+    let session = open(&package(&format!("{}{TABBED}", body())));
+    let zeta = key(&session, "body", "Zeta");
+    session
+        .insert_text("body", &zeta, 0, "New ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:tab/>"));
+    assert!(xml.contains("New Zeta"));
+}
+
+#[test]
+fn refuses_a_new_line_break() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_line_break("body", &epsilon, 3, None, None)
+        .unwrap();
+    refuses_an_unsourced("unsourcedBreak", &session);
+}
+
+#[test]
+fn refuses_merging_fields_into_a_paragraph_without_them() {
+    let fields = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let session = open(&package(&format!("{}{fields}", body())));
+    let delta = key(&session, "body", "Delta");
+    session
+        .merge_paragraphs("body", &delta, None, None)
+        .unwrap();
+    refuses_an_unsourced("unsourcedField", &session);
+}

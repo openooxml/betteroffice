@@ -755,6 +755,14 @@ impl SourceInlines {
             } else {
                 kind
             };
+        let source = self.find(kind, payload);
+        if source.is_none() {
+            story.defer_here(family, &unsourced(kind));
+        }
+        source
+    }
+
+    fn find(&mut self, kind: &str, payload: &Attrs) -> Option<ParagraphContent> {
         let candidates = self.items.get_mut(kind)?;
         let raw_xml = attr_string(payload, "xml");
         let comment_id = match payload.get("commentId") {
@@ -806,6 +814,12 @@ impl SourceInlines {
         marks.record(story);
         Some(source)
     }
+}
+
+/// The deferral kind for an embed dropped because no source item matched it.
+fn unsourced(kind: &str) -> String {
+    let (first, rest) = kind.split_at(kind.chars().next().map_or(0, char::len_utf8));
+    format!("unsourced{}{rest}", first.to_ascii_uppercase())
 }
 
 fn inline_text(content: &[InlineNode]) -> String {
