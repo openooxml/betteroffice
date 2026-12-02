@@ -492,3 +492,67 @@ fn a_batch_keeps_earlier_direct_edits() {
     assert_save_losing(&source, &saved, &[]);
     assert_eq!(texts(&Document::open(&saved).unwrap()), texts(&document));
 }
+
+fn insert_paragraph(document: &mut Document, text: &str) -> String {
+    let batch = request(
+        document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000005" },
+            "at": "end",
+            "paragraphs": [{ "text": text }],
+        }]),
+    );
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    applied.receipts[0].new_paragraphs[0].para_id.clone()
+}
+
+#[test]
+fn replaces_the_text_of_a_paragraph_a_batch_inserted() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let key = insert_paragraph(&mut document, "Inserted paragraph");
+    document.replace_paragraph_text(&key, "By key").unwrap();
+    assert_eq!(texts(&document)[2], "By key");
+
+    let word_id = document.paragraphs()[2].para_id.clone().unwrap();
+    document.replace_paragraph_text(&word_id, "By id").unwrap();
+    assert_eq!(texts(&document)[2], "By id");
+    document.replace_paragraph_text_at(2, "By index").unwrap();
+    let saved = document.save().unwrap();
+
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(texts(&reopened), texts(&document));
+    assert_eq!(texts(&reopened)[2], "By index");
+    assert_eq!(
+        revision_ids(&document_xml(&saved)),
+        [("<w:ins ", 11), ("<w:del ", 12)]
+    );
+    assert_save_losing(&source, &saved, &[]);
+}
+
+#[test]
+fn suggests_replacing_the_text_of_a_paragraph_a_batch_inserted() {
+    let source = package();
+    for by_index in [false, true] {
+        let mut document = Document::open(&source).unwrap();
+        let key = insert_paragraph(&mut document, "Inserted paragraph");
+        let context = EditCtx::local(REVIEWER, DATE).suggesting();
+        let receipt = if by_index {
+            document.replace_paragraph_text_at_with(2, "Omega", 1, &context)
+        } else {
+            document.replace_paragraph_text_with(&key, "Omega", 1, &context)
+        }
+        .unwrap();
+        assert_eq!(receipt.revision_ids.len(), 1, "{by_index}");
+        let saved = document.save().unwrap();
+
+        let xml = document_xml(&saved);
+        assert!(xml.contains(&format!(
+            r#"<w:del w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText>Inserted paragraph</w:delText></w:r></w:del><w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+        )), "{by_index}: {xml}");
+        assert_save_losing(&source, &saved, &[]);
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(texts(&reopened), texts(&document), "{by_index}");
+    }
+}

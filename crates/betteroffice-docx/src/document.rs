@@ -351,10 +351,19 @@ impl Document {
             .get(index)
             .ok_or(Error::ParagraphIndexOutOfRange { index, len })?;
         let label = format!("at index {index}");
-        let ordinal = paragraph
-            .source_ordinal
-            .ok_or_else(|| Error::UnsupportedParagraphEdit(label.clone()))?;
-        self.replace_located_text(Locator::Ordinal(ordinal), &label, text, client_id, context)
+        match (paragraph.source_ordinal, paragraph.para_id.clone()) {
+            (Some(ordinal), _) => self.replace_located_text(
+                Locator::Ordinal(ordinal),
+                &label,
+                text,
+                client_id,
+                context,
+            ),
+            (None, Some(para_id)) if self.dirty == Dirty::Session => {
+                self.replace_located_text(Locator::Id(&para_id), &label, text, client_id, context)
+            }
+            (None, _) => Err(Error::UnsupportedParagraphEdit(label)),
+        }
     }
 
     fn replace_located_text(
@@ -369,8 +378,12 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    if context.suggesting.is_some() && self.has_text_box_paragraph(id) {
+                    let text_box = self.has_text_box_paragraph(id);
+                    if context.suggesting.is_some() && text_box {
                         return Err(Error::SuggestingEditUnsupported);
+                    }
+                    if session && !text_box {
+                        return self.replace_in_session(locator, label, text, context);
                     }
                     return self.replace_text_box_paragraph(id, text, client_id, context);
                 }

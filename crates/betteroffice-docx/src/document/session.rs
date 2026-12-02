@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditRefusal, EditRequest, EditValidation, EditingDoc, ParagraphIdentities,
-    ParagraphRef, Receipt, UndoSession, seed_from_docx_with_generation_and_limits,
+    ParagraphIdentity, ParagraphRef, Receipt, UndoSession,
+    seed_from_docx_with_generation_and_limits,
 };
 
 use super::{
@@ -173,7 +175,8 @@ impl Document {
         }
     }
 
-    /// Replaces the located paragraph's text through the editing session.
+    /// Replaces the located paragraph's text through the editing session. An ID the model lacks
+    /// is taken as a session paragraph key.
     pub(super) fn replace_in_session(
         &mut self,
         locator: Locator<'_>,
@@ -181,18 +184,45 @@ impl Document {
         text: &str,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        let ordinal = {
-            let paragraph = self.unique_located(locator, label)?;
-            plain_run_template(paragraph)
-                .and(paragraph.source_ordinal)
-                .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?
+        let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
+        let target = match (self.unique_located(locator, label), locator) {
+            (Ok(paragraph), _) => {
+                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                match (paragraph.source_ordinal, &paragraph.para_id) {
+                    (Some(ordinal), _) => SessionTarget::Ordinal(ordinal),
+                    (None, Some(para_id)) => SessionTarget::ParaId(para_id.clone()),
+                    (None, None) => return Err(unsupported()),
+                }
+            }
+            (Err(Error::ParagraphNotFound(_)), Locator::Id(key)) => SessionTarget::Key {
+                key: key.to_owned(),
+                plain: self
+                    .paragraphs()
+                    .into_iter()
+                    .filter(|paragraph| plain_run_template(paragraph).is_some())
+                    .filter_map(|paragraph| paragraph.para_id.clone())
+                    .collect(),
+            },
+            (Err(error), _) => return Err(error),
         };
         self.resolve(|session| {
-            let (story, key) = session_key(&session.paragraph_identities(), ordinal)
+            let identity = target
+                .find(&session.paragraph_identities())
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
+            if let SessionTarget::Key { plain, .. } = &target
+                && !identity
+                    .ooxml_para_id
+                    .as_ref()
+                    .is_some_and(|para_id| plain.contains(para_id))
+            {
+                return Err(unsupported());
+            }
+            let ParagraphRef::Session { story, para_id } = identity.paragraph else {
+                return Err(Error::ParagraphNotFound(label.to_owned()));
+            };
             Ok(SessionOp::Replace {
                 story,
-                key,
+                key: para_id,
                 text: text.to_owned(),
                 context: context.clone(),
             })
@@ -288,18 +318,46 @@ impl Document {
     }
 }
 
-/// The story and key of the body part's paragraph at source `ordinal`.
-fn session_key(identities: &ParagraphIdentities, ordinal: u32) -> Option<(String, String)> {
-    let body_part = body_part(identities);
-    identities.paragraphs.iter().find_map(|identity| {
-        match (&identity.paragraph, &identity.source) {
-            (ParagraphRef::Session { story, para_id }, Some(source))
-                if source.paragraph_ordinal == ordinal
-                    && part_path(&source.part_uri) == body_part =>
-            {
-                Some((story.clone(), para_id.clone()))
-            }
-            _ => None,
-        }
-    })
+/// How the session finds a body paragraph.
+enum SessionTarget {
+    /// The `w:p` occurrence in the source body part.
+    Ordinal(u32),
+    /// The Word paragraph ID it saves with.
+    ParaId(String),
+    /// Its session key, and the Word paragraph IDs of the plain body paragraphs.
+    Key {
+        key: String,
+        plain: BTreeSet<String>,
+    },
+}
+
+impl SessionTarget {
+    /// The one body-part paragraph this target names.
+    fn find(&self, identities: &ParagraphIdentities) -> Option<ParagraphIdentity> {
+        let body_part = body_part(identities);
+        let mut found = identities.paragraphs.iter().filter(|identity| {
+            let in_body = identity
+                .source_story
+                .as_ref()
+                .is_some_and(|story| part_path(&story.part_uri) == body_part);
+            in_body
+                && match (self, &identity.paragraph) {
+                    (Self::Ordinal(ordinal), ParagraphRef::Session { .. }) => {
+                        identity.source.as_ref().is_some_and(|source| {
+                            source.paragraph_ordinal == *ordinal
+                                && part_path(&source.part_uri) == body_part
+                        })
+                    }
+                    (Self::ParaId(para_id), ParagraphRef::Session { .. }) => {
+                        identity.ooxml_para_id.as_ref() == Some(para_id)
+                    }
+                    (Self::Key { key, .. }, ParagraphRef::Session { para_id, .. }) => {
+                        para_id == key
+                    }
+                    (_, ParagraphRef::Source(_)) => false,
+                }
+        });
+        let identity = found.next()?;
+        found.next().is_none().then(|| identity.clone())
+    }
 }
