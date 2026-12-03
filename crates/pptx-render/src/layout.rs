@@ -193,6 +193,7 @@ struct SubstitutionLog {
     shape_id: String,
     seen: HashMap<(String, String), usize>,
     entries: Vec<FontSubstitution>,
+    metrics_only: bool,
 }
 
 impl SubstitutionLog {
@@ -201,13 +202,25 @@ impl SubstitutionLog {
         self.shape_id.push_str(shape_id);
     }
 
+    fn with_metrics_only<T>(
+        &mut self,
+        metrics_only: bool,
+        resolve: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.metrics_only, metrics_only);
+        let result = resolve(self);
+        self.metrics_only = previous;
+        result
+    }
+
     fn record(&mut self, requested: &str, normalized: &str, selected: &str) {
         if normalized.is_empty() {
             return;
         }
+        let runs = u32::from(!self.metrics_only);
         let key = (normalized.to_owned(), normalize_family(selected));
         if let Some(&index) = self.seen.get(&key) {
-            self.entries[index].runs = self.entries[index].runs.saturating_add(1);
+            self.entries[index].runs = self.entries[index].runs.saturating_add(runs);
             return;
         }
         self.seen.insert(key, self.entries.len());
@@ -215,7 +228,7 @@ impl SubstitutionLog {
             requested_family: requested.trim().to_owned(),
             selected_family: selected.to_owned(),
             shape_id: self.shape_id.clone(),
-            runs: 1,
+            runs,
         });
     }
 }
@@ -4968,18 +4981,15 @@ fn resolve_content(
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
-            let mut undrawn = SubstitutionLog::default();
-            let style = resolve_style(
-                renderer,
-                theme,
-                &run.style,
-                properties.default_run.as_ref(),
-                if run.text.is_empty() {
-                    &mut undrawn
-                } else {
-                    &mut *substitutions
-                },
-            )?;
+            let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
+                resolve_style(
+                    renderer,
+                    theme,
+                    &run.style,
+                    properties.default_run.as_ref(),
+                    substitutions,
+                )
+            })?;
             let start = story_offset;
             story_offset = story_offset.saturating_add(utf16_len(&run.text));
             let requested =
@@ -5013,13 +5023,15 @@ fn resolve_content(
             runs.push(ResolvedRun {
                 text: String::new(),
                 start: story_offset,
-                style: resolve_style(
-                    renderer,
-                    theme,
-                    &end_style,
-                    properties.default_run.as_ref(),
-                    &mut SubstitutionLog::default(),
-                )?,
+                style: substitutions.with_metrics_only(true, |substitutions| {
+                    resolve_style(
+                        renderer,
+                        theme,
+                        &end_style,
+                        properties.default_run.as_ref(),
+                        substitutions,
+                    )
+                })?,
             });
         }
         let alignment = paragraph
