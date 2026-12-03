@@ -536,7 +536,9 @@ mod tests {
             let lines = ops
                 .iter()
                 .filter_map(|op| match op {
-                    PlotOp::Text { text, baseline_y, .. } => Some((text.as_str(), *baseline_y)),
+                    PlotOp::Text {
+                        text, baseline_y, ..
+                    } => Some((text.as_str(), *baseline_y)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -621,7 +623,9 @@ mod tests {
     fn baselines(ops: &[PlotOp]) -> Vec<(&str, f64)> {
         ops.iter()
             .filter_map(|op| match op {
-                PlotOp::Text { text, baseline_y, .. } => Some((text.as_str(), *baseline_y)),
+                PlotOp::Text {
+                    text, baseline_y, ..
+                } => Some((text.as_str(), *baseline_y)),
                 _ => None,
             })
             .collect()
