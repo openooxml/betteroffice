@@ -637,6 +637,25 @@ fn strict_and_render_slide_still_refuse_after_a_fallback_png() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_fallback_png_leaves_later_renders_with_registered_fonts_working() {
+    let mut presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+    let target = betteroffice_pptx::PngTarget { slide: 0 };
+    presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+    for bold in [false, true] {
+        presentation
+            .register_font("Arial", bold, false, FONT)
+            .unwrap();
+    }
+    presentation.render_png(target, &strict()).unwrap();
+    presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn repeated_fallback_exports_are_byte_identical() {
     let presentation = missing_family_deck();
     let target = betteroffice_pptx::PngTarget { slide: 0 };

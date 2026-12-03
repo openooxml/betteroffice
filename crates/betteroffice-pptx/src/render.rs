@@ -78,11 +78,18 @@ impl Presentation {
         };
         let resources = RenderResources::new(renderer.fonts(), &images)
             .with_label_font(renderer.fallback_font());
-        let mut glyphs = self
-            .caches()
-            .glyphs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut local_glyphs = GlyphCache::default();
+        let mut shared_glyphs;
+        let glyphs = if fallback.is_some() {
+            &mut local_glyphs
+        } else {
+            shared_glyphs = self
+                .caches()
+                .glyphs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            &mut *shared_glyphs
+        };
         let mut cached_images = self
             .caches()
             .images
@@ -92,7 +99,7 @@ impl Presentation {
             &rendered.display_list,
             &resources,
             options,
-            &mut glyphs,
+            glyphs,
             &mut cached_images,
         )
         .map_err(Error::Raster)?;
