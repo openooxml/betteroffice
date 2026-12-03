@@ -1,3 +1,5 @@
+import type { FontFaceLoader, FontFaceRequest } from './fontFaceRequest';
+
 export interface RequestedFontFace {
   family: string;
   bold: boolean;
@@ -33,4 +35,12 @@ export type DefaultFontInstallation = {
 export interface DefaultFontInstallRequest {
   id: number;
   faces: DefaultFontFace[];
+}
+
+export const fontFaceLoader = 'pptxFontFaceLoader';
+
+export type FontFaceLoading = { [fontFaceLoader]?: FontFaceLoader };
+
+export interface FontFaceLoadRequest extends FontFaceRequest {
+  id: number;
 }

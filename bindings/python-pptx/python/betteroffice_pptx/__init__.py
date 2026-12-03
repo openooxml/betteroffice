@@ -383,9 +383,11 @@ class Presentation:
     def resolve_caret_anchor(self, anchor: CaretAnchor) -> "int | None":
         return self._inner.resolve_caret_anchor(anchor)
 
-    def insert_slide(self, index: int, *, layout: "str | None" = None) -> SlideEdit:
-        """Insert a blank slide at ``index``."""
-        return self._inner.insert_slide(index, layout=layout)
+    def insert_slide(
+        self, index: int, *, layout: "str | None" = None, placeholders: bool = False
+    ) -> SlideEdit:
+        """Insert a slide at ``index``; ``placeholders=True`` adds its layout's text placeholders."""
+        return self._inner.insert_slide(index, layout=layout, placeholders=placeholders)
 
     def delete_slide(self, slide: SlideKey) -> SlideEdit:
         return self._inner.delete_slide(slide)
@@ -442,8 +444,10 @@ class Presentation:
         baseline_pct: "float | None" = None,
         kern_pt: "float | None" = None,
         caps: "Literal['none', 'small', 'all'] | None" = None,
+        autofit: "Literal['normal', 'none'] | None" = None,
+        text_insets: "Mapping[str, object] | None" = None,
     ) -> ShapeEdit:
-        """Add a text box. Geometry is in EMU."""
+        """Add a text box. Geometry and ``text_insets`` are in EMU."""
         return self._inner.add_text_box(
             slide,
             x=x,
@@ -463,6 +467,8 @@ class Presentation:
             baseline_pct=baseline_pct,
             kern_pt=kern_pt,
             caps=caps,
+            autofit=autofit,
+            text_insets=None if text_insets is None else dict(text_insets),
         )
 
     def add_shape(

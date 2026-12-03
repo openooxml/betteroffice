@@ -384,7 +384,7 @@ function formattingAttrs(attributes: Attrs): Attrs {
 }
 
 /** Converts attributes without manufacturing mark objects. */
-function attrsToTextFormatting(attributes: Attrs): TextFormatting {
+function attrsToTextFormatting(attributes: Attrs, includeStyleUnderline = false): TextFormatting {
   const formatting: TextFormatting = {};
 
   if (attributes.bold) formatting.bold = true;
@@ -393,7 +393,8 @@ function attrsToTextFormatting(attributes: Attrs): TextFormatting {
   if (attributes.italicCs) formatting.italicCs = true;
 
   const underline = asObject(attributes.underline);
-  if (underline && underline.inheritedHyperlink !== true) {
+  if (underline && (underline.inheritedHyperlink !== true ||
+      (includeStyleUnderline && underline.style !== 'none'))) {
     formatting.underline = {
       style: (asString(underline.style) || 'single') as NonNullable<
         TextFormatting['underline']
@@ -1685,7 +1686,8 @@ function buildParagraphContent(
   return content;
 }
 
-function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
+/** @internal */
+export function marksKeyToYrsAttrs(marksKey: string | undefined): Record<string, unknown> | null {
   if (!marksKey) return {};
   const attrs: Attrs = {};
   // Mark attribute JSON does not normally contain `|`; if a custom string
@@ -1717,6 +1719,72 @@ function marksKeyToYrsAttrs(marksKey: string | undefined): Attrs | null {
   }
   return attrs;
 }
+
+/**
+ * Encodes live Yrs run attributes into the `marksKey` accepted by {@link marksKeyToYrsAttrs},
+ * returning `undefined` when any attribute cannot round-trip verbatim.
+ * @internal
+ */
+export function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(attrs)) {
+    if (
+      value === null ||
+      value === undefined ||
+      NON_FORMATTING_ATTRS.has(key)
+    ) {
+      continue;
+    }
+    if (!key || key.includes(':') || key === 'insertion' || key === 'deletion') {
+      return undefined;
+    }
+    let serialized: string;
+    if (BOOLEAN_MARKS.has(key)) {
+      if (value !== true) return undefined;
+      serialized = `${key}:{}`;
+    } else if (key === 'snapToGrid') {
+      if (value !== false) return undefined;
+      serialized = 'snapToGrid:false';
+    } else if (key === 'boldCs' || key === 'italicCs') {
+      if (typeof value !== 'boolean') return undefined;
+      serialized = `${key}:${stableStringify({ value })}`;
+    } else if (key === 'highlight') {
+      if (typeof value !== 'string') return undefined;
+      serialized = `highlight:${stableStringify({ color: value })}`;
+    } else if (key === 'rPrChange') {
+      serialized = `rPrChange:${stableStringify({ changes: value })}`;
+    } else if (key === 'directionScopes') {
+      serialized = `directionScopes:${stableStringify({ scopes: value })}`;
+    } else {
+      const fields = Object.hasOwn(MARKS_KEY_FIELDS, key) ? MARKS_KEY_FIELDS[key] : undefined;
+      const object = asObject(value);
+      const encoded = fields && object
+        ? JSON.stringify(Object.fromEntries([
+          ...fields.map(field => [field, object[field] ?? null] as const),
+          ...Object.entries(object).filter(([field]) => !fields.includes(field)),
+        ]))
+        : stableStringify(value);
+      if (encoded === undefined) return undefined;
+      serialized = `${key}:${encoded}`;
+    }
+    if (serialized.includes('|')) return undefined;
+    parts.push(serialized);
+  }
+  parts.sort();
+  const marksKey = parts.join('|');
+  const live = Object.fromEntries(Object.entries(attrs).filter(([, value]) => value != null));
+  return stableStringify(marksKeyToYrsAttrs(marksKey)) === stableStringifyWithout(live, NON_FORMATTING_ATTRS)
+    ? marksKey : undefined;
+}
+
+const MARKS_KEY_FIELDS: Partial<Record<string, readonly string[]>> = {
+  underline: ['style', 'color'],
+  textColor: ['rgb', 'themeColor', 'themeTint', 'themeShade'],
+  fontSize: ['size', 'sizeCs'],
+  fontFamily: ['ascii', 'hAnsi', 'eastAsia', 'cs', 'asciiTheme', 'hAnsiTheme', 'eastAsiaTheme', 'csTheme'],
+  characterSpacing: ['spacing', 'position', 'scale', 'kerning'],
+  typography: ['ligatures', 'contextualAlternates'],
+};
 
 /** Rebuilds the note number marks a run held; they occupy no story unit. */
 function noteMarkContent(boundary: OriginalRunBoundary): RunContent[] | null {
@@ -4816,17 +4884,28 @@ class SaveContext {
     return (attributes) =>
       relativeFormatting(
         attributes,
-        this.inheritedRun(paragraphStyle, asString(asObject(attributes.runStyle)?.styleId) || null, this.cellRuns.get(story)),
+        this.inheritedRun(
+          paragraphStyle,
+          asString(asObject(attributes.runStyle)?.styleId) || null,
+          this.cellRuns.get(story),
+          attributes.underline == null
+        ),
         this.fontScheme
       );
   }
 
-  private inheritedRun(paragraphStyle: string | null, runStyle: string | null, tableRun: TextFormatting | undefined): TextFormatting {
-    const key = JSON.stringify([paragraphStyle, runStyle, tableRun]);
+  private inheritedRun(
+    paragraphStyle: string | null,
+    runStyle: string | null,
+    tableRun: TextFormatting | undefined,
+    includeStyleUnderline = false
+  ): TextFormatting {
+    const keepStyleUnderline = runStyle !== null && includeStyleUnderline;
+    const key = JSON.stringify([paragraphStyle, runStyle, tableRun, keepStyleUnderline]);
     let inherited = this.inheritedRuns.get(key);
     if (inherited === undefined) {
       const inheritance = this.inheritance();
-      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun));
+      inherited = attrsToTextFormatting(inheritance.attributes(paragraphStyle, runStyle, tableRun), keepStyleUnderline);
       this.inheritedRuns.set(key, inherited);
     }
     return inherited;

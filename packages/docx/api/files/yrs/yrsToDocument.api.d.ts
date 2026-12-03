@@ -16,6 +16,14 @@ export interface RevisionNumbers {
 }
 /** `_kind` of the embed a kept inline element holding content seeds as. @internal */
 export declare const RAW_INLINE_KIND = "rawInline";
+/** @internal */
+export declare function marksKeyToYrsAttrs(marksKey: string | undefined): Record<string, unknown> | null;
+/**
+ * Encodes live Yrs run attributes into the `marksKey` accepted by {@link marksKeyToYrsAttrs},
+ * returning `undefined` when any attribute cannot round-trip verbatim.
+ * @internal
+ */
+export declare function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | undefined;
 export declare function assertCommentBookmarkReplacement(blocks: readonly BlockContent[]): void;
 export declare function restoreBlockBookmarks(projected: BlockContent[], base: readonly BlockContent[], storyId: string): BlockContent[];
 /** Editable runs preceding the page reference of an unlinked spanning TOC. @internal */

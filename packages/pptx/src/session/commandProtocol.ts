@@ -277,6 +277,8 @@ export interface PresentationCommandOpenOptions
   observeChanges?: boolean;
   defaultFonts?: boolean;
   slicedFonts?: boolean;
+  /** The main thread answers `fontFaceRequest` events before default fonts load. @internal */
+  hostFontFaces?: boolean;
 }
 
 export interface PresentationCommandOpenResult extends PresentationCommandAck {
