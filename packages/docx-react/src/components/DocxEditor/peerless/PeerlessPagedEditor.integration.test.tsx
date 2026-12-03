@@ -385,6 +385,12 @@ test('hit-test warm-up pauses until 150 ms after the last scroll', async () => {
   expect(editor.hitTestRegions).toHaveBeenCalledTimes(3);
 });
 
+test('a page canvas shows its backing pixels unfiltered', async () => {
+  const editor = await mount();
+  await waitFor(() => { expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas); });
+  expect(editor.canvas.style.getPropertyValue('image-rendering')).toBe('pixelated');
+});
+
 test('peerless accessibility exposes retained offscreen pages without allocating their canvases', async () => {
   const editor = await mount(false, true);
   await waitFor(() => expect(editor.getByText('Readable page 13')).toBeTruthy());
