@@ -9,7 +9,7 @@ export type PageTexts = NonNullable<DocxDocumentReadValues['pageTexts']>;
 export type MirrorPageText = PageTexts['pages'][number];
 export type MirrorStamp = { frameEpoch: number; layoutRevision: number };
 export type UnbuiltMirrorPage = { id: string; pageIndex: number; source: unknown; revision: number; unbuilt: boolean };
-export type MirrorRange = { from: number; to: number };
+export type MirrorRange = { from: number; to: number; pending?: true };
 export type UnbuiltMirrorSnapshot<T> = {
   sections: { pageIndex: number; value: T }[];
   ranges: MirrorRange[];
@@ -56,7 +56,8 @@ export function createUnbuiltPageMirror<T>(options: {
   const publish = (next: UnbuiltMirrorSnapshot<T>) => {
     if (next.nodeCount === last.nodeCount && next.sections.length === last.sections.length && next.ranges.length === last.ranges.length &&
       next.sections.every((section, at) => section.pageIndex === last.sections[at]!.pageIndex && section.value === last.sections[at]!.value) &&
-      next.ranges.every((range, at) => range.from === last.ranges[at]!.from && range.to === last.ranges[at]!.to)) return;
+      next.ranges.every((range, at) => range.from === last.ranges[at]!.from && range.to === last.ranges[at]!.to &&
+        range.pending === last.ranges[at]!.pending)) return;
     last = next;
     options.publish(next);
   };
@@ -65,10 +66,16 @@ export function createUnbuiltPageMirror<T>(options: {
   const rangesFor = (indices: Set<number>): MirrorRange[] => {
     const ranges: MirrorRange[] = [];
     for (const page of pages) {
-      if (!page.unbuilt || indices.has(page.pageIndex)) continue;
-      const last = ranges.at(-1);
-      if (last && last.to === page.pageIndex) last.to += 1;
-      else ranges.push({ from: page.pageIndex + 1, to: page.pageIndex + 1 });
+      if (!page.unbuilt) continue;
+      const isSelected = indices.has(page.pageIndex);
+      if (isSelected && records.get(page.id)?.value !== undefined) continue;
+      let range = ranges.at(-1);
+      if (range && range.to === page.pageIndex) range.to += 1;
+      else {
+        range = { from: page.pageIndex + 1, to: page.pageIndex + 1 };
+        ranges.push(range);
+      }
+      if (isSelected) range.pending = true;
     }
     return ranges;
   };
