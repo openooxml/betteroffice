@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { createUnbuiltPageMirror, scheduleUnbuiltMirrorIdle, UNBUILT_MIRROR_AX_BUDGET, type MirrorPageText, type MirrorStamp, type PageTexts, type UnbuiltMirrorPage, type UnbuiltMirrorSnapshot } from './unbuiltPageMirror';
 
 function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost: number | ((pageIndex: number) => number) = 5) {
@@ -9,7 +9,7 @@ function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost: number | (
   let center = 0;
   let enabled = true;
   let snapshot: UnbuiltMirrorSnapshot<string> = { sections: [], ranges: [], nodeCount: 0 };
-  const idle: ((deadline: Pick<IdleDeadline, 'timeRemaining'>) => void)[] = [];
+  const idle: ((deadline: Pick<IdleDeadline, 'timeRemaining' | 'didTimeout'>) => void)[] = [];
   const reads: { pages: number[]; stamp: MirrorStamp; resolve(answer: PageTexts | null): void }[] = [];
   const built: number[] = [];
   const published: UnbuiltMirrorSnapshot<string>[] = [];
@@ -36,7 +36,10 @@ function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost: number | (
     move(page: number) { center = page; update(); },
     off() { enabled = false; update(); },
     frame(change?: (pages: UnbuiltMirrorPage[]) => void) { frameEpoch += 1; layoutRevision += 1; change?.(pages); update(); },
-    slice(remaining = () => 40) { const run = idle.shift(); expect(run).toBeDefined(); run!({ timeRemaining: remaining }); },
+    slice(remaining = () => 40, didTimeout = false) {
+      const run = idle.shift(); expect(run).toBeDefined(); run!({ timeRemaining: remaining, didTimeout });
+    },
+    timedOutSlice() { this.slice(() => 0, true); },
     async answer(at = reads.length - 1, stamp = reads[at]!.stamp, suffix = '') {
       const read = reads[at]!;
       read.resolve({ ...stamp, pages: read.pages.map((pageIndex) => ({ pageIndex, paragraphs: [{ text: `Page ${pageIndex}${suffix}` }] })) });
@@ -169,6 +172,61 @@ test('stops reading and building when the deadline has three milliseconds left',
   expect(f.reads).toHaveLength(1);
   await f.fill();
   expect(f.built).toEqual([0, 1, 2, 3]);
+});
+
+test('reads and builds all selected stand-ins when every idle slice times out', async () => {
+  const f = fixture(4);
+  f.timedOutSlice();
+  expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2, 3]]);
+  await f.answer();
+  for (let step = 0; f.idle.length && step < f.pages.length; step += 1) f.timedOutSlice();
+
+  expect(f.idle).toHaveLength(0);
+  expect(f.snapshot.sections).toEqual(f.pages.map(({ pageIndex }) => ({ pageIndex, value: `Page ${pageIndex}` })));
+  expect(f.snapshot.ranges).toEqual([]);
+});
+
+test('timed-out slices wait for blocking to clear before reading or building', async () => {
+  const f = fixture(3);
+  f.setBlocked(true);
+  for (let step = 0; step < 10; step += 1) f.timedOutSlice();
+  expect(f.reads).toEqual([]);
+  expect(f.built).toEqual([]);
+
+  f.setBlocked(false);
+  f.timedOutSlice();
+  expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2]]);
+  await f.answer();
+
+  f.setBlocked(true);
+  for (let step = 0; step < 10; step += 1) f.timedOutSlice();
+  expect(f.reads).toHaveLength(1);
+  expect(f.built).toEqual([]);
+
+  f.setBlocked(false);
+  f.timedOutSlice();
+  expect(f.built[0]).toBe(0);
+});
+
+test('a timed-out slice builds exactly one stand-in when each build exceeds its budget', async () => {
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    const f = fixture(3, undefined, () => {
+      now += 20;
+      return 5;
+    });
+    f.timedOutSlice();
+    await f.answer();
+    for (const { pageIndex } of f.pages) {
+      const before = f.built.length;
+      f.timedOutSlice();
+      expect(f.built.slice(before)).toEqual([pageIndex]);
+    }
+    expect(f.idle).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test('queues behind pending edits and frames without issuing a read', async () => {

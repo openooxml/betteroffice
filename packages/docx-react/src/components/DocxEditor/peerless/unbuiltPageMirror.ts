@@ -4,6 +4,8 @@ import type { DocxDocumentReadValues } from '@betteroffice/docx/yrs';
 export const UNBUILT_MIRROR_AX_BUDGET = 30_000;
 const READ_PAGES = 16;
 const EDGE_NODES = 5;
+const IDLE_TIMEOUT_MS = 1000;
+const TIMED_OUT_BUILD_BUDGET_MS = 8;
 
 export type PageTexts = NonNullable<DocxDocumentReadValues['pageTexts']>;
 export type MirrorPageText = PageTexts['pages'][number];
@@ -16,10 +18,11 @@ export type UnbuiltMirrorSnapshot<T> = {
   nodeCount: number;
 };
 type RecordEntry<T> = { page: UnbuiltMirrorPage; stale: boolean; generation: number; nodes?: number; value?: T };
+type MirrorIdleDeadline = Pick<IdleDeadline, 'timeRemaining'> & { didTimeout?: boolean };
 
-export function scheduleUnbuiltMirrorIdle(run: (deadline: Pick<IdleDeadline, 'timeRemaining'>) => void, now = () => performance.now()): () => void {
+export function scheduleUnbuiltMirrorIdle(run: (deadline: MirrorIdleDeadline) => void, now = () => performance.now()): () => void {
   if (typeof requestIdleCallback === 'function') {
-    const id = requestIdleCallback(run);
+    const id = requestIdleCallback(run, { timeout: IDLE_TIMEOUT_MS });
     return () => cancelIdleCallback(id);
   }
   const id = setTimeout(() => {
@@ -30,7 +33,7 @@ export function scheduleUnbuiltMirrorIdle(run: (deadline: Pick<IdleDeadline, 'ti
 }
 
 export function createUnbuiltPageMirror<T>(options: {
-  idle(run: (deadline: Pick<IdleDeadline, 'timeRemaining'>) => void): () => void;
+  idle(run: (deadline: MirrorIdleDeadline) => void): () => void;
   query(pages: number[], stamp: MirrorStamp): Promise<PageTexts | null>;
   blocked(): boolean;
   build(page: MirrorPageText): { value: T; nodes: number };
@@ -140,12 +143,14 @@ export function createUnbuiltPageMirror<T>(options: {
     if (disposed || !enabled || cancel || inFlight || (!queued.length && !pending().length)) return;
     cancel = options.idle(slice);
   };
-  const slice = (deadline: Pick<IdleDeadline, 'timeRemaining'>) => {
+  const slice = (deadline: MirrorIdleDeadline) => {
     cancel = null;
     if (disposed || !enabled) return;
     if (options.blocked()) { schedule(); return; }
+    const timedOut = deadline.didTimeout === true;
+    const buildUntil = timedOut ? performance.now() + TIMED_OUT_BUILD_BUDGET_MS : 0;
     let built = false;
-    while (queued.length && deadline.timeRemaining() > 3) {
+    while (queued.length && (timedOut ? !built || performance.now() < buildUntil : deadline.timeRemaining() > 3)) {
       const item = queued.shift()!;
       if (!current(item.stamp) || item.record.generation !== item.generation ||
         records.get(item.record.page.id) !== item.record || !selected.has(item.text.pageIndex)) continue;
@@ -156,10 +161,10 @@ export function createUnbuiltPageMirror<T>(options: {
       built = true;
     }
     if (built) refresh();
-    if (!queued.length && deadline.timeRemaining() > 3 && !options.blocked()) {
+    if (!queued.length && (timedOut || deadline.timeRemaining() > 3) && !options.blocked()) {
       const batch: RecordEntry<T>[] = [];
       for (const record of pending()) {
-        if (batch.length === READ_PAGES || deadline.timeRemaining() <= 3) break;
+        if (batch.length === READ_PAGES || (!timedOut && deadline.timeRemaining() <= 3)) break;
         batch.push(record);
       }
       if (batch.length) {
