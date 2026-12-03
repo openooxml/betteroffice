@@ -60,6 +60,7 @@ export function createFramePresentation(
   const visualViewport = typeof window === 'undefined' ? undefined : window.visualViewport;
   let geometryForImageRendering = options.viewStore.getSnapshot().geometry;
   function updateImageRendering(): void {
+    if (disposed) return;
     const { geometry } = options.viewStore.getSnapshot();
     geometryForImageRendering = geometry;
     const rasterScale = !visualViewport || visualViewport.scale === 1 ? geometry?.rasterScale : undefined;
@@ -267,7 +268,7 @@ export function createFramePresentation(
       options.echoPainter.disable('reconcile');
       for (const [canvas, { bitmap }] of authoritative) repaint(canvas, bitmap.width, bitmap.height, bitmap);
     }
-    if (options.viewStore.getSnapshot().geometry !== geometry) updateImageRendering();
+    updateImageRendering();
     coverage = frame.coversThroughSeq;
     revision = frame.revision;
     rearm();
