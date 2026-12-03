@@ -12168,7 +12168,13 @@ mod tests {
             .find(|shape| shape.source_id == 3)
             .unwrap();
         session
-            .resize_shape(&EditCtx::local("test"), &slide.id, &connector.id, 762_000, 0)
+            .resize_shape(
+                &EditCtx::local("test"),
+                &slide.id,
+                &connector.id,
+                762_000,
+                0,
+            )
             .unwrap();
         let rendered = renderer()
             .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
