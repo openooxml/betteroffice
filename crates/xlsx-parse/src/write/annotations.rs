@@ -403,25 +403,31 @@ impl Follower<'_> {
         span: Range<usize>,
         edits: &mut Vec<Edit>,
     ) -> Result<(), Refusal> {
-        let axes = self.axes.filter(|axes| !axes.is_identity());
+        let Some(axes) = self.axes.filter(|axes| !axes.is_identity()) else {
+            let origin = CellRef::new(0, 0);
+            validation.anchors = Some(Anchors {
+                before: origin,
+                after: origin,
+            });
+            return Ok(());
+        };
         let mut changed = false;
         let mut first = None;
         let mut moved = Vec::new();
         for range in value.split_whitespace() {
             let range = CellRange::parse_a1(range).map_err(|_| Refusal::Unreadable)?;
             first.get_or_insert(range.start);
-            let after = match axes {
-                Some(axes) => moved_range(axes, range)?,
-                None => Some(range),
-            };
+            let after = moved_range(axes, range)?;
             changed |= after != Some(range);
             moved.extend(after);
         }
         if let (Some(before), Some(after)) = (first, moved.first()) {
-            validation.anchors = Some(Anchors {
-                before,
-                after: after.start,
-            });
+            let after = CellRef {
+                row: axes.rows.source(after.start.row).ok_or(Refusal::Unreadable)?,
+                col: axes.cols.source(after.start.col).ok_or(Refusal::Unreadable)?,
+                ..after.start
+            };
+            validation.anchors = Some(Anchors { before, after });
         } else {
             validation.dropped = true;
             return Ok(());
@@ -637,14 +643,20 @@ struct FormulaAxis<'a> {
 }
 
 impl FormulaAxis<'_> {
-    fn component(&self, index: u32, absolute: bool) -> Option<u32> {
+    /// The source track a component names once the formula is read from the surviving anchor:
+    /// a relative one shifts by as much as the anchor's source track did.
+    fn source(&self, index: u32, absolute: bool) -> Option<u32> {
         if absolute {
-            self.map.map_or(Some(index), |axis| axis.current(index))
-        } else {
-            index
-                .checked_add_signed(self.offset)
-                .filter(|&index| index < self.limit)
+            return Some(index);
         }
+        index
+            .checked_add_signed(self.offset)
+            .filter(|&index| index < self.limit)
+    }
+
+    fn component(&self, index: u32, absolute: bool) -> Option<u32> {
+        let index = self.source(index, absolute)?;
+        self.map.map_or(Some(index), |axis| axis.current(index))
     }
 
     fn range(
@@ -652,12 +664,15 @@ impl FormulaAxis<'_> {
         (first, abs_first): (u32, bool),
         (last, abs_last): (u32, bool),
     ) -> Result<Option<(u32, u32)>, Refusal> {
-        if abs_first && abs_last && let Some(map) = self.map {
-            return span(map, first, last);
+        let first = self.source(first, abs_first);
+        let last = self.source(last, abs_last);
+        let (Some(first), Some(last)) = (first, last) else {
+            return Ok(None);
+        };
+        match self.map {
+            Some(map) => span(map, first, last),
+            None => Ok(Some((first.min(last), first.max(last)))),
         }
-        Ok(self
-            .component(first, abs_first)
-            .zip(self.component(last, abs_last)))
     }
 }
 
@@ -1031,15 +1046,16 @@ mod tests {
         };
         let anchors = Anchors {
             before: CellRef::new(4, 2),
-            after: CellRef::new(5, 2),
+            after: CellRef::new(4, 2),
         };
         let formula = |text: &str| follower.formula(text, anchors).unwrap();
         assert_eq!(formula("AND($A$1>0, Lists!$A$9)"), None);
         assert_eq!(formula(r#""a,b,c""#), None);
         assert_eq!(
             formula("SUM(A3:A6)>Data!B9"),
-            Some("SUM(A4:A7)>Data!B10".into())
+            Some("SUM(A3:A7)>Data!B10".into())
         );
+        assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
@@ -1070,9 +1086,14 @@ mod tests {
         let sheets = Vec::new();
         for (in_extension, xml) in [(false, standard), (true, extended)] {
             for (axes, sqref, formula, mixed) in [
-                (&delete_anchor, "C3:C9", "ISNUMBER(C3)", "AND($A3,$A$1,C1)"),
-                (&delete_first, "C2:C9", "ISNUMBER(C2)", "AND($A2,#REF!,#REF!)"),
-                (&insert_above, "C4:C11", "ISNUMBER(C4)", "AND($A4,$A$1,C2)"),
+                (&delete_anchor, "C3:C9", "ISNUMBER(C3)", "AND($A3,$A$1,C2)"),
+                (
+                    &delete_first,
+                    "C2:C9",
+                    "ISNUMBER(C2)",
+                    "AND($A2,#REF!,#REF!)",
+                ),
+                (&insert_above, "C4:C11", "ISNUMBER(C4)", "AND($A4,$A$1,C1)"),
             ] {
                 let follower = Follower {
                     axes: Some(axes),
@@ -1104,10 +1125,7 @@ mod tests {
             axes: Some(&axes),
             sheets: &Vec::new(),
         };
-        let moved = follower
-            .fragment(xml.as_bytes(), false)
-            .unwrap()
-            .unwrap();
+        let moved = follower.fragment(xml.as_bytes(), false).unwrap().unwrap();
         assert_eq!(
             String::from_utf8(moved).unwrap(),
             xml.replace("C3 F7:F8", "F6:F7")
