@@ -2974,7 +2974,7 @@ test('scales OOXML preset dash patterns by line width', async () => {
   };
   for (const [width, legacy] of [[1, [3, 2]], [3, [6, 3]]] as const) {
     expect(await dashesFor({ width })).toEqual([[]]);
-    expect(await dashesFor({ width, dashed: true })).toEqual([legacy]);
+    expect(await dashesFor({ width, dashed: true })).toEqual([[...legacy]]);
     expect(await dashesFor({ width, dashed: true, dashStyle: 'solid' })).toEqual([[]]);
     for (const [dashStyle, units] of Object.entries(presets)) {
       expect(await dashesFor({ width, dashed: true, dashStyle }), `${dashStyle} at width ${width}`)
