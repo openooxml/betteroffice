@@ -9632,9 +9632,9 @@ fn undo_restores_defined_names_dropped_by_a_sheet_removal() {
     assert_eq!(workbook.model().defined_names, before);
 }
 
-/// v1 leaves the preserved sheet fragments it does not model at their original
-/// geometry after an axis edit, and the file must still open even though those
-/// ranges have drifted; drawings follow the edit.
+/// Conditional formats the file wrote stay at their original geometry after an
+/// axis edit, and the file must still open even though those ranges have
+/// drifted; drawings, data validations and comments follow the edit.
 #[test]
 fn row_insertion_preserves_unmodeled_ranges_and_moves_anchors_without_corruption() {
     let original = preservation_fixture();
@@ -9654,8 +9654,13 @@ fn row_insertion_preserves_unmodeled_ranges_and_moves_anchors_without_corruption
     let after = package_map(&saved);
     let worksheet = String::from_utf8(after["xl/worksheets/sheet1.xml"].clone()).unwrap();
     assert!(worksheet.contains(r#"<autoFilter ref="A2:B3""#));
-    assert!(worksheet.contains(r#"<dataValidation type="whole" sqref="B2""#));
+    assert!(worksheet.contains(r#"<dataValidation type="whole" sqref="B3""#));
     assert!(worksheet.contains(r#"<conditionalFormatting sqref="B2""#));
+    assert!(
+        String::from_utf8(after["xl/comments1.xml"].clone())
+            .unwrap()
+            .contains(r#"<comment ref="B3""#)
+    );
     let moved = String::from_utf8(before["xl/drawings/drawing1.xml"].clone())
         .unwrap()
         .replace(

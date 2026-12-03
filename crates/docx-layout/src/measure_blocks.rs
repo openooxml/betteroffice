@@ -8,6 +8,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
+use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::table_grid::{
     ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
@@ -859,6 +860,8 @@ fn collect_paragraph_font_requirements(
     fallback_family: &str,
     collector: &mut FontRequirementCollector,
 ) {
+    use ooxml_text::math::MathItem;
+
     let default_family = paragraph
         .attrs
         .as_ref()
@@ -870,6 +873,22 @@ fn collect_paragraph_font_requirements(
             Run::Text(text) => (&text.fmt, Some(text)),
             Run::Tab(tab) => (&tab.fmt, None),
             Run::Field(field) => (&field.fmt, None),
+            Run::Image(image) => {
+                let Some(math) = &image.inline_math else {
+                    continue;
+                };
+                for item in &math.items {
+                    if let MathItem::Glyph {
+                        text, bold, italic, ..
+                    } = item
+                    {
+                        let scripts =
+                            ooxml_text::paragraph_scripts_with_han_fallback([text.as_str()], false);
+                        collector.name("Cambria Math", *bold, *italic, &scripts, true);
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         let include_regular = text.is_some();
@@ -1365,12 +1384,33 @@ pub fn floating_zone_kinds_with_width_policy(
     config: &MeasurementConfig,
     page_geometry: Option<&FloatPageGeometry>,
 ) -> Result<(bool, bool), String> {
+    floating_zone_kinds_with_column_frames(
+        blocks,
+        content_width,
+        widths,
+        width_policy,
+        &[],
+        config,
+        page_geometry,
+    )
+}
+
+#[doc(hidden)]
+pub fn floating_zone_kinds_with_column_frames(
+    blocks: &[LayoutBlock],
+    content_width: f64,
+    widths: &[f64],
+    width_policy: FloatWidthPolicy,
+    frames: &[TableMeasurementFrame],
+    config: &MeasurementConfig,
+    page_geometry: Option<&FloatPageGeometry>,
+) -> Result<(bool, bool), String> {
     let (zones, _) = extract_floating_zones_recorded(
         blocks,
         content_width,
         widths,
         width_policy,
-        &[] as &[bool],
+        frames,
         config,
         page_geometry,
         &BTreeMap::new(),
@@ -3872,36 +3912,26 @@ fn emu_to_pixels(value: f64) -> f64 {
     value / 9_525.0
 }
 
-/// One inset of the shape's text body in px, as the display list reads it, so
-/// the wrap width measured here is the width the text is later emitted into.
-fn text_body_inset(shape: &ShapeBlock, side: &str) -> f64 {
-    shape
-        .text_body_properties
-        .as_ref()
-        .and_then(|properties| properties.get("margins"))
-        .and_then(|margins| margins.get(side))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-}
-
 fn measure_shape(
     shape: &mut ShapeBlock,
     config: &MeasurementConfig,
 ) -> Result<ShapeExtent, String> {
-    let vertical = shape
-        .text_body_properties
+    let properties = shape.text_body_properties.as_ref();
+    let stroke = shape
+        .stroke
         .as_ref()
+        .and_then(|stroke| ShapeStrokeIn::deserialize(stroke).ok());
+    let [left, right, top, bottom] = shape_text_insets(properties, stroke.as_ref());
+    let vertical = properties
         .and_then(|properties| properties.get("vertical"))
         .and_then(Value::as_str);
     let inner_width = if matches!(vertical, Some("vertical" | "vertical270")) {
-        shape.height - text_body_inset(shape, "top") - text_body_inset(shape, "bottom")
+        shape.height - top - bottom
     } else {
-        shape.width - text_body_inset(shape, "left") - text_body_inset(shape, "right")
+        shape.width - left - right
     }
     .max(1.0);
-    let inner_width = if shape
-        .text_body_properties
-        .as_ref()
+    let inner_width = if properties
         .and_then(|properties| properties.get("wrap"))
         .and_then(Value::as_str)
         == Some("none")
@@ -4928,23 +4958,24 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
     else {
         return extent_height(measure);
     };
-    if paragraph
-        .attrs
-        .as_ref()
-        .is_some_and(|attrs| attrs.leading_inline_box.is_some())
-    {
+    let attrs = paragraph.attrs.as_ref();
+    if attrs.is_some_and(|attrs| attrs.leading_inline_box.is_some()) {
         return extent.total_height;
     }
+    let [line] = extent.lines.as_slice() else {
+        return extent.total_height;
+    };
     let non_empty: Vec<_> = paragraph
         .runs
         .iter()
         .filter(|run| !matches!(run, Run::Text(text) if text.text.is_empty()))
         .collect();
-    let image_only = extent.lines.len() == 1
-        && !non_empty.is_empty()
-        && non_empty
-            .iter()
-            .all(|run| matches!(run, Run::Image(_) | Run::Reserved(_)));
+    let image_only = !non_empty.is_empty()
+        && non_empty.iter().all(|run| match run {
+            Run::Image(image) => image.inline_math.is_none(),
+            Run::Reserved(_) => true,
+            _ => false,
+        });
     if !image_only {
         return extent.total_height;
     }
@@ -4958,22 +4989,23 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
             _ => None,
         })
         .fold(0.0_f64, f64::max);
-    let spacing = paragraph
-        .attrs
-        .as_ref()
-        .and_then(|attrs| attrs.spacing.as_ref());
-    // A multiple rule adds its room below an image alone on its line.
-    let added = match synthetic_line_rule(spacing) {
-        Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240 => {
-            extent.lines.first().map_or(0.0, |line| {
-                (line.line_height - line.ascent - line.descent).max(0.0)
-            })
-        }
-        _ => 0.0,
+    let spacing = attrs.and_then(|attrs| attrs.spacing.as_ref());
+    let rule = synthetic_line_rule(spacing);
+    let grid_active = attrs.is_some_and(|attrs| {
+        attrs.snap_to_grid != Some(false)
+            && attrs
+                .doc_grid_pitch_px
+                .is_some_and(|pitch| pitch > 0.0 && pitch <= 100_000.0)
+    }) && matches!(rule, None | Some(LineSpacingRule::Auto { .. }));
+    let content_height = if grid_active && line.synthetic_fallback != Some(true) {
+        line.line_height.max(image_height) + line.float_skip_before.unwrap_or(0.0)
+    } else if matches!(rule, Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240) {
+        image_height + (line.line_height - line.ascent - line.descent).max(0.0)
+    } else {
+        image_height
     };
     spacing.and_then(|value| value.before).unwrap_or(0.0)
-        + image_height
-        + added
+        + content_height
         + spacing.and_then(|value| value.after).unwrap_or(0.0)
 }
 
@@ -7973,6 +8005,88 @@ mod tests {
             assert_eq!(measured.rows[0].height, expected);
             assert_eq!(measured.rows[0].cells[0].height, expected);
         }
+    }
+
+    #[test]
+    fn inline_math_only_cells_keep_the_measured_paragraph_height() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        for (pitch, multiplier, height, depth) in
+            [(Some(24.0), 0.5, 32.0, 10.0), (None, 1.0, 8.0, 2.0)]
+        {
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":"table", "columnWidths":[100],
+                "rows":[{"id":"row", "cells":[{
+                    "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                    "blocks":[{"kind":"paragraph","id":"equation",
+                        "attrs":{"docGridPitchPx":pitch,
+                            "spacing":{"line":multiplier,"lineUnit":"multiplier","lineRule":"auto"}},
+                        "runs":[{"kind":"image","src":"","width":30,"height":height,
+                            "baselineDepth":depth,"inlineMath":{
+                                "width":30,"ascent":height - depth,"depth":depth,"items":[]
+                            }}]}]
+                }]}]
+            }))
+            .unwrap();
+            let measured = measure_table(&mut table, 100.0, &config).unwrap();
+            let row = &measured.rows[0];
+            let [BlockExtent::Paragraph(paragraph)] = row.cells[0].blocks.as_slice() else {
+                panic!("expected one paragraph extent");
+            };
+            assert_eq!(paragraph.lines.len(), 1);
+            if pitch.is_some() {
+                assert_eq!(paragraph.total_height, 24.0);
+            } else {
+                assert!(paragraph.total_height > height);
+            }
+            assert_eq!(row.height, paragraph.total_height, "pitch {pitch:?}");
+        }
+    }
+
+    #[test]
+    fn grid_snapped_image_paragraph_reserves_room_for_the_following_cell_block() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut block: LayoutBlock = serde_json::from_value(json!({
+            "kind":"table", "id":"table", "columnWidths":[100],
+            "rows":[{"id":"row", "cells":[{
+                "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                "blocks":[
+                    {"kind":"paragraph","id":"picture",
+                        "attrs":{"spacing":{"line":1.5,"lineUnit":"multiplier"}},
+                        "runs":[{"kind":"image","src":"","width":10,"height":20}]},
+                    {"kind":"paragraph","id":"caption","runs":[{"kind":"text","text":"Caption"}]}
+                ]
+            }]}]
+        }))
+        .unwrap();
+        crate::paragraph_spacing::resolve_doc_grid_pitch(&mut block, Some(24.0));
+        let BlockExtent::Table(table) = measure_block(&mut block, 100.0, &config).unwrap() else {
+            panic!("expected a table extent");
+        };
+        let row = &table.rows[0];
+        let [
+            BlockExtent::Paragraph(picture),
+            BlockExtent::Paragraph(caption),
+        ] = row.cells[0].blocks.as_slice()
+        else {
+            panic!("expected two paragraph extents");
+        };
+        assert_eq!(picture.lines[0].line_height, 36.0);
+        assert_eq!(caption.lines[0].line_height, 24.0);
+        let lines_height = picture
+            .lines
+            .iter()
+            .chain(&caption.lines)
+            .map(|line| line.line_height)
+            .sum::<f64>();
+        assert!(
+            row.height >= lines_height,
+            "{} < {lines_height}",
+            row.height
+        );
     }
 
     #[test]

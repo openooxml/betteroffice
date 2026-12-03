@@ -24,15 +24,17 @@ defaults:
     shell: bash
 
 jobs:
-  # The router fills the account's free GitHub-hosted runners first; a job that does not fit, or every job when
-  # the router cannot count, runs on a fresh self-hosted runner of the leanest class that fits. The router itself
-  # runs GitHub-hosted, so it never queues behind the self-hosted job cap, and does not count itself as busy.
-  # Security audit, Native gate and Native panic hooks are never routed and stay GitHub-hosted. Fork pull requests stay GitHub-hosted,
-  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, and
-  # BO_CI_GH_LIMIT/BO_CI_GH_RESERVE size the GitHub share.
+  # Routing picks GitHub-hosted or self-hosted runners per job group; fork pull requests bypass routing.
+  # Package tests and the Rust jobs prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
+  # Native gate is not routed: self-hosted 8x16, never spilled, and GitHub-hosted for fork pull requests.
+  # Security audit (4x8) and Native panic hooks (8x16) are not routed either: self-hosted, never spilled, GitHub-hosted for fork pull requests.
+  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
+  # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
   route:
     name: Route runners
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'ubuntu-latest' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted during a self-hosted outage.
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -50,16 +52,22 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
+      - uses: actions/setup-node@v7.1.0
+        continue-on-error: true
+        with:
+          node-version: "24"
+
       - name: Route the jobs
         id: route
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: packages python package_tests:2 rust native_viewer
-          ROUTE_PEER_SLOTS: 5
+          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:2:self
+          ROUTE_PEER_GROUPS: browser:4:self corpus:self
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
+          BO_CI_SH_LIMIT: ${{ vars.BO_CI_SH_LIMIT }}
+          BO_CI_SH_STALL_S: ${{ vars.BO_CI_SH_STALL_S }}
           BO_CI_SPILL: ${{ vars.BO_CI_SPILL }}
           BO_CI_RUNNER: ${{ vars.BO_CI_RUNNER }}
         run: node scripts/ci-route.mjs
@@ -69,7 +77,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.packages || 'kyora-4x8' }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -77,13 +85,14 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -262,13 +271,14 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -303,7 +313,7 @@ jobs:
 
   audit:
     name: Security audit
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -328,7 +338,7 @@ jobs:
         run: bun audit --audit-level=high --ignore=GHSA-5p4m-2wfm-xmqj --ignore=GHSA-vfj7-8cjw-p6xm --ignore=GHSA-fc5q-39xc-vjpf
 
   rust:
-    name: Rust gate
+    name: Rust tests
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
@@ -347,13 +357,15 @@ jobs:
         id: ws
         run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.ws.outputs.present == 'true'
         with:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         if: steps.ws.outputs.present == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.ws.outputs.present == 'true'
@@ -362,21 +374,6 @@ jobs:
       - name: Clippy
         if: steps.ws.outputs.present == 'true'
         run: cargo clippy --all-targets -- -D warnings
-
-      - name: Clippy optional features
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          cargo clippy -p betteroffice-drawingml --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-metafile --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings
-          cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings
-          cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
-          cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
-          cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
 
       - name: Lint standalone Rust bindings
         if: steps.ws.outputs.present == 'true'
@@ -437,44 +434,6 @@ jobs:
           cargo test --locked -p betteroffice-docx-parse --lib nesting::tests
           cargo test --locked -p betteroffice-docx-parse -p betteroffice-docx-edit --test deep_nesting --test deep_nesting_session
 
-      - name: Remove the workspace test binaries
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          if ! command -v jq >/dev/null; then
-            echo "::error::jq is required to list the test binaries and is not on this runner"; exit 1; fi
-          set -euo pipefail
-          json="${RUNNER_TEMP:-/tmp}/test-artifacts.jsonl"
-          cargo test --no-run --message-format=json > "$json"
-          jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' "$json" \
-            | sort -u > "$json.bins"
-          mapfile -t bins < "$json.bins"
-          [ "${#bins[@]}" -gt 0 ] || { echo "::error::cargo listed no test binaries"; exit 1; }
-          mb=$(du -cm "${bins[@]}" | tail -n 1 | cut -f 1)
-          rm -f "${bins[@]}"
-          echo "Removed ${#bins[@]} test binaries, ${mb} MB"
-
-      # Optional features are only unified into `cargo test` while some other
-      # workspace member enables them.
-      - name: Test optional features
-        if: steps.ws.outputs.present == 'true'
-        run: |
-          cargo test -p betteroffice-drawingml --all-features
-          cargo test -p betteroffice-metafile --all-features
-          cargo test -p betteroffice-docx-parse --features tiff,metafile
-          cargo test -p betteroffice-docx --all-features
-          cargo test -p betteroffice-pptx --all-features
-          cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
-          cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
-          cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
-          cargo test -p betteroffice-vsdx-edit --features wasm
-          cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
-          cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin
-          cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
-          cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
-          cargo test -p betteroffice-fonts --features build
-          cargo test -p betteroffice-fonts --features manager
-          cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
-
       - name: Package publishable crates
         if: steps.ws.outputs.present == 'true'
         run: node scripts/publish-crates.mjs --dry-run
@@ -499,6 +458,86 @@ jobs:
           df -h .
           du -sh target
 
+  rust-features:
+    name: Rust optional features
+    needs: route
+    if: ${{ !cancelled() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Detect Rust workspace
+        id: ws
+        run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/rust-toolchain
+        if: steps.ws.outputs.present == 'true'
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          key: features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy optional features
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          cargo clippy -p betteroffice-drawingml --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-metafile --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings
+          cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings
+          cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
+          cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
+
+      # Optional features are only unified into `cargo test` while some other
+      # workspace member enables them.
+      - name: Test optional features
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          cargo test -p betteroffice-drawingml --all-features
+          cargo test -p betteroffice-metafile --all-features
+          cargo test -p betteroffice-docx-parse --features tiff,metafile
+          cargo test -p betteroffice-docx --all-features
+          cargo test -p betteroffice-pptx --all-features
+          cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
+          cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
+          cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
+          cargo test -p betteroffice-vsdx-edit --features wasm
+          cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
+          cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin
+          cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
+          cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
+          cargo test -p betteroffice-fonts --features build
+          cargo test -p betteroffice-fonts --features manager
+          cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+  rust-gate:
+    name: Rust gate
+    needs: [rust, rust-features]
+    if: ${{ always() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check Rust job results
+        env:
+          RUST_RESULT: ${{ needs.rust.result }}
+          RUST_FEATURES_RESULT: ${{ needs.rust-features.result }}
+        run: '[[ "$RUST_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" ]]'
+
   native-viewer:
     name: Native viewer lint
     needs: route
@@ -515,7 +554,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- apps/native-viewer crates Cargo.lock .github/workflows/ci.yml; then
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- apps/native-viewer crates Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -525,7 +564,7 @@ jobs:
         if: steps.changes.outputs.run == 'true' && runner.environment == 'github-hosted'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.changes.outputs.run == 'true'
         with:
           components: clippy, rustfmt
@@ -534,6 +573,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         with:
           workspaces: apps/native-viewer -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format check
         if: steps.changes.outputs.run == 'true'
@@ -548,7 +588,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.python || 'kyora-4x8' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -556,11 +596,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and install the extensions
         env:
@@ -586,12 +627,12 @@ jobs:
           python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
           pytest -q bindings/python-docx/tests/test_deep_nesting.py
 
-  native:
-    name: Native gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      DENO_VERSION: "2.9.0"
+  native-build:
+    name: Native bindings build
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 60
+    outputs:
+      artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -599,57 +640,23 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            bindings
+          workspaces: bindings
           key: native
-
-      - uses: ./.github/actions/wasm-toolchain
-
-      - name: Fingerprint the wasm inputs
-        id: wasm
-        run: echo "key=$(bun scripts/wasm-cache-key.ts)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v6.1.0
-        with:
-          path: target/wasm-pack
-          key: wasm-pack-${{ steps.wasm.outputs.key }}
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack@0.15.0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "24"
-
-      - name: Restore the Deno binary
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}
-          key: deno-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}
-
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: ${{ env.DENO_VERSION }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Check the bundled Latin faces stay out of the native bindings
         run: node scripts/native-feature-guard.mjs
-
-      - name: Build wasm for parity
-        run: |
-          bun run --filter @betteroffice/xlsx build:wasm
-          bun run --filter @betteroffice/pptx build:wasm
-          bun run --filter @betteroffice/docx build:wasm
 
       - name: Build and test
         env:
@@ -670,6 +677,190 @@ jobs:
           bun test bindings/docx-native/deepNesting.test.ts
           bun scripts/build-docx-native-nesting-128.ts
           bun test bindings/docx-native/deepNesting128.test.ts
+
+      - name: Check generated declarations
+        run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
+
+      - name: Record the native artifact commit
+        id: artifact
+        env:
+          ARTIFACT_NAME: native-bindings-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > native-bindings.sha
+          printf 'name=%s\n' "$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the native bindings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            native-bindings.sha
+            bindings/*-native/index.js
+            bindings/*-native/betteroffice-*-native.*.node
+            bindings/*-native/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  native-parity:
+    name: Native crate and WASM parity
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 45
+    outputs:
+      artifact-name: ${{ steps.artifact.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-parity
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/wasm-toolchain
+
+      - name: Fingerprint the wasm inputs
+        id: wasm
+        run: echo "key=$(bun scripts/wasm-cache-key.ts)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: target/wasm-pack
+          key: wasm-pack-${{ steps.wasm.outputs.key }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.0
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build wasm for parity
+        run: |
+          bun run --filter @betteroffice/xlsx build:wasm
+          bun run --filter @betteroffice/pptx build:wasm
+          bun run --filter @betteroffice/docx build:wasm
+
+      - name: Build the font packages and decoder
+        run: bun run build:fonts
+
+      - name: Check the crate save against the product save
+        env:
+          DOCX_CRATE_PARITY_DIR: ${{ runner.temp }}/docx-crate-parity
+        run: |
+          bun test bindings/engine-parity/docx-crate-save.test.ts
+          cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
+
+      - name: Check native DOCX revision IDs against the product save
+        env:
+          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
+        run: |
+          bun_status=0
+          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
+          cargo_status=0
+          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
+          exit $(( bun_status || cargo_status ))
+
+      - name: Record the WASM artifact commit
+        id: artifact
+        env:
+          ARTIFACT_NAME: native-wasm-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > native-wasm.sha
+          printf 'name=%s\n' "$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the WASM and font outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            native-wasm.sha
+            packages/xlsx/src/wasm/generated
+            packages/pptx/src/wasm/generated
+            packages/docx/src/wasm/generated
+            packages/fonts/dist
+            packages/fonts-*/dist
+            packages/fonts/src/decoder/fontpack.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  native-packages:
+    name: Native package tests
+    needs: [native-build, native-parity]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 60
+    env:
+      DENO_VERSION: "2.9.0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download the native bindings
+        id: native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-build.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-build.outputs.artifact-name }}
+          path: .
+
+      - name: Download the WASM and font outputs
+        id: wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-parity.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-parity.outputs.artifact-name }}
+          path: .
+
+      - name: Verify the build artifacts
+        env:
+          NATIVE_DOWNLOAD: ${{ steps.native.outcome }}
+          WASM_DOWNLOAD: ${{ steps.wasm.outcome }}
+        run: |
+          verify() {
+            local artifact=$1 download=$2
+            if [[ "$download" != success || ! -s "$artifact.sha" ]]; then
+              echo "::error::$artifact artifact or commit file is missing. Rerun its build job."
+              exit 1
+            fi
+            if [[ "$(cat "$artifact.sha")" != "$GITHUB_SHA" ]]; then
+              echo "::error::$artifact artifact commit does not match $GITHUB_SHA."
+              exit 1
+            fi
+          }
+          verify native-bindings "$NATIVE_DOWNLOAD"
+          verify native-wasm "$WASM_DOWNLOAD"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Restore the Deno binary
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}
+          key: deno-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Check native declarations
         env:
@@ -720,10 +911,7 @@ jobs:
           done < "$RUNNER_TEMP/docx-declarations.txt"
 
       - name: Test the xlsx packages on the native engine
-        run: |
-          bun run build:docx-wasm
-          bun run build:fonts
-          bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts
+        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts
 
       - name: Check engine surface
         run: |
@@ -752,26 +940,6 @@ jobs:
         run: |
           bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
           bun test bindings/raw-surface.test.ts
-
-      - name: Check the crate save against the product save
-        env:
-          DOCX_CRATE_PARITY_DIR: ${{ runner.temp }}/docx-crate-parity
-        run: |
-          bun test bindings/engine-parity/docx-crate-save.test.ts
-          cargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored
-
-      - name: Check native DOCX revision IDs against the product save
-        env:
-          DOCX_REVISION_IDS_DIR: ${{ runner.temp }}/docx-revision-ids
-        run: |
-          bun_status=0
-          bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?
-          cargo_status=0
-          cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?
-          exit $(( bun_status || cargo_status ))
-
-      - name: Check generated declarations
-        run: git diff --exit-code -- 'bindings/*-native/index.d.ts'
 
       - name: Check runtimes
         run: |
@@ -803,9 +971,23 @@ jobs:
           cp scripts/native-bindings-smoke.mjs "$smoke_dir/smoke.mjs"
           deno run --no-config --node-modules-dir=manual --allow-read --allow-env --allow-ffi "$smoke_dir/smoke.mjs" "$PWD"
 
+  native:
+    name: Native gate
+    needs: [native-build, native-packages, native-parity]
+    if: ${{ always() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check native job results
+        env:
+          NATIVE_BUILD_RESULT: ${{ needs.native-build.result }}
+          NATIVE_PACKAGES_RESULT: ${{ needs.native-packages.result }}
+          NATIVE_PARITY_RESULT: ${{ needs.native-parity.result }}
+        run: '[[ "$NATIVE_BUILD_RESULT" == "success" && "$NATIVE_PACKAGES_RESULT" == "success" && "$NATIVE_PARITY_RESULT" == "success" ]]'
+
   native-hooks:
     name: Native panic hooks
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -814,12 +996,13 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings
           key: native-hooks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7.1.0
         with:

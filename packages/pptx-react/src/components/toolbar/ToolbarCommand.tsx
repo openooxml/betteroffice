@@ -1,7 +1,8 @@
-import { useContext, useId, useRef } from 'react';
+import { useCallback, useContext, useId, useLayoutEffect, useRef } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import type { ParagraphAlignment } from '@betteroffice/pptx';
 import type { TFunction, TranslationKey } from '@betteroffice/pptx-i18n';
+import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
 import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
 import { toolbarTheme } from '../../../../../shared/react-toolbar/theme';
 import {
@@ -9,6 +10,7 @@ import {
   type PptxPendingCommand,
 } from '../../commands/createPptxCommandStore';
 import { defaultArgs, isPluginCommandId } from '../../commands/descriptors';
+import { PptxCommandContext } from '../../commands/PptxCommandProvider';
 import { storeShortcut } from '../../commands/shortcutLabels';
 import { MAX_FONT_POINTS, MIN_FONT_POINTS, MAX_ZOOM, MIN_ZOOM } from '../../commands/evaluate';
 import { usePptxCommand, usePptxCommands, usePptxCommandState } from '../../commands/hooks';
@@ -22,6 +24,7 @@ import type {
   PptxZOrderMove,
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
+import { HiddenToolbarCommandsContext } from '../EditorToolbarContext';
 import { SHAPE_PRESETS, type PptxShapePreset } from '../toolbarTypes';
 import { ColorPicker } from '../ui/ColorPicker';
 import { EditableCombobox } from '../ui/EditableCombobox';
@@ -33,7 +36,7 @@ import {
   ToolbarMenuItem,
 } from '../ui/ToolbarPrimitives';
 import { runFromControl } from './activation';
-import { ToolbarOverflowContext, useOverflowSource, type OverflowPrompt } from './overflowRegistry';
+import { useOverflowRegistry, useOverflowSource } from './overflowRegistry';
 
 const COMMAND_ICONS: Partial<Record<PptxCommandId, ToolbarIconName>> = {
   bold: 'bold',
@@ -218,7 +221,7 @@ function prepare<K extends PptxCommandId>(store: PptxCommandStore, id: K): PptxP
 
 /** What overflow presentations need beyond the store. */
 export interface OverflowTools {
-  prompt?: (request: OverflowPrompt) => void;
+  prompt?: (request: MenuPromptRequest) => void;
 }
 
 function commandItem<K extends PptxCommandId>(
@@ -419,8 +422,46 @@ function useCommandOverflow<K extends PptxCommandId>(
 ): void {
   const store = usePptxCommands();
   const { t } = useTranslation();
-  const prompt = useContext(ToolbarOverflowContext)?.prompt;
+  const registry = useOverflowRegistry();
+  const prompt = registry ? (request: MenuPromptRequest) => registry.prompt(element, request) : undefined;
   useOverflowSource(element, () => [commandOverflowEntry(store, t, id, args, { prompt })]);
+}
+
+function VisibleToolbarCommand({ id, children }: {
+  id: PptxCommandId | PptxPluginCommandId;
+  children: ReactNode;
+}) {
+  const hidden = useContext(HiddenToolbarCommandsContext);
+  const store = useContext(PptxCommandContext);
+  const registry = useOverflowRegistry();
+  const isBuiltIn = !isPluginCommandId(id);
+  const isHidden = isBuiltIn && hidden.has(id);
+  const focused = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  const setControlRef = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) restoreFocus.current = focused.current !== null && focused.current === document.activeElement;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    const active = document.activeElement;
+    if (isHidden && store && (active === document.body || !active?.isConnected)) {
+      pptxCommandController(store)?.focusEditor();
+    }
+  });
+
+  if (isHidden) return null;
+  if (registry || !isBuiltIn) return children;
+  return (
+    <span
+      ref={setControlRef}
+      style={{ display: 'contents' }}
+      onFocus={(event) => { focused.current = event.target; }}
+    >
+      {children}
+    </span>
+  );
 }
 
 /**
@@ -430,6 +471,16 @@ function useCommandOverflow<K extends PptxCommandId>(
 export function ToolbarCommandButton<K extends PptxCommandId | PptxPluginCommandId>(
   props: ToolbarCommandButtonProps<K>
 ) {
+  return (
+    <VisibleToolbarCommand id={props.id}>
+      <CommandButton<K> props={props} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandButton<K extends PptxCommandId | PptxPluginCommandId>({ props }: {
+  props: ToolbarCommandButtonProps<K>;
+}) {
   const { id, children, label, className, style } = props;
   const store = usePptxCommands();
   const args = (props as { args?: unknown }).args;
@@ -874,6 +925,14 @@ export function ToolbarCommandSelect<K extends PptxSelectCommandId>({
   id,
   className,
 }: ToolbarCommandSelectProps<K>) {
+  return (
+    <VisibleToolbarCommand id={id}>
+      <CommandSelect id={id} className={className} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandSelect({ id, className }: ToolbarCommandSelectProps<PptxSelectCommandId>) {
   let control: ReactNode = null;
   switch (id) {
     case 'fontFamily':
@@ -928,7 +987,7 @@ export function ToolbarCommandSelect<K extends PptxSelectCommandId>({
 }
 
 function ToolButton({ value }: { value: 'select' | 'textBox' }) {
-  return <ToolbarCommandButton id="tool" args={{ value }} />;
+  return <CommandButton props={{ id: 'tool', args: { value } }} />;
 }
 
 const COLOR_TEST_IDS: Record<ColorCommandId, string> = {
@@ -1020,8 +1079,8 @@ function ArrangeItem({
 function FontSizeSteps() {
   return (
     <>
-      <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'decrease' }} />
-      <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'increase' }} />
+      <CommandButton props={{ id: 'fontSizeStep', args: { direction: 'decrease' } }} />
+      <CommandButton props={{ id: 'fontSizeStep', args: { direction: 'increase' } }} />
     </>
   );
 }
@@ -1033,15 +1092,25 @@ function FontSizeSteps() {
 export function ToolbarCommand<K extends PptxCommandId | PptxPluginCommandId>(
   props: ToolbarCommandProps<K>
 ) {
+  return (
+    <VisibleToolbarCommand id={props.id}>
+      <CommandControl<K> props={props} />
+    </VisibleToolbarCommand>
+  );
+}
+
+function CommandControl<K extends PptxCommandId | PptxPluginCommandId>({ props }: {
+  props: ToolbarCommandProps<K>;
+}) {
   const { id, className } = props;
   if (isPluginCommandId(id)) {
     const pluginId: PptxPluginCommandId = id;
-    return <ToolbarCommandButton id={pluginId} className={className} />;
+    return <CommandButton props={{ id: pluginId, className }} />;
   }
   const args = (props as { args?: unknown }).args;
   if (args === undefined) {
     if (SELECT_IDS.has(id)) {
-      return <ToolbarCommandSelect id={id as PptxSelectCommandId} className={className} />;
+      return <CommandSelect id={id as PptxSelectCommandId} className={className} />;
     }
     switch (id) {
       case 'textColor':
@@ -1056,12 +1125,10 @@ export function ToolbarCommand<K extends PptxCommandId | PptxPluginCommandId>(
         break;
     }
   }
-  const Button = ToolbarCommandButton as ComponentType<{
-    id: PptxCommandId;
-    args?: unknown;
-    className?: string;
+  const Button = CommandButton as ComponentType<{
+    props: { id: PptxCommandId; args?: unknown; className?: string };
   }>;
-  return <Button id={id} args={args} className={className} />;
+  return <Button props={{ id, args, className }} />;
 }
 
 function ShapePresetIcon({ geometry }: { geometry: PptxShapePreset }) {

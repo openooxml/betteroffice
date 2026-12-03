@@ -37,6 +37,7 @@ import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
 import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -92,6 +93,8 @@ export interface PresentationCommandHostOptions {
   /** Sliced faces registered without an install, so paints already made may be stale. */
   onSlicedFaces?(): void;
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
+  /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
+  loadFontFace?: FontFaceLoader;
 }
 
 export interface PresentationCommandRegistration {
@@ -122,6 +125,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
+    | { kind: 'insertSlide'; index: number; layoutPartPath?: string; receipt?: PresentationHistoryReceipt }
     | { kind: 'insertion'; slideId: string; draft: ShapeDraft | PresetShapeDraft | PictureDraft; receipt?: ShapeReceipt }
     | { kind: 'object'; object: PresentationCommandObjectSelection }
     | { kind: 'transform'; object: PresentationCommandObjectSelection; rect: ShapeRect; move: boolean }
@@ -181,7 +185,8 @@ export function registerPresentationCommandHandlers(
     return fontProvider;
   };
   let requestedFonts: ((slideId?: string) => RequestedFontFace[]) | undefined;
-  const suppliedFonts: { family: string }[] = [];
+  const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
+  let hostFontFaces = false;
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
   const fontSlides = new Set<string>();
   let collectDeckFonts = false;
@@ -279,7 +284,8 @@ export function registerPresentationCommandHandlers(
       Date.now() < defaultFontImportRetryAt)) return false;
     try {
       return requestedFonts(slideId).some((face) => face.scripts?.length || !suppliedFonts.some((font) =>
-        font.family.trim().toLowerCase() === face.family.trim().toLowerCase()));
+        font.family.trim().toLowerCase() === face.family.trim().toLowerCase() &&
+        (!hostFontFaces || (Boolean(font.bold) === face.bold && Boolean(font.italic) === face.italic))));
     } catch { return false; }
   }
 
@@ -302,10 +308,11 @@ export function registerPresentationCommandHandlers(
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
-          (face) => {
+          (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
             const opened = presentation();
             const id = face.kind === 'coverage' ? opened.registerFallbackFont(font) : opened.registerFont(font);
+            if (fromHost) slicedFonts?.plain(face.family, face.bold, face.italic);
             if (face.paintFamily !== undefined) {
               let aliases = defaultPaintFamilies.get(id);
               if (!aliases) defaultPaintFamilies.set(id, aliases = new Map());
@@ -329,7 +336,7 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts);
+          sessionFontProvider(fonts), slicedFonts, hostFontFaces ? options.loadFontFace : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -993,10 +1000,25 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
       if (!font || !validText(font.family) || !font.family || !(font.bytes instanceof ArrayBuffer) ||
-        font.bytes.byteLength === 0 || font.bytes.byteLength > 32 * 1024 * 1024 ||
+        font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
       return { kind: 'font', font, fallback: fallback ?? false };
+    }
+    if (command.kind === 'insertSlide') {
+      if (composition) return 'invalid-composition';
+      if (command.basis.version !== version || presentation().version() !== version) return 'stale-basis';
+      const { index, layoutPartPath } = command.payload;
+      const current = refreshMetadata();
+      if (!Number.isSafeInteger(index) || index < 0 || index > current.slides.length) return 'invalid-payload';
+      if (layoutPartPath !== undefined) {
+        if (typeof layoutPartPath !== 'string') return 'invalid-payload';
+        const known = current.layouts
+          ? current.layouts.some((layout) => layout.partPath === layoutPartPath)
+          : presentation().snapshot().slides.some((slide) => slide.layoutPartPath === layoutPartPath);
+        if (!known) return 'invalid-payload';
+      }
+      return { kind: 'insertSlide', index, layoutPartPath };
     }
     if (command.kind === 'insertTextBox' || command.kind === 'insertShape' || command.kind === 'insertPicture') {
       if (composition) return 'invalid-composition';
@@ -1004,13 +1026,28 @@ export function registerPresentationCommandHandlers(
       if (typeof slideId !== 'string' || !slideIndices.has(slideId) || slideId !== activeSlideId) return 'bad-target';
       if (command.basis.version !== version || presentation().version() !== version) return 'stale-basis';
       const draft = command.kind === 'insertPicture' ? command.payload : command.payload.draft;
-      if (!draft || !validText(draft.name) || !draft.rect ||
-        ![draft.rect.x, draft.rect.y, draft.rect.width, draft.rect.height].every(Number.isSafeInteger) ||
-        draft.rect.width <= 0 || draft.rect.height <= 0) return 'invalid-payload';
+      if (!draft || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
       if (command.kind === 'insertTextBox') {
-        const draft = command.payload.draft;
-        if (!validText(draft.text) || !validStyle(draft.style)) return 'invalid-payload';
-        return { kind: 'insertion', slideId, draft };
+        const textDraft = command.payload.draft;
+        if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
+        if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
+          return 'invalid-payload';
+        }
+        const insets = textDraft.textInsets;
+        if (insets != null) {
+          if (typeof insets !== 'object' || Array.isArray(insets)) return 'invalid-payload';
+          const prototype = Object.getPrototypeOf(insets);
+          if (prototype !== Object.prototype && prototype !== null) return 'invalid-payload';
+          for (const [side, value] of Object.entries(insets)) {
+            if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') {
+              return 'invalid-payload';
+            }
+            if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
+              return 'invalid-payload';
+            }
+          }
+        }
+        return { kind: 'insertion', slideId, draft: textDraft };
       }
       if (command.kind === 'insertShape') {
         const draft = command.payload.draft;
@@ -1496,6 +1533,22 @@ export function registerPresentationCommandHandlers(
       clearMarks();
       return true;
     }
+    if (admitted.kind === 'insertSlide') {
+      const before = opened.version();
+      opened.addUndoBoundary();
+      const slideReceipt = opened.insertSlide(admitted.index, admitted.layoutPartPath, {
+        instantiatePlaceholders: true,
+      });
+      opened.addUndoBoundary();
+      if (before === opened.version()) return false;
+      admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false, slideOrderChanged: true };
+      refreshHistory(command.seq, admitted.receipt);
+      activeSlideId = slideReceipt.slideId;
+      selection = null;
+      objectSelection = null;
+      clearMarks();
+      return true;
+    }
     if (admitted.kind === 'batch') {
       const anchored = selection ? anchor(selection) : null;
       admitted.result = opened.applyEdits(admitted.request);
@@ -1511,8 +1564,8 @@ export function registerPresentationCommandHandlers(
       const font = { ...admitted.font, bytes: new Uint8Array(admitted.font.bytes) };
       admitted.fontId = admitted.fallback ? opened.registerFallbackFont(font) : opened.registerFont(font);
       slicedFonts?.forget(font.family, admitted.fontId);
-      if (requestedFonts) suppliedFonts.push({ family: font.family });
-      defaultFonts?.supply(font.family);
+      if (requestedFonts) suppliedFonts.push({ family: font.family, bold: font.bold, italic: font.italic });
+      defaultFonts?.supply(font.family, font.bold, font.italic);
       layouts.clear();
       for (const story of stories.values()) { story.formatting = undefined; story.toolbar = undefined; }
       return false;
@@ -1670,7 +1723,9 @@ export function registerPresentationCommandHandlers(
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       const committed = apply(command, admitted);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
-        ? refreshHistory(command.seq, admitted.receipt!, true) : admitted.kind === 'remote' || admitted.kind === 'invoke' ? admitted.receipt?.changedSlideIds : undefined;
+        ? refreshHistory(command.seq, admitted.receipt!, true)
+        : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
+          ? admitted.receipt?.changedSlideIds : undefined;
       if (committed && admitted.kind === 'text') refreshStory(admitted.selection, admitted.start, admitted.end);
       if (committed && (admitted.kind === 'format' || admitted.kind === 'alignment')) {
         const cached = stories.get(storyKey(admitted.selection))!;
@@ -1708,14 +1763,15 @@ export function registerPresentationCommandHandlers(
         const revision = revisions.get(slideId);
         if (revision !== undefined) revisions.set(slideId, revision + 1);
       }
-      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'invoke'
+      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
         ? undefined : dirtySlideIds);
       const publish = () => {
         gatingFonts = false;
         const faces = gatedDefaultFonts.splice(0);
         const repainted = applyMetafileRepaint();
         const result = ack([outcome], faces.length || repainted ? [...new Set([...dirtySlideIds, ...revisions.keys()])] : dirtySlideIds,
-          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke', admitted.kind === 'insertion' ? admitted.receipt : undefined,
+          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide',
+          admitted.kind === 'insertion' ? admitted.receipt : undefined,
           admitted.kind === 'batch' ? admitted.result : undefined, admitted.kind === 'font' ? admitted.fontId : undefined);
         if (admitted.kind === 'invoke') result.value.mutationResult = admitted.result;
         return faces.length ? transferable({ ...result.value, defaultFonts: faces }, result.transfer) : result;
@@ -1781,7 +1837,8 @@ export function registerPresentationCommandHandlers(
         typeof input.incarnation !== 'string' || !input.incarnation ||
         (input.readOnly !== undefined && typeof input.readOnly !== 'boolean') ||
         (input.defaultFonts !== undefined && typeof input.defaultFonts !== 'boolean') ||
-        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean')) {
+        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean') ||
+        (input.hostFontFaces !== undefined && typeof input.hostFontFaces !== 'boolean')) {
         throw new TypeError('Invalid presentation command open options');
       }
       useFontCdn(input.fontCdn);
@@ -1813,7 +1870,8 @@ export function registerPresentationCommandHandlers(
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         if (input.defaultFonts !== false) {
-          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family });
+          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
+          hostFontFaces = input.hostFontFaces === true;
           requestedFonts = (slideId) => presentationRequestedFontFaces(handle!, slideId);
         }
         offUpdates = handle.onUpdate((update, origin) => {
@@ -1862,7 +1920,7 @@ export function registerPresentationCommandHandlers(
         const recoveryUpdate = sourceBaseline ? undefined : ownedBuffer(handle.encodeStateAsUpdate());
         if (requestedFonts) loadDefaultFonts();
         return transferable({ ...result.value, shared: projection.ack(result.value),
-          slides: openedMetadata.slides, size: openedMetadata.size,
+          slides: openedMetadata.slides, ...(openedMetadata.layouts ? { layouts: openedMetadata.layouts } : {}), size: openedMetadata.size,
           activeSlideId, frame: result.value.frame ?? null, recoveryBaseline: sourceBaseline ? 'source' : 'update',
           recoveryEngine: engineVersion(), ...(recoveryUpdate ? { recoveryUpdate } : {}),
           ...(fonts ? { defaultFonts: fonts } : {}) },
@@ -2027,6 +2085,7 @@ export function registerPresentationCommandHandlers(
     defaultPaintFamilies.clear();
     requestedFonts = undefined;
     suppliedFonts.length = 0;
+    hostFontFaces = false;
     fontSlides.clear();
     const opened = handle;
     pipe?.dispose(); pipe = undefined;
@@ -2137,4 +2196,11 @@ function validStyle(value: unknown): value is TextStyle | undefined {
       default: return false;
     }
   });
+}
+
+function validShapeRectBase(rect: unknown): rect is ShapeRect {
+  if (!rect || typeof rect !== 'object' || Array.isArray(rect)) return false;
+  const candidate = rect as ShapeRect;
+  return [candidate.x, candidate.y, candidate.width, candidate.height].every(Number.isSafeInteger) &&
+    candidate.width > 0 && candidate.height > 0;
 }

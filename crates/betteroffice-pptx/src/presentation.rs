@@ -524,6 +524,18 @@ impl Presentation {
             .insert_slide(context, index, layout_part_path)?)
     }
 
+    /// Inserts a slide and instantiates its layout's editable text placeholders.
+    pub fn insert_slide_with_placeholders(
+        &self,
+        context: &EditCtx,
+        index: u32,
+        layout_part_path: Option<&str>,
+    ) -> Result<SlideReceipt> {
+        Ok(self
+            .session
+            .insert_slide_with_placeholders(context, index, layout_part_path)?)
+    }
+
     pub fn delete_slide(&self, context: &EditCtx, slide_id: &str) -> Result<SlideReceipt> {
         Ok(self.session.delete_slide(context, slide_id)?)
     }

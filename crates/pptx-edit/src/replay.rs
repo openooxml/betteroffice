@@ -75,7 +75,7 @@ enum Op {
         crate::TableColumnWidth,
     ),
     DeleteTableColumn(String, String, u32),
-    InsertSlide(u32, Option<String>),
+    InsertSlide(u32, Option<String>, bool),
     DuplicateSlide(String, u32),
     DeleteSlide(String),
     MoveSlide(String, u32),
@@ -155,6 +155,13 @@ struct PictureJson {
 struct AcceptOptions {
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InsertSlideOptions {
+    #[serde(default)]
+    instantiate_placeholders: bool,
 }
 
 fn tuple<T: DeserializeOwned>(args: Vec<Value>, min: usize, max: usize) -> Result<T, PeerError> {
@@ -269,6 +276,7 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                         )?,
                         "rect" => fields(value, &["x", "y", "width", "height"])?,
                         "stroke" => fields(value, &["color", "widthPt"])?,
+                        "textInsets" => fields(value, &["left", "top", "right", "bottom"])?,
                         _ => {}
                     }
                 }
@@ -314,9 +322,10 @@ impl WireOp {
                     "baselinePct",
                 ],
             )?,
-            "addTextBox" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "rect", "text", "style"])?
-            }
+            "addTextBox" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &["name", "rect", "text", "style", "autofit", "textInsets"],
+            )?,
             "addShape" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
             }
@@ -325,6 +334,9 @@ impl WireOp {
             }
             "setShapeStroke" if self.args.len() >= 3 => {
                 fields(&self.args[2], &["color", "widthPt"])?
+            }
+            "insertSlide" if self.args.get(2).is_some_and(|value| !value.is_null()) => {
+                fields(&self.args[2], &["instantiatePlaceholders"])?
             }
             _ => {}
         }
@@ -392,8 +404,13 @@ impl WireOp {
                 Op::DeleteTableColumn(slide, shape, index)
             }
             "insertSlide" => {
-                let (index, layout) = tuple(a, 1, 2)?;
-                Op::InsertSlide(index, layout)
+                let (index, layout, options): (u32, Option<String>, Option<InsertSlideOptions>) =
+                    tuple(a, 1, 3)?;
+                Op::InsertSlide(
+                    index,
+                    layout,
+                    options.unwrap_or_default().instantiate_placeholders,
+                )
             }
             "duplicateSlide" => {
                 let (id, index) = tuple(a, 2, 2)?;
@@ -600,8 +617,12 @@ impl Op {
             Self::DeleteTableColumn(slide, shape, index) => {
                 value(session.delete_table_column(&ctx, slide, shape, *index)?)
             }
-            Self::InsertSlide(at, layout) => {
-                value(session.insert_slide(&ctx, *at, layout.as_deref())?)
+            Self::InsertSlide(at, layout, instantiate_placeholders) => {
+                if *instantiate_placeholders {
+                    value(session.insert_slide_with_placeholders(&ctx, *at, layout.as_deref())?)
+                } else {
+                    value(session.insert_slide(&ctx, *at, layout.as_deref())?)
+                }
             }
             Self::DuplicateSlide(id, at) => value(session.duplicate_slide(&ctx, id, *at)?),
             Self::DeleteSlide(id) => value(session.delete_slide(&ctx, id)?),
@@ -854,6 +875,30 @@ mod tests {
         let copied = reply["outcome"]["result"]["slideId"].as_str().unwrap();
         assert_ne!(copied, slide.id);
         assert_eq!(reply["outcome"]["changedTargets"], json!([copied]));
+    }
+
+    #[test]
+    fn insert_slide_with_placeholders_replays_identically_and_rejects_unknown_options() {
+        let (worker, peer) = pair();
+        let reply = apply_pair(
+            &worker,
+            &peer,
+            &json!({"method":"insertSlide","args":[1, null, {"instantiatePlaceholders": true}]}),
+        );
+        assert_eq!(reply["outcome"]["applied"], true);
+        assert_observable(&worker, &peer, "insertSlide with instantiatePlaceholders");
+
+        let bad = worker
+            .replay_json(
+                &json!({
+                    "sequence": 2,
+                    "baseVersion": worker.version().as_str(),
+                    "op": {"method": "insertSlide", "args": [1, null, {"unknown": true}]}
+                })
+                .to_string(),
+            )
+            .unwrap_err();
+        assert_eq!(bad.code, "arguments");
     }
 
     fn assert_observable(worker: &DeckSession, peer: &DeckSession, prefix: &str) {
@@ -1410,5 +1455,87 @@ mod tests {
             assert_eq!(result["outcome"]["applied"], false);
         }
         assert_eq!(worker.replay_diagnostics(), before);
+    }
+
+    #[test]
+    fn proposal_replay_rejects_unknown_text_inset_fields() {
+        let (worker, _) = pair();
+        let slide = &worker.slide_ids().unwrap()[0];
+        let input = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "propose",
+                "args": ["agent", null, [{
+                    "type": "addTextBox",
+                    "slideId": slide,
+                    "draft": {
+                        "name": "Box",
+                        "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                        "text": "Hi",
+                        "style": {},
+                        "textInsets": {"left": 0, "lIns": 0},
+                    }
+                }]]
+            }
+        });
+        assert!(
+            matches!(worker.replay_json(&input.to_string()), Err(error) if error.code == "arguments")
+        );
+    }
+
+    #[test]
+    fn add_text_box_replay_accepts_autofit_and_insets_and_rejects_unknown_inset_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let rect = json!({"x": 100, "y": 200, "width": 300_000, "height": 400_000});
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addTextBox",
+                "args": [slide, {
+                    "name": "Bad",
+                    "rect": rect,
+                    "text": "Box",
+                    "style": {},
+                    "textInsets": {"left": 0, "unknown": 1}
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addTextBox",
+                "args": [slide, {
+                    "name": "Fitted",
+                    "rect": rect,
+                    "text": "Box",
+                    "style": {},
+                    "autofit": "normal",
+                    "textInsets": {"left": 0, "top": 0, "right": 0, "bottom": 0}
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(shape.autofit, Some(crate::TextAutofitMode::Normal));
+        assert_eq!(
+            shape.text_insets,
+            Some(crate::TextInsets {
+                left: Some(0),
+                top: Some(0),
+                right: Some(0),
+                bottom: Some(0),
+            })
+        );
     }
 }

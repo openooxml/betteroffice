@@ -309,6 +309,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+            .github/actions/wasm-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep workflow tools out of measured source status
+        run: |
+          exclude="$(git rev-parse --git-path info/exclude)"
+          mkdir -p "$(dirname "$exclude")"
+          printf '\n/.workflow-tools/\n' >> "$exclude"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.private_corpus }}
         with:
@@ -345,15 +362,17 @@ jobs:
         with:
           python-version: "3.13"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
         with:
+          override: 'true'
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm-${{ matrix.format }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: ./.github/actions/wasm-toolchain
+      - uses: ./.workflow-tools/.github/actions/wasm-toolchain
 
       - uses: taiki-e/install-action@v2
         with:
@@ -483,6 +502,16 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           ref: ${{ matrix.channel == 'published' && needs.prepare.outputs.docx-published-source || needs.prepare.outputs.source-sha }}
           path: .source/native-source
           persist-credentials: false
@@ -491,12 +520,15 @@ jobs:
         with:
           node-version: "24"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
+        with:
+          override: 'true'
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: docx-native-${{ matrix.channel }}
           workspaces: . -> target/native-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compile the complete native DOCX CLI
         env:
@@ -543,12 +575,25 @@ jobs:
           ref: ${{ inputs.branch }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
+        with:
+          override: 'true'
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: docx-large-synthetic
           workspaces: . -> target/docx-large-synthetic
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compile the synthetic DOCX benchmark
         run: cargo test --locked --release -p betteroffice-docx-edit --test large_document_scaling --no-run --message-format=json > "${RUNNER_TEMP}/docx-large-synthetic-build.jsonl"
@@ -608,6 +653,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.prepare.outputs.source-sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+            .github/actions/wasm-toolchain/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -699,15 +755,17 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
         with:
+          override: 'true'
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm-docx
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: ./.github/actions/wasm-toolchain
+      - uses: ./.workflow-tools/.github/actions/wasm-toolchain
 
       - uses: taiki-e/install-action@v2
         with:
@@ -837,17 +895,29 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           ref: ${{ matrix.channel == 'published' && needs.prepare.outputs.xlsx-published-source || needs.prepare.outputs.source-sha }}
           path: .source/native-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "24"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
+        with:
+          override: 'true'
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: xlsx-native-${{ matrix.channel }}
           workspaces: . -> target/xlsx-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native XLSX recalculation CLI
         env:
           CHANNEL: ${{ matrix.channel }}
@@ -995,17 +1065,29 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           ref: ${{ matrix.channel == 'published' && needs.prepare.outputs.pptx-published-source || needs.prepare.outputs.source-sha }}
           path: .source/native-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "24"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
+        with:
+          override: 'true'
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pptx-native-${{ matrix.channel }}
           workspaces: . -> target/pptx-benchmark
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native PPTX rendering CLI
         env:
           CHANNEL: ${{ matrix.channel }}
@@ -1274,17 +1356,29 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/actions/rust-toolchain/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           ref: ${{ matrix.source }}
           path: .source/roundtrip-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "24"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.workflow-tools/.github/actions/rust-toolchain
+        with:
+          override: 'true'
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: roundtrip-${{ matrix.format }}-${{ matrix.channel }}
           workspaces: . -> target/roundtrip
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile the native edit/save probe
         env:
           FORMAT: ${{ matrix.format }}
@@ -1722,7 +1816,7 @@ jobs:
       - name: Mint the bot token
         if: steps.changed.outputs.value == 'true'
         id: bot
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.OPENOOXML_BOT_APP_ID }}
           private-key: ${{ secrets.OPENOOXML_BOT_PRIVATE_KEY }}

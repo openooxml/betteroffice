@@ -165,6 +165,34 @@ pub struct RenderEnv {
     pub shape_styles: ShapeStyles,
 }
 
+fn math_run_size(omml: &str) -> Option<f64> {
+    let limits = docx_parse::xml::ParseLimits::default();
+    let document = docx_parse::xml::parse_xml(
+        omml.as_bytes(),
+        "math.xml",
+        &mut docx_parse::xml::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let mut nodes = vec![document.root()?];
+    while let Some(node) = nodes.pop() {
+        if node.local_name() == "rPr" {
+            for size in node.children_by_local_name("sz") {
+                let half = size.attributes.iter().find_map(|(key, value)| {
+                    (key.rsplit(':').next() == Some("val"))
+                        .then(|| value.parse::<f64>().ok())
+                        .flatten()
+                });
+                if let Some(half) = half.filter(|value| value.is_finite() && *value > 0.0) {
+                    return Some(half / 2.0);
+                }
+            }
+        }
+        let children: Vec<_> = node.child_elements().collect();
+        nodes.extend(children.into_iter().rev());
+    }
+    None
+}
+
 pub(crate) fn package_font_theme(
     package: &ooxml_opc::RetainedPackage,
 ) -> Option<docx_parse::Theme> {
@@ -1616,11 +1644,19 @@ fn walk_story_chunks<T: ReadTxn>(
                 let text = shared_map_string(math, txn, "plainText")
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "[equation]".to_owned());
+                let omml = shared_map_string(math, txn, "ommlXml").unwrap_or_default();
+                let display = shared_map_string(math, txn, "display").as_deref() == Some("block");
+                let font_size = math_run_size(&omml);
                 paragraph_runs.push(RawRun {
-                    kind: RawRunKind::Text(text),
+                    kind: RawRunKind::Math {
+                        omml,
+                        display,
+                        fallback: text,
+                    },
                     formatting: RunFormatting {
                         italic: Some(true),
                         font_family: Some("Cambria Math".to_owned()),
+                        font_size,
                         hidden: mark_bool(attributes, "hidden"),
                         // Sentinel consumed by `stamp_logical_order`: a
                         // math fallback run gets no logical order.
@@ -1717,6 +1753,8 @@ fn walk_story_chunks<T: ReadTxn>(
                         hyperlink: formatting.hyperlink.clone(),
                         inline_shape: Some(Box::new(block)),
                         inline_chart: None,
+                        inline_math: None,
+                        baseline_depth: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
@@ -2973,6 +3011,8 @@ fn lower_image_values(
         hyperlink: None,
         inline_shape: None,
         inline_chart: None,
+        inline_math: None,
+        baseline_depth: None,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -3761,11 +3801,24 @@ fn lower_inline_sdt_values(
                     .and_then(|payload| map_string(payload, "plainText"))
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "[equation]".to_owned());
+                let omml = payload
+                    .and_then(|payload| map_string(payload, "ommlXml"))
+                    .unwrap_or_default();
+                let display = payload
+                    .and_then(|payload| map_string(payload, "display"))
+                    .as_deref()
+                    == Some("block");
+                let font_size = math_run_size(&omml).or(formatting.font_size);
                 runs.push(RawRun {
-                    kind: RawRunKind::Text(text),
+                    kind: RawRunKind::Math {
+                        omml,
+                        display,
+                        fallback: text,
+                    },
                     formatting: RunFormatting {
                         italic: Some(true),
                         font_family: Some("Cambria Math".to_owned()),
+                        font_size,
                         logical_order: Some(u64::MAX),
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
@@ -4051,6 +4104,13 @@ enum RawRunKind {
         nested_sequences: Vec<String>,
     },
     Reserved(docx_layout::types::ReservedRun),
+    /// OMML equation, resolved to an inline image or its plain text once the
+    /// paragraph's default font size is known.
+    Math {
+        omml: String,
+        display: bool,
+        fallback: String,
+    },
 }
 
 /// One run before coalescing and before its position is made absolute.
@@ -4479,6 +4539,8 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         hyperlink: formatting.hyperlink.clone(),
         inline_shape,
         inline_chart,
+        inline_math: None,
+        baseline_depth: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -4859,6 +4921,19 @@ fn flush_paragraph<T: ReadTxn>(
             );
         }
         apply_run_defaults(&mut run.formatting, &defaults);
+        if let RawRunKind::Math {
+            omml,
+            display,
+            fallback,
+        } = &mut run.kind
+        {
+            run.kind = lower_math_kind(
+                omml,
+                *display,
+                std::mem::take(fallback),
+                run.formatting.font_size,
+            );
+        }
     }
     if toc_entry {
         clamp_toc_auxiliary_sizes(&mut raw_runs, defaults.font_size);
@@ -5242,6 +5317,13 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
         RawRunKind::HorizontalRule(_) => Run::Text(TextRun {
             fmt: raw.formatting,
             text: "\u{200b}".to_owned(),
+            pm_start,
+            pm_end,
+            inline_sdt_widget: raw.inline_sdt_widget,
+        }),
+        RawRunKind::Math { fallback, .. } => Run::Text(TextRun {
+            fmt: raw.formatting,
+            text: fallback,
             pm_start,
             pm_end,
             inline_sdt_widget: raw.inline_sdt_widget,
@@ -6131,6 +6213,52 @@ fn lower_paragraph_tabs(values: &BTreeMap<String, Any>, result: &mut ParagraphAt
     }
 }
 
+fn lower_math_kind(
+    omml: &str,
+    display: bool,
+    fallback: String,
+    size_pt: Option<f64>,
+) -> RawRunKind {
+    let size = match size_pt {
+        Some(v) if v.is_finite() && v > 0.0 && v <= 1638.0 => v as f32,
+        Some(_) => return RawRunKind::Text(fallback),
+        None => 10.0,
+    };
+    let Some(layout) = ooxml_text::math::layout_omml(omml, size, display)
+        .filter(|layout| !layout.items.is_empty())
+    else {
+        return RawRunKind::Text(fallback);
+    };
+    let (width, height, depth) = (
+        f64::from(layout.width),
+        f64::from(layout.ascent + layout.depth),
+        f64::from(layout.depth),
+    );
+    if !width.is_finite()
+        || !height.is_finite()
+        || !depth.is_finite()
+        || width < 0.0
+        || height < 0.0
+        || depth < 0.0
+    {
+        return RawRunKind::Text(fallback);
+    }
+    let Ok(image) = serde_json::from_value::<ImageRun>(serde_json::json!({
+        "src": "",
+        "width": width,
+        "height": height,
+        "wrapType": "inline",
+        "displayMode": "inline",
+    })) else {
+        return RawRunKind::Text(fallback);
+    };
+    RawRunKind::Image(ImageRun {
+        inline_math: Some(Box::new(layout)),
+        baseline_depth: Some(depth),
+        ..image
+    })
+}
+
 fn paragraph_default_font_size(values: &BTreeMap<String, Any>) -> f64 {
     values
         .get("defaultTextFormatting")
@@ -6735,6 +6863,24 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn math_size_reads_xml_attributes() {
+        assert_eq!(
+            super::math_run_size("<m:oMath><m:r><w:rPr><w:sz w:val='48'/></w:rPr></m:r></m:oMath>"),
+            Some(24.0)
+        );
+        assert_eq!(
+            super::math_run_size(
+                "<m:oMath><m:r><x:rPr><x:sz\n x:val=\"20\"/></x:rPr></m:r></m:oMath>"
+            ),
+            Some(10.0)
+        );
+        assert_eq!(
+            super::math_run_size("<m:oMath><w:sz w:val='48'/></m:oMath>"),
+            None
+        );
+    }
+
     use std::collections::HashMap;
     use std::sync::Arc;
 

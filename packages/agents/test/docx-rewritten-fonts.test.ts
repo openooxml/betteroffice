@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { createYrsSession, saveYrsDocx } from '@betteroffice/docx/yrs';
+import { createYrsSession, marksKeyToYrsAttrs, saveYrsDocx } from '@betteroffice/docx/yrs';
 import { openDocx, type DocxAgentDocument } from '../src';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -50,6 +50,36 @@ function expectFonts(xml: string, source: string) {
   expect(values.length).toBeGreaterThan(0);
   values.forEach(value => expect(value).toEqual(fonts(source)[0]));
   expect(xml).toContain(TAIL);
+}
+
+function expectBoundaryMarksKeysMatchLive(doc: DocxAgentDocument, fullText: string) {
+  const insertedPara = doc.session.paragraphs('body').find(entry => entry.text === fullText)!;
+  const segments = doc.session.storySegments('body');
+  const end = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === insertedPara.paraId);
+  const pilcrow = segments[end];
+  if (pilcrow?.kind !== 'pilcrow') throw new Error('missing pilcrow');
+  let start = end;
+  while (start > 0 && segments[start - 1]!.kind !== 'pilcrow') start--;
+  const runs = segments.slice(start, end).filter(segment => segment.kind === 'text');
+  const boundaries = pilcrow.properties._originalRunBoundaries as Array<{ text: string; marksKey?: string }>;
+  expect(boundaries.map(boundary => boundary.text).join('')).toBe(fullText);
+  let offset = 0;
+  for (const boundary of boundaries) {
+    expect(boundary.marksKey).toBeDefined();
+    expect(boundary.marksKey).not.toBe('overlaid');
+    const decoded = marksKeyToYrsAttrs(boundary.marksKey);
+    expect(decoded).not.toBeNull();
+    let cursor = 0;
+    const live = runs.find(segment => {
+      const len = segment.text.length;
+      const hit = cursor <= offset && offset < cursor + len;
+      cursor += len;
+      return hit;
+    })!;
+    expect(decoded).toEqual(live.attributes);
+    offset += boundary.text.length;
+  }
+  return boundaries;
 }
 
 test('comment splits keep authored theme fonts on runs and paragraph mark', async () => {
@@ -133,4 +163,99 @@ test('list continuation encoded without authored boundaries recovers its source 
     const xml = (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!;
     expectFonts(await xml.async('string'), THEMED);
   } finally { session.destroy(); }
+});
+
+test('list continuation with marked runs keeps authored theme font slots on every run', async () => {
+  const doc = await open(paragraph('Before middle after', THEMED, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'));
+  await doc.edit({
+    version: doc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: doc.list().items[0]!.ref, list: 'continue', paragraphs: [{ runs: [{ text: 'A', bold: true }, { text: 'b' }] }] }],
+  });
+  const boundaries = expectBoundaryMarksKeysMatchLive(doc, 'Ab');
+  expect(boundaries.map(boundary => boundary.text)).toEqual(['A', 'b']);
+
+  const xml = await xmlOf(doc);
+  expectFonts(xml, THEMED);
+  const inserted = (xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const runs = inserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(runs).toHaveLength(2);
+  expect(runs[0]).toContain('<w:b/>');
+  expect(runs[1]).not.toContain('<w:b/>');
+  runs.forEach(entry => expect(fonts(entry)).toEqual([fonts(THEMED)[0]]));
+});
+
+test('anchor format and partial-font list continuation with marked runs keep authored font slots and language', async () => {
+  const themedDoc = await open(paragraph('Before middle after', THEMED));
+  await themedDoc.edit({
+    version: themedDoc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: themedDoc.list().items[0]!.ref, runFormat: 'anchor', paragraphs: [{ runs: [{ text: 'A', bold: true }, { text: 'b' }] }] }],
+  });
+  expectBoundaryMarksKeysMatchLive(themedDoc, 'Ab');
+  const themedXml = await xmlOf(themedDoc);
+  expectFonts(themedXml, THEMED);
+  const themedInserted = (themedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const themedRuns = themedInserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(themedRuns).toHaveLength(2);
+  expect(themedRuns[0]).toContain('<w:b/>');
+  expect(themedRuns[1]).not.toContain('<w:b/>');
+  themedRuns.forEach(entry => expect(fonts(entry)).toEqual([fonts(THEMED)[0]]));
+
+  const partialDoc = await open(paragraph('Before middle after', PARTIAL, '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'), PARTIAL_DEFAULTS);
+  await partialDoc.edit({
+    version: partialDoc.list().version,
+    edits: [{ op: 'insert_paragraphs', after: partialDoc.list().items[0]!.ref, list: 'continue', paragraphs: [{ runs: [{ text: 'A', italic: true }, { text: 'b' }] }] }],
+  });
+  expectBoundaryMarksKeysMatchLive(partialDoc, 'Ab');
+  const partialXml = await xmlOf(partialDoc);
+  expectFonts(partialXml, PARTIAL);
+  const partialInserted = (partialXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const partialRuns = partialInserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(partialRuns).toHaveLength(2);
+  expect(partialRuns[0]).toContain('<w:i/>');
+  expect(partialRuns[1]).not.toContain('<w:i/>');
+  partialRuns.forEach(entry => {
+    expect(fonts(entry)).toEqual([fonts(PARTIAL)[0]]);
+    expect(entry).toContain('<w:lang w:eastAsia="en-GB"/>');
+  });
+});
+
+test('before with runFormat anchor and before with a different styleId preserve authored font slots', async () => {
+  const beforeAnchor = await open(paragraph('Before middle after', THEMED));
+  await beforeAnchor.edit({
+    version: beforeAnchor.list().version,
+    edits: [{ op: 'insert_paragraphs', before: beforeAnchor.list().items[0]!.ref, runFormat: 'anchor', paragraphs: [{ runs: [{ text: 'A', bold: true }, { text: 'b' }] }] }],
+  });
+  expectBoundaryMarksKeysMatchLive(beforeAnchor, 'Ab');
+  const anchorXml = await xmlOf(beforeAnchor);
+  expectFonts(anchorXml, THEMED);
+  const anchorInserted = (anchorXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>A<'))!;
+  const anchorRuns = anchorInserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+  expect(anchorRuns).toHaveLength(2);
+  expect(anchorRuns[0]).toContain('<w:b/>');
+  expect(anchorRuns[1]).not.toContain('<w:b/>');
+  anchorRuns.forEach(entry => expect(fonts(entry)).toEqual([fonts(THEMED)[0]]));
+
+  for (const runFormat of ['style', 'anchor'] as const) {
+    const zip = await JSZip.loadAsync(await fixture(paragraph('Before middle after', THEMED)));
+    const stylesXml = await zip.file('word/styles.xml')!.async('string');
+    zip.file('word/styles.xml', stylesXml.replace('</w:styles>', '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>'));
+    const doc = await openDocx(await zip.generateAsync({ type: 'uint8array' }));
+    opened.push(doc);
+    await doc.edit({
+      version: doc.list().version,
+      edits: [{ op: 'insert_paragraphs', before: doc.list().items[0]!.ref, runFormat, paragraphs: [{ style: 'Heading1', runs: [{ text: 'H', italic: true }, { text: '1' }] }] }],
+    });
+    const xml = await xmlOf(doc);
+    expectFonts(xml, THEMED);
+    const inserted = (xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? []).find(value => value.includes('>H<'))!;
+    expect(inserted).toContain('<w:pStyle w:val="Heading1"/>');
+    const runs = inserted.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/, '').match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toContain('<w:i/>');
+    if (runFormat === 'anchor') {
+      expect(runs[1]).toContain('<w:b w:val="0"/>');
+    } else {
+      expect(runs[1]).not.toContain('<w:b w:val="0"/>');
+    }
+  }
 });

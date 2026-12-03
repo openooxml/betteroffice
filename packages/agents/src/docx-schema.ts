@@ -17,8 +17,29 @@ const languageTag = z.string().max(35).regex(/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*
 const mark = z.boolean().optional().describe('true sets, false clears, omitted keeps.');
 const THEME_COLORS = ['dark1', 'light1', 'dark2', 'light2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hyperlink', 'followedHyperlink', 'background1', 'text1', 'background2', 'text2'] as const;
 const HIGHLIGHT_COLORS = ['black', 'blue', 'cyan', 'green', 'magenta', 'red', 'yellow', 'white', 'darkBlue', 'darkCyan', 'darkGreen', 'darkMagenta', 'darkRed', 'darkYellow', 'darkGray', 'lightGray'] as const;
+const insertParagraphRun = z.object({ text, bold: mark, italic: mark, underline: mark }).strict();
+const insertPlainShape = { text: text.describe('Plain paragraph text. Supply text or runs, not both.'), style: style.optional() };
+const insertRunsShape = {
+  runs: z.array(insertParagraphRun).min(1).max(256).describe('Formatted text runs instead of text, in order; marks apply on top of the paragraph formatting. Empty text only as the only run.'),
+  style: style.optional(),
+};
+const insertPlainParagraph = z.object(insertPlainShape).strict();
+const insertRunsParagraph = z.object(insertRunsShape).strict();
+const insertParagraph = z.union([insertPlainParagraph, insertRunsParagraph]);
+const insertInputParagraph = z.union([
+  z.object({ ...insertPlainShape, runs: z.never().optional() }).strict(),
+  z.object({ ...insertRunsShape, text: z.never().optional() }).strict(),
+]);
+const insertParagraphsEdit = <T extends z.ZodType>(paragraph: T) => z.object({
+  op: z.literal('insert_paragraphs'),
+  after: ref.optional().describe('Insert after this paragraph.'),
+  before: ref.optional().describe('Insert before this paragraph instead, copying its paragraph style and formatting like pressing Enter at its start in Word.'),
+  paragraphs: z.array(paragraph).min(1).max(100),
+  runFormat: z.enum(['style', 'anchor']).optional().describe("Text formatting: style (default), or anchor copies the after/before paragraph's first plain run; incompatible with list."),
+  list: z.enum(['continue']).optional().describe('continue: after a list item, the new paragraphs join its list at its level with its style and paragraph formatting.'),
+}).strict();
 
-export const docxEditSchema = z.discriminatedUnion('op', [
+const otherDocxEdits = [
   z.object({ op: z.literal('set_runs'), paragraph: ref, revision: z.number().int().nonnegative(), runs: z.array(z.object({ run: ref, text }).strict()).min(1) }).strict(),
   z.object({ op: z.literal('insert_section_break'), before: ref.optional(), after: ref.optional(), kind: z.enum(['nextPage', 'continuous', 'evenPage', 'oddPage']) }).strict(),
   z.object({ op: z.literal('set_section'), section: z.number().int().positive(), ...sectionProperties }).strict(),
@@ -47,14 +68,24 @@ export const docxEditSchema = z.discriminatedUnion('op', [
     find: z.string().min(1).max(16000).describe('Literal text in that comment, case-sensitive; every occurrence is replaced.'), replace: text,
   }).strict(),
   z.object({ op: z.literal('delete_comment'), comment: ref.describe("Comment ID from office_outline story 'comments'.") }).strict(),
-  z.object({ op: z.literal('insert_paragraphs'), after: ref.optional().describe('Insert after this paragraph.'), before: ref.optional().describe('Insert before this paragraph instead, copying its paragraph style and formatting like pressing Enter at its start in Word.'), paragraphs: z.array(z.object({ text, style: style.optional() }).strict()).min(1).max(100), runFormat: z.enum(['style', 'anchor']).optional().describe("Text formatting: style (default), or anchor copies the after/before paragraph's first plain run; incompatible with list."), list: z.enum(['continue']).optional().describe('continue: after a list item, the new paragraphs join its list at its level with its style and paragraph formatting.') }).strict(),
   z.object({ op: z.literal('delete_paragraph'), paragraph: ref }).strict(),
+  z.object({ op: z.literal('insert_table'), after: ref.describe('Insert after this body paragraph.'), rows: z.array(z.array(text).min(1).max(64)).min(1).max(100).describe('Cell texts per row; the widest row sets the column count and shorter rows get empty cells.'), style: z.string().min(1).max(256).optional().describe('Table style ID or name defined in the document; without it, cells get single borders.') }).strict(),
   z.object({ op: z.literal('insert_table_row'), row: ref.describe('Ref of any paragraph in the anchor row.'), position: z.enum(['before', 'after']), cells: z.array(text).min(1).max(64).describe('One text per table column.') }).strict(),
   z.object({ op: z.literal('delete_table_row'), row: ref.describe('Ref of any paragraph in the row.') }).strict(),
   z.object({ op: z.literal('merge_cells'), from: ref.describe('Ref of any paragraph in one corner cell.'), to: ref.describe('Ref of any paragraph in the opposite corner cell of the same table.') }).strict(),
-]).superRefine((edit, context) => {
+] as const;
+
+const docxPlainEditSchema = z.discriminatedUnion('op', [...otherDocxEdits, insertParagraphsEdit(insertPlainParagraph)]);
+const docxInputEditSchema = z.discriminatedUnion('op', [...otherDocxEdits, insertParagraphsEdit(insertInputParagraph)]);
+export const docxEditSchema = z.discriminatedUnion('op', [...otherDocxEdits, insertParagraphsEdit(insertParagraph)]).superRefine((edit, context) => {
   if (edit.op === 'insert_section_break' && Number(edit.before !== undefined) + Number(edit.after !== undefined) !== 1) context.addIssue({ code: 'custom', message: 'Supply exactly one before or after paragraph ref.' });
   if (edit.op === 'insert_paragraphs' && Number(edit.before !== undefined) + Number(edit.after !== undefined) !== 1) context.addIssue({ code: 'custom', message: 'Supply exactly one before or after paragraph ref.' });
+  if (edit.op === 'insert_paragraphs') edit.paragraphs.forEach((paragraph, index) => {
+    if ('runs' in paragraph) {
+      if (paragraph.runs.length > 1 && paragraph.runs.some(run => run.text === '')) context.addIssue({ code: 'custom', path: ['paragraphs', index, 'runs'], message: 'Run text can be empty only when it is the only run.' });
+      if (paragraph.runs.reduce((length, run) => length + run.text.length, 0) > 16000) context.addIssue({ code: 'custom', path: ['paragraphs', index, 'runs'], message: 'Paragraph text is at most 16000 characters.' });
+    }
+  });
   if (edit.op === 'set_language') {
     if ([edit.paragraph, edit.match, edit.style, edit.defaults].filter(value => value !== undefined).length !== 1) context.addIssue({ code: 'custom', message: 'Supply exactly one paragraph, match, style or defaults target.' });
     if ([edit.lang, edit.eastAsia, edit.bidi].every(value => value === undefined)) context.addIssue({ code: 'custom', message: 'Supply at least one language slot.' });
@@ -62,10 +93,15 @@ export const docxEditSchema = z.discriminatedUnion('op', [
   if (edit.op === 'set_section' && edit.orientation === undefined && edit.pageWidth === undefined && edit.pageHeight === undefined && !Object.keys(edit.margins ?? {}).length) context.addIssue({ code: 'custom', message: 'Supply at least one section property.' });
 });
 export const docxVersionSchema = z.number().int().nonnegative().describe('version from office_outline, office_grep or docx_read_runs; refresh after each edit.');
-export const createDocxBatchSchema = (maxEdits = 32) => z.object({ version: docxVersionSchema, edits: z.array(docxEditSchema).min(1).max(editLimit(maxEdits)) }).strict();
+const batchOf = <T extends z.ZodType>(edit: T, maxEdits = 32) => z.object({ version: docxVersionSchema, edits: z.array(edit).min(1).max(editLimit(maxEdits)) }).strict();
+const docxPlainBatchSchema = batchOf(docxPlainEditSchema);
+const docxInputBatchSchema = batchOf(docxInputEditSchema);
+export const createDocxBatchSchema = (maxEdits = 32) => batchOf(docxEditSchema, maxEdits);
 export const docxBatchSchema = createDocxBatchSchema();
-export type DocxAgentEdit = z.infer<typeof docxEditSchema>;
-export type DocxAgentBatch = z.infer<typeof docxBatchSchema>;
+export type DocxAgentEdit = z.infer<typeof docxPlainEditSchema>;
+export type DocxAgentBatch = z.infer<typeof docxPlainBatchSchema>;
+export type DocxAgentEditInput = z.infer<typeof docxInputEditSchema>;
+export type DocxAgentBatchInput = z.infer<typeof docxInputBatchSchema>;
 
 /** What one edit did: its target ref, the resolved style, the formatted or commented range, the new comment ID, new paragraph refs, or whether the table went with its last row. */
 export interface DocxEditOutcome {
