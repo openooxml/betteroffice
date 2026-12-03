@@ -86,7 +86,7 @@ test('fills in page order with at most sixteen pages in one read per idle slice'
 test('keeps the unselected range notice stable while adjacent pages load', async () => {
   const f = fixture(40, 11, 1);
   const unselectedRange = { from: 7, to: 40 };
-  const ranges = [{ from: 1, to: 6, pending: true }, unselectedRange];
+  const ranges = [{ from: 1, to: 6, pending: true as const }, unselectedRange];
   expect(f.reads).toEqual([]);
   expectCoverage(f);
   expect(f.snapshot.sections).toEqual([]);
@@ -133,7 +133,7 @@ test('moves the pending range with the selected window and skips a late answer',
   expectCoverage(f);
   expect(f.snapshot.ranges).toEqual([{ from: 1, to: 8 }, { from: 9, to: 11, pending: true }, { from: 12, to: 18 }]);
   f.move(17);
-  const ranges = [{ from: 1, to: 10 }, { from: 11, to: 18, pending: true }];
+  const ranges = [{ from: 1, to: 10 }, { from: 11, to: 18, pending: true as const }];
   expectCoverage(f);
   expect(f.snapshot.ranges).toEqual(ranges);
   expect(f.reads).toHaveLength(1);
