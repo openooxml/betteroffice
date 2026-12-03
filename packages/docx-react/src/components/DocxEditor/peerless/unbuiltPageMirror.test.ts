@@ -186,26 +186,73 @@ test('reads and builds all selected stand-ins when every idle slice times out', 
   expect(f.snapshot.ranges).toEqual([]);
 });
 
-test('timed-out slices wait for blocking to clear before reading or building', async () => {
-  const f = fixture(3);
-  f.setBlocked(true);
-  for (let step = 0; step < 10; step += 1) f.timedOutSlice();
-  expect(f.reads).toEqual([]);
-  expect(f.built).toEqual([]);
+test('reads and builds all selected stand-ins when idle slices keep arriving early with two milliseconds left', async () => {
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    const f = fixture(4, undefined, () => {
+      now += 20;
+      return 5;
+    });
+    const earlySlice = () => {
+      now += 251;
+      f.slice(() => 2, false);
+    };
+    for (let step = 0; step < 4; step += 1) earlySlice();
+    expect(f.reads).toEqual([]);
 
-  f.setBlocked(false);
-  f.timedOutSlice();
-  expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2]]);
-  await f.answer();
+    f.move(0);
+    earlySlice();
+    expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2, 3]]);
+    await f.answer();
 
-  f.setBlocked(true);
-  for (let step = 0; step < 10; step += 1) f.timedOutSlice();
-  expect(f.reads).toHaveLength(1);
-  expect(f.built).toEqual([]);
+    earlySlice();
+    expect(f.built).toEqual([]);
+    for (let step = 0; f.idle.length && step < 5 * f.pages.length; step += 1) earlySlice();
+    expect(f.idle).toHaveLength(0);
+    expect(f.snapshot.sections).toEqual(f.pages.map(({ pageIndex }) => ({ pageIndex, value: `Page ${pageIndex}` })));
+    expect(f.snapshot.ranges).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
-  f.setBlocked(false);
-  f.timedOutSlice();
-  expect(f.built[0]).toBe(0);
+test('forced slices wait for a quiet period after blocking before reading or building', async () => {
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    const f = fixture(3);
+    f.setBlocked(true);
+    f.timedOutSlice();
+    now += 1001;
+    f.timedOutSlice();
+    expect(f.reads).toEqual([]);
+    expect(f.built).toEqual([]);
+
+    f.setBlocked(false);
+    now += 299;
+    f.timedOutSlice();
+    f.slice(() => 2, false);
+    expect(f.reads).toEqual([]);
+    now += 1;
+    f.slice(() => 2, false);
+    expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2]]);
+    await f.answer();
+
+    f.setBlocked(true);
+    f.timedOutSlice();
+    f.setBlocked(false);
+    now += 299;
+    f.timedOutSlice();
+    expect(f.reads).toHaveLength(1);
+    expect(f.built).toEqual([]);
+
+    now += 1;
+    f.timedOutSlice();
+    expect(f.built).toEqual([0, 1, 2]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test('a timed-out slice builds exactly one stand-in when each build exceeds its budget', async () => {
@@ -224,6 +271,26 @@ test('a timed-out slice builds exactly one stand-in when each build exceeds its 
       expect(f.built.slice(before)).toEqual([pageIndex]);
     }
     expect(f.idle).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a forced build defers the next read to a separate slice', async () => {
+  const clock = spyOn(performance, 'now').mockReturnValue(0);
+  try {
+    const f = fixture(17);
+    f.timedOutSlice();
+    const firstBatch = f.pages.slice(0, 16).map(({ pageIndex }) => pageIndex);
+    expect(f.reads.map(({ pages }) => pages)).toEqual([firstBatch]);
+    await f.answer();
+
+    f.timedOutSlice();
+    expect(f.built).toEqual(firstBatch);
+    expect(f.reads).toHaveLength(1);
+
+    f.timedOutSlice();
+    expect(f.reads.map(({ pages }) => pages)).toEqual([firstBatch, [16]]);
   } finally {
     clock.mockRestore();
   }
@@ -388,6 +455,22 @@ test('off publishes once when sections go away and never on later frames', async
   f.frame();
   f.off();
   expect(f.published.slice(published)).toEqual([{ sections: [], ranges: [], nodeCount: 0 }]);
+});
+
+test('requests an idle callback with a timeout', () => {
+  const originalIdle = Object.getOwnPropertyDescriptor(globalThis, 'requestIdleCallback');
+  let idleOptions: IdleRequestOptions | undefined;
+  try {
+    globalThis.requestIdleCallback = (_run, options) => {
+      idleOptions = options;
+      return 1;
+    };
+    scheduleUnbuiltMirrorIdle(() => {});
+    expect(idleOptions).toEqual({ timeout: 1000 });
+  } finally {
+    if (originalIdle) Object.defineProperty(globalThis, 'requestIdleCallback', originalIdle);
+    else Reflect.deleteProperty(globalThis, 'requestIdleCallback');
+  }
 });
 
 test('the timer fallback uses the injected clock and can be cancelled without timer spies', () => {

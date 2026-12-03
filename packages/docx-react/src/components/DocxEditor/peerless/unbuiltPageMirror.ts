@@ -5,6 +5,7 @@ export const UNBUILT_MIRROR_AX_BUDGET = 30_000;
 const READ_PAGES = 16;
 const EDGE_NODES = 5;
 const IDLE_TIMEOUT_MS = 1000;
+const QUIET_MS = 300;
 const TIMED_OUT_BUILD_BUDGET_MS = 8;
 
 export type PageTexts = NonNullable<DocxDocumentReadValues['pageTexts']>;
@@ -52,6 +53,8 @@ export function createUnbuiltPageMirror<T>(options: {
   let disposed = false;
   let inFlight = false;
   let cancel: (() => void) | null = null;
+  let due: number | null = null;
+  let lastBlocked = Number.NEGATIVE_INFINITY;
   let generation = 0;
   let queued: { text: MirrorPageText; record: RecordEntry<T>; generation: number; stamp: MirrorStamp }[] = [];
   let selected = new Set<number>();
@@ -139,18 +142,27 @@ export function createUnbuiltPageMirror<T>(options: {
   };
   const pending = () => [...records.values()].filter((record) => selected.has(record.page.pageIndex) &&
     (record.stale || record.value === undefined)).sort((a, b) => a.page.pageIndex - b.page.pageIndex);
-  const schedule = () => {
-    if (disposed || !enabled || cancel || inFlight || (!queued.length && !pending().length)) return;
+  const hasWork = () => queued.length > 0 || pending().length > 0;
+  const blocked = () => {
+    if (!options.blocked()) return false;
+    lastBlocked = performance.now();
+    return true;
+  };
+  const schedule = (stalledAt?: number) => {
+    if (disposed || !enabled || cancel || inFlight) return;
+    if (!hasWork()) { due = null; return; }
+    if (stalledAt !== undefined) due ??= stalledAt + IDLE_TIMEOUT_MS;
     cancel = options.idle(slice);
   };
   const slice = (deadline: MirrorIdleDeadline) => {
     cancel = null;
     if (disposed || !enabled) return;
-    if (options.blocked()) { schedule(); return; }
-    const timedOut = deadline.didTimeout === true;
-    const buildUntil = timedOut ? performance.now() + TIMED_OUT_BUILD_BUDGET_MS : 0;
+    if (blocked()) { schedule(lastBlocked); return; }
+    const now = performance.now();
+    const forced = now - lastBlocked >= QUIET_MS && (deadline.didTimeout === true || (due !== null && now >= due));
+    const buildUntil = forced ? now + TIMED_OUT_BUILD_BUDGET_MS : 0;
     let built = false;
-    while (queued.length && (timedOut ? !built || performance.now() < buildUntil : deadline.timeRemaining() > 3)) {
+    while (queued.length && (forced ? !built || performance.now() < buildUntil : deadline.timeRemaining() > 3)) {
       const item = queued.shift()!;
       if (!current(item.stamp) || item.record.generation !== item.generation ||
         records.get(item.record.page.id) !== item.record || !selected.has(item.text.pageIndex)) continue;
@@ -160,17 +172,21 @@ export function createUnbuiltPageMirror<T>(options: {
       item.record.stale = false;
       built = true;
     }
-    if (built) refresh();
-    if (!queued.length && (timedOut || deadline.timeRemaining() > 3) && !options.blocked()) {
+    if (built) {
+      due = null;
+      refresh();
+    }
+    if (!queued.length && (forced ? !built : deadline.timeRemaining() > 3) && !blocked()) {
       const batch: RecordEntry<T>[] = [];
       for (const record of pending()) {
-        if (batch.length === READ_PAGES || (!timedOut && deadline.timeRemaining() <= 3)) break;
+        if (batch.length === READ_PAGES || (!forced && deadline.timeRemaining() <= 3)) break;
         batch.push(record);
       }
       if (batch.length) {
         const readStamp = { ...stamp };
         const readIdentity = identity;
         const generations = batch.map((record) => record.generation);
+        due = null;
         inFlight = true;
         void options.query(batch.map((record) => record.page.pageIndex), readStamp).then((answer) => {
           if (disposed || !enabled || identity !== readIdentity || !answer || !current(answer) || !current(readStamp)) return;
@@ -184,7 +200,7 @@ export function createUnbuiltPageMirror<T>(options: {
         });
       }
     }
-    schedule();
+    schedule(built ? undefined : now);
   };
   return {
     resume() { disposed = false; },
@@ -198,6 +214,7 @@ export function createUnbuiltPageMirror<T>(options: {
       enabled = next.enabled;
       if (!enabled) {
         cancel?.(); cancel = null;
+        due = null;
         selected.clear();
         publish({ sections: [], ranges: [], nodeCount: 0 });
         return;
@@ -215,6 +232,7 @@ export function createUnbuiltPageMirror<T>(options: {
         }
       }
       refresh();
+      if (due !== null && !hasWork()) due = null;
       schedule();
     },
     dispose() { disposed = true; cancel?.(); records.clear(); queued = []; },
