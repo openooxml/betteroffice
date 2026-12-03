@@ -120,15 +120,25 @@ pub fn chart_user_shapes(part: &[u8], theme: &Theme) -> Vec<ChartUserShape> {
     parse_chart_user_shapes(&ChartNode::new(&root, &drawing_theme))
 }
 
-/// The `c:userShapes` part a chart part relates to. A chart holds at most one.
-pub(crate) fn chart_user_shapes_path(chart_part: &str, rels: &[u8]) -> Option<String> {
-    let (_, _, target) = parse_relationships(rels)
-        .ok()?
-        .into_iter()
-        .find(|(_, kind, _)| type_is(kind, TYPE_CHART_USER_SHAPES))?;
+/// The `c:userShapes` part named by the chart's `r:id`.
+pub(crate) fn chart_user_shapes_path(
+    chart_part: &str,
+    chart: &[u8],
+    rels: &[u8],
+) -> Option<String> {
+    let root = parse_tree(chart).ok()?;
+    if !root.is(NS_CHART, "chartSpace") {
+        return None;
+    }
+    let id = root
+        .child_elements()
+        .find(|child| child.is(NS_CHART, "userShapes"))?
+        .attribute_ns(NS_RELATIONSHIPS, "id")?;
+    let rels = parse_relationships(rels).ok()?;
+    let target = relationship_target(&rels, id, TYPE_CHART_USER_SHAPES)?;
     Some(resolve_part_name(
         directory_of(chart_part.trim_start_matches('/')),
-        &target,
+        target,
     ))
 }
 
@@ -2164,6 +2174,95 @@ mod tests {
         ChartFill, ChartManualLayout, ChartShapeRun, ChartTextProperties, ChartUserShapeAnchor,
     };
 
+    fn user_shapes_with(content: &str) -> Vec<ChartUserShape> {
+        let part = format!(
+            r#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+              <cdr:relSizeAnchor>
+                <cdr:from><cdr:x>0</cdr:x><cdr:y>0</cdr:y></cdr:from>
+                <cdr:to><cdr:x>1</cdr:x><cdr:y>1</cdr:y></cdr:to>
+                {content}
+              </cdr:relSizeAnchor>
+            </c:userShapes>"#
+        );
+        chart_user_shapes(part.as_bytes(), &Theme::default())
+    }
+
+    #[test]
+    fn user_shape_background_fill_indices_need_a_theme_fill_list() {
+        for index in [1000, 1001] {
+            let shapes = user_shapes_with(&format!(
+                r#"<cdr:sp><cdr:style>
+                  <a:fillRef idx="{index}"><a:schemeClr val="accent1"/></a:fillRef>
+                </cdr:style></cdr:sp>"#
+            ));
+            assert_eq!(shapes.len(), 1);
+            assert_eq!(shapes[0].fill, None);
+        }
+    }
+
+    #[test]
+    fn a_user_shape_group_can_use_only_its_child_transform() {
+        let shapes = user_shapes_with(
+            r#"<cdr:grpSp>
+              <cdr:grpSpPr><a:xfrm>
+                <a:chOff x="100" y="200"/><a:chExt cx="200" cy="100"/>
+              </a:xfrm></cdr:grpSpPr>
+              <cdr:sp><cdr:spPr><a:xfrm>
+                <a:off x="150" y="250"/><a:ext cx="100" cy="25"/>
+              </a:xfrm></cdr:spPr></cdr:sp>
+            </cdr:grpSp>
+            <cdr:grpSp>
+              <cdr:grpSpPr><a:xfrm/></cdr:grpSpPr>
+              <cdr:sp/>
+            </cdr:grpSp>"#,
+        );
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(
+            shapes[0].bounds,
+            Some(ChartManualLayout {
+                x: 0.25,
+                y: 0.5,
+                w: 0.5,
+                h: 0.25,
+            })
+        );
+    }
+
+    #[test]
+    fn user_shape_paragraphs_inherit_list_alignment() {
+        let shapes = user_shapes_with(
+            r#"<cdr:sp><cdr:txBody>
+              <a:lstStyle><a:defPPr algn="l"/><a:lvl1pPr algn="ctr"/></a:lstStyle>
+              <a:p><a:r><a:t>Centered</a:t></a:r></a:p>
+              <a:p><a:pPr algn="r"/><a:r><a:t>Right</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>Left</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#,
+        );
+        let paragraphs = &shapes[0].text.as_ref().unwrap().paragraphs;
+        assert_eq!(paragraphs[0].align.as_deref(), Some("ctr"));
+        assert_eq!(paragraphs[1].align.as_deref(), Some("r"));
+        assert_eq!(paragraphs[2].align.as_deref(), Some("l"));
+    }
+
+    #[test]
+    fn user_shape_paragraphs_inherit_run_properties_for_their_list_level() {
+        let shapes = user_shapes_with(
+            r#"<cdr:sp><cdr:txBody>
+              <a:lstStyle>
+                <a:defPPr><a:defRPr i="1"/></a:defPPr>
+                <a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr>
+                <a:lvl2pPr><a:defRPr sz="900"/></a:lvl2pPr>
+              </a:lstStyle>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>Second level</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#,
+        );
+        let run = &shapes[0].text.as_ref().unwrap().paragraphs[0].runs[0];
+        assert_eq!(run.style.size_pt, Some(9.0));
+        assert_eq!(run.style.italic, Some(true));
+    }
+
     #[test]
     fn user_shapes_read_their_anchors_groups_text_and_theme_colours() {
         let part = br#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
@@ -2288,19 +2387,30 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_finds_its_user_shapes_part_by_relationship_type() {
-        let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-            <Relationship Id="rId1" Target="colors1.xml"
-              Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"/>
+    fn a_user_shapes_reference_requires_a_matching_relationship_type() {
+        let chart = br#"<c:chartSpace
+            xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <c:userShapes rel:id="rId2"/>
+        </c:chartSpace>"#;
+        let rels = br#"<Relationships
+            xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId2" Target="../drawings/drawing2.xml"
-              Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
         </Relationships>"#;
         assert_eq!(
-            chart_user_shapes_path("/xl/charts/chart1.xml", rels).as_deref(),
+            chart_user_shapes_path("/xl/charts/chart1.xml", chart, rels).as_deref(),
             Some("xl/drawings/drawing2.xml")
         );
+        let rels = br#"<Relationships
+            xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Target="../drawings/drawing2.xml"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+            <Relationship Id="rId2" Target="colors1.xml"
+              Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"/>
+        </Relationships>"#;
         assert_eq!(
-            chart_user_shapes_path("xl/charts/chart1.xml", b"<Relationships/>"),
+            chart_user_shapes_path("xl/charts/chart1.xml", chart, rels),
             None
         );
     }

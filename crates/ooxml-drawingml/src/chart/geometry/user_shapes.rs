@@ -185,11 +185,13 @@ fn emit_text<S: PlotSink + ?Sized>(
     rect: PlotRect,
 ) {
     let [left, top, right, bottom] = text.insets_emu.map(|emu| emu / EMU_PER_PIXEL);
+    let (left, w) = inset_axis(left, right, rect.w);
+    let (top, h) = inset_axis(top, bottom, rect.h);
     let inner = PlotRect {
         x: rect.x + left,
         y: rect.y + top,
-        w: (rect.w - left - right).max(0.0),
-        h: (rect.h - top - bottom).max(0.0),
+        w,
+        h,
     };
     let lines = layout_lines(ops, text, inner.w);
     let height: f64 = lines.iter().map(|line| TITLE_LINE_EM * line.size).sum();
@@ -201,7 +203,22 @@ fn emit_text<S: PlotSink + ?Sized>(
     for line in lines {
         let baseline = line_top + TITLE_ASCENT_EM * line.size;
         line_top += TITLE_LINE_EM * line.size;
+        let baseline = if inner.h == 0.0 {
+            baseline.clamp(rect.y, rect.y + rect.h)
+        } else {
+            baseline
+        };
         emit_line(ops, line, inner, baseline);
+    }
+}
+
+/// The leading inset and remaining length after fitting both insets to an axis.
+fn inset_axis(start: f64, end: f64, length: f64) -> (f64, f64) {
+    let total = start + end;
+    if total > length {
+        (length * (start / total), 0.0)
+    } else {
+        (start, length - total)
     }
 }
 
@@ -239,12 +256,16 @@ fn layout_lines<S: PlotSink + ?Sized>(
                     line = Line::new(paragraph_size, align);
                 }
                 for word in segment.split_inclusive(char::is_whitespace) {
-                    let advance = text_advance(ops, word, &style);
-                    let fitted = text_advance(ops, word.trim_end(), &style);
-                    if text.wrap && !line.pieces.is_empty() && line.width + fitted > width {
+                    let trimmed = word.trim_end();
+                    if text.wrap
+                        && !trimmed.is_empty()
+                        && !line.pieces.is_empty()
+                        && line.width + text_advance(ops, trimmed, &style) > width
+                    {
                         lines.push(finish(ops, line));
                         line = Line::new(paragraph_size, align);
                     }
+                    let advance = text_advance(ops, word, &style);
                     line.width += advance;
                     match line.pieces.last_mut() {
                         Some(last) if last.style == style => {
@@ -268,6 +289,21 @@ fn layout_lines<S: PlotSink + ?Sized>(
 /// Sizes the line by its fonts and drops the trailing space it ends on, so it
 /// aligns on its ink.
 fn finish<S: PlotSink + ?Sized>(ops: &mut Emitter<'_, S>, mut line: Line) -> Line {
+    while let Some(last) = line.pieces.last_mut() {
+        let trimmed = last.text.trim_end().len();
+        if trimmed == 0 {
+            line.width -= last.width;
+            line.pieces.pop();
+            continue;
+        }
+        if trimmed < last.text.len() {
+            last.text.truncate(trimmed);
+            let width = text_advance(ops, &last.text, &last.style);
+            line.width -= last.width - width;
+            last.width = width;
+        }
+        break;
+    }
     if let Some(size) = line
         .pieces
         .iter()
@@ -275,15 +311,6 @@ fn finish<S: PlotSink + ?Sized>(ops: &mut Emitter<'_, S>, mut line: Line) -> Lin
         .reduce(f64::max)
     {
         line.size = size;
-    }
-    if let Some(last) = line.pieces.last_mut() {
-        let trimmed = last.text.trim_end().len();
-        if trimmed < last.text.len() {
-            last.text.truncate(trimmed);
-            let width = text_advance(ops, &last.text, &last.style);
-            line.width -= last.width - width;
-            last.width = width;
-        }
     }
     line
 }
@@ -471,6 +498,79 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn default_insets_share_the_width_of_a_narrow_text_box() {
+        let mut shape = text_box(
+            ChartUserShapeAnchor::Absolute {
+                x: 0.5,
+                y: 0.5,
+                cx_emu: 12.0 * EMU_PER_PIXEL,
+                cy_emu: 40.0 * EMU_PER_PIXEL,
+            },
+            "l",
+            "Narrow",
+        );
+        shape.text.as_mut().unwrap().insets_emu = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
+        let ops = plot(&[shape], 400.0, 200.0);
+        let Some(PlotOp::Text { x, .. }) = ops.last() else {
+            panic!("the label is not the last op: {ops:?}");
+        };
+        assert_eq!(*x, 206.0);
+    }
+
+    #[test]
+    fn whitespace_after_an_overlong_word_stays_on_its_line() {
+        for width in [36.0, 60.0] {
+            let note = text_box(
+                ChartUserShapeAnchor::Absolute {
+                    x: 0.0,
+                    y: 0.0,
+                    cx_emu: width * EMU_PER_PIXEL,
+                    cy_emu: 100.0 * EMU_PER_PIXEL,
+                },
+                "l",
+                "Superlongword  next",
+            );
+            let ops = plot(&[note], 400.0, 200.0);
+            let lines = ops
+                .iter()
+                .filter_map(|op| match op {
+                    PlotOp::Text { text, baseline_y, .. } => Some((text.as_str(), *baseline_y)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [("Superlongword", first), ("next", second)] = lines.as_slice() else {
+                panic!("unexpected lines: {lines:?}");
+            };
+            assert!((second - first - TITLE_LINE_EM * 16.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn trailing_whitespace_runs_keep_single_piece_alignment() {
+        let mut shape = text_box(
+            ChartUserShapeAnchor::Relative {
+                x: 0.1,
+                y: 0.5,
+                to_x: 0.6,
+                to_y: 1.0,
+            },
+            "ctr",
+            "Centered ",
+        );
+        let paragraph = &mut shape.text.as_mut().unwrap().paragraphs[0];
+        paragraph.runs.push(ChartShapeRun {
+            text: "  ".to_owned(),
+            style: ChartTextProperties::default(),
+        });
+        let ops = plot(&[shape], 400.0, 200.0);
+        let Some(PlotOp::Text { text, align, .. }) = ops.last() else {
+            panic!("the label is not the last op: {ops:?}");
+        };
+        assert_eq!(text, "Centered");
+        assert_eq!(*align, PlotTextAlign::Center);
     }
 
     #[test]

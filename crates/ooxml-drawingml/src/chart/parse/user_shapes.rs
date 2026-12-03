@@ -78,14 +78,16 @@ fn collect<E: ChartXml>(
                 return;
             };
             for member in element.child_elements() {
-                let placed =
-                    match transform(member, "spPr").or_else(|| transform(member, "grpSpPr")) {
-                        Some(own) => match group_child_bounds(&group, &own, bounds) {
-                            Some(placed) => Some(placed),
-                            None => continue,
-                        },
-                        None => bounds,
-                    };
+                let placement = transform(member, "spPr")
+                    .or_else(|| transform(member, "grpSpPr"))
+                    .and_then(|own| own.off.zip(own.ext));
+                let placed = match placement {
+                    Some((off, ext)) => match group_child_bounds(&group, off, ext, bounds) {
+                        Some(placed) => Some(placed),
+                        None => continue,
+                    },
+                    None => bounds,
+                };
                 collect(member, anchor, placed, depth + 1, shapes);
             }
         }
@@ -95,8 +97,8 @@ fn collect<E: ChartXml>(
 
 /// An `a:xfrm`: offset and extent, plus a group's child offset and extent.
 struct Transform {
-    off: (f64, f64),
-    ext: (f64, f64),
+    off: Option<(f64, f64)>,
+    ext: Option<(f64, f64)>,
     child_off: Option<(f64, f64)>,
     child_ext: Option<(f64, f64)>,
 }
@@ -110,23 +112,27 @@ fn transform<E: ChartXml>(element: &E, properties: &str) -> Option<Transform> {
             parse_number(point.attribute(None, second))?,
         ))
     };
-    Some(Transform {
-        off: pair("off", "x", "y")?,
-        ext: pair("ext", "cx", "cy")?,
+    let transform = Transform {
+        off: pair("off", "x", "y"),
+        ext: pair("ext", "cx", "cy"),
         child_off: pair("chOff", "x", "y"),
         child_ext: pair("chExt", "cx", "cy"),
-    })
+    };
+    (transform.off.zip(transform.ext).is_some()
+        || (properties == "grpSpPr" && transform.child_off.zip(transform.child_ext).is_some()))
+    .then_some(transform)
 }
 
 /// Where `member` sits in the anchor's box: its offset and extent in the
 /// group's child space, mapped onto the box the group itself fills.
 fn group_child_bounds(
     group: &Transform,
-    member: &Transform,
+    (x, y): (f64, f64),
+    (w, h): (f64, f64),
     outer: Option<ChartManualLayout>,
 ) -> Option<ChartManualLayout> {
-    let (child_x, child_y) = group.child_off.unwrap_or(group.off);
-    let (child_w, child_h) = group.child_ext.unwrap_or(group.ext);
+    let (child_x, child_y) = group.child_off.or(group.off)?;
+    let (child_w, child_h) = group.child_ext.or(group.ext)?;
     if child_w <= 0.0 || child_h <= 0.0 {
         return None;
     }
@@ -137,10 +143,10 @@ fn group_child_bounds(
         h: 1.0,
     });
     let placed = ChartManualLayout {
-        x: outer.x + (member.off.0 - child_x) / child_w * outer.w,
-        y: outer.y + (member.off.1 - child_y) / child_h * outer.h,
-        w: member.ext.0 / child_w * outer.w,
-        h: member.ext.1 / child_h * outer.h,
+        x: outer.x + (x - child_x) / child_w * outer.w,
+        y: outer.y + (y - child_y) / child_h * outer.h,
+        w: w / child_w * outer.w,
+        h: h / child_h * outer.h,
     };
     [placed.x, placed.y, placed.w, placed.h]
         .iter()
@@ -175,11 +181,13 @@ fn parse_shape<E: ChartXml>(
     }
 }
 
-/// The colour a `cdr:style` reference paints with. Index 0 of a fill or line
-/// reference means none.
+/// The colour a `cdr:style` reference paints with. Background fill styles need
+/// a theme fill list.
 fn style_color<E: ChartXml>(style: Option<&E>, local: &str) -> Option<String> {
     let reference = child(style?, local)?;
-    if parse_index(reference.attribute(None, "idx")) == Some(0.0) {
+    if parse_index(reference.attribute(None, "idx"))
+        .is_some_and(|index| index == 0.0 || (local == "fillRef" && index >= 1000.0))
+    {
         return None;
     }
     reference.solid_fill_hex()
@@ -197,18 +205,13 @@ fn parse_text_body<E: ChartXml>(body: &E, font_color: Option<String>) -> ChartSh
         color: font_color,
         ..ChartTextProperties::default()
     };
-    let base = child(body, "lstStyle")
-        .and_then(|list| child(list, "lvl1pPr"))
-        .and_then(|level| child(level, "defRPr"))
-        .map_or(base.clone(), |defaults| {
-            shape_run_properties(defaults).over(&base)
-        });
+    let list = child(body, "lstStyle");
     let mut budget = MAX_SHAPE_RUNS;
     ChartShapeText {
         paragraphs: children(body, "p")
             .map_while(|paragraph| {
                 budget = budget.checked_sub(1)?;
-                Some(parse_paragraph(paragraph, &base, &mut budget))
+                Some(parse_paragraph(paragraph, list, &base, &mut budget))
             })
             .collect(),
         anchor: properties
@@ -226,15 +229,32 @@ fn parse_text_body<E: ChartXml>(body: &E, font_color: Option<String>) -> ChartSh
 
 fn parse_paragraph<E: ChartXml>(
     paragraph: &E,
+    list: Option<&E>,
     base: &ChartTextProperties,
     budget: &mut usize,
 ) -> ChartShapeParagraph {
+    const LEVELS: [&str; 9] = [
+        "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr",
+        "lvl9pPr",
+    ];
     let properties = child(paragraph, "pPr");
-    let style = properties
-        .and_then(|properties| child(properties, "defRPr"))
-        .map_or(base.clone(), |defaults| {
-            shape_run_properties(defaults).over(base)
-        });
+    let level = properties
+        .and_then(|properties| properties.attribute(None, "lvl"))
+        .and_then(|level| level.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let defaults = list.and_then(|list| child(list, "defPPr"));
+    let level_properties = list.and_then(|list| child(list, LEVELS.get(level)?));
+    let mut style = base.clone();
+    let mut align = None;
+    for scope in [defaults, level_properties, properties]
+        .into_iter()
+        .flatten()
+    {
+        align = scope.attribute(None, "algn").or(align);
+        if let Some(run) = child(scope, "defRPr") {
+            style = shape_run_properties(run).over(&style);
+        }
+    }
     let mut runs = Vec::new();
     for node in paragraph.child_elements() {
         let text = match node.local_name() {
@@ -257,9 +277,7 @@ fn parse_paragraph<E: ChartXml>(
         _ => style,
     };
     ChartShapeParagraph {
-        align: properties
-            .and_then(|properties| properties.attribute(None, "algn"))
-            .map(str::to_owned),
+        align: align.map(str::to_owned),
         style,
         runs,
     }

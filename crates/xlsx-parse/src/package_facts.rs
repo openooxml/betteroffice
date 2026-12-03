@@ -124,11 +124,11 @@ pub(crate) fn chart_part_indices(package: &PreservedPackage) -> Vec<usize> {
         .collect();
     let mut related = HashSet::new();
     for &index in &indices {
-        let chart = &package.parts[index].0;
-        let rels = relationship_part_path(chart.trim_start_matches('/'));
+        let (path, chart) = &package.parts[index];
+        let rels = relationship_part_path(path.trim_start_matches('/'));
         if let Some(shapes) = package
             .part_bytes(&rels)
-            .and_then(|bytes| chart_user_shapes_path(chart, bytes))
+            .and_then(|bytes| chart_user_shapes_path(path, chart, bytes))
         {
             related.insert(shapes);
             related.insert(rels);
@@ -282,8 +282,9 @@ impl<'a> PackageFactsView<'a> {
 
     /// The `c:userShapes` part the chart part `path` relates to.
     pub fn chart_user_shapes_bytes(&self, path: &str) -> Option<&'a [u8]> {
+        let chart = self.chart_part_bytes(path)?;
         let rels = self.chart_part_bytes(&relationship_part_path(path.trim_start_matches('/')))?;
-        self.chart_part_bytes(&chart_user_shapes_path(path, rels)?)
+        self.chart_part_bytes(&chart_user_shapes_path(path, chart, rels)?)
     }
 
     pub fn chart_part_bytes(&self, path: &str) -> Option<&'a [u8]> {
@@ -461,6 +462,60 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartU
         crate::parse_workbook_with_owned_package(parts)
             .unwrap()
             .package
+    }
+
+    #[test]
+    fn a_chart_without_a_user_shapes_reference_ignores_stale_relationships() {
+        let mut package = package(false, false, true, false);
+        let chart_path = "xl/charts/chart1.xml";
+        let (_, chart) = package
+            .parts
+            .iter_mut()
+            .find(|(path, _)| path == chart_path)
+            .unwrap();
+        *chart = br#"<c:chartSpace
+            xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>"#
+            .to_vec();
+
+        let facts = PackageFacts::from_package(&package);
+        let present = PackageFactsView::from_package(&package);
+        let deferred = PackageFactsView::from_facts(&facts);
+        assert_eq!(present.chart_user_shapes_bytes(chart_path), None);
+        assert_eq!(deferred.chart_user_shapes_bytes(chart_path), None);
+        assert_eq!(deferred.chart_part_bytes("xl/drawings/drawing2.xml"), None);
+    }
+
+    #[test]
+    fn a_chart_keeps_the_user_shapes_part_named_by_its_reference() {
+        let mut package = package(false, false, true, false);
+        let (_, rels) = package
+            .parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/charts/_rels/chart1.xml.rels")
+            .unwrap();
+        *rels = br#"<Relationships
+            xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="stale" Target="../drawings/drawing3.xml"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+            <Relationship Id="shapes" Target="../drawings/drawing2.xml"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+        </Relationships>"#
+            .to_vec();
+        package.parts.push((
+            "xl/drawings/drawing3.xml".to_owned(),
+            br#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+              <c:extLst/>
+            </c:userShapes>"#
+                .to_vec(),
+        ));
+
+        let facts = PackageFacts::from_package(&package);
+        let expected = package.part_bytes("xl/drawings/drawing2.xml").unwrap();
+        let deferred = PackageFactsView::from_facts(&facts);
+        for view in [PackageFactsView::from_package(&package), deferred] {
+            assert_eq!(view.chart_user_shapes_bytes("xl/charts/chart1.xml"), Some(expected));
+        }
+        assert_eq!(deferred.chart_part_bytes("xl/drawings/drawing3.xml"), None);
     }
 
     #[test]
