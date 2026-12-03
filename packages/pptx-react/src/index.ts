@@ -1,5 +1,6 @@
 export type { BundledFontFace } from '@betteroffice/fonts';
 export type { PptxBundledFont } from './bundledFonts';
+export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 export { PptxEditor, PptxWorkerEditorChunkLoadError } from './PptxEditor';
 export type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 export type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';

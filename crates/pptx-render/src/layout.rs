@@ -182,13 +182,16 @@ pub struct FontSubstitution {
     pub requested_family: String,
     pub selected_family: String,
     pub shape_id: String,
+    /// Text runs of the slide drawn with the stand-in.
+    #[serde(default)]
+    pub runs: u32,
 }
 
 /// Collects one `FontSubstitution` per requested family over a slide.
 #[derive(Default)]
 struct SubstitutionLog {
     shape_id: String,
-    seen: HashSet<String>,
+    seen: HashMap<String, usize>,
     entries: Vec<FontSubstitution>,
 }
 
@@ -199,14 +202,19 @@ impl SubstitutionLog {
     }
 
     fn record(&mut self, requested: &str, normalized: &str, selected: &str) {
-        if normalized.is_empty() || self.seen.contains(normalized) {
+        if normalized.is_empty() {
             return;
         }
-        self.seen.insert(normalized.to_owned());
+        if let Some(&index) = self.seen.get(normalized) {
+            self.entries[index].runs = self.entries[index].runs.saturating_add(1);
+            return;
+        }
+        self.seen.insert(normalized.to_owned(), self.entries.len());
         self.entries.push(FontSubstitution {
             requested_family: requested.trim().to_owned(),
             selected_family: selected.to_owned(),
             shape_id: self.shape_id.clone(),
+            runs: 1,
         });
     }
 }

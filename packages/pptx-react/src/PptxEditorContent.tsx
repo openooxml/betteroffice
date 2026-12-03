@@ -358,6 +358,7 @@ const initialStyle: EffectiveTextStyle = {
 export function PptxEditorContent({
   file,
   fonts,
+  fontFamilies,
   clientId,
   collaboration,
   collaborationIdentity,
@@ -2807,6 +2808,7 @@ export function PptxEditorContent({
     baseStyle: initialStyle,
     i18n,
     t,
+    fontFamilies,
     workerMode: backend ? { preparing: !worker?.hydrated, failed: !!worker?.owner.failure || !!backendFailure } : undefined,
     actions: {
       format: applyFormatting,
@@ -2859,6 +2861,7 @@ export function PptxEditorContent({
       t,
       i18n,
       hiddenCommands,
+      fontFamilies?.join('\n'),
     ],
   }, hiddenCommands);
   const presentingRef = useRef(presenting);

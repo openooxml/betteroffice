@@ -4,6 +4,7 @@
 pub use betteroffice_fonts as fonts;
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
+pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
