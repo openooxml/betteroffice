@@ -2683,6 +2683,7 @@ impl PyPresentation {
             background: parse_background(background)?,
             max_shadow_pixels: max_shadow_pixels
                 .unwrap_or_else(|| RenderOptions::default().max_shadow_pixels),
+            fonts: betteroffice_pptx::FontPolicy::Strict,
         };
         let deck = DetachedDeck(&self.presentation);
         py.detach(move || {

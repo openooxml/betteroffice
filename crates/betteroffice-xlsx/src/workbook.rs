@@ -4175,7 +4175,7 @@ impl Workbook {
                 } else {
                     scaled(display_list, options.scale)
                 };
-                self.rasterize_display_list(&display_list, width, height, faces)
+                self.rasterize_display_list(&display_list, width, height, faces, options.fonts)
             }
             crate::PngTarget::Range { sheet, range } => self.render_sheet_with_faces(
                 sheet,
@@ -4203,6 +4203,7 @@ impl Workbook {
         width: u32,
         height: u32,
         faces: Option<&[crate::PngFontFace<'_>]>,
+        policy: betteroffice_fonts::FontPolicy,
     ) -> Result<RenderedPng> {
         let media: Vec<(&str, Vec<u8>)> = display_list
             .commands
@@ -4220,18 +4221,35 @@ impl Workbook {
             .map(|(asset_id, bytes)| (*asset_id, bytes.as_slice()))
             .collect();
         #[cfg(feature = "fonts")]
-        let bytes = match faces {
-            Some(faces) => xlsx_raster::render_png_with_fonts_and_images(
-                display_list,
-                &crate::font::supplied_fonts(display_list, faces)?,
-                &images,
-            ),
-            None => {
-                let fonts = self.raster_fonts(display_list)?;
-                xlsx_raster::render_png_with_fonts_and_images(display_list, fonts.fonts(), &images)
+        let (bytes, substitutions) = match faces {
+            Some(faces) => {
+                let report = crate::font::supplied_report(display_list, faces, policy)?;
+                (
+                    xlsx_raster::render_png_with_fonts_and_images(
+                        display_list,
+                        &crate::font::supplied_fonts(display_list, faces)?,
+                        &images,
+                    ),
+                    report,
+                )
             }
-        }
-        .map_err(Error::Raster)?;
+            None => {
+                let fonts = self.raster_fonts_with(display_list, policy)?;
+                (
+                    xlsx_raster::render_png_with_fonts_and_images(
+                        display_list,
+                        fonts.fonts(),
+                        &images,
+                    ),
+                    fonts.substitutions(),
+                )
+            }
+        };
+        #[cfg(feature = "fonts")]
+        let bytes = bytes.map_err(Error::Raster)?;
+        #[cfg(not(feature = "fonts"))]
+        let substitutions =
+            crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
         let bytes = {
             if let Some(face) = faces.and_then(<[_]>::first) {
@@ -4245,6 +4263,7 @@ impl Workbook {
             bytes,
             width,
             height,
+            substitutions,
         })
     }
 
@@ -4278,7 +4297,7 @@ impl Workbook {
         faces: Option<&[crate::PngFontFace<'_>]>,
     ) -> Result<RenderedPng> {
         let (display_list, width, height) = self.range_png_display_list_for(sheet, options)?;
-        self.rasterize_display_list(&display_list, width, height, faces)
+        self.rasterize_display_list(&display_list, width, height, faces, options.fonts)
     }
 
     #[doc(hidden)]
