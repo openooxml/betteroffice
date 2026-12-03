@@ -117,8 +117,11 @@ pub fn measure_intrinsic_widths(
         indent.validate()?;
     }
     let stops = attrs.and_then(|attrs| attrs.tabs.as_deref()).unwrap_or(&[]);
-    let default_tab_twips =
-        tabs::default_interval_twips(attrs.and_then(|attrs| attrs.default_tab_stop_twips));
+    let default_tab_twips = if request.authoritative_shaping {
+        tabs::default_interval_twips(attrs.and_then(|attrs| attrs.default_tab_stop_twips))
+    } else {
+        tabs::DEFAULT_TAB_INTERVAL_TWIPS
+    };
     input::validate_tabs(stops)?;
     let left = indent.and_then(|indent| indent.left).unwrap_or(0.0);
     let right = indent.and_then(|indent| indent.right).unwrap_or(0.0);

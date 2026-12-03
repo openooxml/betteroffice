@@ -57,11 +57,20 @@ fn measure(runs: Value, max_width: f64) -> Result<Value, String> {
 }
 
 fn measure_with(block: Value, max_width: f64) -> Result<Value, String> {
+    measure_with_shaping(block, max_width, false)
+}
+
+fn measure_with_shaping(
+    block: Value,
+    max_width: f64,
+    authoritative_shaping: bool,
+) -> Result<Value, String> {
     let input = json!({
         "block": block,
         "maxWidth": max_width,
         "fontChains": { "liberation sans|0|0": [0] },
-        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" },
+        "authoritativeShaping": authoritative_shaping
     });
     let out = measure_paragraph_json(&store(), &input.to_string())?;
     Ok(serde_json::from_str(&out).expect("output is valid JSON"))
@@ -4208,7 +4217,7 @@ fn default_tab_stops_follow_the_document_interval() {
         if let Some(twips) = interval {
             attrs["defaultTabStopTwips"] = json!(twips);
         }
-        let measured = measure_with(
+        let measured = measure_with_shaping(
             json!({
                 "kind": "paragraph",
                 "runs": [
@@ -4219,12 +4228,30 @@ fn default_tab_stops_follow_the_document_interval() {
                 "attrs": attrs
             }),
             400.0,
+            true,
         )
         .unwrap();
         approx(
             measured["lines"][0]["width"].as_f64().unwrap(),
             expected_stop + W0,
             &format!("tab with interval {interval:?}"),
+        );
+    }
+}
+
+#[test]
+fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() {
+    let block = json!({
+        "kind": "paragraph",
+        "runs": [{ "kind": "tab" }, { "kind": "text", "text": "0" }],
+        "attrs": { "defaultTabStopTwips": 360.0 }
+    });
+    for (authoritative_shaping, stride) in [(false, 48.0), (true, 24.0)] {
+        let measured = measure_with_shaping(block.clone(), 400.0, authoritative_shaping).unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            stride + W0,
+            &format!("line width with authoritativeShaping={authoritative_shaping}"),
         );
     }
 }
