@@ -208,7 +208,6 @@ export function createUnbuiltPageMirror<T>(options: {
       if (disposed) return;
       if (identity !== next.identity || !next.enabled) { records.clear(); queued = []; due = null; }
       if (next.frameEpoch !== stamp.frameEpoch || next.layoutRevision !== stamp.layoutRevision) lastBlocked = performance.now();
-      else blocked();
       identity = next.identity;
       stamp = { frameEpoch: next.frameEpoch, layoutRevision: next.layoutRevision };
       pages = next.pages;
