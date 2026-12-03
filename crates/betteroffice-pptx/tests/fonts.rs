@@ -555,7 +555,12 @@ fn styles_with_different_stand_ins_report_each_drawn_family_and_reason() {
     assert_eq!(
         reports,
         [
-            ("Segoe UI", "Selawik", SubstitutionReason::MetricCompatible, 1),
+            (
+                "Segoe UI",
+                "Selawik",
+                SubstitutionReason::MetricCompatible,
+                1
+            ),
             ("Segoe UI", "Carlito", SubstitutionReason::Fallback, 1),
         ]
     );
