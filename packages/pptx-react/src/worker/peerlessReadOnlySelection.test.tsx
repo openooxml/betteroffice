@@ -1,9 +1,9 @@
 import { deck, open, replyControl } from './peerlessTestHarness';
-import { expect, spyOn, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { PptxAsyncEditorProps } from '../PptxEditor';
 import { definePptxPlugin } from '../plugins/definePptxPlugin';
-import type { PptxPluginContext } from '../plugins/types';
+import type { PptxPluginContext, PptxPluginSelection } from '../plugins/types';
 import { peerlessKnownState, peerlessSelectionInTableCell, type PeerlessViewStore } from './peerlessViewStore';
 import { peerlessViewStoreFactory } from './usePeerlessPresentation';
 const { act, createEvent, fireEvent, waitFor } = await import('@testing-library/react');
@@ -37,13 +37,81 @@ test('readOnlySelection={false} blocks selecting while slide navigation keeps wo
   await waitFor(() => expect(value.client.state.activeSlideId).toBe(value.client.state.slides[1]!.id));
 });
 
-test('read-only editors keep selection by default', async () => {
-  const value = await open({ readOnly: true });
-  act(() => {
-    fireEvent.pointerDown(value.canvas, value.point());
-    fireEvent.pointerUp(value.stage, value.point());
+for (const readOnly of [true, false]) {
+  const mode = readOnly ? 'read-only' : 'editable';
+
+  test(`${mode} text click preserves selection and shows the appropriate cues`, async () => {
+    const value = await open({ readOnly });
+    const line = value.box.lines[0]!;
+    const stop = line.caretStops[1]!;
+    const point = value.point(stop.x, line.y + line.height / 2);
+    act(() => { fireEvent.pointerMove(value.canvas, { ...point, buttons: 0 }); });
+    expect(value.canvas.style.cursor).toBe('text');
+    await act(async () => {
+      fireEvent.pointerDown(value.canvas, point);
+      fireEvent.pointerUp(value.stage, point);
+      await value.api.flushPendingInput();
+    });
+    expect(value.client.state.selection).toMatchObject({ storyId: value.box.storyId, anchor: stop.position, focus: stop.position });
+    if (readOnly) {
+      expect(value.view.queryByTestId('pptx-caret')).toBeNull();
+      expect(value.view.queryByTestId('pptx-text-edit-outline')).toBeNull();
+    } else {
+      expect(value.view.getByTestId('pptx-caret')).toBeDefined();
+      expect(value.view.getByTestId('pptx-text-edit-outline')).toBeDefined();
+    }
   });
-  await waitFor(() => expect(value.client.state.selection).not.toBeNull());
+
+  test(`${mode} shape click reports selection to plugins and shows the appropriate cues`, async () => {
+    const changed = mock((_selection: PptxPluginSelection) => {});
+    const plugin = definePptxPlugin({ id: 'shape-selection', createState: () => null, onEvent(_context, event) {
+      if (event.type === 'selection-change') changed(event.selection);
+    } });
+    const value = await open({ readOnly, plugins: [plugin] });
+    const point = value.point();
+    const cursor = readOnly ? 'default' : 'move';
+    act(() => { fireEvent.pointerMove(value.canvas, { ...point, buttons: 0 }); });
+    expect(value.canvas.style.cursor).toBe(cursor);
+    act(() => { fireEvent.pointerDown(value.canvas, point); });
+    expect(value.stage.style.cursor).toBe(cursor);
+    expect(value.canvas.style.cursor).toBe(cursor);
+    act(() => { fireEvent.pointerUp(value.stage, point); });
+    await waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({
+      target: { kind: 'shape', shapeId: value.box.shapeId },
+    })));
+    expect(value.client.state.selection).toMatchObject({ kind: 'object', shapeId: value.box.shapeId });
+    if (readOnly) expect(value.view.queryByTestId('pptx-shape-selection')).toBeNull();
+    else expect(value.view.getByTestId('pptx-shape-selection')).toBeDefined();
+  });
+}
+
+test('dragging over read-only text preserves the range highlight and copies its text', async () => {
+  const value = await openWithStore({ readOnly: true });
+  const line = value.box.lines[0]!;
+  const point = (index: number) => value.point(line.caretStops[index]!.x, line.y + line.height / 2);
+  act(() => { fireEvent.pointerDown(value.canvas, point(1)); });
+  await waitFor(() => expect(value.client.state.selection).toMatchObject({ anchor: 1, focus: 1 }));
+  await act(async () => {
+    fireEvent.pointerMove(value.stage, { ...point(5), buttons: 1 });
+    fireEvent.pointerUp(value.stage, point(5));
+    await value.api.flushPendingInput();
+  });
+  expect(value.store.getSnapshot().selection).toMatchObject({ anchor: 1, focus: 5 });
+  expect(value.store.getSnapshot().selectionRects.length).toBeGreaterThan(0);
+
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const write = mock(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } });
+  try {
+    const input = value.view.getByLabelText('Slide text');
+    await act(async () => { fireEvent.keyDown(input, { key: 'c', ctrlKey: true }); });
+    await waitFor(() => expect(write).toHaveBeenCalledWith('lpha'));
+  } finally {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+  expect(value.view.queryByTestId('pptx-caret')).toBeNull();
+  expect(value.view.queryByTestId('pptx-text-edit-outline')).toBeNull();
 });
 
 test('readOnlySelection={false} blocks API and plugin selection and leaves Shift+Arrow and Tab unhandled', async () => {
@@ -225,12 +293,21 @@ test('turning readOnlySelection off drops a queued drag move', async () => {
   expect(value.commands.filter((command) => command.kind === 'selectAtPoint')).toHaveLength(2);
 });
 
-test('turning readOnlySelection off resets the hover cursor', async () => {
-  const options: Partial<PptxAsyncEditorProps> = { readOnly: true };
+test('mode changes clear stale shape and text cursors', async () => {
+  const options: Partial<PptxAsyncEditorProps> = { readOnly: false };
   const value = await open(options);
-  act(() => { fireEvent.pointerMove(value.stage, value.point()); });
-  expect(value.canvas.style.cursor).not.toBe('default');
+  const line = value.box.lines[0]!;
+  const textPoint = value.point(line.caretStops[1]!.x, line.y + line.height / 2);
+  act(() => { fireEvent.pointerMove(value.stage, { ...value.point(), buttons: 0 }); });
+  expect(value.canvas.style.cursor).toBe('move');
+  act(() => { value.view.rerender(value.ui(true)); });
+  expect(value.canvas.style.cursor).toBe('default');
+  act(() => { fireEvent.pointerMove(value.stage, { ...textPoint, buttons: 0 }); });
+  expect(value.canvas.style.cursor).toBe('text');
   options.readOnlySelection = false;
-  act(() => { value.view.rerender(value.ui()); });
-  await waitFor(() => expect(value.canvas.style.cursor).toBe('default'));
+  act(() => { value.view.rerender(value.ui(true)); });
+  expect(value.canvas.style.cursor).toBe('default');
+  act(() => { fireEvent.pointerMove(value.stage, { ...textPoint, buttons: 0 }); });
+  expect(value.canvas.style.cursor).toBe('default');
+  await act(async () => { await value.api.flushPendingInput(); });
 });
