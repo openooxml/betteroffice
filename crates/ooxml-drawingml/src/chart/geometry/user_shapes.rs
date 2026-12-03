@@ -200,14 +200,13 @@ fn emit_text<S: PlotSink + ?Sized>(
         Some("b") => inner.y + inner.h - height,
         _ => inner.y,
     };
+    if let Some(first) = lines.first().filter(|_| inner.h == 0.0) {
+        let baseline = line_top + TITLE_ASCENT_EM * first.size;
+        line_top += baseline.clamp(rect.y, rect.y + rect.h) - baseline;
+    }
     for line in lines {
         let baseline = line_top + TITLE_ASCENT_EM * line.size;
         line_top += TITLE_LINE_EM * line.size;
-        let baseline = if inner.h == 0.0 {
-            baseline.clamp(rect.y, rect.y + rect.h)
-        } else {
-            baseline
-        };
         emit_line(ops, line, inner, baseline);
     }
 }
@@ -289,6 +288,14 @@ fn layout_lines<S: PlotSink + ?Sized>(
 /// Sizes the line by its fonts and drops the trailing space it ends on, so it
 /// aligns on its ink.
 fn finish<S: PlotSink + ?Sized>(ops: &mut Emitter<'_, S>, mut line: Line) -> Line {
+    if let Some(size) = line
+        .pieces
+        .iter()
+        .map(|piece| piece.style.font.size_px)
+        .reduce(f64::max)
+    {
+        line.size = size;
+    }
     while let Some(last) = line.pieces.last_mut() {
         let trimmed = last.text.trim_end().len();
         if trimmed == 0 {
@@ -303,14 +310,6 @@ fn finish<S: PlotSink + ?Sized>(ops: &mut Emitter<'_, S>, mut line: Line) -> Lin
             last.width = width;
         }
         break;
-    }
-    if let Some(size) = line
-        .pieces
-        .iter()
-        .map(|piece| piece.style.font.size_px)
-        .reduce(f64::max)
-    {
-        line.size = size;
     }
     line
 }
@@ -617,5 +616,78 @@ mod tests {
                 "{x} + {width}"
             );
         }
+    }
+
+    fn baselines(ops: &[PlotOp]) -> Vec<(&str, f64)> {
+        ops.iter()
+            .filter_map(|op| match op {
+                PlotOp::Text { text, baseline_y, .. } => Some((text.as_str(), *baseline_y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_of_a_box_without_inner_height_keep_their_spacing() {
+        let mut note = text_box(
+            ChartUserShapeAnchor::Relative {
+                x: 0.0,
+                y: 0.0,
+                to_x: 0.25,
+                to_y: 0.05,
+            },
+            "l",
+            "alpha beta gamma delta",
+        );
+        let text = note.text.as_mut().unwrap();
+        text.insets_emu = [0.0, 100_000.0, 0.0, 100_000.0];
+        text.anchor = Some("t".to_owned());
+        let ops = plot(&[note], 400.0, 200.0);
+        let lines = baselines(&ops);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert!(lines.iter().all(|line| line.1.is_finite()), "{lines:?}");
+        for pair in lines.windows(2) {
+            assert!(pair[1].1 > pair[0].1, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_blank_line_keeps_the_height_of_its_whitespace_run() {
+        let below = |size_pt: f64| {
+            let mut note = text_box(
+                ChartUserShapeAnchor::Relative {
+                    x: 0.0,
+                    y: 0.0,
+                    to_x: 1.0,
+                    to_y: 1.0,
+                },
+                "l",
+                "Below",
+            );
+            let text = note.text.as_mut().unwrap();
+            text.anchor = Some("t".to_owned());
+            text.paragraphs.insert(
+                0,
+                ChartShapeParagraph {
+                    align: None,
+                    style: ChartTextProperties::default(),
+                    runs: vec![ChartShapeRun {
+                        text: "   ".to_owned(),
+                        style: ChartTextProperties {
+                            size_pt: Some(size_pt),
+                            ..ChartTextProperties::default()
+                        },
+                    }],
+                },
+            );
+            let ops = plot(&[note], 400.0, 200.0);
+            let lines = baselines(&ops);
+            lines
+                .iter()
+                .find(|line| line.0 == "Below")
+                .map(|line| line.1)
+                .unwrap()
+        };
+        assert!(below(24.0) > below(12.0) + 10.0);
     }
 }

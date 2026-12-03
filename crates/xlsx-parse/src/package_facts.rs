@@ -513,7 +513,10 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartU
         let expected = package.part_bytes("xl/drawings/drawing2.xml").unwrap();
         let deferred = PackageFactsView::from_facts(&facts);
         for view in [PackageFactsView::from_package(&package), deferred] {
-            assert_eq!(view.chart_user_shapes_bytes("xl/charts/chart1.xml"), Some(expected));
+            assert_eq!(
+                view.chart_user_shapes_bytes("xl/charts/chart1.xml"),
+                Some(expected)
+            );
         }
         assert_eq!(deferred.chart_part_bytes("xl/drawings/drawing3.xml"), None);
     }
