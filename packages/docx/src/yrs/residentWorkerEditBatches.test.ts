@@ -441,8 +441,9 @@ test('ASCII worker proposals refresh character requirements and Unicode proposal
   expect(updated).not.toBe(requirementsJson);
   const previous = JSON.parse(requirementsJson) as ResidentFontRequirement[];
   const requirements = JSON.parse(updated) as ResidentFontRequirement[];
-  expect(requirements.map(({ characterBits: _bits, ...requirement }) => requirement))
-    .toEqual(previous.map(({ characterBits: _bits, ...requirement }) => requirement));
+  type Counted = ResidentFontRequirement & { runs?: number };
+  const identity = ({ characterBits: _bits, runs: _runs, ...requirement }: Counted) => requirement;
+  expect(requirements.map(identity)).toEqual(previous.map(identity));
   expect(fontRequirementCharacters(requirements[0]!)).toEqual(expect.arrayContaining([...'First']));
   clientVersion = ascii.mirror.version;
   const unicode = await propose('unicode', '00000002', 'Beta', '漢字');

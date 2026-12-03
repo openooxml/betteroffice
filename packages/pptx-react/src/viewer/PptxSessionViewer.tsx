@@ -12,7 +12,7 @@ import { PptxCommandContext } from '../commands/PptxCommandProvider';
 import type { PptxCommandArgs, PptxCommandResult } from '../commands/types';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { CLIPBOARD_IDS } from '../commands/shortcutKeys';
-import { EditorChromeContext } from '../components/EditorToolbarContext';
+import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../components/EditorToolbarContext';
 import type { PptxZoom } from '../components/toolbarTypes';
 import { useTranslation } from '../i18n';
 import { currentContext } from './sessionPaint';
@@ -29,12 +29,13 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
   const [zoom, setZoom] = useState<PptxZoom>('fit');
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [dpr, setDpr] = useState(devicePixelRatio);
+  const hiddenCommands = useHiddenToolbarCommands(props.hiddenToolbarCommands);
   const focus = useCallback(() => stageRef.current?.focus(), []);
   const { run, loading, error, notes, reportError } = useSessionPresentation(props, commands.store, focus);
   const frame = run?.current ? run.frame(run.active) : undefined;
   const navigation = run?.navigation;
-  const latest = useRef({ run, props, zoom, loading, t, reportError });
-  latest.current = { run, props, zoom, loading, t, reportError };
+  const latest = useRef({ run, props, zoom, loading, t, reportError, hiddenCommands });
+  latest.current = { run, props, zoom, loading, t, reportError, hiddenCommands };
   const pendingSave = useRef<{ run: ViewerSession; promise: Promise<PptxCommandResult> } | null>(null);
 
   const binding = useMemo<PptxCommandBinding>(() => ({
@@ -81,7 +82,8 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
     capture: () => latest.current.run?.current ? { generation: 0, viewer: latest.current.run } : null,
     resume: (origin) => 'viewer' in origin && origin.viewer === latest.current.run &&
       latest.current.run?.current ? null : 'document-replaced',
-    chrome: () => ({ i18n: latest.current.props.i18n }), focusEditor: focus,
+    chrome: () => ({ i18n: latest.current.props.i18n, hiddenToolbarCommands: latest.current.hiddenCommands }),
+    focusEditor: focus,
   }), [focus]);
   useLayoutEffect(() => {
     commands.attach(binding);
@@ -164,7 +166,9 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
         {props.showToolbar !== false && props.toolbar != null ? (
           <div style={styles.toolbarShell}>
             <EditorChromeContext.Provider value>
-              <div style={{ flex: '1 1 auto', minWidth: 0 }}>{props.toolbar}</div>
+              <HiddenToolbarCommandsContext.Provider value={hiddenCommands}>
+                <div style={{ flex: '1 1 auto', minWidth: 0 }}>{props.toolbar}</div>
+              </HiddenToolbarCommandsContext.Provider>
             </EditorChromeContext.Provider>
           </div>
         ) : null}

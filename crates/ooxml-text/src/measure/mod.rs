@@ -68,9 +68,10 @@
 //!
 //! # Tabs, fields, images, list markers
 //!
-//! Tab widths resolve against the 720-twip grid overlaid with the
-//! paragraph's declared stops; `end` and `center` stops subtract the width
-//! of the runs that follow the tab. Field runs measure their `fallback`
+//! Tab widths resolve against the `w:defaultTabStop` grid (defaulting to
+//! 720 twips) overlaid with the paragraph's declared stops; `end` and `center`
+//! stops subtract the width of the runs that follow the tab. Field runs measure
+//! their `fallback`
 //! text (`"1"` when absent or empty) at the run's family, size, bold and
 //! italic, with no caps and no letter spacing.
 //!
@@ -141,6 +142,7 @@ pub use packed_glyphs::{
     GlyphRunHead, GlyphRunWriter, MeasuredGlyph, MeasuredGlyphRun, pack_glyph_runs,
     unpack_glyph_runs,
 };
+pub use prepare::run_character_faces;
 
 use crate::font_store::{FontId, FontStore};
 
@@ -502,6 +504,11 @@ pub fn measure_paragraph_typed(
         mark_font,
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
+        default_tab_twips: if request.authoritative_shaping {
+            tabs::default_interval_twips(attrs.and_then(|a| a.default_tab_stop_twips))
+        } else {
+            tabs::DEFAULT_TAB_INTERVAL_TWIPS
+        },
         indent_left_px: insets.left,
         first_line_offset_px: insets.first_line_offset + marker_advance,
         zones,

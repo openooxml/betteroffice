@@ -19,7 +19,8 @@ import { peerlessPluginDocument } from './peerlessPluginDocument';
 
 export function usePeerlessPluginHost(run: PeerlessPresentation | null, commands: PptxCommandStore,
   canvas: RefObject<HTMLCanvasElement | null>, api: RefObject<PptxAsyncEditorApi | null>,
-  props: PptxEditorPluginProps & { readOnly?: boolean }, reviewing: boolean, stage: RefObject<HTMLDivElement | null>) {
+  props: PptxEditorPluginProps & { readOnly?: boolean }, reviewing: boolean, stage: RefObject<HTMLDivElement | null>,
+  allowsSelection: () => boolean) {
   const { t, lang } = useTranslation();
   const latest = useRef({ commands, t, reviewing });
   latest.current = { commands, t, reviewing };
@@ -33,8 +34,8 @@ export function usePeerlessPluginHost(run: PeerlessPresentation | null, commands
   }, (invocation, grant, store) => {
     const current = binding.current!;
     return peerlessPluginClients(invocation, current.run, () => api.current, grant, store,
-      (intent) => current.document.dispatch(invocation, intent));
-  }), [api]);
+      (intent) => current.document.dispatch(invocation, intent), allowsSelection);
+  }), [api, allowsSelection]);
 
   const locale = resolvedLocale(lang);
   useLayoutEffect(() => { host.localeChanged(locale); }, [host, locale]);

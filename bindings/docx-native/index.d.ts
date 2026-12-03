@@ -68,7 +68,8 @@ export declare class EditSession {
   display_range_rects_region_json(region: string, partId: string, from: number, to: number): string
   display_range_rects_batch(region: string, partId: string, ranges: Float64Array): Float64Array
   outline_glyph_json(fontId: number, glyphId: number, syntheticBold?: boolean | undefined | null): string
-  echo_glyph_set_json(fontId: number, size: number, kern: boolean, alphabet: string): string
+  echo_faces_json(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined
+  echo_glyph_set_json(fontId: number, size: number, kern: boolean, alphabet: string, language?: string | undefined | null, known?: number | undefined | null): string
   accept_change(targetJson: string): string
   add_comment(rangesJson: string, author: string, date: string, bodyJson: string): string
   add_undo_boundary(): void
@@ -109,6 +110,7 @@ export declare class EditSession {
   document_properties_json(): string
   drain_update_event(): Uint8Array
   edit_text_resident(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text?: string | undefined | null): string
+  edit_text_resident_marked(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text: string, deltaJson: string): string | undefined
   encode_diff_chunks(remoteStateVector: Uint8Array, maxChunkBytes: number): Array<any>
   encode_diff(remoteStateVector: Uint8Array): Uint8Array
   /** @internal */

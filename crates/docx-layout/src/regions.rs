@@ -1382,6 +1382,80 @@ mod tests {
         }
     }
 
+    /// A body line taller than one row is centered in its two snapped rows.
+    #[test]
+    fn body_line_baseline_is_centered_in_two_grid_rows() {
+        use crate::display_list::Primitive;
+        use crate::measure_blocks::measure_block;
+        use crate::paragraph_spacing::resolve_doc_grid_pitch;
+        use crate::types::{BlockExtent, Fragment, MeasuredBlock};
+
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let font = crate::register_measure_font_bytes(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let config = MeasurementConfig {
+            font_chains: BTreeMap::from([("liberation sans|0|0".to_owned(), vec![font])]),
+            defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 24}),
+            ..Default::default()
+        };
+        let regions = DocumentRegions {
+            sections: vec![RegionSection {
+                properties: Some(AuthoredSectionProperties {
+                    doc_grid: Some(json!({"type": "lines", "linePitch": 360})),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "grid-body", "pmStart": 0, "pmEnd": 6,
+            "runs": [{"kind": "text", "text": "Grid", "fontSize": 24, "pmStart": 1, "pmEnd": 5}]
+        }))
+        .unwrap();
+        let BlockExtent::Paragraph(content) = measure_block(&mut block, 624.0, &config).unwrap()
+        else {
+            panic!("expected a paragraph extent");
+        };
+        let [content_line] = content.lines.as_slice() else {
+            panic!("expected one content line");
+        };
+        let pitch = regions.doc_grid_snap_pitch_px(0).unwrap();
+        let snapped_height = 2.0 * pitch;
+        assert!(pitch < content_line.line_height && content_line.line_height < snapped_height);
+
+        resolve_doc_grid_pitch(&mut block, Some(pitch));
+        let measure = measure_block(&mut block, 624.0, &config).unwrap();
+        let mut input = Input {
+            measured: vec![MeasuredBlock { block, measure }],
+            options: Default::default(),
+        };
+        apply_section_geometry(&mut input, &regions);
+        let mut layout = crate::compute_layout_input(&mut input).unwrap();
+        apply_document_regions(&mut layout, &regions);
+        let [Fragment::Paragraph(fragment)] = layout.pages[0].fragments.as_slice() else {
+            panic!("expected one body paragraph fragment");
+        };
+        assert_eq!((fragment.from_line, fragment.to_line), (0, 1));
+        assert!((fragment.height - snapped_height).abs() < 0.001);
+
+        let display = crate::build_display_list(&input, &layout).unwrap();
+        let baseline = display.pages[0]
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                Primitive::Text(run) if run.text == "Grid" => run.baseline_y.as_f64(),
+                _ => None,
+            })
+            .expect("expected body text baseline");
+        let expected = content_line.ascent + (snapped_height - content_line.line_height) / 2.0;
+        let offset = baseline - fragment.y;
+        assert!((offset - expected).abs() < 0.001, "{offset} != {expected}");
+    }
+
     fn restart_parity_input(
         headers: bool,
         restart: Option<u64>,

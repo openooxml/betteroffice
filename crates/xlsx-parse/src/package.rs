@@ -354,6 +354,20 @@ impl PreservedPackage {
         crate::write::preserved_fragment_failures(wb, self, origins)
     }
 
+    /// Whether the comments and data validations the package keeps move with the row and
+    /// column edits `axes` records for `wb`'s sheets, mapped by `origins`. An error names what
+    /// a save could not place: an extension validation group with every cell deleted, a range a
+    /// track move splits, or markup that does not read.
+    #[doc(hidden)]
+    pub fn annotations_follow(
+        &self,
+        wb: &Workbook,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<bool, ParseError> {
+        crate::write::annotations_follow(wb, self, origins, axes)
+    }
+
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
     /// would strand.
     #[doc(hidden)]
@@ -768,6 +782,14 @@ impl PreservedPackage {
     /// A declaration that cannot be read allows nothing.
     #[doc(hidden)]
     pub fn source_sheet_allows_format_cells(&self, index: usize) -> bool {
+        self.source_sheet_protection_allows(index, "formatCells")
+    }
+
+    /// Whether a protected source sheet still allows `action`, a `sheetProtection` attribute
+    /// such as `insertRows` that locks the action unless it reads `0`. A declaration that cannot
+    /// be read allows nothing.
+    #[doc(hidden)]
+    pub fn source_sheet_protection_allows(&self, index: usize, action: &str) -> bool {
         self.source_sheet_is_protected(index)
             && self
                 .sheets
@@ -776,7 +798,7 @@ impl PreservedPackage {
                 .and_then(|protection| attributes_from_fragment(&protection.bytes).ok())
                 .is_some_and(|attributes| {
                     attributes.iter().any(|attribute| {
-                        attribute.local_name() == "formatCells"
+                        attribute.local_name() == action
                             && matches!(attribute.value.as_str(), "0" | "false")
                     })
                 })

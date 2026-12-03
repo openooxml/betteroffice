@@ -59,6 +59,7 @@ pub mod embolden;
 pub mod family_metrics;
 pub mod font_store;
 pub mod line_break;
+pub mod math;
 pub mod measure;
 pub mod outline;
 mod scripts;
@@ -79,7 +80,9 @@ pub use bidi::{
 pub use caps::{
     BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
 };
-pub use echo::{EchoGlyphSet, echo_glyph_set};
+pub use echo::{
+    EchoGlyphSet, echo_glyph_set, echo_glyph_set_extending, echo_glyph_set_with_language,
+};
 pub use embolden::embolden_glyph_outline;
 pub use font_store::{
     FontError, FontId, FontMetrics, FontStore, OutlineUpdateError, RequestedLineMetrics,
