@@ -381,6 +381,101 @@ fn paints_runs(command: &crate::DrawCmd) -> bool {
     matches!(command, crate::DrawCmd::Text { runs, .. } if !runs.is_empty())
 }
 
+fn calibri_print_metrics() -> crate::PrintMetrics {
+    crate::PrintMetrics {
+        dpi: 72.0,
+        max_digit_width: 6.0,
+        default_row_height_pt: 12.0,
+        default_column_width: None,
+        font_size_pt: 11.0,
+        font_family: "Calibri".into(),
+        font_ascent: 10.0,
+        font_descent: 3.0,
+    }
+}
+
+fn with_calibri_normal(styles: Vec<u8>) -> Vec<u8> {
+    String::from_utf8(styles)
+        .unwrap()
+        .replace("Arial", "Calibri")
+        .replace(
+            "<cellXfs",
+            r#"<cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs><cellXfs"#,
+        )
+        .replace(
+            "</cellXfs>",
+            r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#,
+        )
+        .into_bytes()
+}
+
+#[test]
+fn snapshot_print_keeps_main_row_heights_and_leaves_source_deferred() {
+    let metrics = calibri_print_metrics();
+    let sheet = SheetId(0);
+    let range = CellRange::parse_a1("A1:C1").unwrap();
+    let png_options = crate::RenderOptions {
+        range: Some(range),
+        ..Default::default()
+    };
+    let default_row = CellRange::parse_a1("A8").unwrap();
+    for (page_setup, custom_pt, default_pt) in
+        [("", 93.0, 11.0), (r#"<pageSetup scale="85"/>"#, 99.0, 12.0)]
+    {
+        let mut parts = ooxml_opc::unzip_parts(&rich_text_source()).unwrap();
+        for (path, bytes) in &mut parts {
+            if path == "xl/styles.xml" {
+                *bytes = with_calibri_normal(std::mem::take(bytes));
+            } else if path == "xl/worksheets/sheet1.xml" {
+                *bytes = String::from_utf8(std::mem::take(bytes))
+                    .unwrap()
+                    .replace(
+                        r#"<row r="1">"#,
+                        r#"<row r="1" ht="99.95" customHeight="1">"#,
+                    )
+                    .replace(r#"defaultRowHeight="15""#, r#"defaultRowHeight="12""#)
+                    .replace("</worksheet>", &format!("{page_setup}</worksheet>"))
+                    .into_bytes();
+            }
+        }
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let peer = hydrate(&workbook, budgets()[0]);
+        let parses = crate::snapshot::package::rebuild_count();
+        let viewport = rich_text_viewport();
+        let screen = peer.display_list_for(sheet, &viewport).unwrap();
+        let png = peer
+            .range_png_display_list_for(sheet, &png_options)
+            .unwrap();
+        assert!(!screen.commands.iter().any(paints_runs));
+        let ordinary = workbook
+            .print_display_list(sheet, range, &metrics, false)
+            .unwrap();
+        let deferred = peer
+            .print_display_list(sheet, range, &metrics, false)
+            .unwrap();
+        assert_eq!(
+            ordinary.height,
+            xlsx_render::geometry::row_pt_to_px(custom_pt)
+        );
+        assert_eq!(deferred.height, xlsx_render::geometry::row_pt_to_px(99.0));
+        for (workbook, points) in [(&workbook, default_pt), (&peer, 12.0)] {
+            let list = workbook
+                .print_display_list(sheet, default_row, &metrics, false)
+                .unwrap();
+            assert!((list.height - xlsx_render::geometry::row_pt_to_px(points)).abs() < 0.01);
+        }
+        assert!(!deferred.commands.iter().any(paints_runs));
+        assert_eq!(peer.display_list_for(sheet, &viewport).unwrap(), screen);
+        assert_eq!(
+            peer.range_png_display_list_for(sheet, &png_options)
+                .unwrap(),
+            png
+        );
+        assert!(peer.source_package_is_unmaterialized_for_test());
+        assert_eq!(crate::snapshot::package::rebuild_count(), parses);
+    }
+}
+
 fn serialized_without(list: &crate::DisplayList, skipped: &[usize]) -> Vec<u8> {
     let mut list = list.clone();
     list.commands = std::mem::take(&mut list.commands)

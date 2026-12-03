@@ -164,23 +164,40 @@ impl RowFit {
         }
     }
 
-    /// the height of a row nothing sizes. in print a declared default within a
-    /// point of the normal font's height is the cached fit of another
-    /// platform's font metrics, which excel recomputes; one further off is an
-    /// authored height it keeps, on the device grid. a sheet that declares
-    /// none takes the host's `defaultRowHeightPt`.
-    fn default_row(self, sheet: &Sheet, declared: f64, normal: NormalFace<'_>) -> f64 {
-        let Self::Print { .. } = self else {
-            return declared;
+    /// in print, excel refits cached defaults within a point of the natural
+    /// height and shrinks lower defaults when the source row rules apply.
+    fn default_row(
+        self,
+        sheet: &Sheet,
+        default_pt: f64,
+        normal: NormalFace<'_>,
+        use_source_row_rules: bool,
+    ) -> f64 {
+        let Self::Print { dpi } = self else {
+            return default_pt;
         };
         let natural = self.natural(normal.size_pt);
-        if sheet.format.default_row_height_pt.is_some()
-            && !sheet.format.custom_height
-            && (declared - natural).abs() <= 1.0 + 1e-9
-        {
+        let unpinned = sheet
+            .format
+            .default_row_height_pt
+            .filter(|_| !sheet.format.custom_height);
+        let height = if unpinned.is_some() && (default_pt - natural).abs() <= 1.0 + 1e-9 {
             natural
         } else {
-            self.stored(declared, None)
+            self.stored(default_pt, None)
+        };
+        if use_source_row_rules
+            && let Some(declared) = unpinned
+            && natural - declared > 1.0 + 1e-9
+            && let shrunk = ((declared * natural / DEFAULT_ROW_HEIGHT_PT * dpi / 72.0) - 0.5 - 1e-9)
+                .ceil()
+                * 72.0
+                / dpi
+            && shrunk >= 1.0
+        {
+            height.min(shrunk)
+        } else {
+            height
         }
     }
 }
@@ -956,10 +973,21 @@ impl GridGeometry {
             normal,
             scale,
             RowFit::Screen,
+            None,
         )
     }
 
     pub fn for_print(sheet: &Sheet, styles: &Stylesheet, metrics: &PrintMetrics) -> Self {
+        Self::for_print_with_custom_rows(sheet, styles, metrics, None::<fn(RowId) -> bool>)
+    }
+
+    #[doc(hidden)]
+    pub fn for_print_with_custom_rows(
+        sheet: &Sheet,
+        styles: &Stylesheet,
+        metrics: &PrintMetrics,
+        shrink_custom_row: Option<impl Fn(RowId) -> bool>,
+    ) -> Self {
         Self::with_sizes(
             sheet,
             styles,
@@ -974,9 +1002,13 @@ impl GridGeometry {
             RowFit::Print {
                 dpi: metrics.dpi as f64,
             },
+            shrink_custom_row
+                .as_ref()
+                .map(|shrink| shrink as &dyn Fn(RowId) -> bool),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_sizes(
         sheet: &Sheet,
         styles: &Stylesheet,
@@ -985,11 +1017,13 @@ impl GridGeometry {
         normal: NormalFace<'_>,
         column_scale: ColumnScale,
         fit: RowFit,
+        shrink_custom_row: Option<&dyn Fn(RowId) -> bool>,
     ) -> Self {
         let inset = TextInset::of(fit, normal);
         #[cfg(feature = "test-counters")]
         GEOMETRY_CONSTRUCTIONS.set(GEOMETRY_CONSTRUCTIONS.get().wrapping_add(1));
-        let default_row_pt = fit.default_row(sheet, declared_row_pt, normal);
+        let default_row_pt =
+            fit.default_row(sheet, declared_row_pt, normal, shrink_custom_row.is_some());
         let default_row_px = if sheet.format.zero_height {
             0.0
         } else {
@@ -1040,6 +1074,15 @@ impl GridGeometry {
         let rows: Vec<_> = sized
             .into_iter()
             .filter_map(|row| {
+                if shrink_custom_row.is_some_and(|shrink| shrink(row))
+                    && let Some(&height) = sheet.row_heights.get(&row)
+                    && !sheet.row_hidden(row)
+                {
+                    let shrunk = (height * 14.0 / 15.0 + 0.1).floor();
+                    if shrunk >= 1.0 {
+                        return Some((row, row_pt_to_px(shrunk)));
+                    }
+                }
                 row_size(
                     sheet,
                     row,
@@ -1375,6 +1418,7 @@ mod tests {
                 NormalFace::from_styles(&styles()),
                 ColumnScale::DEFAULT,
                 RowFit::Screen,
+                None,
             );
             for col in 0..xlsx_model::MAX_COLS {
                 assert_eq!(grid.col_at_x(grid.col_x(col)), col, "default {default_pt}");
@@ -1585,15 +1629,15 @@ mod tests {
         assert!((grid.row_y(1) - row_pt_to_px(20.0)).abs() < 0.001);
     }
 
-    fn synthetic_print_workbook(
+    fn synthetic_print_parts(
         normal_family: &str,
         normal_size_pt: f64,
         sheet_xml: &str,
-    ) -> xlsx_model::Workbook {
+    ) -> Vec<(String, Vec<u8>)> {
         let styles = format!(
             r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="{normal_size_pt}"/><name val="{normal_family}"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
         );
-        let parts = vec![
+        vec![
             (
                 "xl/workbook.xml".into(),
                 br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec(),
@@ -1604,8 +1648,20 @@ mod tests {
             ),
             ("xl/styles.xml".into(), styles.into_bytes()),
             ("xl/worksheets/sheet1.xml".into(), sheet_xml.as_bytes().to_vec()),
-        ];
-        xlsx_parse::parse_workbook(&parts).unwrap()
+        ]
+    }
+
+    fn synthetic_print_workbook(
+        normal_family: &str,
+        normal_size_pt: f64,
+        sheet_xml: &str,
+    ) -> xlsx_model::Workbook {
+        xlsx_parse::parse_workbook(&synthetic_print_parts(
+            normal_family,
+            normal_size_pt,
+            sheet_xml,
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -1648,7 +1704,12 @@ mod tests {
     #[test]
     fn print_shrinks_stored_ht_when_calibri_default_is_above_natural() {
         let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1" ht="15" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" ht="24" customHeight="1"><c r="A2"><v>2</v></c></row></sheetData></worksheet>"#;
-        let workbook = synthetic_print_workbook("Calibri", 11.0, sheet_xml);
+        let parsed = xlsx_parse::parse_workbook_with_owned_package(synthetic_print_parts(
+            "Calibri", 11.0, sheet_xml,
+        ))
+        .unwrap();
+        let rows = parsed.package.source_print_custom_rows(0).unwrap();
+        let workbook = parsed.workbook;
         let metrics = PrintMetrics {
             dpi: 72.0,
             max_digit_width: 6.0,
@@ -1659,7 +1720,12 @@ mod tests {
             font_ascent: 10.0,
             font_descent: 3.0,
         };
-        let grid = GridGeometry::for_print(&workbook.sheets[0], &workbook.styles, &metrics);
+        let grid = GridGeometry::for_print_with_custom_rows(
+            &workbook.sheets[0],
+            &workbook.styles,
+            &metrics,
+            Some(|row| rows.contains(&row)),
+        );
         for (row, expected_pt) in [(0, 14.0), (1, 22.0)] {
             let actual = grid.row_y(row + 1) - grid.row_y(row);
             let expected = row_pt_to_px(expected_pt);
@@ -1997,6 +2063,7 @@ mod tests {
             NormalFace::from_styles(&styles()),
             ColumnScale::DEFAULT,
             RowFit::Screen,
+            None,
         );
         let first_width = col_chars_to_px(12.0);
         let total_width = first_width + col_chars_to_px(10.0);

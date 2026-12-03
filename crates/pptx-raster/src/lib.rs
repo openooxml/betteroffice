@@ -136,6 +136,8 @@ pub struct RenderOptions {
     pub background: Background,
     /// Scratch pixels every shadow on the slide may blur between them.
     pub max_shadow_pixels: u64,
+    /// Whether a render with no face for a family draws the built-in one or fails.
+    pub fonts: betteroffice_fonts::FontPolicy,
 }
 
 impl Default for RenderOptions {
@@ -144,6 +146,7 @@ impl Default for RenderOptions {
             scale: 1.0,
             background: Background::default(),
             max_shadow_pixels: MAX_SHADOW_PIXELS,
+            fonts: betteroffice_fonts::FontPolicy::default(),
         }
     }
 }
@@ -160,6 +163,8 @@ pub struct RenderedSlide {
     /// The skipped images that named a picture part, leaving out frames with
     /// no image to draw.
     pub unavailable_images: usize,
+    /// Stand-in faces drawn for requested families; filled by the facade.
+    pub substitutions: Vec<betteroffice_fonts::FontSubstitution>,
 }
 
 impl std::fmt::Debug for RenderedSlide {
@@ -271,6 +276,7 @@ pub fn render_slide_shared(
         height,
         skipped_images,
         unavailable_images,
+        substitutions: Vec::new(),
     })
 }
 

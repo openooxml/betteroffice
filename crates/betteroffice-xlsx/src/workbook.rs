@@ -75,10 +75,9 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry_and_formats,
-    build_print_display_list_with_text_runs, chart_at_point, display_text,
-    display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
-    visible_merged_ranges_with_geometry,
+    Viewport, build_display_list_with_geometry_and_formats, build_print_display_list_with_geometry,
+    chart_at_point, display_text, display_viewport_with_geometry, moved_chart_anchor,
+    resized_chart_anchor, resolve_chart_anchor, visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -3831,23 +3830,59 @@ impl Workbook {
             return Err(Error::InvalidViewport);
         }
         let sheet_ref = self.sheet(sheet)?;
-        let geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
-        let viewport = Viewport {
-            x: geometry.col_x(range.start.col),
-            y: geometry.row_y(range.start.row),
-            width: geometry.col_x(range.end.col + 1) - geometry.col_x(range.start.col),
-            height: geometry.row_y(range.end.row + 1) - geometry.row_y(range.start.row),
+        let index = sheet.0 as usize;
+        let shrink_custom_row = match (
+            self.source_package.as_ref(),
+            self.preserved.origins.get(index).copied().flatten(),
+            self.preserved.axes.get(index).and_then(Option::as_ref),
+        ) {
+            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => {
+                package.source_print_custom_rows(origin).map(|rows| {
+                    move |row| {
+                        axes.rows
+                            .source(row)
+                            .is_some_and(|source| rows.contains(&source))
+                    }
+                })
+            }
+            _ => None,
         };
-        validate_viewport(&viewport)?;
-        let (rows, columns) = geometry.viewport_range(&viewport);
-        validate_display_cells(
-            visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
-            visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
-        )?;
-        let mut frame = build_print_display_list_with_text_runs(
+        let use_source_row_rules = shrink_custom_row.is_some();
+        let mut geometry = GridGeometry::for_print_with_custom_rows(
+            sheet_ref,
+            &self.model.styles,
+            metrics,
+            shrink_custom_row,
+        );
+        let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
+            let x = geometry.col_x(range.start.col);
+            let y = geometry.row_y(range.start.row);
+            let viewport = Viewport {
+                x,
+                y,
+                width: geometry.col_x(range.end.col + 1) - x,
+                height: geometry.row_y(range.end.row + 1) - y,
+            };
+            validate_viewport(&viewport)?;
+            let (rows, columns) = geometry.viewport_range(&viewport);
+            validate_display_cells(
+                visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
+                visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
+            )?;
+            Ok(viewport)
+        };
+        let viewport = match print_viewport(&geometry) {
+            Err(_) if use_source_row_rules => {
+                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
+                print_viewport(&geometry)?
+            }
+            result => result?,
+        };
+        let mut frame = build_print_display_list_with_geometry(
             &self.model,
             sheet,
             &viewport,
+            &geometry,
             metrics,
             gridlines,
             &self.sheet_pictures(sheet),
@@ -4175,7 +4210,7 @@ impl Workbook {
                 } else {
                     scaled(display_list, options.scale)
                 };
-                self.rasterize_display_list(&display_list, width, height, faces)
+                self.rasterize_display_list(&display_list, width, height, faces, options.fonts)
             }
             crate::PngTarget::Range { sheet, range } => self.render_sheet_with_faces(
                 sheet,
@@ -4203,6 +4238,7 @@ impl Workbook {
         width: u32,
         height: u32,
         faces: Option<&[crate::PngFontFace<'_>]>,
+        policy: betteroffice_fonts::FontPolicy,
     ) -> Result<RenderedPng> {
         let media: Vec<(&str, Vec<u8>)> = display_list
             .commands
@@ -4220,18 +4256,35 @@ impl Workbook {
             .map(|(asset_id, bytes)| (*asset_id, bytes.as_slice()))
             .collect();
         #[cfg(feature = "fonts")]
-        let bytes = match faces {
-            Some(faces) => xlsx_raster::render_png_with_fonts_and_images(
-                display_list,
-                &crate::font::supplied_fonts(display_list, faces)?,
-                &images,
-            ),
-            None => {
-                let fonts = self.raster_fonts(display_list)?;
-                xlsx_raster::render_png_with_fonts_and_images(display_list, fonts.fonts(), &images)
+        let (bytes, substitutions) = match faces {
+            Some(faces) => {
+                let report = crate::font::supplied_report(display_list, faces, policy)?;
+                (
+                    xlsx_raster::render_png_with_fonts_and_images(
+                        display_list,
+                        &crate::font::supplied_fonts(display_list, faces)?,
+                        &images,
+                    ),
+                    report,
+                )
             }
-        }
-        .map_err(Error::Raster)?;
+            None => {
+                let fonts = self.raster_fonts_with(display_list, policy)?;
+                (
+                    xlsx_raster::render_png_with_fonts_and_images(
+                        display_list,
+                        fonts.fonts(),
+                        &images,
+                    ),
+                    fonts.substitutions(),
+                )
+            }
+        };
+        #[cfg(feature = "fonts")]
+        let bytes = bytes.map_err(Error::Raster)?;
+        #[cfg(not(feature = "fonts"))]
+        let substitutions =
+            crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
         let bytes = {
             if let Some(face) = faces.and_then(<[_]>::first) {
@@ -4245,6 +4298,7 @@ impl Workbook {
             bytes,
             width,
             height,
+            substitutions,
         })
     }
 
@@ -4278,7 +4332,7 @@ impl Workbook {
         faces: Option<&[crate::PngFontFace<'_>]>,
     ) -> Result<RenderedPng> {
         let (display_list, width, height) = self.range_png_display_list_for(sheet, options)?;
-        self.rasterize_display_list(&display_list, width, height, faces)
+        self.rasterize_display_list(&display_list, width, height, faces, options.fonts)
     }
 
     #[doc(hidden)]

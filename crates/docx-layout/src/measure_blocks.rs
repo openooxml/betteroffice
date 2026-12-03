@@ -242,6 +242,13 @@ pub struct FontRequirement {
         skip_serializing_if = "FontCharacters::is_empty"
     )]
     pub characters: FontCharacters,
+    /// Text runs that draw with this family and style.
+    #[serde(skip_serializing_if = "is_zero_runs")]
+    pub runs: u32,
+}
+
+fn is_zero_runs(runs: &u32) -> bool {
+    *runs == 0
 }
 
 #[derive(Clone, Debug)]
@@ -379,6 +386,7 @@ pub struct FontRequirementCollector {
     used: HashSet<String>,
     preferred_cjk: Option<&'static str>,
     chart_families: HashSet<String>,
+    runs: HashMap<String, u32>,
 }
 
 /// Distinct families charts may add to a document's requirements. Past it a page
@@ -585,20 +593,24 @@ impl FontRequirementCollector {
     /// The requirements measurement can reach, keyed as
     /// [`collect_font_requirements`] keys them, and the family a compound or
     /// quoted name paints under, which only the rasterizer looks up.
-    pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+    pub fn finish(mut self) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
+        let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
         add_painted_aliases(&mut requirements);
         prefer_cjk_script(&mut requirements, preferred);
+        count_runs(&mut requirements, &runs);
         requirements
     }
 
-    fn finish_measured(self) -> BTreeMap<String, FontRequirement> {
+    fn finish_measured(mut self) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
+        let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
         prefer_cjk_script(&mut requirements, preferred);
+        count_runs(&mut requirements, &runs);
         requirements
     }
 
@@ -624,6 +636,7 @@ impl FontRequirementCollector {
             used,
             preferred_cjk: _,
             chart_families: _,
+            runs: _,
         } = self;
         for (key, requirement) in implicit {
             if let Some(named) = named.get_mut(&key) {
@@ -663,6 +676,16 @@ impl FontRequirementCollector {
     }
 
     /// A family and style measurement resolves a slot the text leaves unnamed to.
+    fn count_run(&mut self, family: &str, bold: bool, italic: bool) {
+        let key = format!(
+            "{}|{}|{}",
+            family.to_lowercase(),
+            u8::from(bold),
+            u8::from(italic)
+        );
+        *self.runs.entry(key).or_insert(0) += 1;
+    }
+
     fn reach(&mut self, family: &str, bold: bool, italic: bool, scripts: &[String]) {
         let key = add_font_requirement(family, bold, italic, scripts, &mut self.implicit);
         self.used.insert(key);
@@ -821,6 +844,12 @@ fn walk_shape_paragraphs(shape: &ShapeBlock, visit: &mut impl FnMut(&ParagraphBl
     }
 }
 
+fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashMap<String, u32>) {
+    for (key, requirement) in requirements {
+        requirement.runs = runs.get(key).copied().unwrap_or(0);
+    }
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -843,6 +872,7 @@ fn add_font_requirement(
             italic,
             scripts: Vec::new(),
             characters: FontCharacters::default(),
+            runs: 0,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -909,9 +939,11 @@ fn collect_paragraph_font_requirements(
         let mut characters: [FontCharacters; 4] =
             std::array::from_fn(|_| FontCharacters::default());
         let mut slot_use = FontSlotUse::default();
+        let mut slot_seen = [false; 4];
         for (ch, slot) in
             ooxml_text::font_slot_characters(content, complex_script && text.is_some(), hint)
         {
+            slot_seen[slot] = true;
             if text.is_some() {
                 slot_use.east_asia |= slot == 2;
                 slot_use.complex_script |= slot == 3;
@@ -1024,6 +1056,28 @@ fn collect_paragraph_font_requirements(
                 (bold, italic)
             };
             collector.characters(family, bold, italic, characters);
+        }
+        if text.is_some() {
+            let mut drawn: Vec<(String, bool, bool)> = Vec::new();
+            for slot in (0..4).filter(|slot| slot_seen[*slot]) {
+                let selected = slots.and_then(|slots| match slot {
+                    0 => slots.ascii.as_deref(),
+                    1 => slots.h_ansi.as_deref(),
+                    2 => slots.east_asia.as_deref(),
+                    _ => slots.cs.as_deref(),
+                });
+                let family = selected.unwrap_or(text_unnamed);
+                let (bold, italic) = if slot == 3 {
+                    (cs_bold, cs_italic)
+                } else {
+                    (bold, italic)
+                };
+                let key = (family.to_lowercase(), bold, italic);
+                if !drawn.contains(&key) {
+                    collector.count_run(family, bold, italic);
+                    drawn.push(key);
+                }
+            }
         }
     }
     if let Some(attrs) = &paragraph.attrs

@@ -189,7 +189,7 @@ impl Workbook {
         } else {
             scaled(display_list, options.scale)
         };
-        self.rasterize_display_list(&display_list, width, height, None)
+        self.rasterize_display_list(&display_list, width, height, None, options.fonts)
     }
 
     /// A chart of `owner` resolved against `model`, bypassing the chart cache.

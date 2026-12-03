@@ -93,10 +93,9 @@ impl Presentation {
         let scope = slide_scope(&preview, slide_index)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(preview.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(preview.package(), &scope)?;
-        self.with_fonts(rendered)
+        let renderer = self.renderer();
+        let rendered = renderer.layout_scoped_slide(preview.package(), &scope)?;
+        Self::with_fonts(&renderer, rendered)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -1134,19 +1133,42 @@ impl Presentation {
     }
 
     pub fn render_slide(&self, slide_index: usize) -> Result<RenderedSlide> {
+        let scope = self.prepare_slide(slide_index)?;
+        let renderer = self.renderer();
+        let rendered = renderer.layout_scoped_slide(self.package(), &scope)?;
+        Self::with_fonts(&renderer, rendered)
+    }
+
+    /// Every family the deck's text asks for, with the scripts it uses, so a
+    /// host can register faces before rendering.
+    pub fn fonts_used(&self) -> Result<Vec<betteroffice_fonts::FontNeed>> {
+        let scopes = (0..self.slide_ids()?.len())
+            .map(|index| slide_scope(&self.session, index))
+            .collect::<Result<Vec<_>>>()?;
+        let requests = self
+            .renderer()
+            .requested_font_faces_with_scripts(self.session.package(), &scopes)?;
+        Ok(betteroffice_fonts::FontNeed::merge(
+            requests
+                .into_iter()
+                .map(|request| (request.family, request.scripts)),
+        ))
+    }
+
+    pub(crate) fn prepare_slide(&self, slide_index: usize) -> Result<SlideScope> {
         let scope = slide_scope(&self.session, slide_index)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?;
-        self.with_fonts(rendered)
+        Ok(scope)
     }
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    fn with_fonts(&self, rendered: RenderedSlide) -> Result<RenderedSlide> {
-        if rendered.display_list.has_glyphs() && self.renderer().fonts().font_count() == 0 {
+    pub(crate) fn with_fonts(
+        renderer: &SlideRenderer,
+        rendered: RenderedSlide,
+    ) -> Result<RenderedSlide> {
+        if rendered.display_list.has_glyphs() && renderer.fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }
         Ok(rendered)
