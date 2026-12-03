@@ -1408,47 +1408,25 @@ fn stroke_visible_path(
     Ok(())
 }
 
-/// The dash pattern mirrors `strokeDashPattern` in the canvas backend, so a
-/// dashed outline breaks at the same places in both.
+/// ECMA-376 preset dash lengths, mirrored in the canvas backend.
 fn stroke_dash_pattern(stroke: &SlideStroke) -> Option<Vec<f32>> {
     let w = stroke.width;
-    let pattern = match stroke.dash_style.as_deref() {
+    let units: &[f32] = match stroke.dash_style.as_deref() {
         Some("solid") => return None,
-        Some("dot" | "sysDot") => vec![1.0_f32.max(w), 2.0_f32.max(w * 2.0)],
-        Some("lgDash") => vec![6.0_f32.max(w * 5.0), 2.0_f32.max(w * 2.0)],
-        Some("dashDot" | "sysDashDot") => vec![
-            3.0_f32.max(w * 3.0),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-        ],
-        Some("lgDashDot") => vec![
-            6.0_f32.max(w * 5.0),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-        ],
-        Some("dashDotDot" | "sysDashDotDot") => vec![
-            3.0_f32.max(w * 3.0),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-        ],
-        Some("lgDashDotDot") => vec![
-            6.0_f32.max(w * 5.0),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-            1.0_f32.max(w),
-            2.0_f32.max(w * 1.5),
-        ],
-        Some("dash" | "sysDash") => vec![3.0_f32.max(w * 2.0), 2.0_f32.max(w)],
-        _ if stroke.dashed => vec![3.0_f32.max(w * 2.0), 2.0_f32.max(w)],
+        Some("sysDot") => &[1.0, 1.0],
+        Some("dot") => &[1.0, 3.0],
+        Some("sysDash") => &[3.0, 1.0],
+        Some("dash") => &[4.0, 3.0],
+        Some("lgDash") => &[8.0, 3.0],
+        Some("sysDashDot") => &[3.0, 1.0, 1.0, 1.0],
+        Some("dashDot") => &[4.0, 3.0, 1.0, 3.0],
+        Some("lgDashDot") => &[8.0, 3.0, 1.0, 3.0],
+        Some("dashDotDot" | "sysDashDotDot") => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        Some("lgDashDotDot") => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+        _ if stroke.dashed => return Some(vec![3.0_f32.max(w * 2.0), 2.0_f32.max(w)]),
         _ => return None,
     };
-    Some(pattern)
+    Some(units.iter().map(|unit| (unit * w).max(1.0)).collect())
 }
 
 fn stroke_dash(stroke: &SlideStroke) -> Option<StrokeDash> {
@@ -4324,6 +4302,49 @@ mod tests {
                 plain_bent.data(),
                 "{kind} bent connector ends missing"
             );
+        }
+    }
+
+    #[test]
+    fn preset_dash_patterns_use_line_width_units() {
+        let presets: &[(&str, &[f32])] = &[
+            ("sysDot", &[1.0, 1.0]),
+            ("dot", &[1.0, 3.0]),
+            ("sysDash", &[3.0, 1.0]),
+            ("dash", &[4.0, 3.0]),
+            ("lgDash", &[8.0, 3.0]),
+            ("sysDashDot", &[3.0, 1.0, 1.0, 1.0]),
+            ("dashDot", &[4.0, 3.0, 1.0, 3.0]),
+            ("lgDashDot", &[8.0, 3.0, 1.0, 3.0]),
+            ("sysDashDotDot", &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+            ("lgDashDotDot", &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0]),
+            ("dashDotDot", &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+        ];
+        let mut stroke = SlideStroke {
+            color: "#000000".into(),
+            width: 1.0,
+            dashed: true,
+            dash_style: None,
+            paint: None,
+            join: None,
+            head_end: None,
+            tail_end: None,
+        };
+        for (width, legacy) in [(1.0, vec![3.0, 2.0]), (3.0, vec![6.0, 3.0])] {
+            stroke.width = width;
+            stroke.dash_style = None;
+            assert_eq!(stroke_dash_pattern(&stroke), Some(legacy));
+            stroke.dash_style = Some("solid".into());
+            assert_eq!(stroke_dash_pattern(&stroke), None);
+            for &(style, units) in presets {
+                stroke.dash_style = Some(style.into());
+                let expected = units.iter().map(|unit| unit * width).collect();
+                assert_eq!(
+                    stroke_dash_pattern(&stroke),
+                    Some(expected),
+                    "{style} at width {width}"
+                );
+            }
         }
     }
 

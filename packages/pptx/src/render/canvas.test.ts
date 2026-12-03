@@ -6,6 +6,7 @@ import type {
   ShapePrimitive,
   SlideDisplayList,
   SlidePrimitive,
+  Stroke,
   TablePrimitive,
   TextBoxPrimitive,
 } from '../types';
@@ -2927,8 +2928,8 @@ describe('font coverage before text paints', () => {
   });
 });
 
-test('maps OOXML preset dash styles to distinct canvas dash patterns and resets after stroke', async () => {
-  const dashesFor = async (stroke: { dashed?: boolean; dashStyle?: string }) => {
+test('scales OOXML preset dash patterns by line width', async () => {
+  const dashesFor = async (stroke: Pick<Stroke, 'width' | 'dashed' | 'dashStyle'>) => {
     const applied: number[][] = [];
     const ctx = new Proxy(
       { setLineDash: (pattern: number[]) => applied.push([...pattern]) } as Record<string, unknown>,
@@ -2951,19 +2952,33 @@ test('maps OOXML preset dash styles to distinct canvas dash patterns and resets 
         h: 0,
         geometry: 'line',
         path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 0 }],
-        stroke: { color: '#111827', width: 3, ...stroke },
+        stroke: { color: '#111827', ...stroke },
       }],
     };
     await paintSlide(ctx, list, 1);
     return applied;
   };
 
-  expect(await dashesFor({ dashed: false })).toEqual([[]]);
-  expect(await dashesFor({ dashed: true })).toEqual([[6, 3]]);
-  expect(await dashesFor({ dashed: true, dashStyle: 'dot' })).toEqual([[3, 6]]);
-  expect(await dashesFor({ dashed: true, dashStyle: 'dash' })).toEqual([[6, 3]]);
-  expect(await dashesFor({ dashed: true, dashStyle: 'lgDash' })).toEqual([[15, 6]]);
-  expect(await dashesFor({ dashed: true, dashStyle: 'dashDot' })).toEqual([[9, 4.5, 3, 4.5]]);
-  expect(await dashesFor({ dashed: true, dashStyle: 'lgDashDotDot' })).toEqual([[15, 4.5, 3, 4.5, 3, 4.5]]);
-  expect(await dashesFor({ dashed: false, dashStyle: 'solid' })).toEqual([[]]);
+  const presets = {
+    sysDot: [1, 1],
+    dot: [1, 3],
+    sysDash: [3, 1],
+    dash: [4, 3],
+    lgDash: [8, 3],
+    sysDashDot: [3, 1, 1, 1],
+    dashDot: [4, 3, 1, 3],
+    lgDashDot: [8, 3, 1, 3],
+    sysDashDotDot: [3, 1, 1, 1, 1, 1],
+    lgDashDotDot: [8, 3, 1, 3, 1, 3],
+    dashDotDot: [3, 1, 1, 1, 1, 1],
+  };
+  for (const [width, legacy] of [[1, [3, 2]], [3, [6, 3]]] as const) {
+    expect(await dashesFor({ width })).toEqual([[]]);
+    expect(await dashesFor({ width, dashed: true })).toEqual([legacy]);
+    expect(await dashesFor({ width, dashed: true, dashStyle: 'solid' })).toEqual([[]]);
+    for (const [dashStyle, units] of Object.entries(presets)) {
+      expect(await dashesFor({ width, dashed: true, dashStyle }), `${dashStyle} at width ${width}`)
+        .toEqual([units.map((unit) => unit * width)]);
+    }
+  }
 });

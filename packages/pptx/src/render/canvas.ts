@@ -600,40 +600,25 @@ function buildPath(
   }
 }
 
+const presetDashUnits = new Map<string, readonly number[]>([
+  ['sysDot', [1, 1]],
+  ['dot', [1, 3]],
+  ['sysDash', [3, 1]],
+  ['dash', [4, 3]],
+  ['lgDash', [8, 3]],
+  ['sysDashDot', [3, 1, 1, 1]],
+  ['dashDot', [4, 3, 1, 3]],
+  ['lgDashDot', [8, 3, 1, 3]],
+  ['sysDashDotDot', [3, 1, 1, 1, 1, 1]],
+  ['lgDashDotDot', [8, 3, 1, 3, 1, 3]],
+]);
+
 function strokeDashPattern(stroke: Stroke): number[] {
-  const style = stroke.dashStyle;
-  const w = stroke.width;
-  if (style === 'solid') return [];
-  switch (style) {
-    case 'dot':
-    case 'sysDot':
-      return [Math.max(1, w), Math.max(2, w * 2)];
-    case 'lgDash':
-      return [Math.max(6, w * 5), Math.max(2, w * 2)];
-    case 'dashDot':
-    case 'sysDashDot':
-      return [Math.max(3, w * 3), Math.max(2, w * 1.5), Math.max(1, w), Math.max(2, w * 1.5)];
-    case 'lgDashDot':
-      return [Math.max(6, w * 5), Math.max(2, w * 1.5), Math.max(1, w), Math.max(2, w * 1.5)];
-    case 'dashDotDot':
-    case 'sysDashDotDot':
-      return [
-        Math.max(3, w * 3), Math.max(2, w * 1.5),
-        Math.max(1, w), Math.max(2, w * 1.5),
-        Math.max(1, w), Math.max(2, w * 1.5),
-      ];
-    case 'lgDashDotDot':
-      return [
-        Math.max(6, w * 5), Math.max(2, w * 1.5),
-        Math.max(1, w), Math.max(2, w * 1.5),
-        Math.max(1, w), Math.max(2, w * 1.5),
-      ];
-    case 'dash':
-    case 'sysDash':
-      return [Math.max(3, w * 2), Math.max(2, w)];
-    default:
-      return stroke.dashed ? [Math.max(3, w * 2), Math.max(2, w)] : [];
-  }
+  const { dashStyle, width: w } = stroke;
+  if (dashStyle === 'solid') return [];
+  const units = presetDashUnits.get(dashStyle === 'dashDotDot' ? 'sysDashDotDot' : dashStyle ?? '');
+  if (units) return units.map((unit) => Math.max(1, unit * w));
+  return stroke.dashed ? [Math.max(3, w * 2), Math.max(2, w)] : [];
 }
 
 function strokeCurrentPath(
