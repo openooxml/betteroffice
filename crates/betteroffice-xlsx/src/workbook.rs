@@ -3011,6 +3011,7 @@ impl Workbook {
             if let Some(sheet) = worksheet_edit_target(op) {
                 self.ensure_worksheet_sheet_in(staged, &origins, sheet)?;
             }
+            self.ensure_structure_allowed(staged, &origins, op)?;
             self.ensure_references_stay_valid(&names, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
@@ -3093,6 +3094,7 @@ impl Workbook {
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
+        let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3111,6 +3113,7 @@ impl Workbook {
             .is_some_and(|proposals| proposals != self.proposals.list());
         if !proposals_changed
             && !drawings_move
+            && !annotations_move
             && self.with_staged_model(|baseline| *baseline == preview)
         {
             if axes != self.preserved.axes || origins != self.preserved.origins {
@@ -4498,6 +4501,50 @@ impl Workbook {
             Ok(moves) => Ok(moves),
         }
     }
+
+    /// Refuses row and column edits that leave a comment or data validation of a source sheet
+    /// where a save cannot place it, with every sheet's rows and columns where `axes` puts them
+    /// after the batch, and says whether one moves.
+    fn ensure_annotations_follow(
+        &self,
+        preview: &WorkbookModel,
+        origins: &[Option<usize>],
+        axes: &[Option<xlsx_parse::SheetAxes>],
+    ) -> Result<bool> {
+        let Some(slot) = self.source_package.as_ref() else {
+            return Ok(false);
+        };
+        if axes == self.preserved.axes.as_slice()
+            || axes
+                .iter()
+                .chain(&self.preserved.axes)
+                .flatten()
+                .all(xlsx_parse::SheetAxes::is_identity)
+            || !slot.may_hold_annotations()
+        {
+            return Ok(false);
+        }
+        let package = slot.materialize()?;
+        package
+            .annotations_follow(preview, origins, axes)
+            .and_then(|moves| {
+                if moves {
+                    return Ok(true);
+                }
+                package.annotations_follow(
+                    &self.model,
+                    &self.preserved.origins,
+                    &self.preserved.axes,
+                )
+            })
+            .map_err(|error| match error {
+                xlsx_parse::ParseError::UnsupportedEdit(message) => {
+                    Error::InvalidOperation(message)
+                }
+                error => error.into(),
+            })
+    }
+
     /// A track move is a permutation, which `AxisMap` — monotone by
     /// construction — cannot express, so the save drops the sheet's source
     /// coordinates and reserializes its `sheetData` from the model. The model
