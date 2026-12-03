@@ -254,11 +254,9 @@ fn fallback_png_leaves_autofit_hit_tests_and_save_unchanged() {
             &RenderOptions::default(),
         )
         .unwrap();
-    assert!(
-        rendered.substitutions.iter().any(|entry| {
-            entry.requested == "Missing Deck Face" && entry.used == "BetterOffice Base Latin"
-        })
-    );
+    assert!(rendered.substitutions.iter().any(|entry| {
+        entry.requested == "Missing Deck Face" && entry.used == "BetterOffice Base Latin"
+    }));
     let saved_after = presentation.save().unwrap();
     assert_eq!(hits_before, hit_tests());
     assert_eq!(saved_before, saved_after);

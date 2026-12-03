@@ -79,7 +79,9 @@ fn strict_document_png_refuses_a_missing_family() {
     }
     let error = render(&document, FontPolicy::Strict).unwrap_err();
     assert!(
-        error.to_string().contains("missing font chain for `zapfino imaginary|0|0`"),
+        error
+            .to_string()
+            .contains("missing font chain for `zapfino imaginary|0|0`"),
         "{error}"
     );
 }
@@ -236,7 +238,9 @@ fn strict_display_list_png_refuses_layout_built_after_fallback_png() {
         )
         .unwrap_err();
     assert!(
-        error.to_string().contains("missing font chain for `zapfino imaginary|0|0`"),
+        error
+            .to_string()
+            .contains("missing font chain for `zapfino imaginary|0|0`"),
         "{error}"
     );
 }

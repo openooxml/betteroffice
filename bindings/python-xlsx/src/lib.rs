@@ -1368,6 +1368,7 @@ impl PyWorkbook {
             scale,
             max_width,
             max_height,
+            fonts: betteroffice_xlsx::FontPolicy::Strict,
         };
         let rendered = py
             .detach(|| {
