@@ -381,7 +381,12 @@ impl Presentation {
                         &bytes,
                     )?;
                     if !face.family.eq_ignore_ascii_case(request.family.trim()) {
-                        renderer.register_stand_in(&request.family, &face.family);
+                        renderer.register_stand_in(
+                            &request.family,
+                            &face.family,
+                            request.bold,
+                            request.italic,
+                        );
                     }
                 } else if !renderer.has_fallback_font(&face.family, face.bold, face.italic) {
                     renderer.register_fallback_font(
