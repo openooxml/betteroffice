@@ -175,15 +175,22 @@ test('stops reading and building when the deadline has three milliseconds left',
 });
 
 test('reads and builds all selected stand-ins when every idle slice times out', async () => {
-  const f = fixture(4);
-  f.timedOutSlice();
-  expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2, 3]]);
-  await f.answer();
-  for (let step = 0; f.idle.length && step < f.pages.length; step += 1) f.timedOutSlice();
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    const f = fixture(4);
+    now = 300;
+    f.timedOutSlice();
+    expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2, 3]]);
+    await f.answer();
+    for (let step = 0; f.idle.length && step < f.pages.length; step += 1) f.timedOutSlice();
 
-  expect(f.idle).toHaveLength(0);
-  expect(f.snapshot.sections).toEqual(f.pages.map(({ pageIndex }) => ({ pageIndex, value: `Page ${pageIndex}` })));
-  expect(f.snapshot.ranges).toEqual([]);
+    expect(f.idle).toHaveLength(0);
+    expect(f.snapshot.sections).toEqual(f.pages.map(({ pageIndex }) => ({ pageIndex, value: `Page ${pageIndex}` })));
+    expect(f.snapshot.ranges).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test('reads and builds all selected stand-ins when idle slices keep arriving early with two milliseconds left', async () => {
@@ -212,6 +219,24 @@ test('reads and builds all selected stand-ins when idle slices keep arriving ear
     expect(f.idle).toHaveLength(0);
     expect(f.snapshot.sections).toEqual(f.pages.map(({ pageIndex }) => ({ pageIndex, value: `Page ${pageIndex}` })));
     expect(f.snapshot.ranges).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a new frame between slices delays forced work for the quiet period', () => {
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    const f = fixture(4);
+    now = 1000;
+    f.frame();
+    now = 1200;
+    f.timedOutSlice();
+    expect(f.reads).toHaveLength(0);
+    now = 1300;
+    f.timedOutSlice();
+    expect(f.reads.map(({ pages }) => pages)).toEqual([[0, 1, 2, 3]]);
   } finally {
     clock.mockRestore();
   }
@@ -263,6 +288,7 @@ test('a timed-out slice builds exactly one stand-in when each build exceeds its 
       now += 20;
       return 5;
     });
+    now = 300;
     f.timedOutSlice();
     await f.answer();
     for (const { pageIndex } of f.pages) {
@@ -277,9 +303,11 @@ test('a timed-out slice builds exactly one stand-in when each build exceeds its 
 });
 
 test('a forced build defers the next read to a separate slice', async () => {
-  const clock = spyOn(performance, 'now').mockReturnValue(0);
+  let now = 0;
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
   try {
     const f = fixture(17);
+    now = 300;
     f.timedOutSlice();
     const firstBatch = f.pages.slice(0, 16).map(({ pageIndex }) => pageIndex);
     expect(f.reads.map(({ pages }) => pages)).toEqual([firstBatch]);
