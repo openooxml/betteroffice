@@ -11,6 +11,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
@@ -122,8 +123,9 @@ export function usePeerlessPresentation(
     initialUpdate.current.length !== update.length || !initialUpdate.current.every((byte, index) => byte === update[index]))) {
     initialUpdate.current = update;
   }
+  const loadsFontFaces = Boolean(props.loadFontFace);
   const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
-    props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
+    loadsFontFaces, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
   const warnFonts = useFontWarning(fileGeneration);
   const latestFile = useRef(fileGeneration);
   latestFile.current = fileGeneration;
@@ -202,6 +204,9 @@ export function usePeerlessPresentation(
     const pendingMedia = new Map<string, ArrayBuffer>();
     const installedFonts: FontFace[] = [];
     const suppliedFamilies = new Set(fonts.map((font) => font.family.trim().toLowerCase()));
+    const faceKey = (font: { family: string; bold?: boolean; italic?: boolean }) =>
+      JSON.stringify([font.family.trim().toLowerCase(), Boolean(font.bold), Boolean(font.italic)]);
+    const suppliedFaces = new Set(fonts.map(faceKey));
     const disposers: (() => void)[] = [];
     const failureListeners = new Set<() => void>();
     const visualListeners = new Set<() => void>();
@@ -443,8 +448,11 @@ export function usePeerlessPresentation(
         readOnly: mode.current, observeChanges: observedChanges,
         activeSlideIndex: Number.isInteger(props.initialSlide) ? Math.max(0, props.initialSlide! - 1) : 0,
       }, { pptxDefaultFontInstaller: (faces: Parameters<typeof installDefaultFonts>[0], allowed?: (family: string) => boolean) =>
-        installDefaultFonts(faces, installedFonts, current, warnFonts,
-          (family) => !suppliedFamilies.has(family.trim().toLowerCase()) && (allowed?.(family) ?? true)) }));
+        installDefaultFonts(loadsFontFaces ? faces.filter((face) => !suppliedFaces.has(faceKey(face))) : faces,
+          installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
+            (allowed?.(family) ?? true)),
+      ...(loadsFontFaces ? { pptxFontFaceLoader: (request: FontFaceRequest) =>
+        callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null) } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;
       paintFonts.attach(owner);

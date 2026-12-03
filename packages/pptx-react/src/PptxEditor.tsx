@@ -18,6 +18,7 @@ import { warnPptxEngine } from './engineWarnings';
 import { PeerlessPptxEditorLoader } from './PeerlessPptxEditorLoader';
 import { PresentationFailure } from './components/PresentationFailure';
 import type { PptxBundledFont, ResolvedFontProps } from './bundledFonts';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 
 export const pptxBundledFontsLoader = {
   load: () => {
@@ -170,6 +171,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   file?: Uint8Array;
   /** Font faces; equivalent inline arrays do not reopen the presentation. */
   fonts: ReadonlyArray<PptxFontFace | PptxBundledFont>;
+  /** The font menu's families; absent, the menu lists the default families. */
+  fontFamilies?: readonly string[];
   clientId?: number;
   /** Uses the deprecated in-thread engine when set. */
   collaboration?: PptxEditorCollaborationOptions;
@@ -257,6 +260,12 @@ export interface PptxAsyncPresentationProps {
    * false to fetch no default fonts. Defaults to true.
    */
   defaultFonts?: boolean;
+  /**
+   * Called when text needs a face that `fonts` does not supply. The bytes are used for that family,
+   * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
+   * is false; changing the function does not reopen.
+   */
+  loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /**
    * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them.
    * On by default in Chromium and Firefox with worker rendering. Pass false to load whole faces.

@@ -40,6 +40,7 @@ enum PreparedAuthority {
 }
 
 impl PreparedCommit {
+    /// Whether the ops rewrote formulas or names that refer to a table.
     pub(super) fn table_references_rewritten(&self) -> bool {
         self.inverse.iter().any(|op| {
             matches!(
@@ -210,25 +211,7 @@ impl Workbook {
             }
             _ => None,
         };
-        let alternate_preview = self.needs_alternate_preview();
-        if alternate_preview {
-            let mut preserved = self.preserved.clone();
-            for op in &ops {
-                match *op {
-                    Op::AddSheet { index, .. } => preserved.insert(index),
-                    Op::RemoveSheet { index } => preserved.remove(index),
-                    Op::MoveSheet { from, to } => preserved.move_sheet(from, to),
-                    Op::InsertRows { sheet, .. }
-                    | Op::DeleteRows { sheet, .. }
-                    | Op::InsertCols { sheet, .. }
-                    | Op::DeleteCols { sheet, .. }
-                    | Op::MoveRows { sheet, .. }
-                    | Op::MoveCols { sheet, .. } => preserved.shift(sheet, op),
-                    _ => {}
-                }
-            }
-            self.validate_alternate_preview(&model, &preserved)?;
-        }
+        let alternate_preview = self.validate_prepared_alternate_preview(&model, &ops)?;
         let recorded = history == CommitHistory::Separate;
         let hidden_sizes = match &mut authority {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
