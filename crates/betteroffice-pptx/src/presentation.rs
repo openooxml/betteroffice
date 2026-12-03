@@ -102,7 +102,8 @@ impl Presentation {
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) = self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
+        let (rendered, _) =
+            self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
         Ok(rendered)
     }
 
