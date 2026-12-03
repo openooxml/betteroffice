@@ -1669,7 +1669,10 @@ impl PyDocument {
             ..Default::default()
         };
         let rendered = py
-            .detach(|| self.inner.render_display_list_png_with_options(list, page, &options))
+            .detach(|| {
+                self.inner
+                    .render_display_list_png_with_options(list, page, &options)
+            })
             .map_err(map_error)?;
         Ok(PyPng {
             data: rendered.bytes,
