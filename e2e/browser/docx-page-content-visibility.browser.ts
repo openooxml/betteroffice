@@ -114,7 +114,7 @@ async function state(page: Page, worker: boolean) {
     return { x: rect.x, y: rect.y, width: Math.min(rect.width, innerWidth - rect.x), height: Math.min(rect.height, innerHeight - rect.y) };
   });
   const readUncoveredPages = () => root.evaluate((editor, count) => {
-    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has([data-page-chrome-built]), [data-docx-unbuilt-page]'),
+    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has(> canvas):has([data-page-chrome-built]), [data-docx-unbuilt-page]'),
       (element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
     for (const element of editor.querySelectorAll<HTMLElement>('[data-docx-unbuilt-range]')) {
       const [from, to] = element.dataset.docxUnbuiltRange!.split('-');
