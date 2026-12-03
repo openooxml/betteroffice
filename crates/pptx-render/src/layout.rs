@@ -187,12 +187,13 @@ pub struct FontSubstitution {
     pub runs: u32,
 }
 
-/// Collects one `FontSubstitution` per requested family over a slide.
+/// Collects one entry per requested and selected family pair.
 #[derive(Default)]
 struct SubstitutionLog {
     shape_id: String,
-    seen: HashMap<String, usize>,
+    seen: HashMap<(String, String), usize>,
     entries: Vec<FontSubstitution>,
+    metrics_only: bool,
 }
 
 impl SubstitutionLog {
@@ -201,20 +202,33 @@ impl SubstitutionLog {
         self.shape_id.push_str(shape_id);
     }
 
+    fn with_metrics_only<T>(
+        &mut self,
+        metrics_only: bool,
+        resolve: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.metrics_only, metrics_only);
+        let result = resolve(self);
+        self.metrics_only = previous;
+        result
+    }
+
     fn record(&mut self, requested: &str, normalized: &str, selected: &str) {
         if normalized.is_empty() {
             return;
         }
-        if let Some(&index) = self.seen.get(normalized) {
-            self.entries[index].runs = self.entries[index].runs.saturating_add(1);
+        let runs = u32::from(!self.metrics_only);
+        let key = (normalized.to_owned(), normalize_family(selected));
+        if let Some(&index) = self.seen.get(&key) {
+            self.entries[index].runs = self.entries[index].runs.saturating_add(runs);
             return;
         }
-        self.seen.insert(normalized.to_owned(), self.entries.len());
+        self.seen.insert(key, self.entries.len());
         self.entries.push(FontSubstitution {
             requested_family: requested.trim().to_owned(),
             selected_family: selected.to_owned(),
             shape_id: self.shape_id.clone(),
-            runs: 1,
+            runs,
         });
     }
 }
@@ -237,6 +251,7 @@ pub struct SlideRenderer {
     fallback: Option<FontFace>,
     /// Normalized fallback family.
     fallback_family: Option<String>,
+    stand_ins: HashMap<(String, bool, bool), String>,
     font_count: usize,
     browser_coverage_fallback: bool,
     /// Laid-out text reused across display-list builds and slides.
@@ -265,6 +280,7 @@ impl SlideRenderer {
             family_coverage_faces: HashMap::new(),
             fallback: None,
             fallback_family: None,
+            stand_ins: HashMap::new(),
             font_count: 0,
             browser_coverage_fallback: false,
             text_layouts: Mutex::new(TextLayoutCache::default()),
@@ -281,6 +297,12 @@ impl SlideRenderer {
             cache.clear();
         }
         true
+    }
+
+    /// Reports `used` when the registered style of `requested` is drawn.
+    pub fn register_stand_in(&mut self, requested: &str, used: &str, bold: bool, italic: bool) {
+        self.stand_ins
+            .insert((normalize_family(requested), bold, italic), used.to_owned());
     }
 
     pub fn register_font<'a>(
@@ -315,7 +337,9 @@ impl SlideRenderer {
             line: metrics.filter(|metrics| !sits_on_own_baseline(&self.fonts, id, metrics)),
             line_id: id,
         };
-        self.faces.insert((requested, bold, italic), face.clone());
+        let key = (requested, bold, italic);
+        self.stand_ins.remove(&key);
+        self.faces.insert(key, face.clone());
         self.fallback.get_or_insert(face);
         self.fallback_family
             .get_or_insert_with(|| normalize_family(family));
@@ -999,7 +1023,11 @@ impl SlideRenderer {
             (false, false),
         ];
         for (face_bold, face_italic) in styles {
-            if let Some(face) = self.faces.get(&(requested.clone(), face_bold, face_italic)) {
+            let key = (requested.clone(), face_bold, face_italic);
+            if let Some(face) = self.faces.get(&key) {
+                if let Some(used) = self.stand_ins.get(&key) {
+                    substitutions.record(family, &requested, used);
+                }
                 return Ok(if (face_bold, face_italic) == (bold, italic) {
                     face.clone()
                 } else {
@@ -1007,7 +1035,7 @@ impl SlideRenderer {
                 });
             }
         }
-        let face = self
+        let (face, used) = self
             .faces
             .iter()
             .filter(|((name, _, _), _)| Some(name) == self.fallback_family.as_ref())
@@ -1018,20 +1046,26 @@ impl SlideRenderer {
                     *face_italic,
                 )
             })
-            .map(|(_, face)| self.with_requested_metrics(face, &requested, bold, italic))
+            .map(|(key, face)| {
+                let used = self
+                    .stand_ins
+                    .get(key)
+                    .map_or(face.family.as_str(), String::as_str);
+                (face, used)
+            })
             .or_else(|| {
                 self.coverage_faces
                     .iter()
                     .min_by_key(|(face_bold, face_italic, _)| {
                         2 * u8::from(*face_bold != bold) + u8::from(*face_italic != italic)
                     })
-                    .map(|(_, _, face)| self.with_requested_metrics(face, &requested, bold, italic))
+                    .map(|(_, _, face)| (face, face.family.as_str()))
             })
             .ok_or(RenderError::NoFont)?;
-        if normalize_family(&face.family) != requested {
-            substitutions.record(family, &requested, &face.family);
+        if normalize_family(used) != requested {
+            substitutions.record(family, &requested, used);
         }
-        Ok(face)
+        Ok(self.with_requested_metrics(face, &requested, bold, italic))
     }
 
     fn with_requested_metrics(
@@ -4947,13 +4981,15 @@ fn resolve_content(
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
-            let style = resolve_style(
-                renderer,
-                theme,
-                &run.style,
-                properties.default_run.as_ref(),
-                substitutions,
-            )?;
+            let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
+                resolve_style(
+                    renderer,
+                    theme,
+                    &run.style,
+                    properties.default_run.as_ref(),
+                    substitutions,
+                )
+            })?;
             let start = story_offset;
             story_offset = story_offset.saturating_add(utf16_len(&run.text));
             let requested =
@@ -4987,13 +5023,15 @@ fn resolve_content(
             runs.push(ResolvedRun {
                 text: String::new(),
                 start: story_offset,
-                style: resolve_style(
-                    renderer,
-                    theme,
-                    &end_style,
-                    properties.default_run.as_ref(),
-                    substitutions,
-                )?,
+                style: substitutions.with_metrics_only(true, |substitutions| {
+                    resolve_style(
+                        renderer,
+                        theme,
+                        &end_style,
+                        properties.default_run.as_ref(),
+                        substitutions,
+                    )
+                })?,
             });
         }
         let alignment = paragraph
@@ -10959,6 +10997,55 @@ mod tests {
             matches!(primitive, Primitive::TextBox { lines, .. } if lines.iter().flat_map(|line| &line.runs).any(|run| !run.text.is_empty() && run.width > 0.0 && run.glyphs.iter().any(|glyph| glyph.advance > 0.0)))
         }));
         assert!(!rendered.font_substitutions.is_empty());
+    }
+
+    #[test]
+    fn empty_text_adds_no_substituted_runs() {
+        let session = DeckSession::open(FIXTURE, 8_003).unwrap();
+        let mut snapshot = session.snapshot().unwrap();
+        let mut renderer = SlideRenderer::new();
+        renderer
+            .register_font("Registered Only", false, false, FONT)
+            .unwrap();
+        let before = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert!(before.iter().any(|entry| entry.runs > 0), "{before:?}");
+        let story = snapshot.slides[0]
+            .shapes
+            .iter_mut()
+            .flat_map(|shape| &mut shape.text_stories)
+            .find(|story| {
+                story
+                    .paragraphs
+                    .iter()
+                    .any(|paragraph| !paragraph.runs.is_empty())
+            })
+            .unwrap();
+        let paragraph = story
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| !paragraph.runs.is_empty())
+            .unwrap();
+        let mut empty_run = paragraph.runs[0].clone();
+        empty_run.text.clear();
+        paragraph.runs.push(empty_run);
+        let mut empty = paragraph.clone();
+        empty.runs.clear();
+        empty.source_paragraphs.clear();
+        empty.preserved_xml = None;
+        for index in 0..3 {
+            story.paragraphs.push(pptx_edit::ParagraphSnapshot {
+                id: format!("empty-{index}"),
+                ..empty.clone()
+            });
+        }
+        let after = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert_eq!(after, before);
     }
 
     #[test]
