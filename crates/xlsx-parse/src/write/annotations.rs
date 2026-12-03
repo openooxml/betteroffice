@@ -677,18 +677,20 @@ impl FormulaAxis<'_> {
         (first, abs_first): (u32, bool),
         (last, abs_last): (u32, bool),
     ) -> Result<Option<(u32, u32)>, Refusal> {
+        let reversed = first > last;
         let first = self.source(first, abs_first);
         let last = self.source(last, abs_last);
         let (Some(first), Some(last)) = (first, last) else {
             return Ok(None);
         };
-        if first > last {
+        let moved = match self.map {
+            Some(map) => span(map, first, last)?,
+            None => Some((first, last)),
+        };
+        if moved.is_some() && abs_first != abs_last && (first > last) != reversed {
             return Err(Refusal::Unreadable);
         }
-        match self.map {
-            Some(map) => span(map, first, last),
-            None => Ok(Some((first, last))),
-        }
+        Ok(moved)
     }
 }
 
@@ -1175,7 +1177,7 @@ mod tests {
             axes: None,
             sheets: &sheets,
         };
-        for formula in ["$A$1#", ""] {
+        for formula in ["$A$1#", "", "SUM(Sheet2!B2:Sheet2!A1)"] {
             let fragment = xml.replace("{}", formula);
             let moved = follower.fragment(fragment.as_bytes(), false).unwrap();
             assert_eq!(moved, None, "{formula:?}");
