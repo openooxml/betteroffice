@@ -411,6 +411,9 @@ impl Follower<'_> {
             });
             return Ok(());
         };
+        if value.trim().is_empty() {
+            return Ok(());
+        }
         let mut changed = false;
         let mut first = None;
         let mut moved = Vec::new();
@@ -423,8 +426,14 @@ impl Follower<'_> {
         }
         if let (Some(before), Some(after)) = (first, moved.first()) {
             let after = CellRef {
-                row: axes.rows.source(after.start.row).ok_or(Refusal::Unreadable)?,
-                col: axes.cols.source(after.start.col).ok_or(Refusal::Unreadable)?,
+                row: axes
+                    .rows
+                    .source(after.start.row)
+                    .ok_or(Refusal::Unreadable)?,
+                col: axes
+                    .cols
+                    .source(after.start.col)
+                    .ok_or(Refusal::Unreadable)?,
                 ..after.start
             };
             validation.anchors = Some(Anchors { before, after });
@@ -459,8 +468,11 @@ impl Follower<'_> {
             group.ok_or(Refusal::Unreadable)?.dropped += 1;
         } else if let Some(anchors) = validation.anchors {
             for (span, value) in validation.formulas {
-                if let Some(moved) = self.formula(&value, anchors)? {
-                    edits.push((span, formula_text(&moved)));
+                match self.formula(&value, anchors) {
+                    Ok(Some(moved)) => edits.push((span, formula_text(&moved))),
+                    Ok(None) => {}
+                    Err(Refusal::Unreadable) if self.axes.is_none_or(SheetAxes::is_identity) => {}
+                    Err(refusal) => return Err(refusal),
                 }
             }
         }
@@ -669,10 +681,15 @@ impl FormulaAxis<'_> {
         let (Some(first), Some(last)) = (first, last) else {
             return Ok(None);
         };
-        match self.map {
-            Some(map) => span(map, first, last),
-            None => Ok(Some((first.min(last), first.max(last)))),
-        }
+        let Some(map) = self.map else {
+            return Ok(Some((first, last)));
+        };
+        let moved = span(map, first, last)?;
+        Ok(if first > last {
+            moved.map(|(low, high)| (high, low))
+        } else {
+            moved
+        })
     }
 }
 
@@ -691,7 +708,7 @@ impl FormulaAxes<'_> {
     }
 
     fn range(&self, range: CellRange) -> Result<Option<CellRange>, Refusal> {
-        let (Some((top, bottom)), Some((left, right))) = (
+        let (Some((start_row, end_row)), Some((start_col, end_col))) = (
             self.rows.range(
                 (range.start.row, range.start.abs_row),
                 (range.end.row, range.end.abs_row),
@@ -705,13 +722,13 @@ impl FormulaAxes<'_> {
         };
         Ok(Some(CellRange {
             start: CellRef {
-                row: top,
-                col: left,
+                row: start_row,
+                col: start_col,
                 ..range.start
             },
             end: CellRef {
-                row: bottom,
-                col: right,
+                row: end_row,
+                col: end_col,
                 ..range.end
             },
         }))
@@ -732,11 +749,7 @@ fn moved_cell(axes: &SheetAxes, cell: CellRef) -> Result<Option<CellRef>, Refusa
     let (Some(row), Some(col)) = (axes.rows.current(cell.row), axes.cols.current(cell.col)) else {
         return Ok(None);
     };
-    Ok(Some(CellRef {
-        row,
-        col,
-        ..cell
-    }))
+    Ok(Some(CellRef { row, col, ..cell }))
 }
 
 fn check_annotation_bounds(axes: &SheetAxes, range: CellRange) -> Result<(), Refusal> {
@@ -1131,6 +1144,75 @@ mod tests {
             xml.replace("C3 F7:F8", "F6:F7")
                 .replace("AND($A3,C$1)", "AND($A6,F$1)")
         );
+    }
+
+    #[test]
+    fn validation_formulas_keep_the_order_of_reversed_range_endpoints() {
+        let xml = concat!(
+            r#"<dataValidations count="2"><dataValidation type="custom" sqref="C3 C1:C2">"#,
+            "<formula1>SUM($B$2:B3)</formula1></dataValidation>",
+            r#"<dataValidation type="custom" sqref="C3 C6:C7">"#,
+            "<formula1>SUM(4:$5)</formula1></dataValidation></dataValidations>",
+        );
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(2, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let moved = follower.fragment(xml.as_bytes(), false).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8(moved).unwrap(),
+            xml.replace("C3 C1:C2", "C1:C2")
+                .replace("SUM($B$2:B3)", "SUM($B$2:B1)")
+                .replace("C3 C6:C7", "C5:C6")
+                .replace("SUM(4:$5)", "SUM(6:$4)")
+        );
+    }
+
+    #[test]
+    fn unreadable_validation_formulas_on_an_unedited_sheet_are_preserved() {
+        let xml = concat!(
+            r#"<dataValidations count="1"><dataValidation type="custom" sqref="B2:B10">"#,
+            "<formula1>{}</formula1></dataValidation></dataValidations>",
+        );
+        let axes = rows_inserted(0, 1);
+        let sheets = vec![("Sheet1", Some(&axes)), ("Sheet2", None)];
+        let follower = Follower {
+            axes: None,
+            sheets: &sheets,
+        };
+        for formula in [
+            "$A$1#",
+            "",
+            "SUM(Sheet2:Sheet3!A1)>0",
+            r"'C:\dir\[Book.xlsx]S'!A1",
+        ] {
+            let fragment = xml.replace("{}", formula);
+            let moved = follower.fragment(fragment.as_bytes(), false).unwrap();
+            assert_eq!(moved, None, "{formula:?}");
+        }
+    }
+
+    #[test]
+    fn validations_with_empty_sqref_are_preserved_on_an_edited_sheet() {
+        let standard = concat!(
+            r#"<dataValidations count="1"><dataValidation type="any" sqref="" prompt="Note"/>"#,
+            "</dataValidations>",
+        );
+        let extended = concat!(
+            r#"<extLst><ext><x14:dataValidations count="1"><x14:dataValidation type="any">"#,
+            "<xm:sqref></xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>",
+        );
+        let axes = rows_inserted(0, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        for (in_extension, xml) in [(false, standard), (true, extended)] {
+            let moved = follower.fragment(xml.as_bytes(), in_extension).unwrap();
+            assert_eq!(moved, None);
+        }
     }
 
     #[test]
