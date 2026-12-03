@@ -119,6 +119,15 @@ async function state(page: Page, worker: boolean) {
       .map((element) => `${element.dataset.pageIndex}:${element.textContent ?? ''}`)),
     aria: await root.ariaSnapshot(),
   });
+  if (worker) await expect.poll(() => root.evaluate((editor, count) => {
+    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index], [data-docx-unbuilt-page]'),
+      (element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
+    for (const element of editor.querySelectorAll<HTMLElement>('[data-docx-unbuilt-range]')) {
+      const [from, to] = element.dataset.docxUnbuiltRange!.split('-');
+      for (let index = Number(from) - 1; index < Number(to); index++) covered.add(index);
+    }
+    return Array.from({ length: count }, (_, index) => index).filter((index) => !covered.has(index));
+  }, PAGES), { timeout: 30_000 }).toEqual([]);
   let tree = await readTree();
   for (let attempt = 0; attempt < 40; attempt++) {
     await page.waitForTimeout(500);
