@@ -2288,7 +2288,7 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
     let natural_width = marker_natural_width(&attrs["listMarker"]);
     let grid_interval = 709.0 / 1440.0 * 96.0;
     let body_start = ((natural_width / grid_interval).floor() + 1.0) * grid_interval;
-    let measured = measure_with(
+    let measured = measure_with_shaping(
         json!({
             "kind": "paragraph",
             "runs": [
@@ -2301,6 +2301,7 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
             "attrs": attrs
         }),
         400.0,
+        true,
     )
     .unwrap();
     assert_eq!(measured["lines"].as_array().unwrap().len(), 2);
