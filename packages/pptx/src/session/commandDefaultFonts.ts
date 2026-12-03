@@ -7,6 +7,7 @@ import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import { scriptFontFace } from './commandScriptFonts';
 import type { DefaultFontFace, DefaultFontLanding, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
 import { sessionFontDecoder } from './sessionFontDecoder';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
@@ -164,20 +165,27 @@ export function prefetchCoverageFaces(
   }).catch(() => {});
 }
 
+/**
+ * With `loadFontFace`, a primary face is asked of the host before bundled faces, and supplied faces count per face, so a
+ * family supplied in Regular still asks the host for Bold and falls back to a bundled Bold on null; without it, a
+ * supplied family is never loaded.
+ */
 export function createCommandDefaultFonts(
-  supplied: readonly { family: string }[],
+  supplied: readonly { family: string; bold?: boolean; italic?: boolean }[],
   collect: (slideId?: string) => RequestedFontFace[],
-  register: (face: SessionDefaultFontFace) => void,
+  register: (face: SessionDefaultFontFace, fromHost?: boolean) => void,
   settled: (faces: DefaultFontLanding[]) => void,
   install?: (faces: readonly DefaultFontFace[]) => Promise<readonly DefaultFontFace[]>,
   beforeRegister?: () => void,
   shared?: () => ReturnType<typeof commandFontProvider.load>,
   sliced?: ReturnType<typeof createSlicedFontFaces>,
+  loadFontFace?: FontFaceLoader,
 ) {
   const families = new Set(supplied.map((face) => face.family.trim().toLowerCase()));
   const attempts = new Map<string, { count: number; retryAt?: number }>();
   const pending = new Map<string, Promise<SessionDefaultFontFace | undefined>>();
   const installations = new Map<string, Promise<boolean>>();
+  const hostFaces = new Map<string, SessionDefaultFontFace>();
   const registered = new Map<string, 'substitute' | 'regular' | 'preferred'>();
   const faceStatus = new WeakMap<SessionDefaultFontFace, 'substitute' | 'preferred'>();
   let provider: ReturnType<typeof commandFontProvider.load> | undefined;
@@ -189,7 +197,10 @@ export function createCommandDefaultFonts(
     face.bold, face.italic, face.kind === 'primary' && face.preferArabic === true]);
   const faceKey = ({ family, bold, italic }: Omit<DefaultFontFace, 'bytes'>, kind = 'primary') =>
     JSON.stringify([kind, family.trim().toLowerCase(), bold, italic]);
+  const suppliedFaces = new Set(supplied.map(({ family, bold = false, italic = false }) => faceKey({ family, bold, italic })));
   const suppliedFamily = (face: FontRequest) => face.kind === 'primary' && families.has(face.family.trim().toLowerCase());
+  const suppliedFace = (face: FontRequest) => face.kind === 'primary' && suppliedFaces.has(faceKey(face));
+  const isSupplied = (face: FontRequest) => loadFontFace ? suppliedFace(face) : suppliedFamily(face);
 
   const retryable = (id: string) => {
     const attempt = attempts.get(id);
@@ -204,8 +215,10 @@ export function createCommandDefaultFonts(
     if (disposed) return [];
     const additions: DefaultFontLanding[] = [];
     for (const [index, face] of faces.entries()) {
-      if (!face || suppliedFamily(wanted[index])) continue;
+      if (!face || isSupplied(wanted[index])) continue;
       const registeredKey = faceKey(face, face.kind);
+      const hosted = hostFaces.get(registeredKey);
+      if (hosted && hosted !== face) continue;
       const status = faceStatus.get(face) ?? 'regular';
       const previous = registered.get(registeredKey);
       if (previous === status || previous === 'preferred' || (previous && status === 'substitute')) continue;
@@ -214,7 +227,7 @@ export function createCommandDefaultFonts(
           beforeRegister?.();
           prepared = true;
         }
-        register(face);
+        if (!hosted) register(face);
         registered.set(registeredKey, status);
         additions.push({ family: face.family, bold: face.bold, italic: face.italic,
           ...(face.kind ? { kind: face.kind } : {}), ...(face.ownWeight ? { ownWeight: true } : {}) });
@@ -228,7 +241,8 @@ export function createCommandDefaultFonts(
     const id = key(face);
     const existing = pending.get(id);
     if (existing) return existing;
-    if (!retryable(id) || suppliedFamily(face)) return Promise.resolve(undefined);
+    if (!retryable(id) || isSupplied(face)) return Promise.resolve(undefined);
+    const blocked = () => isSupplied(face);
     const previousAttempts = attempts.get(id)?.count ?? 0;
     const attempt: { count: number; retryAt?: number } = { count: previousAttempts + 1 };
     attempts.set(id, attempt);
@@ -237,7 +251,7 @@ export function createCommandDefaultFonts(
       const cdn = isImplicitFontCdnError(error) ? error : undefined;
       if (cdn) reportCdnFailure?.(cdn);
       if (await settledFontMiss(error)) return 'miss';
-      if (!disposed && !suppliedFamily(face)) {
+      if (!disposed && !blocked()) {
         if (cdn) {
           attempt.count = previousAttempts;
           const retryAt = cdn.retryAt ?? Date.now() + DEFAULT_FONT_RETRY_DELAYS_MS[0];
@@ -275,6 +289,24 @@ export function createCommandDefaultFonts(
         let preferred: SessionDefaultFontFace | undefined;
         let lastResort: BundledFontFace | undefined;
         let usingLastResort = false;
+        if (face.kind === 'primary' && loadFontFace) {
+          const registeredKey = faceKey(face);
+          preferred = hostFaces.get(registeredKey);
+          if (!preferred) {
+            const bytes = await loadFontFace({ family: face.family, bold, italic });
+            if (disposed || blocked()) return undefined;
+            preferred = hostFaces.get(registeredKey);
+            if (!preferred && bytes) {
+              const hosted = { family: face.family, bold, italic, bytes };
+              try {
+                register(hosted, true);
+                hostFaces.set(registeredKey, hosted);
+                faceStatus.set(hosted, 'preferred');
+                preferred = hosted;
+              } catch {}
+            }
+          }
+        }
         if (face.kind === 'coverage') {
           const script = face.script as BundledFontScript;
           const family: [string?] = face.requestedFamily === undefined ? [] : [face.requestedFamily];
@@ -288,7 +320,8 @@ export function createCommandDefaultFonts(
           const { resolveLastResortChoice } = await importFonts();
           lastResort = resolveLastResortChoice(face.family, bold, italic, 'powerpoint').face;
           load = source.resolveLastResort(face.family, bold, italic, 'powerpoint');
-        } else {
+        } else if (!preferred) {
+          if (blocked()) return undefined;
           const named = source.resolve(face.family, bold, italic) ?? source.resolveFamily(face.family, bold, italic);
           light = named ? undefined : source.resolveLightVariant?.(face.family, bold, italic);
           if (!named && !light && face.preferArabic) {
@@ -315,7 +348,7 @@ export function createCommandDefaultFonts(
         if (load?.slices && sliced?.supported()) {
           try {
             const opened = await session.openSlices(load.slices);
-            if (!opened || disposed || suppliedFamily(face)) return undefined;
+            if (!opened || disposed || blocked()) return undefined;
             const skeleton = face.kind === 'coverage' ? await scriptFontFace(face.script, bold, italic, opened.bytes(), face.requestedFamily)
               : { family: face.family, bold: face.bold, italic: face.italic, bytes: opened.bytes() };
             if (skeleton && !families.has(skeleton.family.trim().toLowerCase())) {
@@ -335,14 +368,14 @@ export function createCommandDefaultFonts(
         }
         const loading = load && (face.kind === 'coverage' ? session.loadCoverage(load) : load());
         const bytes = preferred?.bytes ?? await loading;
-        if (!bytes || disposed || suppliedFamily(face)) return undefined;
+        if (!bytes || disposed || blocked()) return undefined;
         let loaded = preferred;
         if (lastResort) loaded = { family: lastResort.family, bold: lastResort.weight === 700,
           italic: lastResort.style === 'italic', bytes, kind: 'coverage' };
         else if (face.kind === 'coverage') loaded = await scriptFontFace(face.script, bold, italic, bytes, face.requestedFamily);
         else loaded ??= { family: face.family, bold: face.bold, italic: face.italic, bytes, ...(light ? { ownWeight: true } : {}) };
         if (!loaded) {
-          if (!disposed && !suppliedFamily(face)) failed(id);
+          if (!disposed && !blocked()) failed(id);
           return undefined;
         }
         const substitute = session.substitutes.get(bytes);
@@ -351,16 +384,19 @@ export function createCommandDefaultFonts(
           loaded.paintFamily = `bo-pptx-editor-${family}`;
         }
         const substituteFailure = substitute === undefined ? undefined : await recordFailure(substitute);
-        if (disposed || suppliedFamily(face)) return undefined;
-        const previous = registered.get(faceKey(loaded, loaded.kind));
+        if (disposed || blocked()) return undefined;
+        const registeredKey = faceKey(loaded, loaded.kind);
+        const hosted = hostFaces.get(registeredKey);
+        if (hosted && hosted !== loaded) return undefined;
+        const previous = registered.get(registeredKey);
         if (!preferred && previous === 'preferred') return undefined;
-        if (!load?.slices || substituteFailure !== 'retry') sliced?.plain(loaded.family, loaded.bold, loaded.italic);
+        if (!hosted && (!load?.slices || substituteFailure !== 'retry')) sliced?.plain(loaded.family, loaded.bold, loaded.italic);
         if (substituteFailure) {
           if (previous) return undefined;
           faceStatus.set(loaded, 'substitute');
         }
         const identity = JSON.stringify([family, loaded.bold, loaded.italic, loaded.paintFamily,
-          Boolean(preferred), substitute !== undefined]);
+          hosted ? 'host' : Boolean(preferred), substitute !== undefined]);
         let installation = installations.get(identity);
         if (!installation) {
           installation = Promise.resolve().then(async () => !disposed && (!install || (await install([loaded])).length > 0));
@@ -370,7 +406,7 @@ export function createCommandDefaultFonts(
           void installation.then((success) => { if (!success || substitute !== undefined) forget(); }, forget);
         }
         const installed = await installation;
-        if (disposed || suppliedFamily(face)) return undefined;
+        if (disposed || blocked()) return undefined;
         if (!installed) failed(id);
         return installed ? loaded : undefined;
       }).then((loaded) => {
@@ -408,7 +444,7 @@ export function createCommandDefaultFonts(
           wanted.set(key(coverage), coverage);
         }
       }
-      return [...wanted.values()].filter((face) => !suppliedFamily(face) &&
+      return [...wanted.values()].filter((face) => !isSupplied(face) &&
         (face.kind !== 'primary' || registered.get(faceKey(face)) !== 'preferred') &&
         (retryable(key(face)) || pending.has(key(face))));
     } catch { return []; }
@@ -422,12 +458,16 @@ export function createCommandDefaultFonts(
       if (!wanted.length) return [];
       return Promise.all(wanted.map(request)).then((faces) => publish(wanted, faces));
     },
-    supply(family: string): void { families.add(family.trim().toLowerCase()); },
+    supply(family: string, bold = false, italic = false): void {
+      families.add(family.trim().toLowerCase());
+      suppliedFaces.add(faceKey({ family, bold, italic }));
+    },
     dispose(): void {
       disposed = true;
       for (const cancel of cancellations) cancel();
       pending.clear();
       installations.clear();
+      hostFaces.clear();
     },
   };
 }

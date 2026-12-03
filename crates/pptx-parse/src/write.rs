@@ -2645,6 +2645,22 @@ pub fn text_paragraph_xml(
         .collect())
 }
 
+/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
+/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
+/// properties (language, links) from text it never held.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
+    paragraph.children.retain(
+        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
+    );
+    Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
+}
+
 fn table_cell_mut(element: &mut XmlElement, row: usize, cell: usize) -> Option<&mut XmlElement> {
     element
         .child_mut("graphic")

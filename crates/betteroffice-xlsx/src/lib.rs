@@ -55,9 +55,9 @@ pub use structured::{
 pub use types::{
     CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
     EditStage, HistoryState, MutationResult, NumberFormatKind, PngFontFace, PngTarget,
-    ProposalAcceptance, ProposalEditInput, ProposalRequest, RenderOptions, RenderedPng,
-    SaveWarning, SaveWarningCode, SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell,
-    UpdateEvent, UpdateOrigin,
+    ProposalAcceptance, ProposalEditInput, ProposalPreview, ProposalRequest, ProposedCellChange,
+    RecalculatedCell, RenderOptions, RenderedPng, SaveWarning, SaveWarningCode,
+    SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell, UpdateEvent, UpdateOrigin,
 };
 #[doc(hidden)]
 pub use workbook::PeerHydration;

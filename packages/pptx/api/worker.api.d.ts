@@ -1157,6 +1157,8 @@ export interface PresentationCommandOpenOptions extends PresentationSessionOpenO
     observeChanges?: boolean;
     defaultFonts?: boolean;
     slicedFonts?: boolean;
+    /** The main thread answers `fontFaceRequest` events before default fonts load. @internal */
+    hostFontFaces?: boolean;
 }
 export interface PresentationCommandOpenResult extends PresentationCommandAck {
     recoveryBaseline?: 'source' | 'update';
@@ -2060,6 +2062,16 @@ export declare function validPipeCursor(cursor: unknown, maxFrameBytes: number):
 export declare function validPipePayload<C = PipeCursor>(payload: unknown, maxFrameBytes: number, shape: PipePayloadShape): payload is PipeCommandPayload<C>;
 /** Epoch time of this context's provider clock zero: performance.now() when present, else Date.now(). */
 export declare function clockOrigin(): number;
+
+// ---- shared/fontFaceRequest.d.ts ----
+/** A font face that text needs and the editor does not have. */
+export interface FontFaceRequest {
+    family: string;
+    bold: boolean;
+    italic: boolean;
+}
+/** Returns the requested face's bytes, or null to fall back to the editor's own faces. */
+export type FontFaceLoader = (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
 
 // ---- shared/host-contracts/edits.d.ts ----
 /**
@@ -2978,6 +2990,7 @@ export declare class SessionFailure extends Error {
 }
 
 // ---- shared/pptxDefaultFonts.d.ts ----
+import type { FontFaceLoader, FontFaceRequest } from './fontFaceRequest';
 export interface RequestedFontFace {
     family: string;
     bold: boolean;
@@ -3005,6 +3018,13 @@ export type DefaultFontInstallation = {
 export interface DefaultFontInstallRequest {
     id: number;
     faces: DefaultFontFace[];
+}
+export declare const fontFaceLoader = "pptxFontFaceLoader";
+export type FontFaceLoading = {
+    [fontFaceLoader]?: FontFaceLoader;
+};
+export interface FontFaceLoadRequest extends FontFaceRequest {
+    id: number;
 }
 
 // ---- structuredExport.d.ts ----

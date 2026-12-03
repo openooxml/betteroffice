@@ -17,6 +17,7 @@ export type {
 } from './XlsxEditor.types';
 /** @experimental */
 export type { XlsxAsyncEditorProps, XlsxWorkerEditorProps } from './XlsxEditor.types';
+export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 /** @experimental */
 export { XlsxAsyncApiSyncAccessError } from './worker/asyncApiErrors';
 export type { XlsxAsyncEditorApi, XlsxProposalRequest, XlsxProposalResult } from './worker/createAsyncEditorApi';
