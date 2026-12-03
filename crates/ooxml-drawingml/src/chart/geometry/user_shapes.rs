@@ -1,8 +1,8 @@
 //! The shapes of a chart's `c:userShapes` part, laid over the finished chart.
 
 use super::{
-    EMU_PER_PIXEL, Emitter, LABEL_TEXT_SLACK, MAX_PLOT_COORD, PlotOp, PlotRect, PlotSink,
-    PlotStroke, PlotTextStyle, ResolvedText, TITLE_ASCENT_EM, TITLE_LINE_EM, TextAnchor,
+    EMU_PER_PIXEL, Emitter, LABEL_TEXT_SLACK, MAX_LABEL_CHARS, MAX_PLOT_COORD, PlotOp, PlotRect,
+    PlotSink, PlotStroke, PlotTextStyle, ResolvedText, TITLE_ASCENT_EM, TITLE_LINE_EM, TextAnchor,
     fallback_font_width, hex, line_width, measured_text_width, plot_fill_color,
     plot_fill_from_model, plot_text_from_model, push_text_aligned,
 };
@@ -177,6 +177,43 @@ impl Line {
             align,
         }
     }
+
+    /// Where text appended next begins, as a piece index and a byte offset.
+    fn end(&self) -> (usize, usize) {
+        self.pieces
+            .len()
+            .checked_sub(1)
+            .map_or((0, 0), |last| (last, self.pieces[last].text.len()))
+    }
+
+    /// Moves the text from `start` on to a new line, so a word that began
+    /// in an earlier run wraps whole.
+    fn carry<S: PlotSink + ?Sized>(
+        &mut self,
+        ops: &mut Emitter<'_, S>,
+        start: (usize, usize),
+    ) -> Self {
+        let (index, offset) = start;
+        let mut tail = self.pieces.split_off(index);
+        if let Some(first) = tail.first_mut().filter(|_| offset > 0) {
+            let rest = first.text.split_off(offset);
+            let head = std::mem::replace(&mut first.text, rest);
+            first.width = text_advance(ops, &first.text, &first.style);
+            self.pieces.push(Piece {
+                width: text_advance(ops, &head, &first.style),
+                text: head,
+                style: first.style.clone(),
+            });
+        }
+        tail.retain(|piece| !piece.text.is_empty());
+        self.width = self.pieces.iter().map(|piece| piece.width).sum();
+        Self {
+            width: tail.iter().map(|piece| piece.width).sum(),
+            pieces: tail,
+            size: self.size,
+            align: self.align,
+        }
+    }
 }
 
 fn emit_text<S: PlotSink + ?Sized>(
@@ -245,6 +282,9 @@ fn layout_lines<S: PlotSink + ?Sized>(
             .font
             .size_px;
         let mut line = Line::new(paragraph_size, align);
+        // Where the word still open at the line's end begins: a run can end
+        // inside a word that the next run finishes.
+        let mut open = None;
         for run in &paragraph.runs {
             let style = plot_text_from_model(Some(&run.style))
                 .over(base)
@@ -253,17 +293,21 @@ fn layout_lines<S: PlotSink + ?Sized>(
                 if index > 0 {
                     lines.push(finish(ops, line));
                     line = Line::new(paragraph_size, align);
+                    open = None;
                 }
                 for word in segment.split_inclusive(char::is_whitespace) {
                     let trimmed = word.trim_end();
+                    let mut start = open.unwrap_or_else(|| line.end());
                     if text.wrap
                         && !trimmed.is_empty()
-                        && !line.pieces.is_empty()
+                        && start != (0, 0)
                         && line.width + text_advance(ops, trimmed, &style) > width
                     {
-                        lines.push(finish(ops, line));
-                        line = Line::new(paragraph_size, align);
+                        let next = line.carry(ops, start);
+                        lines.push(finish(ops, std::mem::replace(&mut line, next)));
+                        start = (0, 0);
                     }
+                    open = (trimmed.len() == word.len()).then_some(start);
                     let advance = text_advance(ops, word, &style);
                     line.width += advance;
                     match line.pieces.last_mut() {
@@ -328,7 +372,9 @@ fn emit_line<S: PlotSink + ?Sized>(
         TextAnchor::Center => inner.x + (inner.w - width) / 2.0,
         TextAnchor::End => inner.x + inner.w - width,
     };
-    if let [piece] = line.pieces.as_slice() {
+    if let [piece] = line.pieces.as_slice()
+        && piece.text.chars().nth(MAX_LABEL_CHARS).is_none()
+    {
         let (x, width) = match line.align {
             TextAnchor::End => (inner.x + inner.w - piece.width, piece.width),
             _ => (x, width),
@@ -350,16 +396,32 @@ fn emit_line<S: PlotSink + ?Sized>(
         TextAnchor::End => x + width - line.width,
     };
     for piece in line.pieces {
-        push_text_aligned(
-            ops,
-            &piece.text,
-            cursor,
-            baseline,
-            (x + width - cursor).max(piece.width),
-            &piece.style,
-            TextAnchor::Start,
-        );
-        cursor += piece.width;
+        // A text op holds at most `MAX_LABEL_CHARS`, so a longer piece is
+        // drawn in parts placed end to end.
+        let mut rest = piece.text.as_str();
+        while !rest.is_empty() {
+            let end = rest
+                .char_indices()
+                .nth(MAX_LABEL_CHARS)
+                .map_or(rest.len(), |(end, _)| end);
+            let (part, tail) = rest.split_at(end);
+            let advance = if part.len() == piece.text.len() {
+                piece.width
+            } else {
+                text_advance(ops, part, &piece.style)
+            };
+            push_text_aligned(
+                ops,
+                part,
+                cursor,
+                baseline,
+                (x + width - cursor).max(advance),
+                &piece.style,
+                TextAnchor::Start,
+            );
+            cursor += advance;
+            rest = tail;
+        }
     }
 }
 
@@ -617,6 +679,68 @@ mod tests {
                 x >= 0.0 && (x + width - 100.0).abs() < 1e-9,
                 "{x} + {width}"
             );
+        }
+    }
+
+    #[test]
+    fn a_word_split_across_runs_wraps_whole() {
+        let mut note = text_box(
+            ChartUserShapeAnchor::Absolute {
+                x: 0.0,
+                y: 0.0,
+                cx_emu: 70.0 * EMU_PER_PIXEL,
+                cy_emu: 100.0 * EMU_PER_PIXEL,
+            },
+            "l",
+            "aaaa hel",
+        );
+        let paragraph = &mut note.text.as_mut().unwrap().paragraphs[0];
+        paragraph.runs.push(ChartShapeRun {
+            text: "lo".to_owned(),
+            style: ChartTextProperties {
+                size_pt: Some(12.0),
+                italic: Some(true),
+                ..ChartTextProperties::default()
+            },
+        });
+        let ops = plot(&[note], 400.0, 200.0);
+        let lines = baselines(&ops);
+        let [("aaaa", first), ("hel", second), ("lo", third)] = lines.as_slice() else {
+            panic!("unexpected lines: {lines:?}");
+        };
+        assert!(second > first, "{lines:?}");
+        assert_eq!(second, third, "{lines:?}");
+    }
+
+    #[test]
+    fn an_unwrapped_line_longer_than_a_text_op_draws_all_its_text() {
+        let long = "word ".repeat(60);
+        let mut note = text_box(
+            ChartUserShapeAnchor::Relative {
+                x: 0.0,
+                y: 0.0,
+                to_x: 0.25,
+                to_y: 1.0,
+            },
+            "l",
+            &long,
+        );
+        note.text.as_mut().unwrap().wrap = false;
+        let ops = plot(&[note], 400.0, 200.0);
+        let parts = ops
+            .iter()
+            .filter_map(|op| match op {
+                PlotOp::Text { text, x, .. } => Some((text.as_str(), *x)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(parts.len() > 1, "{parts:?}");
+        assert_eq!(
+            parts.iter().map(|part| part.0).collect::<String>(),
+            long.trim_end()
+        );
+        for pair in parts.windows(2) {
+            assert!(pair[1].1 > pair[0].1, "{parts:?}");
         }
     }
 

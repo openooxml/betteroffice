@@ -13,6 +13,9 @@ use crate::chart::model::{
 const MAX_USER_SHAPES: usize = 1_024;
 /// Runs, breaks and paragraphs one shape's text may hold.
 const MAX_SHAPE_RUNS: usize = 4_096;
+/// Characters, line breaks included, one shape's text may hold, so laying
+/// it out stays small whatever the part holds; the rest is dropped.
+const MAX_SHAPE_TEXT_CHARS: usize = 8_192;
 /// `a:bodyPr` left, top, right and bottom insets when it sets none, in EMU.
 const DEFAULT_INSETS_EMU: [f64; 4] = [91_440.0, 45_720.0, 91_440.0, 45_720.0];
 
@@ -207,11 +210,18 @@ fn parse_text_body<E: ChartXml>(body: &E, font_color: Option<String>) -> ChartSh
     };
     let list = child(body, "lstStyle");
     let mut budget = MAX_SHAPE_RUNS;
+    let mut chars = MAX_SHAPE_TEXT_CHARS;
     ChartShapeText {
         paragraphs: children(body, "p")
             .map_while(|paragraph| {
                 budget = budget.checked_sub(1)?;
-                Some(parse_paragraph(paragraph, list, &base, &mut budget))
+                Some(parse_paragraph(
+                    paragraph,
+                    list,
+                    &base,
+                    &mut budget,
+                    &mut chars,
+                ))
             })
             .collect(),
         anchor: properties
@@ -232,6 +242,7 @@ fn parse_paragraph<E: ChartXml>(
     list: Option<&E>,
     base: &ChartTextProperties,
     budget: &mut usize,
+    chars: &mut usize,
 ) -> ChartShapeParagraph {
     const LEVELS: [&str; 9] = [
         "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr",
@@ -257,11 +268,18 @@ fn parse_paragraph<E: ChartXml>(
     }
     let mut runs = Vec::new();
     for node in paragraph.child_elements() {
-        let text = match node.local_name() {
+        let mut text = match node.local_name() {
             "r" | "fld" => child(node, "t").map_or_else(String::new, E::descendant_text),
             "br" => "\n".to_owned(),
             _ => continue,
         };
+        match text.char_indices().nth(*chars) {
+            Some((end, _)) => {
+                text.truncate(end);
+                *chars = 0;
+            }
+            None => *chars -= text.chars().count(),
+        }
         let Some(remaining) = budget.checked_sub(1) else {
             break;
         };

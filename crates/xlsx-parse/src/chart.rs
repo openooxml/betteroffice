@@ -2247,6 +2247,25 @@ mod tests {
     }
 
     #[test]
+    fn user_shape_text_stops_at_its_character_budget() {
+        let lines = "line\n".repeat(10_000);
+        let shapes = user_shapes_with(&format!(
+            r#"<cdr:sp><cdr:txBody>
+              <a:p><a:r><a:t>{lines}</a:t></a:r><a:br/><a:r><a:t>more</a:t></a:r></a:p>
+              <a:p><a:r><a:t>after</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#
+        ));
+        let paragraphs = &shapes[0].text.as_ref().unwrap().paragraphs;
+        let chars: usize = paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.runs)
+            .map(|run| run.text.chars().count())
+            .sum();
+        assert_eq!(chars, 8_192);
+        assert!(paragraphs[0].runs[0].text.starts_with("line\nline\n"));
+    }
+
+    #[test]
     fn user_shape_paragraphs_inherit_run_properties_for_their_list_level() {
         let shapes = user_shapes_with(
             r#"<cdr:sp><cdr:txBody>
