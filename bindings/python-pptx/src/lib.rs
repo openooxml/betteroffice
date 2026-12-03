@@ -1829,13 +1829,20 @@ impl PyPresentation {
             .collect()
     }
 
-    #[pyo3(signature = (index, *, layout = None))]
-    fn insert_slide(&self, index: u32, layout: Option<&str>) -> PyResult<PySlideEdit> {
-        let receipt = self.committed(self.presentation.insert_slide(
-            &self.edit_ctx(),
-            index,
-            layout,
-        ))?;
+    #[pyo3(signature = (index, *, layout = None, placeholders = false))]
+    fn insert_slide(
+        &self,
+        index: u32,
+        layout: Option<&str>,
+        placeholders: bool,
+    ) -> PyResult<PySlideEdit> {
+        let context = self.edit_ctx();
+        let receipt = self.committed(if placeholders {
+            self.presentation
+                .insert_slide_with_placeholders(&context, index, layout)
+        } else {
+            self.presentation.insert_slide(&context, index, layout)
+        })?;
         Ok(PySlideEdit::from_core(receipt))
     }
 
@@ -2676,6 +2683,7 @@ impl PyPresentation {
             background: parse_background(background)?,
             max_shadow_pixels: max_shadow_pixels
                 .unwrap_or_else(|| RenderOptions::default().max_shadow_pixels),
+            fonts: betteroffice_pptx::FontPolicy::Strict,
         };
         let deck = DetachedDeck(&self.presentation);
         py.detach(move || {

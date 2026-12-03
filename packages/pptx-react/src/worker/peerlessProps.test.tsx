@@ -4,6 +4,8 @@ import { act, render, waitFor } from '@testing-library/react';
 import { Suspense } from 'react';
 import { PptxEditor, type PptxAsyncEditorProps } from '../PptxEditor';
 import { peerlessSessionOpener } from './usePeerlessPresentation';
+import { fontFaceLoader, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 
 for (const snapshot of [false, true]) {
   test(`document changes report committed versions with snapshot=${snapshot}`, async () => {
@@ -124,6 +126,28 @@ test('ArrayBuffer opens once and preserves the view identity', async () => {
     expect((opened.mock.calls[0]![0] as Uint8Array).buffer).toBe(file);
     view.rerender(<PptxEditor {...props} />);
     expect(opened).toHaveBeenCalledTimes(1);
+  } finally { opened.mockRestore(); }
+});
+
+test('the session asks the latest loadFontFace, and replacing it does not reopen', async () => {
+  const initial = await open();
+  initial.view.unmount();
+  const opened = spyOn(peerlessSessionOpener, 'open');
+  opened.mockClear();
+  try {
+    const hosted = Uint8Array.of(9).buffer;
+    const first = mock(async (_request: FontFaceRequest) => null);
+    const second = mock(async (_request: FontFaceRequest) => hosted);
+    const ready = mock(() => {});
+    const props: PptxAsyncEditorProps = { fonts: [], file: initial.bytes, onReady: ready };
+    const view = render(<PptxEditor {...props} loadFontFace={first} />);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    view.rerender(<PptxEditor {...props} loadFontFace={second} />);
+    expect(opened).toHaveBeenCalledTimes(1);
+    const request = { family: 'Brand Sans', bold: true, italic: false };
+    expect(await (opened.mock.calls[0]![1] as FontFaceLoading)[fontFaceLoader]!(request)).toBe(hosted);
+    expect(second).toHaveBeenCalledWith(request);
+    expect(first).not.toHaveBeenCalled();
   } finally { opened.mockRestore(); }
 });
 
