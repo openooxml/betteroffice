@@ -106,7 +106,6 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
-    canvas.style.setProperty('image-rendering', 'pixelated');
     surface.current.appendChild(canvas);
     return () => { canvas.remove(); };
   }, [canvasForPage, geometry.page.pageId, geometry.page.pageIndex, visible]);
