@@ -14,6 +14,8 @@ export interface ProgressiveFontSource {
 export interface ProgressiveFontSpec {
   slot: number;
   source: ProgressiveFontSource;
+  /** @internal Load every outline of the face once the editor is idle, so any character in it draws without waiting. */
+  fill?: boolean;
 }
 
 /** What the worker uses of a face `@betteroffice/fonts/progressive` opens. */
@@ -22,7 +24,18 @@ interface OutlineFace {
   bytes(): ArrayBuffer;
   ensureGlyphs(glyphIds: Iterable<number>): Promise<number>;
   complete(): boolean;
+  /** Absent from a `@betteroffice/fonts` release older than filling; such a face only loads as frames need it. */
+  chunks?(): readonly number[];
+  loadedChunks?(): ReadonlySet<number>;
+  ensureChunks?(chunks: Iterable<number>): Promise<number>;
+  chunksOfGlyphs?(glyphIds: Iterable<number>): readonly number[];
 }
+
+/**
+ * Opened faces by identity, kept by the worker across font environments: a face a fill loaded, or one frames
+ * loaded, is not fetched and decoded again when the host sends the fonts anew.
+ */
+export type SharedOutlineFaces = Map<string, Promise<OutlineFace>>;
 
 /** How long a frame waits for missing outlines before it paints without them and repaints later. */
 export const PROGRESSIVE_OUTLINE_WAIT_MS = 10_000;
@@ -30,14 +43,24 @@ export const PROGRESSIVE_OUTLINE_WAIT_MS = 10_000;
 /** Pauses before each retry of a chunk that failed to load. */
 const CHUNK_RETRY_DELAYS_MS = [250, 1_000, 4_000];
 
+/** A fill starts this long after the fonts land, so opening and the first frames go first. */
+export const FILL_DELAY_MS = 1_000;
+/** A fill loads its next chunks only once no frame has drawn for this long. */
+export const FILL_QUIET_MS = 300;
+/** Chunks a fill loads in one step, between which frames go first. */
+const FILL_BATCH = 8;
+
 interface Owner {
   /** The font id of every slot registered with these bytes; the engine may share one face among them. */
   ids: number[];
   open: (module: ProgressiveModule) => Promise<OutlineFace>;
   face?: OutlineFace;
   installed: number;
+  /** The chunks the engine's bytes for these slots hold; the host registered them with the core (chunk 0). */
+  installedChunks: ReadonlySet<number>;
   complete: boolean;
   refused: boolean;
+  fill: boolean;
 }
 
 interface OutlineEngine {
@@ -87,10 +110,16 @@ export class ResidentProgressiveFonts {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly lateListeners = new Set<() => void>();
   private readonly refusalListeners = new Set<(owner: number) => void>();
+  private readonly fillListeners = new Set<(owners: ReadonlySet<number>) => void>();
+  private readonly trapListeners = new Set<(error: Error) => void>();
   private module?: Promise<ProgressiveModule>;
   private warned = false;
   private late = 0;
   private disposed = false;
+  /** When a frame last asked for outlines; a fill waits for a quiet stretch after it. */
+  private lastFrame = -Infinity;
+  private fillTimer: ReturnType<typeof setTimeout> | undefined;
+  private filling: Promise<void> | undefined;
 
   /** Outline installs that arrived after the frame that needed them had painted. */
   get lateInstalls(): number {
@@ -105,6 +134,7 @@ export class ResidentProgressiveFonts {
     decode: (encoded: ArrayBuffer, maxOutput: number) => Promise<ArrayBuffer>,
     private readonly log: (message: string) => void = (message) => console.warn(message),
     private readonly loadModule: () => Promise<ProgressiveModule> = importProgressiveFonts,
+    shared: SharedOutlineFaces = new Map(),
   ) {
     const rootSlot = (slot: number): number => {
       let current = slot;
@@ -113,48 +143,71 @@ export class ResidentProgressiveFonts {
       }
       return current;
     };
-    const byFace = new Map<string, number>();
+    const bySource = new Map<string, number>();
+    const liveSources = new Set<string>();
     for (const spec of specs) {
       const id = ids[spec.slot];
       if (id === null || id === undefined) continue;
-      const face = `${spec.source.ref.indexSha256}|${spec.source.ref.index}`;
-      const shared = byFace.get(face);
-      const owner = shared ?? id;
-      if (shared === undefined) byFace.set(face, id);
-      else if (!this.owners.get(shared)!.ids.includes(id)) this.owners.get(shared)!.ids.push(id);
+      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
+      const implicitCdnFiles = new Set(source.implicitCdnFiles);
+      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
+        Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
+      liveSources.add(key);
+      const known = bySource.get(key);
+      const owner = known ?? id;
+      if (known === undefined) bySource.set(key, id);
+      else {
+        const state = this.owners.get(known)!;
+        if (!state.ids.includes(id)) state.ids.push(id);
+        state.fill ||= spec.fill === true;
+      }
       for (let slot = 0; slot < ids.length; slot += 1) {
         const view = ids[slot];
         if (view !== null && view !== undefined && rootSlot(slot) === spec.slot) this.ownerOf.set(view, owner);
       }
-      if (shared !== undefined) continue;
-      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
-      const implicitCdnFiles = new Set(source.implicitCdnFiles);
+      if (known !== undefined) continue;
       const url = Object.assign(async (file: string) => {
-        const href = spec.source.urls[file];
+        const href = source.urls[file];
         if (href === undefined) throw new Error(`Font slice ${file} has no URL`);
         return new URL(href);
       }, { implicitCdn: (file: string) => implicitCdnFiles.has(file) });
       let opening: Promise<OutlineFace> | undefined;
-      const open = ({ openProgressiveFace, readFontAsset }: ProgressiveModule) => {
-        const transport = {
-          read: async (file: string) => readFontAsset(file, await url(file), spec.source.timeoutMs),
-          url,
-          decode,
-        };
-        return opening ??= openProgressiveFace(spec.source.ref, transport).catch((error: unknown) => {
+      const open = ({ openProgressiveFace, readFontAsset }: ProgressiveModule): Promise<OutlineFace> => {
+        if (opening) return opening;
+        let created = shared.get(key);
+        if (created === undefined) {
+          const transport = {
+            read: async (file: string) => readFontAsset(file, await url(file), source.timeoutMs),
+            url,
+            decode,
+          };
+          created = openProgressiveFace(source.ref, transport);
+          shared.set(key, created);
+        }
+        const attempt = created;
+        opening = attempt.catch((error: unknown) => {
           opening = undefined;
+          if (shared.get(key) === attempt) shared.delete(key);
           throw error;
         });
+        return opening;
       };
-      this.owners.set(owner, { ids: [id], open, installed: 1, complete: false, refused: false });
+      this.owners.set(owner, {
+        ids: [id], open, installed: 1, installedChunks: new Set([0]), complete: false, refused: false, fill: spec.fill === true,
+      });
     }
+    for (const key of shared.keys()) if (!liveSources.has(key)) shared.delete(key);
   }
 
   /** Stops installing outlines, for fonts that were cleared or replaced; pending loads finish unused. */
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.fillTimer);
+    this.fillTimer = undefined;
     this.lateListeners.clear();
     this.refusalListeners.clear();
+    this.fillListeners.clear();
+    if (!this.filling) this.trapListeners.clear();
   }
 
   get size(): number {
@@ -182,6 +235,7 @@ export class ResidentProgressiveFonts {
    * or after `waitMs` of waiting for outlines once the module loads.
    */
   async ensure(glyphs: Map<number, Set<number>>, waitMs = PROGRESSIVE_OUTLINE_WAIT_MS): Promise<Set<number>> {
+    this.lastFrame = performance.now();
     const wanted = new Map<number, Set<number>>();
     for (const [fontId, ids] of glyphs) {
       const owner = this.ownerOf.get(fontId);
@@ -201,10 +255,7 @@ export class ResidentProgressiveFonts {
     let module: ProgressiveModule | undefined;
     if (unopened.length) {
       try {
-        module = await (this.module ??= this.loadModule().catch((error: unknown) => {
-          this.module = undefined;
-          throw error;
-        }));
+        module = await this.progressiveModule();
       } catch (error) {
         if (this.disposed) return new Set();
         const reason = error instanceof Error ? error.message : String(error);
@@ -218,8 +269,13 @@ export class ResidentProgressiveFonts {
     const changed = new Set<number>();
     let waiting = true;
     const work = Promise.all([...wanted].map(async ([owner, ids]) => {
+      const state = this.owners.get(owner)!;
+      const before = state.installed;
       await this.load(owner, ids, module);
-      if (this.install(owner)) {
+      const installed = state.fill
+        ? (!this.drawsInstalled(state, ids) && this.install(owner)) || state.installed > before
+        : this.install(owner);
+      if (installed) {
         changed.add(owner);
         if (!waiting) {
           this.late += 1;
@@ -248,6 +304,117 @@ export class ResidentProgressiveFonts {
     while (this.pending.size) await Promise.allSettled([...this.pending]);
   }
 
+  /** Calls `listener` with the owner font ids a fill installed; glyph images cached from their earlier bytes go stale. */
+  onFilled(listener: (owners: ReadonlySet<number>) => void): () => void {
+    this.fillListeners.add(listener);
+    return () => {
+      this.fillListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Loads every outline of the faces marked `fill`, a few chunks at a time while no frame draws, and installs each
+   * face once it is whole, so later text in it never waits for a chunk. Starts `FILL_DELAY_MS` after the first call;
+   * later calls while one is scheduled or running do nothing. A face that cannot fill keeps loading as frames need it.
+   */
+  scheduleFill(): void {
+    if (this.disposed || this.fillTimer !== undefined || this.filling) return;
+    if (![...this.owners.values()].some((state) => state.fill && !state.complete && !state.refused)) return;
+    this.fillTimer = setTimeout(() => {
+      this.fillTimer = undefined;
+      const filling: Promise<void> = this.fill().catch((error: unknown) => {
+        if (isEngineTrap(error) && this.trapListeners.size) {
+          for (const listener of [...this.trapListeners]) listener(error as Error);
+          return;
+        }
+        this.log(`[docx] filling sliced faces stopped: ${error instanceof Error ? error.message : String(error)}`);
+      }).finally(() => {
+        if (this.disposed) this.trapListeners.clear();
+        if (this.filling === filling) this.filling = undefined;
+      });
+      this.filling = filling;
+    }, FILL_DELAY_MS);
+  }
+
+  /** Calls `listener` with an engine trap a fill hit while installing outlines; the engine cannot go on. */
+  onTrapped(listener: (error: Error) => void): () => void {
+    this.trapListeners.add(listener);
+    return () => {
+      this.trapListeners.delete(listener);
+    };
+  }
+
+  /** Settles once a scheduled fill has run, or at once without one. */
+  async whenFilled(): Promise<void> {
+    while (!this.disposed && (this.fillTimer !== undefined || this.filling)) {
+      await (this.filling ?? new Promise((resolve) => setTimeout(resolve, 10)));
+    }
+  }
+
+  private async fill(): Promise<void> {
+    faces: for (const [owner, state] of this.owners) {
+      if (!state.fill || state.complete || state.refused) continue;
+      try {
+        await this.quiet();
+        if (this.disposed) return;
+        if (state.refused) continue;
+        if (!state.face) {
+          let module: ProgressiveModule;
+          try {
+            module = await this.progressiveModule();
+          } catch (error) {
+            if (isEngineTrap(error)) throw error;
+            if (this.disposed) return;
+            this.refuse(owner, `the progressive font module is unavailable here: ${error instanceof Error ? error.message : String(error)}`);
+            continue;
+          }
+          if (this.disposed) return;
+          if (state.refused) continue;
+          state.face ??= await state.open(module);
+        }
+        const face = state.face;
+        const { chunks, loadedChunks, ensureChunks } = face;
+        if (!chunks || !loadedChunks || !ensureChunks) continue;
+        const missing = chunks.call(face).filter((chunk) => !loadedChunks.call(face).has(chunk));
+        for (let start = 0; start < missing.length; start += FILL_BATCH) {
+          await this.quiet();
+          if (this.disposed) return;
+          if (state.refused) continue faces;
+          await ensureChunks.call(face, missing.slice(start, start + FILL_BATCH));
+        }
+        await this.quiet();
+        if (this.disposed) return;
+        if (state.refused) continue;
+        if (this.install(owner)) {
+          const owners = new Set([owner]);
+          for (const listener of [...this.fillListeners]) listener(owners);
+        }
+      } catch (error) {
+        if (isEngineTrap(error)) throw error;
+        if (this.disposed) return;
+        this.log(`[docx] a sliced face could not load whole in the background; its outlines keep loading as frames need them: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  /** Resolves once no frame has asked for outlines for `FILL_QUIET_MS` and no frame's outlines are loading. */
+  private async quiet(): Promise<void> {
+    for (;;) {
+      if (this.disposed) return;
+      const idle = performance.now() - this.lastFrame;
+      if (idle >= FILL_QUIET_MS && this.pending.size === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(FILL_QUIET_MS - idle, 20)));
+    }
+  }
+
+  /** The progressive font module, loaded once; after a failed load the next caller tries again. */
+  private progressiveModule(): Promise<ProgressiveModule> {
+    return this.module ??= this.loadModule().catch((error: unknown) => {
+      this.module = undefined;
+      throw error;
+    });
+  }
+
   private track(work: Promise<unknown>): void {
     const settled = work.then(() => {}, () => {});
     this.pending.add(settled);
@@ -260,10 +427,11 @@ export class ResidentProgressiveFonts {
    */
   private async load(owner: number, ids: Set<number>, module: ProgressiveModule | undefined): Promise<void> {
     const state = this.owners.get(owner)!;
-    if (state.complete || this.disposed) return;
-    for (let attempt = 0; ; attempt += 1) {
+    if (state.complete) return;
+    for (let attempt = 0; !this.disposed; attempt += 1) {
       try {
         if (!state.face && module) state.face = await state.open(module);
+        if (this.disposed) return;
         await state.face?.ensureGlyphs(ids);
         return;
       } catch (error) {
@@ -278,6 +446,12 @@ export class ResidentProgressiveFonts {
     }
   }
 
+  /** Whether the engine's bytes already hold every outline these glyph ids draw from; unknown counts as no. */
+  private drawsInstalled(state: Owner, ids: Set<number>): boolean {
+    const chunks = state.face?.chunksOfGlyphs?.(ids);
+    return chunks !== undefined && chunks.every((chunk) => state.installedChunks.has(chunk));
+  }
+
   /** Installs the face's current outlines; on refusal stops progressive loading for it. True when outlines changed. */
   private install(owner: number): boolean {
     const state = this.owners.get(owner)!;
@@ -285,8 +459,10 @@ export class ResidentProgressiveFonts {
     if (!face || this.disposed || state.refused || face.revision <= state.installed) return false;
     try {
       const bytes = new Uint8Array(face.bytes());
+      const chunks = state.fill ? new Set(face.loadedChunks?.() ?? []) : state.installedChunks;
       for (const id of state.ids) this.engine.updateFontOutlines(id, bytes);
       state.installed = face.revision;
+      state.installedChunks = chunks;
       state.complete = face.complete();
       return true;
     } catch (error) {

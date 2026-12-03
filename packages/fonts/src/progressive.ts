@@ -3,7 +3,7 @@ import { absoluteHref } from './assetHref';
 import { chunkEntries, parseSkeleton, textChunks, type SliceSkeleton } from './slices';
 import { sha256 } from './sha256';
 import { checkImplicitSliceCooldown, loadImplicitFontAsset } from './fontCdn';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../shared/fontCdnDiagnostics';
+import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../shared/fontCdnDiagnostics';
 
 /**
  * A sliced face that loads its outlines as they are needed. Its layout tables
@@ -28,8 +28,14 @@ export interface ProgressiveFontFace {
   ensureText(text: string): Promise<number>;
   /** The chunks `ensureText` needs for this text. */
   chunksOf(text: string): number[];
+  /** @internal The chunks that hold these glyph ids' outlines, which `ensureGlyphs` loads; chunk 0 is the core, loaded from the start. */
+  chunksOfGlyphs(glyphIds: Iterable<number>): number[];
   /** The chunks `bytes` holds right now; it grows as chunks load. */
   loadedChunks(): ReadonlySet<number>;
+  /** @internal Every outline chunk the face has, for loading it whole a few chunks at a time. */
+  chunks(): readonly number[];
+  /** @internal Loads these chunks' outlines; resolves with a revision that includes them, or rejects if one fails to load. */
+  ensureChunks(chunks: Iterable<number>): Promise<number>;
   /** Calls `listener` with each new revision; returns an unsubscribe. */
   onUpdate(listener: (revision: number) => void): () => void;
   /** Whether every outline is loaded. */
@@ -147,15 +153,15 @@ async function readChecked<T>(
   checkCooldown?: (url: URL) => void,
 ): Promise<T> {
   if (!transport.url?.implicitCdn?.(file)) return validate(await transport.read(file));
-  const url = await transport.url(file);
+  const url = new URL((await transport.url(file)).href);
   return loadImplicitFontAsset(file, url, 'cjk', (bytes, check) => check(() => validate(bytes)),
     checkCooldown && (() => checkCooldown(url)));
 }
 
-async function reportSliceFailure<T>(pending: Promise<T>): Promise<T> {
+async function reportSliceFailure<T>(pending: Promise<T>, report: FontCdnReporter): Promise<T> {
   try { return await pending; }
   catch (error) {
-    if (isImplicitFontCdnError(error)) reportImplicitCdnFailure(error);
+    if (isImplicitFontCdnError(error)) report(error);
     throw error;
   }
 }
@@ -175,21 +181,26 @@ function readFile(transport: SliceTransport, entry: SliceFile): Promise<Uint8Arr
 }
 
 /** @internal Loads a sliced face's index, skeleton and core; chunks follow on demand. */
-export async function openProgressiveFace(ref: SliceRef, transport: SliceTransport): Promise<ProgressiveFontFace> {
+export function openProgressiveFace(ref: SliceRef, transport: SliceTransport): Promise<ProgressiveFontFace>;
+export async function openProgressiveFace(
+  ref: SliceRef, transport: SliceTransport & { reportCdnFailure?: FontCdnReporter },
+): Promise<ProgressiveFontFace> {
   if (ref.format !== 1) throw new Error(`Unsupported font slice format ${ref.format}`);
+  const report = transport.reportCdnFailure ?? reportImplicitCdnFailure;
   const index = await reportSliceFailure(readChecked(transport, ref.index, async (indexBytes) => {
     if (await sha256(indexBytes) !== ref.indexSha256) throw new Error(`Font slice index ${ref.index} SHA-256 mismatch`);
     const index = JSON.parse(new TextDecoder().decode(indexBytes)) as SliceIndex;
     if (index.format !== 1) throw new Error(`Unsupported font slice index format in ${ref.index}`);
     return index;
-  }, checkImplicitSliceCooldown));
+  }, checkImplicitSliceCooldown), report);
   const skeletonFile = readFile(transport, index.skeleton);
   const sequential = transport.url?.implicitCdn?.(index.skeleton.file) || transport.url?.implicitCdn?.(index.core.file);
   const [skeletonBytes, core] = await reportSliceFailure(Promise.all([
     skeletonFile, sequential ? skeletonFile.then(() => readFile(transport, index.core)) : readFile(transport, index.core),
-  ]));
+  ]), report);
   const skeleton: SliceSkeleton = parseSkeleton(skeletonBytes);
   const files = new Map<number, SliceFile>(index.chunks.map((chunk) => [chunk.id!, chunk]));
+  const chunkIds: readonly number[] = Object.freeze([...files.keys()]);
   const outlines = new Map<number, Uint8Array>();
   const loaded = new Set<number>([0]);
   const pending = new Map<number, Promise<void>>();
@@ -240,10 +251,19 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
     const failure = results.find((result) => result.status === 'rejected');
     const next = publish();
     if (failure?.status === 'rejected') {
-      if (isImplicitFontCdnError(failure.reason)) reportImplicitCdnFailure(failure.reason);
+      if (isImplicitFontCdnError(failure.reason)) report(failure.reason);
       throw failure.reason;
     }
     return next;
+  };
+
+  const chunksOfGlyphs = (glyphIds: Iterable<number>): number[] => {
+    const chunks = new Set<number>();
+    for (const glyph of glyphIds) {
+      const chunk = skeleton.chunkOfGlyph(glyph);
+      if (chunk !== undefined) chunks.add(chunk);
+    }
+    return [...chunks];
   };
 
   const face: ProgressiveFontFace = {
@@ -254,13 +274,9 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
       return skeleton.reassemble(outlines);
     },
     ensureGlyphs(glyphIds) {
-      const chunks: number[] = [];
-      for (const glyph of glyphIds) {
-        const chunk = skeleton.chunkOfGlyph(glyph);
-        if (chunk !== undefined) chunks.push(chunk);
-      }
-      return ensure(chunks);
+      return ensure(chunksOfGlyphs(glyphIds));
     },
+    chunksOfGlyphs,
     prefetch(text) {
       void ensure(textChunks(text, skeleton.chunkOfCodepoint)).catch(() => {});
     },
@@ -269,6 +285,8 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
     },
     chunksOf: (text) => textChunks(text, skeleton.chunkOfCodepoint),
     loadedChunks: () => loaded,
+    chunks: () => chunkIds,
+    ensureChunks: (chunks) => ensure(chunks),
     onUpdate(listener) {
       listeners.add(listener);
       return () => {

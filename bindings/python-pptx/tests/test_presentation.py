@@ -1,5 +1,6 @@
 import gc
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -98,6 +99,30 @@ def test_layouts_are_the_paths_insert_slide_takes(deck):
     assert deck.slide(edit.slide_id).layout == deck.layouts[0]
 
 
+LAYOUT_DECK = Path(__file__).resolve().parents[3] / "crates" / "pptx-render" / "tests" / "fixtures" / "prstgeom.pptx"
+TITLE_AND_CONTENT = "ppt/slideLayouts/slideLayout3.xml"
+
+
+def test_insert_slide_with_placeholders_creates_editable_layout_text():
+    deck = bo.Presentation.open(LAYOUT_DECK.read_bytes())
+    blank = deck.insert_slide(1, layout=TITLE_AND_CONTENT)
+    edit = deck.insert_slide(2, layout=TITLE_AND_CONTENT, placeholders=True)
+
+    assert deck.slide(blank.slide_id).shapes == []
+    shapes = deck.slide(edit.slide_id).shapes
+    assert [(shape.placeholder, shape.text) for shape in shapes] == [("title", ""), ("body", "")]
+    for shape, text in zip(shapes, ["Q3 results", "Revenue grew"]):
+        deck.insert_text(shape.stories[0].id, 0, text)
+
+    reopened = bo.Presentation.open(deck.save())
+    assert reopened[1].shapes == []
+    assert reopened[2].layout == TITLE_AND_CONTENT
+    assert [(shape.placeholder, shape.text) for shape in reopened[2].shapes] == [
+        ("title", "Q3 results"),
+        ("body", "Revenue grew"),
+    ]
+
+
 def test_move_shape_reports_before_and_after(deck):
     shape = deck[0].shapes[0]
     edit = deck.move_shape(0, shape.id, 111, 222)
@@ -145,6 +170,40 @@ def test_add_text_box_creates_an_editable_story(deck):
     assert (added.x, added.y, added.width, added.height) == (100, 200, 1000, 500)
     assert added.text == "Hello"
     assert added.stories[0].paragraphs[0].runs[0].bold is True
+
+
+def test_add_text_box_supports_autofit_and_text_insets(deck):
+    edit = deck.add_text_box(
+        0,
+        x=100,
+        y=200,
+        width=914400,
+        height=457200,
+        text="62%",
+        font_size=72.0,
+        autofit="normal",
+        text_insets={"left": 0, "top": 0, "right": 0, "bottom": 0},
+    )
+    added = deck[0].shapes[edit.index]
+    assert added.autofit == "normal"
+    assert added.text_insets == {"left": 0, "top": 0, "right": 0, "bottom": 0}
+
+    with pytest.raises(ValueError, match="autofit"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", autofit="shrink")
+    with pytest.raises(ValueError, match="text_insets"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"bad": 0})
+    with pytest.raises(TypeError, match="bool"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": True})
+    with pytest.raises(ValueError, match=r"textInsets\.left"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_insets={"left": -1})
+
+
+def test_text_insets_annotations_without_a_stub_only_type():
+    annotation = bo.Presentation.add_text_box.__annotations__["text_insets"]
+    assert annotation.strip("'\"") == "Mapping[str, object] | None"
+    stub = Path(bo.__file__).with_name("_betteroffice_pptx.pyi").read_text(encoding="utf-8")
+    assert "class TextInsets(" not in stub
+    assert "text_insets: dict[str, Any] | None" in stub
 
 
 def test_add_shape_applies_preset_defaults(deck):
@@ -631,7 +690,7 @@ def held_sleep_control():
         return None
     try:
         ctypes.PyDLL(None).usleep
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, TypeError):
         try:
             ctypes.PyDLL("kernel32").Sleep
         except (OSError, AttributeError):

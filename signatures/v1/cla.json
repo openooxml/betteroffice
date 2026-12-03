@@ -131,6 +131,30 @@
       "id": 130706097,
       "signed_at": "2026-11-19T23:51:32Z",
       "pull_request_no": 2698
+    },
+    {
+      "name": "bored-again",
+      "id": 200449216,
+      "signed_at": "2026-11-26T05:45:02Z",
+      "pull_request_no": 2854
+    },
+    {
+      "name": "yoke233",
+      "id": 2161917,
+      "signed_at": "2026-11-27T02:33:43Z",
+      "pull_request_no": 2859
+    },
+    {
+      "name": "Eliseowzy",
+      "id": 34345860,
+      "signed_at": "2026-11-29T13:13:08Z",
+      "pull_request_no": 2891
+    },
+    {
+      "name": "Joakim-T",
+      "id": 9702419,
+      "signed_at": "2026-12-02T18:12:11Z",
+      "pull_request_no": 3003
     }
   ]
 }

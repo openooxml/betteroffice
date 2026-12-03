@@ -14,15 +14,22 @@ impl EditSessionCore {
     /// `{"ok":true,"version","content"}` or `{"ok":false,"version","failure"}`. Anchors are scoped
     /// to the returned version. Reads only: nothing is committed, minted or published.
     pub fn export_structured_json(&self, options: &str) -> EngineResult<String> {
-        let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-        outcome_json(&self.engine.doc().export_structured(&options)).map_err(EngineError::message)
+        self.on_stack(|| {
+            let options: ExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
+            outcome_json(&self.engine.doc().export_structured(&options))
+                .map_err(EngineError::message)
+        })
     }
 
     /// [`EditSessionCore::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
-        let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-        outcome_json(&self.engine.doc().export_markdown(&options)).map_err(EngineError::message)
+        self.on_stack(|| {
+            let options: ExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
+            outcome_json(&self.engine.doc().export_markdown(&options)).map_err(EngineError::message)
+        })
     }
 
     /// [`EditSessionCore::export_structured_json`] with the page map of the retained region
@@ -37,16 +44,18 @@ impl EditSessionCore {
         options: &str,
         current_request: Option<String>,
     ) -> EngineResult<String> {
-        let _fonts = self.fonts.enter();
-        let options: crate::structured::PageExportOptions =
-            serde_json::from_str(options).map_err(EngineError::message)?;
-        let read = match current_request {
-            Some(current) => self
-                .engine
-                .export_structured_with_pages_for(&options, &current),
-            None => self.engine.export_structured_with_pages(&options),
-        };
-        outcome_json(&read).map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let options: crate::structured::PageExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
+            let read = match current_request.as_deref() {
+                Some(current) => self
+                    .engine
+                    .export_structured_with_pages_for(&options, current),
+                None => self.engine.export_structured_with_pages(&options),
+            };
+            outcome_json(&read).map_err(EngineError::message)
+        })
     }
 
     /// Lays this private session out with its own fonts and exports it with pages as a
@@ -61,26 +70,28 @@ impl EditSessionCore {
         request: &str,
         options: &str,
     ) -> EngineResult<String> {
-        let _fonts = self.fonts.enter();
-        let options: crate::structured::PageExportOptions =
-            serde_json::from_str(options).map_err(EngineError::message)?;
-        let mut files = Vec::with_capacity(font_lengths.len());
-        let mut rest = fonts;
-        for length in font_lengths {
-            if rest.len() < *length as usize {
-                return Err(EngineError::message("font lengths exceed the font bytes"));
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let options: crate::structured::PageExportOptions =
+                serde_json::from_str(options).map_err(EngineError::message)?;
+            let mut files = Vec::with_capacity(font_lengths.len());
+            let mut rest = fonts;
+            for length in font_lengths {
+                if rest.len() < *length as usize {
+                    return Err(EngineError::message("font lengths exceed the font bytes"));
+                }
+                let (file, tail) = rest.split_at(*length as usize);
+                files.push(file);
+                rest = tail;
             }
-            let (file, tail) = rest.split_at(*length as usize);
-            files.push(file);
-            rest = tail;
-        }
-        let outcome = self
-            .engine
-            .export_snapshot_with_private_fonts(&files, request, &options)
-            .map_err(EngineError::message)?
-            .map(|content| json!({ "content": content }))
-            .map_err(|failure| json!({ "failure": failure }));
-        outcome_json(&outcome).map_err(EngineError::message)
+            let outcome = self
+                .engine
+                .export_snapshot_with_private_fonts(&files, request, &options)
+                .map_err(EngineError::message)?
+                .map(|content| json!({ "content": content }))
+                .map_err(|failure| json!({ "failure": failure }));
+            outcome_json(&outcome).map_err(EngineError::message)
+        })
     }
 
     /// Compares two DOCX packages into this session, which must hold no document: the original
@@ -159,10 +170,12 @@ impl EditSessionCore {
     /// malformed table, references itself through a cell story, or contains an
     /// embed lowering does not support.
     pub fn yrs_blocks_for_story(&self, story: &str, env_json: &str) -> EngineResult<String> {
-        let _fonts = self.fonts.enter();
-        let env = parse_render_env(env_json)?;
-        self.engine
-            .lower_story_json(story, &env)
-            .map_err(EngineError::message)
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            let env = parse_render_env(env_json)?;
+            self.engine
+                .lower_story_json(story, &env)
+                .map_err(EngineError::message)
+        })
     }
 }

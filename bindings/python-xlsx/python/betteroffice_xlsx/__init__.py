@@ -27,7 +27,9 @@ from ._betteroffice_xlsx import (
     NotCollaborativeError,
     OperationError,
     Proposal,
+    ProposalPreview,
     ProposedEdit,
+    PreviewedCell,
     ParseError,
     Png,
     RangeError,
@@ -143,7 +145,9 @@ __all__ = [
     "NotCollaborativeError",
     "OperationError",
     "Proposal",
+    "ProposalPreview",
     "ProposedEdit",
+    "PreviewedCell",
     "ParseError",
     "Png",
     "RangeError",
@@ -686,6 +690,34 @@ class Workbook:
             lambda: self._inner.accept_proposal(proposal_id, force=force, now_serial=now_serial)
         )
 
+    def preview_proposal(
+        self, proposal_id: str, *, now_serial: "float | None" = None
+    ) -> ProposalPreview:
+        """What accepting a proposal would change, leaving the workbook as it is."""
+        return self._inner.preview_proposal(proposal_id, now_serial=now_serial)
+
+    def render_proposal(
+        self,
+        proposal_id: str,
+        sheet: SheetKey,
+        *,
+        scale: float = 1.0,
+        range: "str | None" = None,
+        max_width: "int | None" = None,
+        max_height: "int | None" = None,
+        now_serial: "float | None" = None,
+    ) -> Png:
+        """Render a sheet as accepting a proposal would leave it, as `render_sheet` does."""
+        return self._inner.render_proposal(
+            proposal_id,
+            sheet,
+            scale=scale,
+            range=range,
+            max_width=max_width,
+            max_height=max_height,
+            now_serial=now_serial,
+        )
+
     def reject_proposal(self, proposal_id: str) -> bool:
         return self._inner.reject_proposal(proposal_id)
 
@@ -869,6 +901,7 @@ class Workbook:
         *,
         bold: "bool | None" = None,
         italic: "bool | None" = None,
+        underline: "bool | None" = None,
         strikethrough: "bool | None" = None,
         font_family: "str | None" = None,
         font_size: "float | None" = None,
@@ -888,6 +921,7 @@ class Workbook:
                 range,
                 bold=bold,
                 italic=italic,
+                underline=underline,
                 strikethrough=strikethrough,
                 font_family=font_family,
                 font_size=font_size,

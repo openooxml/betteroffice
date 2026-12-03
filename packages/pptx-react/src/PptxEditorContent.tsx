@@ -11,8 +11,10 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { useTranslation } from './i18n';
+import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
+import { PlaceholderGuides } from './components/PlaceholderGuides';
 import { ProposalCanvasOverlay, ProposalCanvasToolbar, ProposalNotesDiff, useProposalCanvas } from './components/ProposalCanvas';
 import {
   memo,
@@ -32,7 +34,8 @@ import type {
 import { EditorToolbar } from './components/EditorToolbar';
 import { PresentButton } from './components/PresentButton';
 import { ProposalsButton } from './components/ProposalsButton';
-import { EditorChromeContext } from './components/EditorToolbarContext';
+import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from './components/EditorToolbarContext';
+import { useToolbarButtonRef } from './components/useToolbarButtonRef';
 import type {
   PptxEditorTool,
   PptxShapePreset,
@@ -109,6 +112,7 @@ import {
 import type { CaretLine, TextSelectionGranularity } from './textSelection';
 import { createWorkerEditorApi, type PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
 import type { EditablePresentation } from './worker/useEditableSessionPresentation';
+import { pptxCaretColors } from './worker/caretColor';
 import { createWorkerInputCoordinator, type WorkerInputCoordinator } from './commands/workerInputCoordinator';
 import { currentContext, frameImages } from './viewer/sessionPaint';
 import { initialPptxZoom } from './initialPptxZoom';
@@ -354,6 +358,7 @@ const initialStyle: EffectiveTextStyle = {
 export function PptxEditorContent({
   file,
   fonts,
+  fontFamilies,
   clientId,
   collaboration,
   collaborationIdentity,
@@ -371,8 +376,10 @@ export function PptxEditorContent({
   onSave,
   onSaveRequest,
   readOnly = false,
+  readOnlySelection = true,
   toolbar,
   showToolbar = true,
+  hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
   i18n,
@@ -550,7 +557,9 @@ export function PptxEditorContent({
   }, []);
   const [proposals, setProposals, proposalsRef] = useSyncedState<Proposal[]>([]);
   const [proposalsOpen, setProposalsOpen, proposalsOpenRef] = useSyncedState(false);
-  const proposalButtonRef = useRef<HTMLButtonElement>(null);
+  const focusEditor = () => stageRef.current?.focus();
+  const [, setPresentButtonRef] = useToolbarButtonRef(focusEditor);
+  const [proposalButtonRef, setProposalButtonRef] = useToolbarButtonRef(focusEditor);
   const canvasReview = useProposalCanvas(
     backend ? null : handleRef.current,
     readOnly || backend ? [] : proposals,
@@ -580,6 +589,25 @@ export function PptxEditorContent({
     setDragPreview(null);
     setTextBoxPreview(null);
   }, [canvasReview.reviewing]);
+
+  const selectable = !readOnly || readOnlySelection;
+  const selectableRef = useRef(selectable);
+  selectableRef.current = selectable;
+  useLayoutEffect(() => {
+    if (selectable) return;
+    const gesture = pointerGestureRef.current;
+    pointerGestureRef.current = null;
+    const canvas = canvasRef.current;
+    if (gesture && canvas?.hasPointerCapture(gesture.pointerId)) {
+      canvas.releasePointerCapture(gesture.pointerId);
+    }
+    typingRef.current = null;
+    recentClickRef.current = null;
+    setDragPreview(null);
+    setSelection(null);
+    setShapeSelection(null);
+    setHoverTarget(null);
+  }, [selectable]);
 
   useEffect(() => {
     if (!readOnly) return;
@@ -801,6 +829,7 @@ export function PptxEditorContent({
 
   const selectText = useCallback(
     (target: PptxTextSelectionTarget): boolean => {
+      if (!selectableRef.current) return false;
       const handle = handleRef.current;
       const current = modelRef.current;
       if (
@@ -891,6 +920,7 @@ export function PptxEditorContent({
       return showSlide(located.index, focus) ? null : 'layout-unavailable';
     },
     selectShape(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       if (!located || !findShape(located.slide.shapes, target.shapeId)) return 'missing-target';
       if (reviewingRef.current) return 'unsupported';
@@ -900,6 +930,7 @@ export function PptxEditorContent({
       return null;
     },
     selectText(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       const shape = located ? findShape(located.slide.shapes, target.shapeId) : null;
       if (!located || !shape?.textStories.some((story) => story.id === target.storyId)) {
@@ -1841,6 +1872,39 @@ export function PptxEditorContent({
           dragging: false,
         };
         event.currentTarget.setPointerCapture(event.pointerId);
+      } else if (
+        !readOnly &&
+        slide &&
+        hit?.kind === 'text' &&
+        isEmptyEditablePlaceholder(current.frame, hit.shapeId, hit.storyId)
+      ) {
+        handle.story(hit.storyId);
+        setSelection({
+          shapeId: hit.shapeId,
+          storyId: hit.storyId,
+          anchor: hit.position,
+          focus: hit.position,
+          focusLine: hitLocation?.lineIndex,
+        });
+        setShapeSelection(null);
+        setDragPreview(null);
+        pointerGestureRef.current = {
+          kind: 'text',
+          pointerId: event.pointerId,
+          slideId: slide.id,
+          shapeId: hit.shapeId,
+          storyId: hit.storyId,
+          anchor: hit.position,
+          focus: hit.position,
+          focusLine: hitLocation?.lineIndex,
+          granularity: 'character',
+          clickCount,
+          clickShapeId: shape?.id ?? hit.shapeId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          dragging: false,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
       } else if (slide && hit) {
         if (shape) {
           setSelection(null);
@@ -2115,6 +2179,7 @@ export function PptxEditorContent({
       event.preventDefault();
       return;
     }
+    if (!selectable) return;
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
       !readOnlyRef.current &&
@@ -2205,7 +2270,7 @@ export function PptxEditorContent({
   ): { handled: boolean; selection: PptxTextSelection | null } => {
     const handle = handleRef.current;
     const unhandled = { handled: false, selection };
-    if (!handle || reviewingRef.current) return unhandled;
+    if (!handle || !selectableRef.current || reviewingRef.current) return unhandled;
     const start = Math.min(selection.anchor, selection.focus);
     const end = Math.max(selection.anchor, selection.focus);
     const edited = (next: PptxTextSelection | null) => ({ handled: true, selection: commit(next) });
@@ -2422,11 +2487,15 @@ export function PptxEditorContent({
     const current = modelRef.current;
     if (!handle || !current) return false;
     const index = current.slideIndex + 1;
+    let layouts;
+    try { layouts = presentationMetadata(handle).layouts; } catch {}
     const layout =
       layoutPartPath === undefined
-        ? current.snapshot.slides[current.slideIndex]?.layoutPartPath ?? undefined
+        ? defaultInsertLayoutPath(layouts, current.snapshot.slides[current.slideIndex]?.layoutPartPath)
         : layoutPartPath ?? undefined;
-    handle.insertSlide(index, layout);
+    handle.addUndoBoundary();
+    handle.insertSlide(index, layout, { instantiatePlaceholders: true });
+    handle.addUndoBoundary();
     setSelection(null);
     setShapeSelection(null);
     setDragPreview(null);
@@ -2716,6 +2785,7 @@ export function PptxEditorContent({
         ? 'loading'
         : 'empty';
   const proposalsAvailable = Boolean((!backend || worker?.hydrated) && handleRef.current?.isProposalsAvailable());
+  const hiddenCommands = useHiddenToolbarCommands(hiddenToolbarCommands);
   const liveGate = usePptxCommandBinding(commands, {
     handle: handleRef.current,
     handleRef,
@@ -2738,6 +2808,7 @@ export function PptxEditorContent({
     baseStyle: initialStyle,
     i18n,
     t,
+    fontFamilies,
     workerMode: backend ? { preparing: !worker?.hydrated, failed: !!worker?.owner.failure || !!backendFailure } : undefined,
     actions: {
       format: applyFormatting,
@@ -2770,7 +2841,7 @@ export function PptxEditorContent({
       acceptProposal,
       rejectProposal,
       reportError,
-      focusEditor: () => stageRef.current?.focus(),
+      focusEditor,
     },
     stamp: [
       model,
@@ -2789,27 +2860,33 @@ export function PptxEditorContent({
       proposalsAvailable,
       t,
       i18n,
+      hiddenCommands,
+      fontFamilies?.join('\n'),
     ],
-  });
+  }, hiddenCommands);
   const presentingRef = useRef(presenting);
   presentingRef.current = presenting;
   useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,
     shortcuts, onShortcutIssue, unsupported: CLIPBOARD_IDS });
 
+  const showPresent = toolbar === undefined && !hiddenCommands.has('slideshow');
+  const hasToolbarContent = toolbar !== undefined || !readOnly || remotePeers.length > 0 || showPresent;
   const toolbarRegion =
-    !showToolbar || toolbar === null ? null : (
+    !showToolbar || toolbar === null || !hasToolbarContent ? null : (
       <div style={styles.toolbarShell}>
         <EditorChromeContext.Provider value>
-          {toolbar !== undefined ? (
-            <div style={styles.toolbar}>{toolbar}</div>
-          ) : !readOnly ? (
-            <>
-              <EditorToolbar mode="commands" style={styles.toolbar} />
-              {proposalsAvailable && (
-                <ProposalsButton buttonRef={proposalButtonRef} count={proposals.length} />
-              )}
-            </>
-          ) : null}
+          <HiddenToolbarCommandsContext.Provider value={hiddenCommands}>
+            {toolbar !== undefined ? (
+              <div style={styles.toolbar}>{toolbar}</div>
+            ) : !readOnly ? (
+              <>
+                <EditorToolbar mode="commands" style={styles.toolbar} />
+                {proposalsAvailable && !hiddenCommands.has('proposalsPanel') && (
+                  <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />
+                )}
+              </>
+            ) : null}
+          </HiddenToolbarCommandsContext.Provider>
         </EditorChromeContext.Provider>
         {remotePeers.length > 0 ? (
           <div style={styles.presenceStrip} role="list" aria-label={t('presence.label')}>
@@ -2839,7 +2916,7 @@ export function PptxEditorContent({
             ) : null}
           </div>
         ) : null}
-        {toolbar === undefined && <PresentButton />}
+        {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
       </div>
     );
 
@@ -2976,8 +3053,8 @@ export function PptxEditorContent({
                               ? 'move'
                               : 'default',
                     }}
-                    onPointerDown={canvasReview.reviewing ? undefined : pointerDown}
-                    onPointerMove={pointerMove}
+                    onPointerDown={canvasReview.reviewing || !selectable ? undefined : pointerDown}
+                    onPointerMove={selectable ? pointerMove : undefined}
                     onPointerUp={pointerUp}
                     onPointerLeave={pointerLeave}
                     onPointerCancel={cancelPointerGesture}
@@ -3074,6 +3151,18 @@ export function PptxEditorContent({
                       aria-hidden="true"
                     />
                   ) : null}
+                  {!readOnly && model.frame ? (
+                    <PlaceholderGuides
+                      displayList={model.frame}
+                      scale={scale}
+                      selectedShapeId={shapeSelection?.shapeId ?? null}
+                      editingShapeId={selection?.shapeId ?? null}
+                      hiddenShapeId={
+                        dragPreview?.shapeId ??
+                        (resizePreview ? shapeSelection?.shapeId ?? null : null)
+                      }
+                    />
+                  ) : null}
                   {textBoxPreview ? (
                     <span
                       style={{
@@ -3128,7 +3217,7 @@ export function PptxEditorContent({
             visualDisabledReason={backend ? t('worker.disabled') : undefined}
             resolveImage={resolveSlideImage}
             onNavigate={navigateProposalTarget}
-            onClose={() => proposalButtonRef.current?.focus()} />
+            onClose={() => (proposalButtonRef.current ?? stageRef.current)?.focus()} />
         )}
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
@@ -3163,7 +3252,10 @@ export function PptxEditorContent({
           exitLabel={t('presentation.exit')}
           previousLabel={t('presentation.previousSlide')}
           nextLabel={t('presentation.nextSlide')}
-          onExit={() => setPresenting(false)}
+          onExit={(focusStage) => {
+            setPresenting(false);
+            if (focusStage) stageRef.current?.focus();
+          }}
           onError={reportError}
         />
       ) : null}
@@ -3523,7 +3615,7 @@ export function paintSelection(
     ];
     if (line) {
       const x = caretX(line, start);
-      ctx.fillStyle = '#1d4ed8';
+      ctx.fillStyle = pptxCaretColors(frame, line, start, { x, y: line.y, width: 1.5, height: line.height }).caret;
       ctx.fillRect(x, line.y, 1.5, line.height);
     }
   }
@@ -3640,7 +3732,7 @@ const styles: Record<string, CSSProperties> = {
   textEditOutline: {
     position: 'absolute',
     zIndex: 3,
-    border: '2px dashed #6b7280',
+    border: '1px solid #6b7280',
     boxSizing: 'border-box',
     boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
     pointerEvents: 'none',

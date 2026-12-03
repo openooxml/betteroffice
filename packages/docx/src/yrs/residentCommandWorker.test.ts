@@ -6,6 +6,7 @@ import { applyFrameDeltaOwned, decodeFrameDelta, type RetainedFrame } from '../l
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { preloadEditWasm } from './wasm/index';
+import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createResidentEngineSession } from './residentEngineSession';
 import * as projectionModule from './yrsToDocument';
@@ -15,8 +16,13 @@ import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 import { createYrsSession } from './index';
 import { createdListKey } from './listDefinitionSave';
+import { proposalRevisionPreview } from './proposals';
 import { resolveReservations, type DocxReservation } from './reservations';
-import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest } from './residentCommandProtocol';
+import type {
+  DocxCommandAck, DocxCommandEchoContext, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest, DocxEchoGlyphSet,
+} from './residentCommandProtocol';
+import type { GlyphRunPrimitive } from '../layout/render/displayList';
+import { indexEchoGlyphSet, placeEchoFaceGlyphs } from './residentEchoGlyphs';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import type { DocxReviewTarget } from './residentReview';
 import type { YrsContentControlValue } from './index';
@@ -104,7 +110,11 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
-export async function openWorker(options: { collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string } = {}) {
+export async function openWorker(options: { collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
+  /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
+  korean?: boolean;
+  /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
+  dotum?: boolean } = {}) {
   const worker = (options.factory ?? startWorker)(8301);
   const client = options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
   try {
@@ -123,11 +133,19 @@ export async function openWorker(options: { collaboration?: boolean; headersFoot
     const point = prepared ?? { story: 'body', paraId: read.paragraphs[0]!.paraId, offset: Math.min(4, engine.geometryReader.paragraphSpans('body')[0]!.length) };
     const fonts = [new Uint8Array(readFileSync(resolve(
       process.cwd(), 'crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'
-    )))];
+    ))), ...options.korean ? [new Uint8Array(readFileSync(resolve(
+      process.cwd(), 'crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf'
+    )))] : []];
     const fontId = engine.registerFont(fonts[0]!);
+    const korean = options.korean ? engine.registerFont(fonts[1]!) : undefined;
     const measurement = {
       defaults: { fontSize: 11, fontFamily: 'Liberation Sans' },
-      fontChains: { 'liberation sans|0|0': [fontId] },
+      fontChains: korean === undefined ? { 'liberation sans|0|0': [fontId] } as Record<string, number[]> : {
+        'liberation sans|0|0': [fontId, korean], 'liberation sans|1|0': [fontId, korean],
+        'noto sans kr|0|0': [korean, fontId], 'noto sans kr|1|0': [korean, fontId],
+        // the Dotum view registers after both fonts, in the next slot
+        ...options.dotum ? { '돋움|0|0': [2, fontId], '돋움|1|0': [2, fontId] } : {},
+      },
     };
     let layoutInput = JSON.stringify({ ...JSON.parse(LAYOUT), measurement });
     if (options.notes) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
@@ -151,7 +169,8 @@ export async function openWorker(options: { collaboration?: boolean; headersFoot
     const init: DocxCommandInitRequest = {
       session: 'd1-command-worker', incarnation: 1, epoch: 1, readOnly: false,
       selection: { anchor: point, focus: point },
-      fonts, layoutInput, layoutWithRegions: options.layoutWithRegions ?? true, layoutRevision: 1, extras,
+      fonts: [...fonts, ...options.korean && options.dotum ? [{ substituteOf: 1, family: '돋움' }] : []],
+      layoutInput, layoutWithRegions: options.layoutWithRegions ?? true, layoutRevision: 1, extras,
       ...(options.displayWindow ? { displayWindow: options.displayWindow, retainBuiltPages: false } : {}),
     };
     const initial = await client.commandInit(init);
@@ -1037,6 +1056,34 @@ test('d1a_real_worker_init_insert_delete_acknowledge_current_layout_and_state', 
     expect(layouts).toHaveBeenCalledTimes(2);
   } finally {
     layouts.mockRestore();
+    client.destroy();
+  }
+}, TIMEOUT);
+
+test('keys_typed_after_ctrl_b_with_nothing_selected_go_in_bold_as_one_resident_edit', async () => {
+  const { client, engine, point } = await openWorker();
+  const marked = spyOn(engine, 'typeWithCaretMarks');
+  const formatted = spyOn(engine, 'formatRange');
+  try {
+    const toggled = await client.edit(intent(1, 0, 'toggleMark', { mark: { type: 'bold' } }));
+    expect(toggled).toMatchObject({ version: 0, outcomes: [{ status: 'noop' }] });
+    expect(await client.edit(intent(2, 0, 'insertText', { text: 'x' }))).toMatchObject({
+      version: 1, outcomes: [{ status: 'applied' }],
+    });
+    expect(await client.edit(intent(3, 1, 'insertText', { text: 'y' }))).toMatchObject({
+      version: 2, outcomes: [{ status: 'applied' }],
+    });
+    // Each key is one resident edit that goes in bold; none formats the typed text again.
+    expect(marked.mock.results.map(result => result.value === null)).toEqual([false, false]);
+    expect(formatted).not.toHaveBeenCalled();
+    const range = (start: number, end: number) => ({
+      story: 'body', start: { paraId: point.paraId, offset: start }, end: { paraId: point.paraId, offset: end },
+    });
+    expect(engine.selectionContext(range(point.offset, point.offset + 2)).bold).toBe(true);
+    expect(engine.selectionContext(range(0, point.offset)).bold).not.toBe(true);
+  } finally {
+    formatted.mockRestore();
+    marked.mockRestore();
     client.destroy();
   }
 }, TIMEOUT);
@@ -1997,6 +2044,100 @@ test('review_commands_order_proposals_preview_withdrawal_and_revision_resolution
     expect(rejected.outcomes[0]?.status).toBe('applied');
     expect(engine.paragraphs('body')[0]?.text).toBe('Bud');
   } finally { client.destroy(); }
+}, TIMEOUT);
+
+function standalonePreviewLayoutBuilder() {
+  const source = readFileSync(`${import.meta.dir}/residentEngineWorker.ts`, 'utf8');
+  const declaration = source.match(/^function buildPreviewLayoutInput\([\s\S]*?^\}/m)![0];
+  const body = new Bun.Transpiler({ loader: 'ts' }).transformSync(declaration);
+  expect(body).toMatch(/function buildPreviewLayoutInput\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)/);
+  return new Function(`"use strict";\n${body}\nreturn buildPreviewLayoutInput;`)() as
+    (source: string, layoutWithRegions: boolean, preview: ReturnType<typeof proposalRevisionPreview>) => string;
+}
+
+test('worker reuses layout input until the proposal preview changes', async () => {
+  const build = standalonePreviewLayoutBuilder();
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>' +
+    '<w:p w14:paraId="00000002"><w:r><w:t>End</w:t></w:r></w:p>';
+  const { client, engine, init } = await openWorker({ bodyXml });
+  const layouts = spyOn(engine, 'layoutDocumentWithRegionsAfterEdit');
+  const stringify = spyOn(JSON, 'stringify');
+  const rewrites = (input: string) => stringify.mock.results.filter(result => result.type === 'return' && result.value === input).length;
+  try {
+    const first = await client.edit(intent(1, 0, 'insertText', { text: '!' }));
+    expect(first.outcomes[0]?.status).toBe('applied');
+    const second = await client.edit(intent(2, first.version, 'insertText', { text: '?' }));
+    expect(second.outcomes[0]?.status).toBe('applied');
+    const ids = await client.documentRead({ kind: 'paragraphIdentities' });
+    const proposed = await client.edit(intent(3, second.version, 'propose', { expectVersion: ids.version, proposals: [{
+      id: 'one', op: 'replaceText', paragraph: ids.value.paragraphs[0]!.session!, search: 'Seed', replaceWith: 'Bud',
+      suggest: { author: 'Ada', date: '2026-01-01' },
+    }] }));
+    expect(proposed.outcomes[0]?.status).toBe('applied');
+    const input = layouts.mock.calls[0]![0];
+    expect(layouts.mock.calls).toEqual([[input], [input], [input]]);
+    expect(rewrites(input)).toBe(1);
+    expect(input).toBe(build(init.layoutInput, true, undefined));
+
+    const review = await client.documentRead({ kind: 'reviewSnapshot' });
+    const decided = await client.edit(intent(4, proposed.version, 'setProposalStates', {
+      expectVersion: review.version, expectPreviewVersion: review.value!.proposals.previewVersion,
+      changes: [{ id: 'one', state: 'accepted' }],
+    }));
+    expect(decided.outcomes[0]?.status).toBe('applied');
+    expect(layouts.mock.calls).toHaveLength(4);
+    const previewedInput = layouts.mock.calls[3]![0];
+    expect(previewedInput).not.toBe(input);
+    expect(rewrites(previewedInput)).toBe(1);
+
+    const snapshot = (await client.documentRead({ kind: 'reviewSnapshot' })).value!.proposals;
+    const preview = proposalRevisionPreview(snapshot);
+    expect(preview).toBeDefined();
+    const source = JSON.parse(init.layoutInput);
+    const request = { ...source, renderEnv: { ...source.renderEnv, revisionPreview: preview } };
+    expect(JSON.parse(previewedInput)).toEqual(request);
+
+    const end = { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[1]!.paraId, offset: 3 };
+    const typed = await client.edit(intent(5, decided.version, 'insertText', { text: '!', selection: { anchor: end, focus: end } }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(layouts.mock.calls.slice(4)).toEqual([[previewedInput]]);
+    expect(rewrites(previewedInput)).toBe(1);
+    expect(previewedInput).toBe(build(init.layoutInput, true, preview));
+
+    const cold = await createResidentEngineSession();
+    try {
+      const font = init.fonts[0];
+      if (!(font instanceof Uint8Array)) throw new Error('Expected layout font bytes');
+      const measurement = { ...request.measurement, fontChains: { 'liberation sans|0|0': [cold.registerFont(font)] } };
+      cold.loadState(engine.encodeState());
+      const expected = cold.layoutDocumentWithRegionsRetainedJson(JSON.stringify({ ...request, measurement }));
+      expect(JSON.parse(engine.retainedLayoutJson())).toEqual(JSON.parse(expected));
+    } finally { cold.destroy(); }
+
+    const environment = { themeColors: { accent1: 'FF0000' }, showHiddenText: true };
+    const updated = await client.edit(intent(6, typed.version, 'setRenderEnvironment', environment));
+    expect(updated.outcomes[0]?.status).toBe('noop');
+    expect(layouts.mock.calls).toHaveLength(6);
+    const updatedRequest = { ...source, renderEnv: { ...source.renderEnv, ...environment } };
+    expect(layouts.mock.calls[5]![0]).toBe(build(JSON.stringify(updatedRequest), true, preview));
+    expect(JSON.parse(layouts.mock.calls[5]![0])).toEqual({
+      ...updatedRequest, renderEnv: { ...updatedRequest.renderEnv, revisionPreview: preview },
+    });
+
+    const current = await client.documentRead({ kind: 'reviewSnapshot' });
+    const cleared = await client.edit(intent(7, updated.version, 'setProposalStates', {
+      expectVersion: current.version, expectPreviewVersion: current.value!.proposals.previewVersion,
+      changes: [{ id: 'one', state: 'proposed' }],
+    }));
+    expect(cleared.outcomes[0]?.status).toBe('applied');
+    expect(layouts.mock.calls).toHaveLength(7);
+    expect(layouts.mock.calls[6]![0]).toBe(build(JSON.stringify(updatedRequest), true, undefined));
+    expect(JSON.parse(layouts.mock.calls[6]![0])).toEqual(updatedRequest);
+  } finally {
+    stringify.mockRestore();
+    layouts.mockRestore();
+    client.destroy();
+  }
 }, TIMEOUT);
 
 test('identity assigning save presents its native version before version checked reads', async () => {
@@ -4084,6 +4225,104 @@ test('round two resident geometry matches the reference walk on built pages', as
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('published part geometry reads header and footer aliases once per call', async () => {
+  const bodyXml = Array.from({ length: 8 }, (_, index) => '<w:p>' +
+    (index === 0 ? '' : '<w:pPr><w:pageBreakBefore/></w:pPr>') +
+    `<w:r><w:t>Page ${index + 1}</w:t></w:r></w:p>`).join('');
+  const { client, engine } = await openWorker({ headersFooters: true, bodyXml });
+  const aliases = spyOn(EngineEditSession.prototype, 'header_footer_aliases_json');
+  try {
+    const { frame: published } = await client.requestFullFrame();
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta(published!.payload.frame));
+    expect(frame.pages).toHaveLength(8);
+    expect(new Set(frame.pages.map(({ page }) => page.header?.rId))).toEqual(new Set(['rIdHeader']));
+    expect(new Set(frame.pages.map(({ page }) => page.footer?.rId))).toEqual(new Set(['rIdFooter']));
+
+    const cold = frame.pages.flatMap(page => engine.partGeometry({ ...frame, pages: [page] }));
+    expect(cold).toHaveLength(16);
+    expect(published!.payload.parts).toEqual(cold);
+
+    aliases.mockClear();
+    const bodyOnlyPages = frame.pages.map(page => ({ ...page, page: { ...page.page, header: undefined, footer: undefined } }));
+    expect(engine.partGeometry({ ...frame, pages: bodyOnlyPages })).toEqual([]);
+    expect(aliases).not.toHaveBeenCalled();
+    expect(engine.partGeometry(frame)).toEqual(cold);
+    expect(aliases).toHaveBeenCalledTimes(1);
+
+    aliases.mockClear();
+    aliases.mockReturnValueOnce('{"rIdHeader":"rIdCanonicalHeader"}');
+    expect(engine.partGeometry(frame)).toEqual(cold.map(part => ({
+      ...part, story: part.kind === 'header' ? 'hf:rIdCanonicalHeader' : 'hf:rIdFooter',
+    })));
+    expect(aliases).toHaveBeenCalledTimes(1);
+
+    aliases.mockReturnValueOnce('{"rIdHeader":false,"rIdFooter":"rIdCanonicalFooter"}');
+    expect(engine.partGeometry(frame)).toEqual(cold.map(part => ({
+      ...part, story: part.kind === 'header' ? 'hf:rIdHeader' : 'hf:rIdCanonicalFooter',
+    })));
+  } finally {
+    aliases.mockRestore();
+    client.destroy();
+  }
+}, TIMEOUT);
+
+test('round two resident geometry after edits matches a cold read and the reference walk', async () => {
+  const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
+  const { readResidentFrameGeometry: reference } = await import('./residentObjectGeometry.reference');
+  const paragraph = (index: number, text = 'Seed paragraph ' + index) => '<w:p w14:paraId="' + (index + 1).toString(16).padStart(8, '0') +
+    '"><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  const row = (text: string, header = false) => '<w:tr>' + (header ? '<w:trPr><w:tblHeader/></w:trPr>' : '') +
+    '<w:tc><w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:tc></w:tr>';
+  const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>' + row('Head', true) +
+    Array.from({ length: 50 }, (_, index) => row('Row ' + index)).join('') + '</w:tbl>';
+  const bodyXml = Array.from({ length: 40 }, (_, index) => paragraph(index)).join('')
+    .replace('</w:p>', '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>') +
+    paragraph(40, 'Crossing words '.repeat(300)) + table + Array.from({ length: 40 }, (_, index) => paragraph(41 + index)).join('');
+  const { client, engine, initial } = await openWorker({ headersFooters: true, notes: true, objects: true, bodyXml,
+    displayWindow: [0, 12], prepare: () => ({ story: 'body', paraId: '00000003', offset: 4 }) });
+  try {
+    let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    const normalize = (value: Awaited<ReturnType<typeof reference>>) => ({ ...value,
+      objects: value.objects.map(({ handle, ...object }) => object),
+    });
+    const pages = new Set<number>();
+    let published = initial.frame.payload.geometry!;
+    let handles = (await readResidentFrameGeometry(engine, frame, initial.selection ?? null, published.layoutRevision)).objects
+      .filter(object => object.kind === 'text').map(object => object.handle);
+    let version = 0;
+    let seq = 0;
+    const steps: Array<[string, Record<string, unknown>]> = [
+      ['insertText', { text: 'x' }], ['insertText', { text: 'y' }], ['deleteBackward', {}],
+      ['paragraphBreak', {}], ['insertText', { text: 'Break ' }], ['deleteBackward', { count: 7 }],
+      ...Array.from({ length: 6 }, () => ['insertText', { text: 'Long words to push the pages along. '.repeat(30) }] as [string, Record<string, unknown>]),
+      ['deleteBackward', { count: 400 }], ['insertText', { text: 'z' }],
+    ];
+    for (const [kind, payload] of steps) {
+      const response = await client.edit(intent(++seq, version, kind, payload));
+      expect(response.outcomes[0]?.status).toBe('applied');
+      version = response.version;
+      for (const bytes of [...response.frame!.payload.pageFrames ?? [], response.frame!.payload.frame]) {
+        frame = applyFrameDeltaOwned(frame, decodeFrameDelta(bytes));
+      }
+      pages.add(frame.pages.length);
+      published = response.frame!.payload.geometry!;
+      const selection = response.selection ?? null;
+      const cold = await readResidentFrameGeometry(engine, frame, selection, published.layoutRevision);
+      expect(JSON.stringify(normalize(published))).toBe(JSON.stringify(normalize(cold)));
+      expect(normalize(published)).toEqual(normalize(await reference(engine, frame, selection, published.layoutRevision)));
+      const after = cold.objects.filter(object => object.kind === 'text').map(object => object.handle);
+      if (kind === 'insertText' && String(payload.text).length === 1) expect(after).toEqual(handles);
+      expect(new Set(after).size).toBe(after.length);
+      handles = after;
+    }
+    expect(pages.size).toBeGreaterThan(1);
+    expect(published.objects.some(object => object.kind === 'cell' && object.rects.some(rect => rect.repeatedHeader))).toBe(true);
+    expect(published.objects.some(object => object.kind === 'text' && new Set(object.rects.map(rect => rect.pageId)).size > 1)).toBe(true);
+    expect(published.objects.some(object => object.story === 'fn:1')).toBe(true);
+    expect(published.objects.some(object => object.story.startsWith('hf:'))).toBe(true);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 const WRAPPED = 'Wrapped' + ' echo words'.repeat(40);
 
 test('typing in a wrapped paragraph under an active display window carries echo context', async () => {
@@ -4102,6 +4341,235 @@ test('typing in a wrapped paragraph under an active display window carries echo 
     const removed = (await client.edit(intent(2, 1, 'deleteBackward', {}))).frame!.payload.echoContext;
     expect(removed).toBeDefined();
     expect(WRAPPED).toContain(removed!.text);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('typing after a paragraph that holds only a page break echoes the caret paragraph, not one character off', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>' +
+    '<w:p w14:paraId="00000002"><w:r><w:br w:type="page"/></w:r></w:p>' +
+    '<w:p w14:paraId="00000003"><w:r><w:t>After a page break</w:t></w:r></w:p>';
+  const { client, engine } = await openWorker({ bodyXml, prepare: (engine) => {
+    const paraId = engine.paragraphs('body').find((paragraph) => paragraph.text.includes('After'))!.paraId;
+    return { story: 'body', paraId, offset: engine.geometryReader.locateParagraph('body', paraId).end -
+      engine.geometryReader.locateParagraph('body', paraId).start - 3 };
+  } });
+  try {
+    const typed = (await client.edit(intent(1, 0, 'insertText', { text: 'x' }))).frame!.payload.echoContext;
+    const paragraph = engine.paragraphs('body').find((paragraph) => paragraph.text.includes('After'))!;
+    // the page break leads this paragraph as a block embed: offsets count it, the paragraph text does not
+    expect(paragraph.text).toBe('After a page brxeak');
+    expect(typed?.text).toBe('After a page brxeak');
+    expect(typed!.boundaries[typed!.selection.focusGrapheme]!.utf16).toBe(16);
+    expect(typed!.selection.anchorGrapheme).toBe(typed!.selection.focusGrapheme);
+    expect(typed!.glyphs).toBeDefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+/**
+ * What the main thread's echo paints for one more key on the context's line, by the same rules:
+ * typed characters take the faces the engine routes them to, the line keeps its line metrics faces,
+ * and each character advances by its own face's glyph set. Undefined where the echo declines.
+ */
+function predictEcho(context: DocxCommandEchoContext, sets: ReadonlyMap<string, DocxEchoGlyphSet>,
+  edit: { insert: string } | { deleteBackward: true }) {
+  const line = context.glyphs;
+  if (!line?.faces || !line.charFaces || line.shapingSize === undefined) return undefined;
+  const focus = context.boundaries.find((boundary) => boundary.grapheme === context.selection.focusGrapheme)!.utf16;
+  const chars = [...context.text];
+  const offsets = chars.reduce<number[]>((all, char) => [...all, all.at(-1)! + char.length], [0]);
+  const at = offsets.indexOf(focus);
+  let faces = [...line.charFaces];
+  let text: string;
+  if ('insert' in edit) {
+    const typed = [...edit.insert].map((char) => line.typed?.findIndex((chars) => chars.includes(char)) ?? -1);
+    if (typed.some((face) => face < 0) || !line.typedRun || at === 0 || offsets[at - 1]! < line.typedRun[0] ||
+      offsets[at - 1]! >= line.typedRun[1]) return undefined;
+    faces = [...faces.slice(0, at), ...typed, ...faces.slice(at)];
+    text = context.text.slice(0, focus) + edit.insert + context.text.slice(focus);
+  } else {
+    if (at === 0) return undefined;
+    faces.splice(at - 1, 1);
+    text = context.text.slice(0, offsets[at - 1]!) + context.text.slice(focus);
+  }
+  const metrics = (of: number[]) => [...new Set(of.map((face) => line.faces![face]!.metrics))].sort().join();
+  if (metrics(faces) !== metrics(line.charFaces as number[])) return undefined;
+  const indexed = line.faces.map((face) => indexEchoGlyphSet(sets.get(face.glyphSet)!));
+  const placement = placeEchoFaceGlyphs({ sets: indexed, charFaces: faces,
+    ...(line.nextFace === undefined ? {} : { nextFace: line.nextFace }),
+    ...(line.letterSpacing === undefined ? {} : { letterSpacing: line.letterSpacing }),
+    ...(line.autoSpaceOff === undefined ? {} : { autoSpaceOff: line.autoSpaceOff }),
+    size: line.shapingSize }, text, line.next, line.x);
+  if (!placement || placement.end > line.right - 1) return undefined;
+  return { text, y: line.y, glyphs: placement.glyphIds.map((id, index) =>
+    ({ id, x: placement.xs[index]!, fontId: line.faces![faces[index]!]!.fontId })) };
+}
+
+/** The glyphs the frame paints on the baseline `y` left of `right` for `text`, in document order. */
+function paintedLine(frame: RetainedFrame, page: number, y: number, text: string, right = Infinity) {
+  const runs = frame.pages[page]!.page.primitives.filter((primitive): primitive is GlyphRunPrimitive =>
+    primitive.kind === 'glyphRun' && primitive.docStart !== undefined && primitive.glyphs[0]?.y === y &&
+    primitive.glyphs[0].x < right)
+    .sort((a, b) => a.docStart! - b.docStart!);
+  expect(runs.map((run) => run.text).join('')).toBe(text);
+  return { text, y, glyphs: runs.flatMap((run) => run.glyphs.map((glyph) => ({ id: glyph.id, x: glyph.x, fontId: run.fontId }))) };
+}
+
+test('typed Hangul and Latin echo glyph for glyph where the engine then paints them, in mixed-font body and cell lines', async () => {
+  // Latin slots name the Latin font and the East Asian slot the Korean one, as Korean documents do
+  const korean = '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:eastAsia="Noto Sans KR"/>';
+  const paragraph = (id: string, properties: string, text: string) =>
+    `<w:p w14:paraId="${id}"><w:r><w:rPr>${properties}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const bodyXml = paragraph('00000001', korean, '가나 echo 한국 text') +
+    // two cells side by side: the other cell's text shares the line's baseline
+    '<w:tbl><w:tblGrid><w:gridCol w:w="3600"/><w:gridCol w:w="3600"/></w:tblGrid><w:tr>' +
+    '<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr>' +
+    paragraph('00000002', `${korean}<w:spacing w:val="-4"/>`, '표 시간 cell 가나') + '</w:tc>' +
+    '<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr>' + paragraph('00000004', korean, '옆 칸 side') + '</w:tc>' +
+    '</w:tr></w:tbl>' +
+    paragraph('00000003', korean, '가나다');
+  const { client, engine, initial } = await openWorker({ bodyXml, korean: true,
+    prepare: () => ({ story: 'body', paraId: '00000001', offset: 2 }) });
+  try {
+    const sets = new Map<string, DocxEchoGlyphSet>();
+    let frame: RetainedFrame | null = null;
+    let context: DocxCommandEchoContext | undefined;
+    let seq = 0;
+    const receive = (ack: Pick<DocxCommandAck, 'frame'>) => {
+      for (const set of ack.frame!.payload.echoGlyphSets ?? []) {
+        const base = set.extends === undefined ? undefined : sets.get(set.extends);
+        if (set.extends !== undefined && !base) throw new Error('a grown set arrived before its base');
+        sets.set(set.key, base ? { ...set, kerning: [...base.kerning, ...set.kerning],
+          unsafePairs: [...base.unsafePairs, ...set.unsafePairs], outlines: { ...base.outlines, ...set.outlines } } : set);
+      }
+      frame = applyFrameDeltaOwned(frame, decodeFrameDelta(ack.frame!.payload.frame));
+      context = ack.frame!.payload.echoContext;
+    };
+    receive(initial);
+    let version = 0;
+    const send = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+      seq += 1;
+      const ack = await editWithFrame(client, intent(seq, version, kind, payload));
+      expect(ack.outcomes[0]?.status).toBe(kind === 'select' ? 'noop' : 'applied');
+      version = ack.version;
+      receive(ack);
+    };
+    let echoed = 0;
+    const key = async (edit: { insert: string } | { deleteBackward: true }) => {
+      const predicted = context && predictEcho(context, sets, edit);
+      const page = context?.page.pageIndex ?? 0;
+      // a cell's line ends at its right edge; the next cell's text shares its baseline
+      const right = context?.glyphs?.right ?? Infinity;
+      await send('insert' in edit ? 'insertText' : 'deleteBackward', 'insert' in edit ? { text: edit.insert } : {});
+      if (!predicted) return false;
+      expect(paintedLine(frame!, page, predicted.y, predicted.text, right)).toEqual(predicted);
+      echoed += 1;
+      return true;
+    };
+    // the first key only brings the line's echo context
+    await send('insertText', { text: '나' });
+    expect(context?.glyphs?.faces?.length).toBeGreaterThan(1);
+    // Hangul after Hangul, Latin after Hangul (auto-spaced), a digit, a space, and backspaces
+    for (const edit of [{ insert: '한' }, { insert: 'e' }, { insert: '가' }, { insert: '1' }, { insert: ' ' },
+      { deleteBackward: true as const }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    // a table cell: its own story, clipped, with letter spacing
+    const cellParagraph = engine.paragraphs('body:t0:r0c0')[0]!.paraId;
+    const inCell = { story: 'body:t0:r0c0', paraId: cellParagraph, offset: 1 };
+    await send('select', { selection: { anchor: inCell, focus: inCell } });
+    await send('insertText', { text: '시' });
+    expect(context?.glyphs?.letterSpacing).toBe(Math.fround(-4 / 20 * 96 / 72));
+    // the echo paints inside the cell's clip, as the page raster does
+    const clipped = frame!.pages[0]!.page.primitives.find((primitive): primitive is GlyphRunPrimitive =>
+      primitive.kind === 'glyphRun' && primitive.clipGroup?.id?.endsWith(':t0:r0c0-r0-c0') === true);
+    expect(context?.glyphs?.clip).toEqual(clipped!.clipGroup!.clip as { x: number; y: number; w: number; h: number });
+    for (const edit of [{ insert: '간' }, { insert: 'c' }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    // a line of Hangul alone has no Latin line metrics face to type a letter with
+    const hangulLine = engine.paragraphs('body').find((paragraph) => paragraph.text === '가나다')!.paraId;
+    const inHangul = { story: 'body', paraId: hangulLine, offset: 3 };
+    await send('select', { selection: { anchor: inHangul, focus: inHangul } });
+    await send('insertText', { text: '다' });
+    expect(context?.glyphs?.typed?.join('')).toContain('가');
+    expect(context?.glyphs?.typed?.join('')).not.toContain('e');
+    expect(await key({ insert: '나' })).toBe(true);
+    expect(await key({ insert: 'e' })).toBe(false);
+    expect(echoed).toBe(11);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+/**
+ * Sends commands as the main thread does, holding the frame, the echo context and the glyph sets
+ * the worker ships, and checks every key the context predicts against the frame that follows.
+ */
+function echoParity(client: ResidentEngineWorkerClient, initial: Pick<DocxCommandAck, 'frame'>) {
+  const sets = new Map<string, DocxEchoGlyphSet>();
+  const state = {
+    frame: null as RetainedFrame | null, context: undefined as DocxCommandEchoContext | undefined, echoed: 0,
+    seq: 0, version: 0,
+  };
+  const receive = (ack: Pick<DocxCommandAck, 'frame'>) => {
+    for (const set of ack.frame!.payload.echoGlyphSets ?? []) {
+      const base = set.extends === undefined ? undefined : sets.get(set.extends);
+      if (set.extends !== undefined && !base) throw new Error('a grown set arrived before its base');
+      sets.set(set.key, base ? { ...set, kerning: [...base.kerning, ...set.kerning],
+        unsafePairs: [...base.unsafePairs, ...set.unsafePairs], outlines: { ...base.outlines, ...set.outlines } } : set);
+    }
+    state.frame = applyFrameDeltaOwned(state.frame, decodeFrameDelta(ack.frame!.payload.frame));
+    state.context = ack.frame!.payload.echoContext;
+  };
+  receive(initial);
+  const send = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+    state.seq += 1;
+    const ack = await editWithFrame(client, intent(state.seq, state.version, kind, payload));
+    expect(ack.outcomes[0]?.status).toBe(kind === 'select' ? 'noop' : 'applied');
+    state.version = ack.version;
+    receive(ack);
+  };
+  const key = async (edit: { insert: string } | { deleteBackward: true }) => {
+    const context = state.context;
+    const predicted = context && predictEcho(context, sets, edit);
+    const page = context?.page.pageIndex ?? 0;
+    // a cell's line ends at its right edge; the next cell's text shares its baseline
+    const right = context?.glyphs?.right ?? Infinity;
+    await send('insert' in edit ? 'insertText' : 'deleteBackward', 'insert' in edit ? { text: edit.insert } : {});
+    if (!predicted) return false;
+    expect(paintedLine(state.frame!, page, predicted.y, predicted.text, right)).toEqual(predicted);
+    state.echoed += 1;
+    return true;
+  };
+  return {
+    send, key,
+    get frame() { return state.frame; },
+    get context() { return state.context; },
+    get echoed() { return state.echoed; },
+  };
+}
+
+test('Hangul measured through a Dotum view of the face that draws it echoes glyph for glyph', async () => {
+  // Korean documents name a Latin font for Latin text and Dotum for Hangul; the Dotum substitute is
+  // the Korean face with Dotum's line metrics, which the display list draws through the Latin
+  // font's fallback, the face it views
+  const dotum = '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:eastAsia="돋움"/>';
+  const { client, initial } = await openWorker({ korean: true, dotum: true,
+    bodyXml: `<w:p w14:paraId="00000001"><w:r><w:rPr>${dotum}</w:rPr><w:t xml:space="preserve">가나 echo 한국 text</w:t></w:r></w:p>`,
+    prepare: () => ({ story: 'body', paraId: '00000001', offset: 2 }) });
+  try {
+    const parity = echoParity(client, initial);
+    const { send, key } = parity;
+    await send('insertText', { text: '나' });
+    const glyphs = parity.context?.glyphs;
+    expect(glyphs?.faces?.length).toBeGreaterThan(1);
+    // Hangul takes its line metrics from the view and draws with the face it views
+    const hangul = glyphs!.faces!.find((face) => face.metrics !== face.fontId);
+    expect(hangul).toBeDefined();
+    expect(glyphs!.typed![glyphs!.faces!.indexOf(hangul!)]).toContain('가');
+    for (const edit of [{ insert: '한' }, { insert: 'e' }, { insert: '가' }, { insert: ' ' },
+      { deleteBackward: true as const }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    expect(parity.echoed).toBe(6);
   } finally { client.destroy(); }
 }, TIMEOUT);
 

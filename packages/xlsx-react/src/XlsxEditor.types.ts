@@ -8,6 +8,7 @@ import type { Translations } from '@betteroffice/xlsx-i18n';
 import type { XlsxCommandStore } from './commands/types';
 import type { XlsxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
@@ -135,6 +136,16 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
    * (fonts.bunny.net); `'off'` never fetches.
    */
   remoteFonts?: RemoteFontProvider;
+  /**
+   * Called when a cell needs a face the editor does not have. The bytes are used for that family,
+   * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
+   * is false; changing the function does not reopen, nor ask again for a face already
+   * answered. Faces are registered by family for the whole page, so editors on one page must
+   * serve the same bytes for a family.
+   */
+  loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
+  /** The font menu's families; absent, the menu lists the default families. */
+  fontFamilies?: readonly string[];
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: false;
   onError?: (error: Error) => void;

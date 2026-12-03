@@ -4,10 +4,12 @@ use pptx_edit::{
     CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, PresetShapeDraft, ShapeDraft,
     ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle, TextStylePatch,
 };
+use yrs::{Map, MapRef, ReadTxn, Transact};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const GRADIENT_OUTLINE_FIXTURE: &[u8] =
     include_bytes!("../../pptx-parse/tests/fixtures/gradient-outline.pptx");
+const PROPOSAL_SLIDE_PROPS_FIXTURE: &[u8] = include_bytes!("fixtures/proposal-slide-props.pptx");
 const NUMBERED_FIXTURE: &[u8] =
     include_bytes!("../../pptx-parse/tests/fixtures/slide-number-fields.pptx");
 
@@ -79,6 +81,43 @@ fn shape_stories(shape: &ShapeSnapshot) -> Vec<&pptx_edit::StorySnapshot> {
 fn an_unedited_deck_saves_part_identical() {
     let session = open_fixture();
     assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+}
+
+#[test]
+fn restored_connector_with_omitted_guide_saves_part_identical() {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, slide) = entries
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    *slide = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree><p:cxnSp>
+        <p:nvCxnSpPr><p:cNvPr id="2" name="Connector"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="bentConnector4"><a:avLst><a:gd name="adj1" fmla="*/ 50000 1 2"/>
+        </a:avLst></a:prstGeom></p:spPr></p:cxnSp></p:spTree></p:cSld></p:sld>"#
+        .to_vec();
+    let source = ooxml_opc::rezip_parts(&entries).unwrap();
+    let session = DeckSession::open(&source, 7).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let connector = &snapshot.slides[0].shapes[0];
+    assert_eq!(connector.adjust_values.get("adj1"), Some(&0.25));
+    {
+        let mut txn = session.yrs_doc().transact_mut();
+        let shape = txn
+            .get_map("pptx:shapes")
+            .unwrap()
+            .get(&txn, &connector.id)
+            .unwrap()
+            .cast::<MapRef>()
+            .unwrap();
+        shape.insert(&mut txn, "adjustValuesJson", r#"{"adj1":0.25}"#);
+    }
+    let restored =
+        DeckSession::open_from_update_with_source(&session.encode_state_as_update_v1(), &source, 8)
+            .unwrap();
+    assert_eq!(parts(&restored.save().unwrap()), parts(&source));
 }
 
 #[test]
@@ -391,6 +430,8 @@ fn added_shapes_survive_reopen() {
                     color: Some("#112233".to_owned()),
                     ..TextStyle::default()
                 },
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -500,6 +541,8 @@ fn slide_insert_delete_and_move_survive_reopen() {
                 },
                 text: "Inserted slide".to_owned(),
                 style: TextStyle::default(),
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -950,4 +993,53 @@ fn width_edits_preserve_authored_gradient_geometry() {
     assert_eq!(xml.matches("scaled=\"0\"").count(), 2);
     assert_eq!(xml.matches("<a:tileRect").count(), 2);
     assert_eq!(xml.matches("rotWithShape=\"0\"").count(), 2);
+}
+
+#[test]
+fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
+    let mut archive_parts = ooxml_opc::unzip_parts(PROPOSAL_SLIDE_PROPS_FIXTURE).unwrap();
+    let (_, layout_xml) = archive_parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slideLayouts/slideLayout1.xml")
+        .unwrap();
+    let patched = String::from_utf8(layout_xml.clone()).unwrap().replace(
+        "<p:spPr/>",
+        "<p:spPr><a:xfrm rot=\"1800000\" flipH=\"1\" flipV=\"1\"><a:off x=\"457200\" y=\"274638\"/><a:ext cx=\"8229600\" cy=\"1143000\"/></a:xfrm></p:spPr>",
+    );
+    assert!(patched.contains("rot=\"1800000\""));
+    *layout_xml = patched.into_bytes();
+    let source = ooxml_opc::rezip_parts(&archive_parts).unwrap();
+
+    let session = DeckSession::open(&source, 32209).unwrap();
+    session
+        .insert_slide_with_placeholders(&context(), 1, Some("ppt/slideLayouts/slideLayout1.xml"))
+        .unwrap();
+    let live = session.snapshot().unwrap().slides[1].shapes[0].clone();
+    assert!((live.rotation_deg - 30.0).abs() < 1e-6);
+    assert!(live.flip_h);
+    assert!(live.flip_v);
+
+    let reopened = reopen(&session);
+    let saved_shape = &reopened.snapshot().unwrap().slides[1].shapes[0];
+    let (rotation, flip_h, flip_v) = saved_shape.inherited.map_or(
+        (
+            saved_shape.rotation_deg,
+            saved_shape.flip_h,
+            saved_shape.flip_v,
+        ),
+        |transform| (transform.rotation_deg, transform.flip_h, transform.flip_v),
+    );
+    assert!(
+        (rotation - 30.0).abs() < 0.01,
+        "expected rotation 30.0 after reopen, got {rotation}"
+    );
+    assert!(flip_h, "expected flip_h preserved after reopen");
+    assert!(flip_v, "expected flip_v preserved after reopen");
+    assert_eq!(
+        saved_shape
+            .placeholder
+            .as_ref()
+            .and_then(|ph| ph.placeholder_type.as_deref()),
+        Some("title")
+    );
 }

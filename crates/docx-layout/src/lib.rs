@@ -250,6 +250,13 @@ pub fn build_display_list_value(input: &str) -> Result<display_list::DisplayList
     })
 }
 
+#[doc(hidden)]
+pub fn build_display_list_from_layout(
+    wire: serde_json::Value,
+) -> Result<display_list::DisplayList, String> {
+    with_measure_fonts_ref(|fonts| display_list::build_display_list_from_layout(wire, fonts))
+}
+
 /// Resident counterpart to [`build_display_list_value`]. Large measured and
 /// layout values stay inside the editing wasm; `extras` carries only the
 /// display-specific fields not owned by pagination.
@@ -1173,7 +1180,15 @@ pub(crate) fn min_content_width_typed_resident(
 }
 
 pub fn outline_glyph_json_str(font_id: u32, glyph_id: u32) -> Result<String, String> {
-    with_module_fonts(|| outline_glyph_json_resident(font_id, glyph_id))
+    outline_glyph_json_str_with_weight(font_id, glyph_id, false)
+}
+
+pub fn outline_glyph_json_str_with_weight(
+    font_id: u32,
+    glyph_id: u32,
+    synthetic_bold: bool,
+) -> Result<String, String> {
+    with_module_fonts(|| outline_glyph_json_resident_with_weight(font_id, glyph_id, synthetic_bold))
 }
 
 /// wasm wrapper over [`ooxml_text::FontStore::outline_glyph_json`]: the outline
@@ -1181,44 +1196,122 @@ pub fn outline_glyph_json_str(font_id: u32, glyph_id: u32) -> Result<String, Str
 /// `{"upem":2048,"cmds":[{"t":"M","x":..,"y":..},{"t":"L","x":..,"y":..},
 /// {"t":"Q","cx":..,"cy":..,"x":..,"y":..},
 /// {"t":"C","c1x":..,"c1y":..,"c2x":..,"c2y":..,"x":..,"y":..},{"t":"Z"}]}`.
-/// The canvas caches this per `(fontId, glyphId)` and scales by `size/upem`,
-/// flipping y at draw time. `cmds` is empty for a blank glyph (space).
+/// The canvas caches normal and synthetic-bold outlines separately and scales
+/// them by `size/upem`, flipping y at draw time. Blank glyphs have no commands.
+/// `synthetic_bold` widens the contours of a regular face that has no bold cut
+/// (it does not change metrics); the widened path is lines only.
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
-pub fn outline_glyph_json(font_id: u32, glyph_id: u32) -> Result<String, JsValue> {
-    outline_glyph_json_str(font_id, glyph_id).map_err(js_error)
+pub fn outline_glyph_json(
+    font_id: u32,
+    glyph_id: u32,
+    synthetic_bold: Option<bool>,
+) -> Result<String, JsValue> {
+    outline_glyph_json_str_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
+        .map_err(js_error)
 }
 
 /// Reads a glyph outline from the current measurement font store.
 pub fn outline_glyph_json_resident(font_id: u32, glyph_id: u32) -> Result<String, String> {
+    outline_glyph_json_resident_with_weight(font_id, glyph_id, false)
+}
+
+/// Reads the outline used to paint this weight from the resident font store.
+pub fn outline_glyph_json_resident_with_weight(
+    font_id: u32,
+    glyph_id: u32,
+    synthetic_bold: bool,
+) -> Result<String, String> {
     let glyph_id = u16::try_from(glyph_id)
         .map_err(|_| format!("glyph id {glyph_id} out of range for this font"))?;
     with_measure_fonts(|store| {
-        store
-            .borrow()
-            .outline_glyph_json(ooxml_text::FontId::from_u32(font_id), glyph_id)
+        store.borrow().outline_glyph_json_with_weight(
+            ooxml_text::FontId::from_u32(font_id),
+            glyph_id,
+            synthetic_bold,
+        )
     })
     .map_err(|e| e.to_string())
 }
 
-/// [`ooxml_text::echo_glyph_set`] against the resident font store, as JSON.
+/// Which faces each character of `alphabet` typed into a text run of formatting `fmt` takes,
+/// as `[display, measured, metrics, east_asian]`: the face the display list shapes it with
+/// (from the display input's `display_chains`), the face measurement shapes it with and the
+/// face measurement takes its line metrics from (from `measurement`), and `1` where the
+/// character's font slot is the East Asian one, whose language both paths shape it with (`0`
+/// for the Latin language). Each is `None` where that path would not take the character as
+/// plain text. A measured face that shapes the character as the display face does (one font's
+/// bytes at one pitch, measured through another slot's family) is named by the display face.
+/// The typing echo places a character only where the display and measured faces agree.
+pub fn echo_character_faces(
+    store: &ooxml_text::FontStore,
+    display_chains: &std::collections::HashMap<String, Vec<u32>>,
+    measurement: &measure_blocks::MeasurementConfig,
+    fmt: &types::RunFormatting,
+    alphabet: &str,
+) -> Vec<[Option<u32>; 4]> {
+    let display = display_list::display_character_faces(
+        store,
+        display_chains,
+        fmt.font_family.as_deref(),
+        fmt.bold == Some(true),
+        fmt.italic == Some(true),
+        alphabet,
+    );
+    let measured = typed_measure::defaults_in(&measurement.defaults).and_then(|defaults| {
+        ooxml_text::measure::run_character_faces(
+            store,
+            ooxml_text::measure::FontChains::BTree(&measurement.font_chains),
+            &defaults,
+            &typed_measure::measured_text_run(fmt),
+            alphabet,
+        )
+    });
+    alphabet
+        .chars()
+        .enumerate()
+        .map(|(index, ch)| {
+            let shown = display.as_ref().and_then(|faces| faces[index]);
+            let measured = measured.as_ref().and_then(|faces| faces[index]);
+            [
+                shown.map(ooxml_text::FontId::to_u32),
+                measured.map(|(face, ..)| {
+                    shown
+                        .filter(|&shown| store.shapes_alike(shown, face, ch))
+                        .unwrap_or(face)
+                        .to_u32()
+                }),
+                measured.map(|(_, metrics, _)| metrics.to_u32()),
+                measured.map(|(.., east_asian)| u32::from(east_asian)),
+            ]
+        })
+        .collect()
+}
+
+/// [`ooxml_text::echo_glyph_set_extending`] against the resident font store, as JSON: the
+/// pairs of characters of `alphabet` from `known` on, for a caller that holds the pairs of
+/// its first `known` characters (`0` for a whole set).
 pub fn echo_glyph_set_json(
     font_id: u32,
     size: f32,
     kern: bool,
+    language: Option<&str>,
     alphabet: &str,
+    known: usize,
 ) -> Result<String, String> {
     if !size.is_finite() || size <= 0.0 {
         return Err(format!("echo glyph size {size} is not positive"));
     }
     let alphabet: Vec<char> = alphabet.chars().collect();
     let set = with_measure_fonts(|store| {
-        ooxml_text::echo_glyph_set(
+        ooxml_text::echo_glyph_set_extending(
             &store.borrow(),
             ooxml_text::FontId::from_u32(font_id),
             size,
             kern,
+            language,
             &alphabet,
+            known,
         )
     })
     .map_err(|error| error.to_string())?;
@@ -1250,9 +1343,10 @@ mod tests {
             );
             let glyph =
                 with_measure_fonts(|store| store.borrow().glyph_id(id, 'A').unwrap().unwrap());
-            let outline: serde_json::Value =
-                serde_json::from_str(&outline_glyph_json(id.to_u32(), u32::from(glyph)).unwrap())
-                    .unwrap();
+            let outline: serde_json::Value = serde_json::from_str(
+                &outline_glyph_json_str(id.to_u32(), u32::from(glyph)).unwrap(),
+            )
+            .unwrap();
             assert!(!outline["cmds"].as_array().unwrap().is_empty());
             assert_eq!(measure_fonts_generation().1, 0);
             assert_eq!(register_measure_font_bytes(LIBERATION_SANS).unwrap(), 0);
@@ -1364,7 +1458,7 @@ mod tests {
         let font_id = register_measure_font(LIBERATION_SANS).expect("register fixture font");
 
         // 'A' is glyph 36 in LiberationSans (cross-checked in ooxml-text tests).
-        let json = outline_glyph_json(font_id, 36).expect("outline json");
+        let json = outline_glyph_json_str(font_id, 36).expect("outline json");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
 
         assert_eq!(v["upem"], 2048);
@@ -1374,6 +1468,20 @@ mod tests {
         assert!(cmds[0]["x"].is_number() && cmds[0]["y"].is_number());
         assert_eq!(cmds.last().unwrap()["t"], "Z");
 
+        let bold = with_module_fonts(|| outline_glyph_json_resident_with_weight(font_id, 36, true))
+            .expect("synthetic outline json");
+        let bold: serde_json::Value = serde_json::from_str(&bold).expect("valid json");
+        assert_eq!(bold["upem"], v["upem"]);
+        let left_edge = |outline: &serde_json::Value| {
+            outline["cmds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|cmd| cmd["x"].as_f64())
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(left_edge(&bold) < left_edge(&v));
+
         clear_measure_fonts();
     }
 
@@ -1381,12 +1489,12 @@ mod tests {
     fn echo_glyph_set_json_reads_the_resident_font_store() {
         clear_measure_fonts();
         let font_id = register_measure_font_bytes(LIBERATION_SANS).expect("register fixture font");
-        let json = echo_glyph_set_json(font_id, 16.0, false, "Ax").expect("echo json");
+        let json = echo_glyph_set_json(font_id, 16.0, false, None, "Ax", 0).expect("echo json");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["glyphIds"][0], 36);
         assert_eq!(v["advances"].as_array().map(Vec::len), Some(2));
         assert!(v["horizontal"].as_f64().is_some_and(|value| value > 0.0));
-        assert!(echo_glyph_set_json(font_id, 0.0, false, "A").is_err());
+        assert!(echo_glyph_set_json(font_id, 0.0, false, None, "A", 0).is_err());
         clear_measure_fonts();
     }
 
@@ -1450,7 +1558,7 @@ mod tests {
         assert_eq!(substitute, 1);
         let measured = measure_paragraph_json(&font_measurement_input(substitute)).unwrap();
         assert!(!measured.is_empty());
-        assert_eq!(outline_glyph_json(0, 36).unwrap(), session_outline);
+        assert_eq!(outline_glyph_json_str(0, 36).unwrap(), session_outline);
         clear_measure_fonts_wasm().unwrap();
         assert_ne!(with_module_fonts(measure_store_id), module_id);
         assert_eq!(with_module_fonts(measure_fonts_generation).1, 0);
@@ -1473,7 +1581,7 @@ mod tests {
         assert_eq!(register_measure_font(LIBERATION_SANS).unwrap(), 0);
         let module_generation = measure_fonts_generation();
         let module_measurement = measure_paragraph_json(&font_measurement_input(0)).unwrap();
-        let module_outline = outline_glyph_json(0, 36).unwrap();
+        let module_outline = outline_glyph_json_str(0, 36).unwrap();
         let session = MeasureFonts::default();
         {
             let _scope = session.enter();
@@ -1492,7 +1600,7 @@ mod tests {
                 measure_paragraph_json_resident(&input).unwrap()
             );
             assert_eq!(
-                outline_glyph_json(1, 36).unwrap(),
+                outline_glyph_json_str(1, 36).unwrap(),
                 outline_glyph_json_resident(1, 36).unwrap()
             );
             clear_measure_fonts_wasm().unwrap();
@@ -1508,7 +1616,7 @@ mod tests {
             measure_paragraph_json(&font_measurement_input(0)).unwrap(),
             module_measurement
         );
-        assert_eq!(outline_glyph_json(0, 36).unwrap(), module_outline);
+        assert_eq!(outline_glyph_json_str(0, 36).unwrap(), module_outline);
         clear_measure_fonts_wasm().unwrap();
     }
 

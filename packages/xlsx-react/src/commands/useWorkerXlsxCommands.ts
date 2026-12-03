@@ -172,7 +172,7 @@ export function createWorkerXlsxCommandBinding(
         ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId }))
         : null,
       proposalsPanelOpen: view.proposalsPanelOpen,
-      fontFamilies: DEFAULT_FONT_FAMILIES,
+      fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
       fontSizes: DEFAULT_FONT_SIZES,
       translate: current.translate,
     };
