@@ -307,6 +307,23 @@ describe('pptx interactions', () => {
     expect(hoverTargetAtPoint(connector, { x: 150, y: 150 })).toBeNull();
   });
 
+  it('hits a horizontal connector two pixels off its axis', () => {
+    const connector: SlideDisplayList = {
+      ...frame,
+      primitives: [{
+        kind: 'shape', objectId: 4, shapeId: 'connector', name: 'Connector',
+        x: 100, y: 100, w: 100, h: 0,
+        geometry: 'line',
+        stroke: { color: '#000000', width: 2 },
+        path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 1 }],
+      }],
+    };
+    for (const targetAtPoint of [hoverTargetAtPoint, pointerTargetAtPoint]) {
+      expect(targetAtPoint(connector, { x: 150, y: 102 })).toBe('shape');
+      expect(targetAtPoint(connector, { x: 150, y: 110 })).toBeNull();
+    }
+  });
+
   it('treats a text box with nowhere to put a caret as a movable shape', () => {
     const textBox = frame.primitives[2] as TextBoxPrimitive;
     const only = (patch: Partial<TextBoxPrimitive>): SlideDisplayList => ({

@@ -7573,7 +7573,23 @@ fn resolved_transform_value(
         flip_v: shape.flip_v,
         ..ShapeTransform::default()
     };
-    if shape.width > 0 && shape.height > 0 {
+    let zero_axis = (own.width > 0 && own.height == 0) || (own.width == 0 && own.height > 0);
+    if (own.width > 0 && own.height > 0)
+        || (zero_axis
+            && matches!(
+                shape.geometry.as_str(),
+                "line"
+                    | "straightConnector1"
+                    | "bentConnector2"
+                    | "bentConnector3"
+                    | "bentConnector4"
+                    | "bentConnector5"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+                    | "curvedConnector4"
+                    | "curvedConnector5"
+            ))
+    {
         return own;
     }
     let Some(inherited) = [original, layout, master]
@@ -12109,6 +12125,42 @@ mod tests {
         };
         assert!(slide(flipped).hit_test(150.0, 90.0).is_some());
         assert!(slide(flipped).hit_test(105.0, 105.0).is_none());
+    }
+
+    #[test]
+    fn resized_connector_renders_with_its_zero_height() {
+        let session = DeckSession::open(
+            include_bytes!("../../pptx-edit/tests/fixtures/deck-schema-v2-connectors.pptx"),
+            8_015,
+        )
+        .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide = &snapshot.slides[0];
+        let connector = slide
+            .shapes
+            .iter()
+            .find(|shape| shape.source_id == 3)
+            .unwrap();
+        session
+            .resize_shape(&EditCtx::local("test"), &slide.id, &connector.id, 762_000, 0)
+            .unwrap();
+        let rendered = renderer()
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap();
+        let size = rendered
+            .display_list
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                Primitive::Shape {
+                    shape_id: Some(id),
+                    w,
+                    h,
+                    ..
+                } if id == &connector.id => Some((*w, *h)),
+                _ => None,
+            });
+        assert_eq!(size, Some((80.0, 0.0)));
     }
 
     #[test]

@@ -55,7 +55,7 @@ use pptx_render::{
 };
 use tiny_skia::{
     Color, ColorU8, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LinearGradient, Mask,
-    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect,
+    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
@@ -401,6 +401,7 @@ impl Painter<'_, '_> {
                 y,
                 w,
                 h,
+                geometry,
                 path,
                 fill,
                 stroke,
@@ -413,6 +414,7 @@ impl Painter<'_, '_> {
                 *y,
                 *w,
                 *h,
+                geometry,
                 path,
                 fill.as_ref(),
                 stroke.as_ref(),
@@ -568,6 +570,7 @@ impl Painter<'_, '_> {
         y: f32,
         w: f32,
         h: f32,
+        geometry: &str,
         commands: &[GeometryPathCommand],
         fill: Option<&SlidePaint>,
         stroke: Option<&SlideStroke>,
@@ -616,9 +619,33 @@ impl Painter<'_, '_> {
         } else {
             FillRule::Winding
         };
+        let is_connector = matches!(
+            geometry,
+            "line"
+                | "straightConnector1"
+                | "bentConnector2"
+                | "bentConnector3"
+                | "bentConnector4"
+                | "bentConnector5"
+                | "curvedConnector2"
+                | "curvedConnector3"
+                | "curvedConnector4"
+                | "curvedConnector5"
+        );
         if let Some(shadow) = shadow {
             self.paint_shadow(
-                x, y, w, h, &path, commands, fill, stroke, shadow, transform, clip,
+                x,
+                y,
+                w,
+                h,
+                &path,
+                commands,
+                fill,
+                stroke,
+                shadow,
+                is_connector,
+                transform,
+                clip,
             )?;
         }
         if let Some(fill) = fill {
@@ -627,7 +654,15 @@ impl Painter<'_, '_> {
         }
         if let Some(stroke) = stroke {
             self.stroke_path(&path, stroke, [x, y, w, h], transform, clip)?;
-            paint_line_ends(self.pixmap, commands, stroke, [x, y, w, h], transform, clip)?;
+            paint_line_ends(
+                self.pixmap,
+                commands,
+                stroke,
+                [x, y, w, h],
+                is_connector,
+                transform,
+                clip,
+            )?;
         }
         Ok(())
     }
@@ -820,7 +855,15 @@ impl Painter<'_, '_> {
                                 local,
                                 None,
                             )?;
-                            paint_line_ends(scratch, part.commands, stroke, bounds, local, None)?;
+                            paint_line_ends(
+                                scratch,
+                                part.commands,
+                                stroke,
+                                bounds,
+                                false,
+                                local,
+                                None,
+                            )?;
                         }
                     }
                 }
@@ -888,6 +931,7 @@ impl Painter<'_, '_> {
         fill: Option<&SlidePaint>,
         stroke: Option<&SlideStroke>,
         shadow: &SlideShadow,
+        is_connector: bool,
         transform: Transform,
         clip: Option<&Mask>,
     ) -> Result<(), String> {
@@ -933,7 +977,15 @@ impl Painter<'_, '_> {
                             local,
                             None,
                         )?;
-                        paint_line_ends(scratch, part.commands, stroke, [x, y, w, h], local, None)?;
+                        paint_line_ends(
+                            scratch,
+                            part.commands,
+                            stroke,
+                            [x, y, w, h],
+                            is_connector,
+                            local,
+                            None,
+                        )?;
                     }
                 }
                 Ok(())
@@ -1480,6 +1532,7 @@ fn paint_line_ends(
     commands: &[GeometryPathCommand],
     stroke: &SlideStroke,
     bounds: [f32; 4],
+    is_connector: bool,
     transform: Transform,
     clip: Option<&Mask>,
 ) -> Result<(), String> {
@@ -1494,6 +1547,7 @@ fn paint_line_ends(
         return Ok(());
     }
     let paint = stroke_paint_shader(stroke, bounds)?;
+    let shape_space_oval = is_connector && !matches!(paint.shader, Shader::SolidColor(_));
     let ends = [
         (stroke.head_end.as_ref(), points[1], points[0]),
         (
@@ -1525,6 +1579,7 @@ fn paint_line_ends(
             dy / distance,
             stroke.width,
             &paint,
+            shape_space_oval,
             transform,
             clip,
         );
@@ -1541,6 +1596,7 @@ fn paint_line_end(
     uy: f32,
     stroke_width: f32,
     paint: &Paint<'static>,
+    shape_space_oval: bool,
     transform: Transform,
     clip: Option<&Mask>,
 ) {
@@ -1598,11 +1654,22 @@ fn paint_line_end(
         "oval" => {
             let rx = end.length / 2.0;
             if let Some(circle) = PathBuilder::from_circle(0.0, 0.0, 1.0) {
-                let ellipse_transform = transform
+                let ellipse_base = if shape_space_oval {
+                    Transform::identity()
+                } else {
+                    transform
+                };
+                let ellipse_transform = ellipse_base
                     .pre_concat(Transform::from_translate(tx, ty))
                     .pre_concat(Transform::from_rotate(uy.atan2(ux).to_degrees()))
                     .pre_concat(Transform::from_scale(rx, half));
-                pixmap.fill_path(&circle, paint, FillRule::Winding, ellipse_transform, clip);
+                if shape_space_oval {
+                    if let Some(ellipse) = circle.transform(ellipse_transform) {
+                        pixmap.fill_path(&ellipse, paint, FillRule::Winding, transform, clip);
+                    }
+                } else {
+                    pixmap.fill_path(&circle, paint, FillRule::Winding, ellipse_transform, clip);
+                }
             }
         }
         _ => {}
@@ -2149,6 +2216,65 @@ mod tests {
             assert!(left.red() > 225 && left.blue() < 30, "{kind}: {left:?}");
             assert!(right.blue() > 225 && right.red() < 30, "{kind}: {right:?}");
         }
+    }
+
+    #[test]
+    fn gradient_oval_tail_samples_the_outline_at_its_position() {
+        let fonts = FontStore::new();
+        let images = AssetMap::new();
+        let resources = RenderResources::new(&fonts, &images);
+        let mut list = empty_list(240.0, 80.0);
+        list.primitives.push(Primitive::Shape {
+            clip: None,
+            even_odd: false,
+            shadow: None,
+            object_id: 1,
+            shape_id: None,
+            name: "Connector".into(),
+            x: 20.0,
+            y: 40.0,
+            w: 200.0,
+            h: 0.0,
+            geometry: "line".into(),
+            adjust_values: Default::default(),
+            path: vec![
+                GeometryPathCommand::Move { x: 0.0, y: 0.0 },
+                GeometryPathCommand::Line { x: 1.0, y: 1.0 },
+            ],
+            geometry_fallback: false,
+            fill: None,
+            stroke: Some(SlideStroke {
+                join: None,
+                color: "#FF0000".into(),
+                width: 2.0,
+                dashed: false,
+                dash_style: None,
+                head_end: None,
+                tail_end: Some(StrokeEnd {
+                    kind: "oval".into(),
+                    width: 18.0,
+                    length: 18.0,
+                }),
+                paint: Some(SlidePaint::Gradient {
+                    gradient_type: GradientType::Linear,
+                    angle_deg: Some(0.0),
+                    stops: vec![
+                        pptx_render::GradientStop {
+                            position: 0.0,
+                            color: "#FF0000".into(),
+                        },
+                        pptx_render::GradientStop {
+                            position: 1.0,
+                            color: "#0000FF".into(),
+                        },
+                    ],
+                }),
+            }),
+            transform: SlideTransform::default(),
+        });
+        let pixmap = Pixmap::decode_png(&render_png(&list, &resources).unwrap()).unwrap();
+        let tail = pixmap.pixel(214, 44).unwrap().demultiply();
+        assert!(tail.blue() > 225 && tail.red() < 30, "{tail:?}");
     }
 
     fn empty_list(width: f32, height: f32) -> SurfaceDisplayList {

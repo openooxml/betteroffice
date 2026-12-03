@@ -1,4 +1,4 @@
-import { bentConnectorHit, containsBentConnector } from '../../../shared/bentConnectorHit';
+import { connectorHit, containsConnector } from '../../../shared/bentConnectorHit';
 import type {
   DeckSnapshot,
   ShapeRect,
@@ -314,8 +314,8 @@ export function farEdge(origin: number, extent: number): number {
  *  also answers where its glyphs spill past the frame, as the engine's `hit_rect` does. */
 function hitPoint(primitive: SlidePrimitive, point: SlidePoint): SlidePoint | null {
   const local = localPoint(primitive, point);
-  const connector = primitive.kind === 'shape' ? bentConnectorHit(primitive) : undefined;
-  if (connector) return containsBentConnector(connector, local) ? local : null;
+  const connector = primitive.kind === 'shape' ? connectorHit(primitive) : undefined;
+  if (connector) return containsConnector(connector, local) ? local : null;
   if (withinRect(primitive, local)) return local;
   return primitive.kind === 'textBox' && primitive.overflow &&
     withinRect(overflowRect(primitive), local)
