@@ -3,10 +3,9 @@
 //! `extLst`), and comments, threaded comments and their legacy VML notes in parts of their own.
 //! Each is patched in place through the sheet's [`SheetAxes`]: a range widens over tracks
 //! inserted inside it and narrows over deleted ones, as a formula range does, and a validation
-//! formula follows the axes of the sheets it reads. A comment or validation every cell of which
-//! was deleted is dropped, as Excel drops it. What cannot be placed exactly (a range a track move
-//! splits, markup that does not read) is an error, which the edit-time check turns into a refused
-//! edit; only bytes that move change.
+//! formula keeps its relative offsets from the validation anchor and follows the sheet axes for
+//! absolute references. A comment or validation every cell of which was deleted is dropped, as
+//! Excel drops it. An annotation the edit cannot place is an error; only bytes that move change.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -51,12 +50,25 @@ type Edit = (Range<usize>, String);
 enum Refusal {
     /// Every cell of an x14 validation group was deleted, which would leave its `ext` empty.
     Deleted,
+    PushedOffSheet,
     /// The markup does not read as anchors this patch can move.
     Unreadable,
 }
 
-/// `template` with its data validations moved through `axes` and their formulas through the
-/// axes of the sheets they read; `None` when nothing moves.
+impl Refusal {
+    fn in_part(self, part: &str) -> ParseError {
+        let message = match self {
+            Self::Deleted => format!("{part} holds a data validation on cells this edit deletes"),
+            Self::PushedOffSheet => {
+                format!("{part} holds an annotation this insert would push off the sheet")
+            }
+            Self::Unreadable => return cannot_follow(part),
+        };
+        ParseError::UnsupportedEdit(message)
+    }
+}
+
+/// `template` with its data validation ranges moved and their formulas rebased.
 pub(super) fn followed_validations(
     template: &XmlTemplate,
     part: &str,
@@ -81,15 +93,9 @@ pub(super) fn followed_validations(
         if !template.is_root_child_named(child, &child.local_name) {
             continue;
         }
-        let bytes =
-            follower
-                .fragment(&child.bytes, in_extension)
-                .map_err(|refusal| match refusal {
-                    Refusal::Deleted => ParseError::UnsupportedEdit(format!(
-                        "{part} holds a data validation on cells this edit deletes"
-                    )),
-                    Refusal::Unreadable => cannot_follow(part),
-                })?;
+        let bytes = follower
+            .fragment(&child.bytes, in_extension)
+            .map_err(|refusal| refusal.in_part(part))?;
         if let Some(bytes) = bytes {
             patched.get_or_insert_with(|| template.clone()).children[index].bytes = bytes;
         }
@@ -141,7 +147,7 @@ fn followed_comment_parts(
         } else {
             follow_comment_refs(bytes, element, axes)
         }
-        .map_err(|_| cannot_follow(&path))?;
+        .map_err(|refusal| refusal.in_part(&path))?;
         if let Some(bytes) = patched
             && !moved.iter().any(|(seen, _)| *seen == path)
         {
@@ -187,8 +193,7 @@ fn cannot_follow(part: &str) -> ParseError {
     ))
 }
 
-/// Moves validation ranges through one sheet's axes and validation formulas through the axes of
-/// the sheets they name.
+/// Moves validation ranges and rebases their formulas.
 struct Follower<'a> {
     axes: Option<&'a SheetAxes>,
     sheets: &'a SheetAxesByName<'a>,
@@ -200,11 +205,10 @@ enum Content {
     Sqref,
 }
 
-enum Sqref {
-    Kept,
-    Moved(String),
-    /// Every cell of every range was deleted.
-    Deleted,
+#[derive(Clone, Copy)]
+struct Anchors {
+    before: CellRef,
+    after: CellRef,
 }
 
 /// A `dataValidations` element being read: where it starts, its `count`, the edits before it, and
@@ -243,22 +247,8 @@ struct Validation {
     start: usize,
     edits: usize,
     dropped: bool,
-}
-
-/// Drops a validation that covers no cell any more, with the edits made inside it.
-fn close_validation(
-    validation: Option<Validation>,
-    end: usize,
-    edits: &mut Vec<Edit>,
-    group: Option<&mut Group>,
-) -> Result<(), Refusal> {
-    let validation = validation.ok_or(Refusal::Unreadable)?;
-    if validation.dropped {
-        edits.truncate(validation.edits);
-        edits.push((validation.start..end, String::new()));
-        group.ok_or(Refusal::Unreadable)?.dropped += 1;
-    }
-    Ok(())
+    anchors: Option<Anchors>,
+    formulas: Vec<(Range<usize>, String)>,
 }
 
 impl Follower<'_> {
@@ -267,24 +257,25 @@ impl Follower<'_> {
     /// outside an x14 validation is left alone.
     fn fragment(&self, bytes: &[u8], in_extension: bool) -> Result<Option<Vec<u8>>, Refusal> {
         let source = std::str::from_utf8(bytes).map_err(|_| Refusal::Unreadable)?;
-        let mut reader = Reader::from_str(source);
+        let (mut reader, offset) = xml_reader(source);
         let mut stack: Vec<Vec<u8>> = Vec::new();
         let mut text: Option<(usize, String, Content)> = None;
         let mut edits = Vec::new();
         let mut group: Option<Group> = None;
         let mut validation: Option<Validation> = None;
         loop {
-            let start = reader.buffer_position() as usize;
+            let start = offset + reader.buffer_position() as usize;
             let event = reader.read_event().map_err(|_| Refusal::Unreadable)?;
-            let end = reader.buffer_position() as usize;
+            let end = offset + reader.buffer_position() as usize;
             match event {
                 Event::Start(ref element) | Event::Empty(ref element) => {
                     if text.is_some() {
                         return Err(Refusal::Unreadable);
                     }
+                    let empty = matches!(event, Event::Empty(_));
                     let name = element.local_name().as_ref().to_vec();
                     match name.as_slice() {
-                        b"dataValidations" if group.is_none() => {
+                        b"dataValidations" if !empty && group.is_none() => {
                             group = Some(Group {
                                 start,
                                 edits: edits.len(),
@@ -300,24 +291,27 @@ impl Follower<'_> {
                                 start,
                                 edits: edits.len(),
                                 dropped: false,
+                                anchors: None,
+                                formulas: Vec::new(),
                             };
                             if !in_extension
                                 && let Some((span, value)) =
                                     attribute_span(source, element, b"sqref")?
                             {
-                                match self.sqref(value)? {
-                                    Sqref::Kept => {}
-                                    Sqref::Moved(moved) => edits.push((span, moved)),
-                                    Sqref::Deleted => opened.dropped = true,
-                                }
+                                self.sqref(&mut opened, value, span, &mut edits)?;
                             }
                             validation = Some(opened);
                         }
                         _ => {}
                     }
-                    if matches!(event, Event::Empty(_)) {
+                    if empty {
                         if name == b"dataValidation" {
-                            close_validation(validation.take(), end, &mut edits, group.as_mut())?;
+                            self.close_validation(
+                                validation.take(),
+                                end,
+                                &mut edits,
+                                group.as_mut(),
+                            )?;
                         }
                         continue;
                     }
@@ -367,24 +361,21 @@ impl Follower<'_> {
                         return Err(Refusal::Unreadable);
                     }
                     if let Some((content_start, value, content)) = text.take() {
+                        let validation = validation.as_mut().ok_or(Refusal::Unreadable)?;
+                        let span = content_start..start;
                         match content {
-                            Content::Formula => {
-                                if let Some(moved) = self.formula(&value)? {
-                                    edits.push((content_start..start, formula_text(&moved)));
-                                }
-                            }
-                            Content::Sqref => match self.sqref(&value)? {
-                                Sqref::Kept => {}
-                                Sqref::Moved(moved) => edits.push((content_start..start, moved)),
-                                Sqref::Deleted => {
-                                    validation.as_mut().ok_or(Refusal::Unreadable)?.dropped = true;
-                                }
-                            },
+                            Content::Formula => validation.formulas.push((span, value)),
+                            Content::Sqref => self.sqref(validation, &value, span, &mut edits)?,
                         }
                     }
                     match name.as_ref() {
                         b"dataValidation" => {
-                            close_validation(validation.take(), end, &mut edits, group.as_mut())?;
+                            self.close_validation(
+                                validation.take(),
+                                end,
+                                &mut edits,
+                                group.as_mut(),
+                            )?;
                         }
                         b"dataValidations" => {
                             if let Some(group) = group.take() {
@@ -404,41 +395,77 @@ impl Follower<'_> {
         Ok(splice(source, edits))
     }
 
-    /// A space-separated list of ranges moved through the sheet's axes, without the ranges every
-    /// cell of which was deleted.
-    fn sqref(&self, value: &str) -> Result<Sqref, Refusal> {
-        let Some(axes) = self.axes.filter(|axes| !axes.is_identity()) else {
-            return Ok(Sqref::Kept);
-        };
+    /// Moves the ranges and records the first range's anchor before and after the edit.
+    fn sqref(
+        &self,
+        validation: &mut Validation,
+        value: &str,
+        span: Range<usize>,
+        edits: &mut Vec<Edit>,
+    ) -> Result<(), Refusal> {
+        let axes = self.axes.filter(|axes| !axes.is_identity());
         let mut changed = false;
+        let mut first = None;
         let mut moved = Vec::new();
         for range in value.split_whitespace() {
             let range = CellRange::parse_a1(range).map_err(|_| Refusal::Unreadable)?;
-            let after = moved_range(axes, range)?;
+            first.get_or_insert(range.start);
+            let after = match axes {
+                Some(axes) => moved_range(axes, range)?,
+                None => Some(range),
+            };
             changed |= after != Some(range);
             moved.extend(after);
         }
-        Ok(if moved.is_empty() {
-            Sqref::Deleted
-        } else if changed {
-            Sqref::Moved(
+        if let (Some(before), Some(after)) = (first, moved.first()) {
+            validation.anchors = Some(Anchors {
+                before,
+                after: after.start,
+            });
+        } else {
+            validation.dropped = true;
+            return Ok(());
+        }
+        if changed {
+            edits.push((
+                span,
                 moved
                     .iter()
                     .map(CellRange::to_a1)
                     .collect::<Vec<_>>()
                     .join(" "),
-            )
-        } else {
-            Sqref::Kept
-        })
+            ));
+        }
+        Ok(())
     }
 
-    /// Formula text with every reference moved through the axes of the sheet it names;
-    /// `None` when none moves.
-    fn formula(&self, value: &str) -> Result<Option<String>, Refusal> {
+    fn close_validation(
+        &self,
+        validation: Option<Validation>,
+        end: usize,
+        edits: &mut Vec<Edit>,
+        group: Option<&mut Group>,
+    ) -> Result<(), Refusal> {
+        let validation = validation.ok_or(Refusal::Unreadable)?;
+        if validation.dropped {
+            edits.truncate(validation.edits);
+            edits.push((validation.start..end, String::new()));
+            group.ok_or(Refusal::Unreadable)?.dropped += 1;
+        } else if let Some(anchors) = validation.anchors {
+            for (span, value) in validation.formulas {
+                if let Some(moved) = self.formula(&value, anchors)? {
+                    edits.push((span, formula_text(&moved)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The rebased formula text, if any reference moved.
+    fn formula(&self, value: &str, anchors: Anchors) -> Result<Option<String>, Refusal> {
         let expr = parse_formula_for_rewrite(value).map_err(|_| Refusal::Unreadable)?;
         let mut changed = false;
-        let moved = self.follow(&expr, &mut changed)?;
+        let moved = self.follow(&expr, anchors, &mut changed)?;
         Ok(changed.then(|| moved.to_formula()))
     }
 
@@ -458,69 +485,80 @@ impl Follower<'_> {
         }
     }
 
-    fn follow(&self, expr: &Expr, changed: &mut bool) -> Result<Expr, Refusal> {
+    fn formula_axes(
+        &self,
+        sheet: &Option<String>,
+        anchors: Anchors,
+    ) -> Result<FormulaAxes<'_>, Refusal> {
+        let axes = self.axes_of(sheet)?;
+        Ok(FormulaAxes {
+            rows: FormulaAxis {
+                map: axes.map(|axes| &axes.rows),
+                offset: anchors.after.row as i32 - anchors.before.row as i32,
+                limit: MAX_ROWS,
+            },
+            cols: FormulaAxis {
+                map: axes.map(|axes| &axes.cols),
+                offset: anchors.after.col as i32 - anchors.before.col as i32,
+                limit: MAX_COLS,
+            },
+        })
+    }
+
+    fn follow(&self, expr: &Expr, anchors: Anchors, changed: &mut bool) -> Result<Expr, Refusal> {
         Ok(match expr {
-            Expr::Ref { sheet, cell } => match self.axes_of(sheet)? {
-                Some(axes) => match moved_cell(axes, *cell) {
-                    Some(after) if after == *cell => expr.clone(),
-                    after => replaced(
-                        changed,
-                        after.map(|cell| Expr::Ref {
-                            sheet: sheet.clone(),
-                            cell,
-                        }),
-                    ),
+            Expr::Ref { sheet, cell } => followed_reference(
+                expr,
+                changed,
+                *cell,
+                self.formula_axes(sheet, anchors)?.cell(*cell),
+                |cell| Expr::Ref {
+                    sheet: sheet.clone(),
+                    cell,
                 },
-                None => expr.clone(),
-            },
-            Expr::Range { sheet, range } => match self.axes_of(sheet)? {
-                Some(axes) => match moved_range(axes, *range)? {
-                    Some(after) if after == *range => expr.clone(),
-                    after => replaced(
-                        changed,
-                        after.map(|range| Expr::Range {
-                            sheet: sheet.clone(),
-                            range,
-                        }),
-                    ),
+            ),
+            Expr::Range { sheet, range } => followed_reference(
+                expr,
+                changed,
+                *range,
+                self.formula_axes(sheet, anchors)?.range(*range)?,
+                |range| Expr::Range {
+                    sheet: sheet.clone(),
+                    range,
                 },
-                None => expr.clone(),
-            },
-            Expr::ColumnRange { sheet, range } => match self.axes_of(sheet)? {
-                Some(axes) => match span(&axes.cols, range.start, range.end)? {
-                    Some((start, end)) if (start, end) == (range.start, range.end) => expr.clone(),
-                    after => replaced(
-                        changed,
-                        after.map(|(start, end)| Expr::ColumnRange {
-                            sheet: sheet.clone(),
-                            range: xlsx_calc::ColumnRange {
-                                start,
-                                end,
-                                ..*range
-                            },
-                        }),
-                    ),
+            ),
+            Expr::ColumnRange { sheet, range } => followed_reference(
+                expr,
+                changed,
+                (range.start, range.end),
+                self.formula_axes(sheet, anchors)?
+                    .cols
+                    .range((range.start, range.abs_start), (range.end, range.abs_end))?,
+                |(start, end)| Expr::ColumnRange {
+                    sheet: sheet.clone(),
+                    range: xlsx_calc::ColumnRange {
+                        start,
+                        end,
+                        ..*range
+                    },
                 },
-                None => expr.clone(),
-            },
-            Expr::RowRange { sheet, range } => match self.axes_of(sheet)? {
-                Some(axes) => match span(&axes.rows, range.start, range.end)? {
-                    Some((start, end)) if (start, end) == (range.start, range.end) => expr.clone(),
-                    after => replaced(
-                        changed,
-                        after.map(|(start, end)| Expr::RowRange {
-                            sheet: sheet.clone(),
-                            range: xlsx_calc::RowRange {
-                                start,
-                                end,
-                                ..*range
-                            },
-                        }),
-                    ),
+            ),
+            Expr::RowRange { sheet, range } => followed_reference(
+                expr,
+                changed,
+                (range.start, range.end),
+                self.formula_axes(sheet, anchors)?
+                    .rows
+                    .range((range.start, range.abs_start), (range.end, range.abs_end))?,
+                |(start, end)| Expr::RowRange {
+                    sheet: sheet.clone(),
+                    range: xlsx_calc::RowRange {
+                        start,
+                        end,
+                        ..*range
+                    },
                 },
-                None => expr.clone(),
-            },
-            // two cell ends are one span, which widens and narrows as a whole
+            ),
             Expr::RangeJoin { start, end } => match (start.as_ref(), end.as_ref()) {
                 (
                     Expr::Ref { sheet, cell: first },
@@ -528,52 +566,49 @@ impl Follower<'_> {
                         sheet: other,
                         cell: last,
                     },
-                ) if sheet == other => match self.axes_of(sheet)? {
-                    Some(axes) => {
-                        let range = CellRange {
-                            start: *first,
-                            end: *last,
-                        };
-                        match moved_range(axes, range)? {
-                            Some(after) if after == range => expr.clone(),
-                            after => replaced(
-                                changed,
-                                after.map(|range| Expr::RangeJoin {
-                                    start: Box::new(Expr::Ref {
-                                        sheet: sheet.clone(),
-                                        cell: range.start,
-                                    }),
-                                    end: Box::new(Expr::Ref {
-                                        sheet: sheet.clone(),
-                                        cell: range.end,
-                                    }),
-                                }),
-                            ),
-                        }
-                    }
-                    None => expr.clone(),
-                },
+                ) if sheet == other => {
+                    let range = CellRange {
+                        start: *first,
+                        end: *last,
+                    };
+                    followed_reference(
+                        expr,
+                        changed,
+                        range,
+                        self.formula_axes(sheet, anchors)?.range(range)?,
+                        |range| Expr::RangeJoin {
+                            start: Box::new(Expr::Ref {
+                                sheet: sheet.clone(),
+                                cell: range.start,
+                            }),
+                            end: Box::new(Expr::Ref {
+                                sheet: sheet.clone(),
+                                cell: range.end,
+                            }),
+                        },
+                    )
+                }
                 _ => Expr::RangeJoin {
-                    start: Box::new(self.follow(start, changed)?),
-                    end: Box::new(self.follow(end, changed)?),
+                    start: Box::new(self.follow(start, anchors, changed)?),
+                    end: Box::new(self.follow(end, anchors, changed)?),
                 },
             },
             Expr::Unary { op, expr } => Expr::Unary {
                 op: *op,
-                expr: Box::new(self.follow(expr, changed)?),
+                expr: Box::new(self.follow(expr, anchors, changed)?),
             },
-            Expr::Percent(expr) => Expr::Percent(Box::new(self.follow(expr, changed)?)),
+            Expr::Percent(expr) => Expr::Percent(Box::new(self.follow(expr, anchors, changed)?)),
             Expr::Binary { op, lhs, rhs } => Expr::Binary {
                 op: *op,
-                lhs: Box::new(self.follow(lhs, changed)?),
-                rhs: Box::new(self.follow(rhs, changed)?),
+                lhs: Box::new(self.follow(lhs, anchors, changed)?),
+                rhs: Box::new(self.follow(rhs, anchors, changed)?),
             },
             Expr::FuncCall { name, func, args } => Expr::FuncCall {
                 name: name.clone(),
                 func: *func,
                 args: args
                     .iter()
-                    .map(|arg| self.follow(arg, changed))
+                    .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
             _ => expr.clone(),
@@ -581,22 +616,130 @@ impl Follower<'_> {
     }
 }
 
-/// What a moved reference becomes: `#REF!` once every cell it named was deleted.
-fn replaced(changed: &mut bool, after: Option<Expr>) -> Expr {
+fn followed_reference<T: PartialEq>(
+    expr: &Expr,
+    changed: &mut bool,
+    before: T,
+    after: Option<T>,
+    build: impl FnOnce(T) -> Expr,
+) -> Expr {
+    if after.as_ref() == Some(&before) {
+        return expr.clone();
+    }
     *changed = true;
-    after.unwrap_or(Expr::Error(ErrorValue::Ref))
+    after.map_or(Expr::Error(ErrorValue::Ref), build)
 }
 
-fn moved_cell(axes: &SheetAxes, cell: CellRef) -> Option<CellRef> {
-    Some(CellRef {
-        row: axes.rows.current(cell.row)?,
-        col: axes.cols.current(cell.col)?,
+struct FormulaAxis<'a> {
+    map: Option<&'a AxisMap>,
+    offset: i32,
+    limit: u32,
+}
+
+impl FormulaAxis<'_> {
+    fn component(&self, index: u32, absolute: bool) -> Option<u32> {
+        if absolute {
+            self.map.map_or(Some(index), |axis| axis.current(index))
+        } else {
+            index
+                .checked_add_signed(self.offset)
+                .filter(|&index| index < self.limit)
+        }
+    }
+
+    fn range(
+        &self,
+        (first, abs_first): (u32, bool),
+        (last, abs_last): (u32, bool),
+    ) -> Result<Option<(u32, u32)>, Refusal> {
+        if abs_first && abs_last && let Some(map) = self.map {
+            return span(map, first, last);
+        }
+        Ok(self
+            .component(first, abs_first)
+            .zip(self.component(last, abs_last)))
+    }
+}
+
+struct FormulaAxes<'a> {
+    rows: FormulaAxis<'a>,
+    cols: FormulaAxis<'a>,
+}
+
+impl FormulaAxes<'_> {
+    fn cell(&self, cell: CellRef) -> Option<CellRef> {
+        Some(CellRef {
+            row: self.rows.component(cell.row, cell.abs_row)?,
+            col: self.cols.component(cell.col, cell.abs_col)?,
+            ..cell
+        })
+    }
+
+    fn range(&self, range: CellRange) -> Result<Option<CellRange>, Refusal> {
+        let (Some((top, bottom)), Some((left, right))) = (
+            self.rows.range(
+                (range.start.row, range.start.abs_row),
+                (range.end.row, range.end.abs_row),
+            )?,
+            self.cols.range(
+                (range.start.col, range.start.abs_col),
+                (range.end.col, range.end.abs_col),
+            )?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(CellRange {
+            start: CellRef {
+                row: top,
+                col: left,
+                ..range.start
+            },
+            end: CellRef {
+                row: bottom,
+                col: right,
+                ..range.end
+            },
+        }))
+    }
+}
+
+fn moved_cell(axes: &SheetAxes, cell: CellRef) -> Result<Option<CellRef>, Refusal> {
+    if cell.row >= MAX_ROWS || cell.col >= MAX_COLS {
+        return Err(Refusal::Unreadable);
+    }
+    check_annotation_bounds(
+        axes,
+        CellRange {
+            start: cell,
+            end: cell,
+        },
+    )?;
+    let (Some(row), Some(col)) = (axes.rows.current(cell.row), axes.cols.current(cell.col)) else {
+        return Ok(None);
+    };
+    Ok(Some(CellRef {
+        row,
+        col,
         ..cell
-    })
+    }))
+}
+
+fn check_annotation_bounds(axes: &SheetAxes, range: CellRange) -> Result<(), Refusal> {
+    let rows = range.start.row..range.end.row + 1;
+    let cols = range.start.col..range.end.col + 1;
+    let rows_evicted = axes.rows.has_evicted(rows.clone());
+    let cols_evicted = axes.cols.has_evicted(cols.clone());
+    if (rows_evicted && (cols_evicted || !axes.cols.current_ranges_bounded(cols).is_empty()))
+        || (cols_evicted && !axes.rows.current_ranges_bounded(rows).is_empty())
+    {
+        return Err(Refusal::PushedOffSheet);
+    }
+    Ok(())
 }
 
 /// `range` after the edits; `None` when every row or every column of it was deleted.
 fn moved_range(axes: &SheetAxes, range: CellRange) -> Result<Option<CellRange>, Refusal> {
+    check_annotation_bounds(axes, range)?;
     let (Some(rows), Some(cols)) = (
         span(&axes.rows, range.start.row, range.end.row)?,
         span(&axes.cols, range.start.col, range.end.col)?,
@@ -643,13 +786,13 @@ fn follow_comment_refs(
     axes: &SheetAxes,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     let source = std::str::from_utf8(bytes).map_err(|_| Refusal::Unreadable)?;
-    let mut reader = Reader::from_str(source);
+    let (mut reader, offset) = xml_reader(source);
     let mut edits = Vec::new();
     let mut dropping = None;
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = offset + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|_| Refusal::Unreadable)?;
-        let end = reader.buffer_position() as usize;
+        let end = offset + reader.buffer_position() as usize;
         match event {
             Event::Start(ref comment) | Event::Empty(ref comment)
                 if comment.local_name().as_ref() == element =>
@@ -657,7 +800,7 @@ fn follow_comment_refs(
                 let (span, value) =
                     attribute_span(source, comment, b"ref")?.ok_or(Refusal::Unreadable)?;
                 let at = CellRef::parse_a1(value).map_err(|_| Refusal::Unreadable)?;
-                match moved_cell(axes, at) {
+                match moved_cell(axes, at)? {
                     Some(moved) if moved == at => {}
                     Some(moved) => edits.push((span, moved.to_a1())),
                     None if matches!(event, Event::Empty(_)) => {
@@ -683,7 +826,7 @@ fn follow_comment_refs(
 /// a note on a deleted cell is dropped; shapes that are not notes are left alone.
 fn follow_notes(bytes: &[u8], axes: &SheetAxes) -> Result<Option<Vec<u8>>, Refusal> {
     let source = std::str::from_utf8(bytes).map_err(|_| Refusal::Unreadable)?;
-    let mut reader = Reader::from_str(source);
+    let (mut reader, offset) = xml_reader(source);
     // VML from older writers leaves tags such as `<br>` open
     reader.config_mut().check_end_names = false;
     let mut shape: Option<(usize, bool)> = None;
@@ -691,9 +834,9 @@ fn follow_notes(bytes: &[u8], axes: &SheetAxes) -> Result<Option<Vec<u8>>, Refus
     let mut field: Option<usize> = None;
     let mut edits = Vec::new();
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = offset + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|_| Refusal::Unreadable)?;
-        let end = reader.buffer_position() as usize;
+        let end = offset + reader.buffer_position() as usize;
         match event {
             Event::Start(element) => match element.local_name().as_ref() {
                 b"shape" => shape = Some((start, false)),
@@ -756,7 +899,7 @@ impl Note {
         let [row] = numbers::<1>(source, row)?;
         let [col] = numbers::<1>(source, col)?;
         let at = CellRef::new(row.1, col.1);
-        let Some(moved) = moved_cell(axes, at) else {
+        let Some(moved) = moved_cell(axes, at)? else {
             return Ok(None);
         };
         if moved == at {
@@ -800,6 +943,11 @@ fn numbers<const N: usize>(
         offset += token.len() + 1;
     }
     found.try_into().map_err(|_| Refusal::Unreadable)
+}
+
+fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    (Reader::from_str(body), source.len() - body.len())
 }
 
 /// The span and raw text of attribute `name` on an element read from `source`.
@@ -881,17 +1029,191 @@ mod tests {
             axes: Some(&axes),
             sheets: &sheets,
         };
-        let formula = |text: &str| follower.formula(text).unwrap();
-        assert_eq!(formula("AND(A1>0, Lists!$A$9)"), None);
+        let anchors = Anchors {
+            before: CellRef::new(4, 2),
+            after: CellRef::new(5, 2),
+        };
+        let formula = |text: &str| follower.formula(text, anchors).unwrap();
+        assert_eq!(formula("AND($A$1>0, Lists!$A$9)"), None);
         assert_eq!(formula(r#""a,b,c""#), None);
         assert_eq!(
             formula("SUM(A3:A6)>Data!B9"),
-            Some("SUM(A3:A7)>Data!B10".into())
+            Some("SUM(A4:A7)>Data!B10".into())
         );
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
         );
+    }
+
+    #[test]
+    fn validation_formulas_keep_relative_offsets_from_the_surviving_anchor() {
+        let standard = concat!(
+            r#"<dataValidations count="2"><dataValidation type="custom" sqref="C3:C10">"#,
+            "<formula1>ISNUMBER(C3)</formula1></dataValidation>",
+            r#"<dataValidation type="custom" sqref="C3:C10">"#,
+            "<formula1>AND($A3,$A$1,C1)</formula1></dataValidation></dataValidations>",
+        );
+        let extended = concat!(
+            r#"<extLst><ext><x14:dataValidations count="2"><x14:dataValidation type="custom">"#,
+            "<x14:formula1><xm:f>ISNUMBER(C3)</xm:f></x14:formula1>",
+            "<xm:sqref>C3:C10</xm:sqref></x14:dataValidation>",
+            r#"<x14:dataValidation type="custom">"#,
+            "<x14:formula1><xm:f>AND($A3,$A$1,C1)</xm:f></x14:formula1>",
+            "<xm:sqref>C3:C10</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>",
+        );
+        let mut delete_first = SheetAxes::default();
+        delete_first.rows.delete(0, 1);
+        let mut delete_anchor = SheetAxes::default();
+        delete_anchor.rows.delete(2, 1);
+        let insert_above = rows_inserted(1, 1);
+        let sheets = Vec::new();
+        for (in_extension, xml) in [(false, standard), (true, extended)] {
+            for (axes, sqref, formula, mixed) in [
+                (&delete_anchor, "C3:C9", "ISNUMBER(C3)", "AND($A3,$A$1,C1)"),
+                (&delete_first, "C2:C9", "ISNUMBER(C2)", "AND($A2,#REF!,#REF!)"),
+                (&insert_above, "C4:C11", "ISNUMBER(C4)", "AND($A4,$A$1,C2)"),
+            ] {
+                let follower = Follower {
+                    axes: Some(axes),
+                    sheets: &sheets,
+                };
+                let moved = follower
+                    .fragment(xml.as_bytes(), in_extension)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8(moved).unwrap(),
+                    xml.replace("C3:C10", sqref)
+                        .replace("ISNUMBER(C3)", formula)
+                        .replace("AND($A3,$A$1,C1)", mixed)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_validation_uses_the_next_range_as_anchor_when_the_first_is_deleted() {
+        let xml = concat!(
+            r#"<dataValidations count="1"><dataValidation type="custom" sqref="C3 F7:F8">"#,
+            "<formula1>AND($A3,C$1)</formula1></dataValidation></dataValidations>",
+        );
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(2, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let moved = follower
+            .fragment(xml.as_bytes(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(moved).unwrap(),
+            xml.replace("C3 F7:F8", "F6:F7")
+                .replace("AND($A3,C$1)", "AND($A6,F$1)")
+        );
+    }
+
+    #[test]
+    fn a_self_closing_extension_group_does_not_count_the_next_groups_validations() {
+        let removed = "<x14:dataValidation><xm:sqref>A3</xm:sqref></x14:dataValidation>";
+        let xml = format!(
+            concat!(
+                r#"<extLst><ext><x14:dataValidations count="0"/></ext>"#,
+                r#"<ext><x14:dataValidations count="2">{}"#,
+                "<x14:dataValidation><xm:sqref>B4</xm:sqref></x14:dataValidation>",
+                "</x14:dataValidations></ext></extLst>",
+            ),
+            removed,
+        );
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(2, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let moved = follower.fragment(xml.as_bytes(), true).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8(moved).unwrap(),
+            xml.replace("count=\"2\"", "count=\"1\"")
+                .replace(removed, "")
+                .replace("B4", "B3")
+        );
+    }
+
+    #[test]
+    fn a_bom_preserves_offsets_when_annotations_are_dropped_and_moved() {
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(2, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let comments = concat!(
+            "\u{feff}<comments><commentList>",
+            r#"<comment ref="A3"><text>Drop</text></comment>"#,
+            r#"<comment ref="B5"><text>Keep</text></comment></commentList></comments>"#,
+        );
+        let threads = comments
+            .replace("comment ref", "threadedComment ref")
+            .replace("</comment>", "</threadedComment>");
+        let dropped = concat!(
+            r#"<v:shape><x:ClientData ObjectType="Note">"#,
+            "<x:Row>2</x:Row><x:Column>0</x:Column></x:ClientData></v:shape>",
+        );
+        let notes = format!(
+            concat!(
+                "\u{feff}",
+                r#"<xml xmlns:v="urn:schemas-microsoft-com:vml""#,
+                r#" xmlns:x="urn:schemas-microsoft-com:office:excel">{}"#,
+                r#"<v:shape><x:ClientData ObjectType="Note">"#,
+                "<x:Row>4</x:Row><x:Column>1</x:Column></x:ClientData></v:shape></xml>",
+            ),
+            dropped,
+        );
+        let fragment = concat!(
+            "\u{feff}",
+            r#"<dataValidations count="2"><dataValidation sqref="A3"/>"#,
+            r#"<dataValidation sqref="B5"><formula1>B5</formula1>"#,
+            "</dataValidation></dataValidations>",
+        );
+        let cases = [
+            (
+                follow_comment_refs(comments.as_bytes(), b"comment", &axes),
+                comments
+                    .replace("<comment ref=\"A3\"><text>Drop</text></comment>", "")
+                    .replace("B5", "B4"),
+            ),
+            (
+                follow_comment_refs(threads.as_bytes(), b"threadedComment", &axes),
+                threads
+                    .replace(
+                        r#"<threadedComment ref="A3"><text>Drop</text></threadedComment>"#,
+                        "",
+                    )
+                    .replace("B5", "B4"),
+            ),
+            (
+                follow_notes(notes.as_bytes(), &axes),
+                notes
+                    .replace(dropped, "")
+                    .replace("<x:Row>4</x:Row>", "<x:Row>3</x:Row>"),
+            ),
+            (
+                follower.fragment(fragment.as_bytes(), false),
+                fragment
+                    .replace("count=\"2\"", "count=\"1\"")
+                    .replace("<dataValidation sqref=\"A3\"/>", "")
+                    .replace("B5", "B4"),
+            ),
+        ];
+        for (moved, expected) in cases {
+            let moved = moved.unwrap().unwrap();
+            assert_eq!(moved, expected.as_bytes());
+            let mut reader = Reader::from_reader(moved.as_slice());
+            while !matches!(reader.read_event().unwrap(), Event::Eof) {}
+        }
     }
 
     #[test]

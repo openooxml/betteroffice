@@ -4613,14 +4613,26 @@ impl Workbook {
         if axes == self.preserved.axes.as_slice()
             || axes
                 .iter()
+                .chain(&self.preserved.axes)
                 .flatten()
                 .all(xlsx_parse::SheetAxes::is_identity)
             || !slot.may_hold_annotations()
         {
             return Ok(false);
         }
-        slot.materialize()?
+        let package = slot.materialize()?;
+        package
             .annotations_follow(preview, origins, axes)
+            .and_then(|moves| {
+                if moves {
+                    return Ok(true);
+                }
+                package.annotations_follow(
+                    &self.model,
+                    &self.preserved.origins,
+                    &self.preserved.axes,
+                )
+            })
             .map_err(|error| match error {
                 xlsx_parse::ParseError::UnsupportedEdit(message) => {
                     Error::InvalidOperation(message)

@@ -123,6 +123,14 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn repack(parts: BTreeMap<String, String>) -> Vec<u8> {
+    let parts = parts
+        .into_iter()
+        .map(|(name, xml)| (name, xml.into_bytes()))
+        .collect::<Vec<_>>();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 fn insert_rows(sheet: SheetId, at: u32, count: u32) -> Op {
     Op::InsertRows { sheet, at, count }
 }
@@ -309,6 +317,108 @@ fn undo_puts_notes_and_validations_back_byte_for_byte() {
     let source = parts(&package(""));
     for part in [SHEET, COMMENTS, VML, THREADS] {
         assert_eq!(saved[part], source[part], "{part}");
+    }
+}
+
+#[test]
+fn a_second_batch_reverses_an_annotation_only_row_insert() {
+    let source = parts(&package(""));
+    let sheet = &source[SHEET];
+    let first_row_end = sheet.find("</row>").unwrap() + "</row>".len();
+    let data_end = sheet.find("</sheetData>").unwrap();
+    let mut sparse = sheet.clone();
+    sparse.replace_range(first_row_end..data_end, "");
+    let sparse = sparse
+        .replace(EXTENSION, "")
+        .replace(r#"<legacyDrawing r:id="rIdVml"/>"#, "");
+    let validation = concat!(
+        r#"<dataValidations count="1"><dataValidation type="whole" sqref="B3">"#,
+        "<formula1>0</formula1></dataValidation></dataValidations>",
+    );
+    let rels = "xl/worksheets/_rels/sheet1.xml.rels";
+    for (part, at_b3) in [(COMMENTS, comments("B3")), (SHEET, r#"sqref="B3""#.into())] {
+        let mut source = source.clone();
+        let worksheet = if part == COMMENTS {
+            source.insert(
+                rels.into(),
+                relationships(&[(
+                    "rIdComments",
+                    &format!("{DOC_RELS}/comments"),
+                    "../comments1.xml",
+                )]),
+            );
+            sparse.replace(VALIDATIONS, "")
+        } else {
+            source.remove(rels);
+            sparse.replace(VALIDATIONS, validation)
+        };
+        source.insert(SHEET.into(), worksheet);
+        let mut workbook = Workbook::open(&repack(source)).unwrap();
+        let version = workbook.version();
+        workbook
+            .apply_ops(vec![insert_rows(DATA, 1, 1)], options())
+            .unwrap();
+        assert_ne!(workbook.version(), version, "{part}");
+
+        workbook
+            .apply_ops(
+                vec![Op::DeleteRows {
+                    sheet: DATA,
+                    at: 1,
+                    count: 1,
+                }],
+                options(),
+            )
+            .unwrap();
+        let saved = workbook.save().unwrap();
+        Workbook::open(&saved).unwrap();
+        let restored = parts(&saved);
+        assert!(restored[part].contains(&at_b3), "{part}");
+    }
+}
+
+#[test]
+fn an_insert_that_would_push_an_annotation_off_the_sheet_is_refused() {
+    let cases = [
+        (COMMENTS, comments("A1048576"), insert_rows(DATA, 0, 1)),
+        (THREADS, threads("A1048576"), insert_rows(DATA, 0, 1)),
+        (
+            VML,
+            vml("0, 15, 1048574, 10, 2, 31, 1048575, 9", 1_048_575, 0),
+            insert_rows(DATA, 0, 1),
+        ),
+        (
+            SHEET,
+            source_sheet(&[(r#"sqref="C3""#, r#"sqref="A1048576""#)]),
+            insert_rows(DATA, 0, 1),
+        ),
+        (
+            SHEET,
+            source_sheet(&[(
+                "<xm:sqref>F2:F9</xm:sqref>",
+                "<xm:sqref>XFC2:XFD9</xm:sqref>",
+            )]),
+            Op::InsertCols {
+                sheet: DATA,
+                at: 0,
+                count: 1,
+            },
+        ),
+    ];
+    for (part, xml, op) in cases {
+        let mut source = parts(&package(""));
+        source.insert(part.into(), xml);
+        let mut workbook = Workbook::open(&repack(source)).unwrap();
+        let version = workbook.version();
+        let before = parts(&workbook.save().unwrap());
+        let error = workbook.apply_ops(vec![op], options()).unwrap_err();
+        let expected = format!("{part} holds an annotation this insert would push off the sheet");
+        assert!(
+            matches!(&error, Error::InvalidOperation(message) if message == &expected),
+            "{error:?}"
+        );
+        assert_eq!(workbook.version(), version);
+        assert_eq!(parts(&workbook.save().unwrap()), before);
     }
 }
 

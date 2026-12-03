@@ -174,6 +174,7 @@ impl PackageSlot {
                 holds(bytes, b"dataValidation")
                     || holds(bytes, b"comments")
                     || holds(bytes, b"threadedComment")
+                    || holds(bytes, b"vmlDrawing")
             })
         })
     }
