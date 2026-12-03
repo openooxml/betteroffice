@@ -8,6 +8,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
+use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::table_grid::{
     ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
@@ -3965,36 +3966,26 @@ fn emu_to_pixels(value: f64) -> f64 {
     value / 9_525.0
 }
 
-/// One inset of the shape's text body in px, as the display list reads it, so
-/// the wrap width measured here is the width the text is later emitted into.
-fn text_body_inset(shape: &ShapeBlock, side: &str) -> f64 {
-    shape
-        .text_body_properties
-        .as_ref()
-        .and_then(|properties| properties.get("margins"))
-        .and_then(|margins| margins.get(side))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-}
-
 fn measure_shape(
     shape: &mut ShapeBlock,
     config: &MeasurementConfig,
 ) -> Result<ShapeExtent, String> {
-    let vertical = shape
-        .text_body_properties
+    let properties = shape.text_body_properties.as_ref();
+    let stroke = shape
+        .stroke
         .as_ref()
+        .and_then(|stroke| ShapeStrokeIn::deserialize(stroke).ok());
+    let [left, right, top, bottom] = shape_text_insets(properties, stroke.as_ref());
+    let vertical = properties
         .and_then(|properties| properties.get("vertical"))
         .and_then(Value::as_str);
     let inner_width = if matches!(vertical, Some("vertical" | "vertical270")) {
-        shape.height - text_body_inset(shape, "top") - text_body_inset(shape, "bottom")
+        shape.height - top - bottom
     } else {
-        shape.width - text_body_inset(shape, "left") - text_body_inset(shape, "right")
+        shape.width - left - right
     }
     .max(1.0);
-    let inner_width = if shape
-        .text_body_properties
-        .as_ref()
+    let inner_width = if properties
         .and_then(|properties| properties.get("wrap"))
         .and_then(Value::as_str)
         == Some("none")

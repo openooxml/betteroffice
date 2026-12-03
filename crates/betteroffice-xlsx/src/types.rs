@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use xlsx_model::{CellRange, CellRef, SheetId};
+use xlsx_model::{CellRange, CellRef, CellValue, SheetId};
 
 use xlsx_ops::{
-    BorderLineStyle, BorderPreset, HorizontalAlignment, NumberFormatMutation, TextWrapping,
-    VerticalAlignment,
+    BorderLineStyle, BorderPreset, HorizontalAlignment, NumberFormatMutation, Proposal,
+    TextWrapping, VerticalAlignment,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +236,37 @@ pub struct ProposalRequest {
 pub struct ProposalAcceptance {
     pub proposal_id: String,
     pub mutation: MutationResult,
+}
+
+/// What accepting a pending proposal would change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalPreview {
+    pub proposal: Proposal,
+    /// The cells the proposal writes, in its order.
+    pub cells: Vec<ProposedCellChange>,
+    /// The other cells whose values recalculation changes.
+    pub recalculated: Vec<RecalculatedCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedCellChange {
+    pub address: CellAddress,
+    pub a1: String,
+    pub input_before: String,
+    pub input_after: String,
+    pub value_before: CellValue,
+    pub value_after: CellValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecalculatedCell {
+    pub address: CellAddress,
+    pub a1: String,
+    pub value_before: CellValue,
+    pub value_after: CellValue,
 }
 
 #[derive(Debug, Clone, PartialEq)]

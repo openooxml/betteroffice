@@ -3,7 +3,7 @@
 use betteroffice_xlsx::fonts::FontSource;
 use betteroffice_xlsx::{
     Cell, CellRef, CellValue, Error, FontPolicy, OpenOptions, PngTarget, RenderOptions, Sheet,
-    SheetId, SubstitutionReason, Workbook, WorkbookModel,
+    SheetId, SubstitutionReason, Viewport, Workbook, WorkbookModel,
 };
 use xlsx_model::{CellFormat, Font};
 
@@ -91,6 +91,42 @@ fn a_render_with_no_fonts_succeeds_and_lists_each_stand_in() {
 #[test]
 fn strict_with_no_fonts_refuses_the_render() {
     let error = render(&open(FontSource::Backstop), FontPolicy::Strict).unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+}
+
+#[test]
+fn strict_viewport_png_refuses_a_missing_family() {
+    let error = open(FontSource::Backstop)
+        .render_png(
+            PngTarget::Viewport {
+                sheet: SheetId(0),
+                viewport: Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 128.0,
+                    height: 64.0,
+                },
+            },
+            &RenderOptions {
+                fonts: FontPolicy::Strict,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
+}
+
+#[test]
+fn strict_render_sheet_refuses_a_missing_family() {
+    let error = open(FontSource::Backstop)
+        .render_sheet(
+            SheetId(0),
+            &RenderOptions {
+                fonts: FontPolicy::Strict,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
     assert!(matches!(error, Error::FontUnavailable { .. }), "{error}");
 }
 

@@ -46,6 +46,9 @@ pub(crate) struct Substituted {
     reason: SubstitutionReason,
 }
 
+#[cfg(feature = "raster")]
+pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
+
 impl FontRegistry {
     fn register(
         &mut self,
@@ -222,13 +225,14 @@ impl FontRegistry {
             });
     }
 
-    /// Gives every family in `needs` that has no chain the built-in face, unless `policy` is strict.
     #[cfg(feature = "raster")]
-    pub(crate) fn backstop(&mut self, needs: &[FontRequirement], policy: FontPolicy) {
+    pub(crate) fn backstop(
+        &self,
+        needs: &[FontRequirement],
+        policy: FontPolicy,
+        aliases: &mut BackstopFonts,
+    ) {
         if policy == FontPolicy::Strict {
-            for need in needs {
-                self.drop_backstop(need);
-            }
             return;
         }
         for need in needs {
@@ -244,50 +248,35 @@ impl FontRegistry {
             if self.chains.get(&key).is_some_and(|chain| !chain.is_empty()) {
                 continue;
             }
-            let id = ooxml_text::FontId::base_latin(need.bold, need.italic);
-            self.insert(key.clone(), id, 2);
-            self.substituted.entry(key).or_insert_with(|| Substituted {
-                requested: family.trim().to_owned(),
-                used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),
-                reason: SubstitutionReason::Fallback,
+            aliases.entry(key).or_insert_with(|| {
+                (
+                    ooxml_text::FontId::base_latin(need.bold, need.italic),
+                    Substituted {
+                        requested: family.trim().to_owned(),
+                        used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),
+                        reason: SubstitutionReason::Fallback,
+                    },
+                )
             });
-        }
-    }
-
-    /// Takes the built-in face an earlier fallback render gave `need` back out.
-    #[cfg(feature = "raster")]
-    fn drop_backstop(&mut self, need: &FontRequirement) {
-        let family = if need.family.trim().is_empty() {
-            DEFAULT_LAYOUT_FAMILY
-        } else {
-            need.family.as_str()
-        };
-        let key = chain_key(family, need.bold, need.italic);
-        if !self
-            .substituted
-            .get(&key)
-            .is_some_and(|stand_in| stand_in.used == ooxml_text::BASE_LATIN_FAMILY)
-        {
-            return;
-        }
-        self.substituted.remove(&key);
-        let id = ooxml_text::FontId::base_latin(need.bold, need.italic);
-        if let Some(chain) = self.chains.get_mut(&key) {
-            chain.retain(|face| *face != id);
-            if chain.is_empty() {
-                self.chains.remove(&key);
-            }
         }
     }
 
     /// The stand-ins behind `runs`, the text runs per chain key, unless a caller supplied the family.
     #[cfg(feature = "raster")]
-    pub(crate) fn substitutions(&self, runs: &BTreeMap<String, u32>) -> Vec<FontSubstitution> {
+    pub(crate) fn substitutions(
+        &self,
+        runs: &BTreeMap<String, u32>,
+        aliases: &BackstopFonts,
+    ) -> Vec<FontSubstitution> {
         let mut merged: BTreeMap<(String, String), FontSubstitution> = BTreeMap::new();
         for (key, runs) in runs {
             let supplied = self.embedded.get(key).copied().unwrap_or(0)
                 + self.application.get(key).copied().unwrap_or(0);
-            let Some(stand_in) = self.substituted.get(key).filter(|_| supplied == 0) else {
+            let stand_in = aliases
+                .get(key)
+                .map(|(_, stand_in)| stand_in)
+                .or_else(|| self.substituted.get(key));
+            let Some(stand_in) = stand_in.filter(|_| supplied == 0) else {
                 continue;
             };
             merged
@@ -450,6 +439,7 @@ impl Document {
         page: usize,
         policy: FontPolicy,
         count_runs: bool,
+        aliases: &mut BackstopFonts,
     ) -> Result<Vec<FontSubstitution>> {
         let Some(page) = display.pages.get(page) else {
             return Ok(Vec::new());
@@ -476,14 +466,14 @@ impl Document {
             .collect();
         #[cfg(feature = "fonts")]
         fonts.resolve(&self.font_manager, &requests)?;
-        fonts.backstop(&requests, policy);
+        fonts.backstop(&requests, policy, aliases);
         let mut runs = BTreeMap::new();
         if count_runs {
             for request in &requests {
                 *runs.entry(request.key.clone()).or_insert(0) += 1;
             }
         }
-        Ok(fonts.substitutions(&runs))
+        Ok(fonts.substitutions(&runs, aliases))
     }
 }
 

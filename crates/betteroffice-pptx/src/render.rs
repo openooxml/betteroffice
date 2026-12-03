@@ -3,6 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use pptx_raster::{AssetMap, GlyphCache, ImageCache, RenderResources};
+use pptx_render::SlideRenderer;
 
 use crate::{Error, Presentation, Result, font_substitutions};
 
@@ -32,7 +33,7 @@ impl Presentation {
     /// is skipped and counted rather than failing the render. Glyph outlines and
     /// decoded images are cached on the deck.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
-        let rendered = self.render_slide_with_fonts(target.slide, options.fonts)?;
+        let (rendered, fallback) = self.render_slide_with_renderer(target.slide, options.fonts)?;
         let mut images: AssetMap<'_> = self
             .media()
             .iter()
@@ -51,14 +52,27 @@ impl Presentation {
             .map(|id| self.media_bytes(id).map(|bytes| (id, bytes)))
             .collect::<Result<_>>()?;
         images.extend(pending.iter().map(|(id, bytes)| (*id, bytes.as_slice())));
-        let renderer = self.renderer();
+        let shared;
+        let renderer = if let Some(renderer) = &fallback {
+            renderer
+        } else {
+            shared = self.renderer();
+            &*shared
+        };
         let resources = RenderResources::new(renderer.fonts(), &images)
             .with_label_font(renderer.fallback_font());
-        let mut glyphs = self
-            .caches()
-            .glyphs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut local_glyphs = GlyphCache::default();
+        let mut shared_glyphs;
+        let glyphs = if fallback.is_some() {
+            &mut local_glyphs
+        } else {
+            shared_glyphs = self
+                .caches()
+                .glyphs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            &mut *shared_glyphs
+        };
         let mut cached_images = self
             .caches()
             .images
@@ -68,11 +82,25 @@ impl Presentation {
             &rendered.display_list,
             &resources,
             options,
-            &mut glyphs,
+            glyphs,
             &mut cached_images,
         )
         .map_err(Error::Raster)?;
         png.substitutions = font_substitutions(&rendered);
         Ok(png)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn backstop_renderer() -> Result<Option<SlideRenderer>> {
+    let mut renderer = SlideRenderer::new();
+    for (bold, italic, bytes) in base_latin::faces() {
+        renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
+    }
+    Ok(Some(renderer))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn backstop_renderer() -> Result<Option<SlideRenderer>> {
+    Ok(None)
 }

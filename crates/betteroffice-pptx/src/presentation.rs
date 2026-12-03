@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::{FontManager, LastResortOffice};
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 
 use pptx_edit::structured::{
     PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
@@ -30,7 +28,7 @@ use pptx_render::{RenderError, RenderedSlide, SlideRenderer};
 
 #[cfg(feature = "fonts")]
 use crate::OpenOptions;
-use crate::Result;
+use crate::{Error, Result};
 
 const STANDALONE_CLIENT_ID: u64 = 1;
 #[cfg(feature = "fonts")]
@@ -66,8 +64,6 @@ pub struct Presentation {
     primary_font_families: HashSet<String>,
     #[cfg(feature = "fonts")]
     registered_fonts: Vec<RegisteredFont>,
-    /// Faces a fallback PNG render registered from the built-in font.
-    pub(crate) backstop_faces: AtomicUsize,
     #[cfg(feature = "fonts")]
     application_fallbacks: usize,
     #[cfg(feature = "fonts")]
@@ -97,20 +93,17 @@ impl Presentation {
         self.render_proposal_with_fonts(id, slide_index, FontPolicy::Fallback)
     }
 
-    fn render_proposal_with(
+    /// [`Self::render_proposal`] under `policy`.
+    pub fn render_proposal_with_fonts(
         &self,
         id: &str,
         slide_index: usize,
-        backstop: bool,
+        policy: FontPolicy,
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
-        #[cfg(feature = "fonts")]
-        self.prepare_fonts(preview.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(preview.package(), &scope)?;
-        self.with_fonts(rendered, backstop)
+        let (rendered, _) = self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
+        Ok(rendered)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -224,7 +217,6 @@ impl Presentation {
             primary_font_families: HashSet::new(),
             #[cfg(feature = "fonts")]
             registered_fonts: Vec::new(),
-            backstop_faces: AtomicUsize::new(0),
             #[cfg(feature = "fonts")]
             application_fallbacks: 0,
             #[cfg(feature = "fonts")]
@@ -270,7 +262,6 @@ impl Presentation {
             primary_font_families: HashSet::new(),
             #[cfg(feature = "fonts")]
             registered_fonts: Vec::new(),
-            backstop_faces: AtomicUsize::new(0),
             #[cfg(feature = "fonts")]
             application_fallbacks: 0,
             #[cfg(feature = "fonts")]
@@ -541,6 +532,18 @@ impl Presentation {
         Ok(self
             .session
             .insert_slide(context, index, layout_part_path)?)
+    }
+
+    /// Inserts a slide and instantiates its layout's editable text placeholders.
+    pub fn insert_slide_with_placeholders(
+        &self,
+        context: &EditCtx,
+        index: u32,
+        layout_part_path: Option<&str>,
+    ) -> Result<SlideReceipt> {
+        Ok(self
+            .session
+            .insert_slide_with_placeholders(context, index, layout_part_path)?)
     }
 
     pub fn delete_slide(&self, context: &EditCtx, slide_id: &str) -> Result<SlideReceipt> {
@@ -1153,52 +1156,8 @@ impl Presentation {
         slide_index: usize,
         policy: FontPolicy,
     ) -> Result<RenderedSlide> {
-        match self.render_slide_with(slide_index, false) {
-            Err(crate::Error::Render(RenderError::NoFont))
-                if policy == FontPolicy::Fallback && self.register_backstop_fonts()? =>
-            {
-                self.render_slide_with(slide_index, true)
-            }
-            rendered => rendered,
-        }
-    }
-
-    /// [`Self::render_proposal`] under `policy`.
-    pub fn render_proposal_with_fonts(
-        &self,
-        id: &str,
-        slide_index: usize,
-        policy: FontPolicy,
-    ) -> Result<RenderedSlide> {
-        match self.render_proposal_with(id, slide_index, false) {
-            Err(crate::Error::Render(RenderError::NoFont))
-                if policy == FontPolicy::Fallback && self.register_backstop_fonts()? =>
-            {
-                self.render_proposal_with(id, slide_index, true)
-            }
-            rendered => rendered,
-        }
-    }
-
-    /// Registers the built-in face as the fallback when the deck has no fonts; false when none is built in.
-    #[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
-    fn register_backstop_fonts(&self) -> Result<bool> {
-        let mut renderer = self.renderer();
-        if self.backstop_faces.load(Ordering::Relaxed) > 0 {
-            return Ok(true);
-        }
-        let before = renderer.fonts().font_count();
-        for (bold, italic, bytes) in base_latin::faces() {
-            renderer.register_fallback_font(base_latin::FAMILY, bold, italic, bytes)?;
-        }
-        let added = renderer.fonts().font_count() - before;
-        self.backstop_faces.store(added, Ordering::Relaxed);
-        Ok(true)
-    }
-
-    #[cfg(not(all(feature = "raster", not(target_arch = "wasm32"))))]
-    fn register_backstop_fonts(&self) -> Result<bool> {
-        Ok(false)
+        let (rendered, _) = self.render_slide_with_renderer(slide_index, policy)?;
+        Ok(rendered)
     }
 
     /// Every family the deck's text asks for, with the scripts it uses, so a
@@ -1217,31 +1176,47 @@ impl Presentation {
         ))
     }
 
-    /// [`Self::render_slide`]; with `backstop`, the built-in face a fallback PNG render registered counts as a font.
-    pub(crate) fn render_slide_with(
+    pub(super) fn render_slide_with_renderer(
         &self,
         slide_index: usize,
-        backstop: bool,
-    ) -> Result<RenderedSlide> {
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
         let scope = slide_scope(&self.session, slide_index)?;
+        self.render_scoped_slide_with_fonts(self.package(), &scope, policy)
+    }
+
+    fn render_scoped_slide_with_fonts(
+        &self,
+        package: &PptxPackage,
+        scope: &SlideScope,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
         #[cfg(feature = "fonts")]
-        self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?;
-        self.with_fonts(rendered, backstop)
+        self.prepare_fonts(package, std::slice::from_ref(scope))?;
+        let rendered = {
+            let renderer = self.renderer();
+            renderer
+                .layout_scoped_slide(package, scope)
+                .map_err(Error::from)
+                .and_then(|rendered| Self::with_fonts(&renderer, rendered))
+        };
+        match rendered {
+            Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
+                #[cfg(feature = "raster")]
+                if let Some(fallback) = crate::render::backstop_renderer()? {
+                    let rendered = fallback.layout_scoped_slide(package, scope)?;
+                    return Ok((rendered, Some(fallback)));
+                }
+                Err(error)
+            }
+            rendered => Ok((rendered?, None)),
+        }
     }
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    fn with_fonts(&self, rendered: RenderedSlide, backstop: bool) -> Result<RenderedSlide> {
-        let own = self.renderer().fonts().font_count();
-        let own = if backstop {
-            own
-        } else {
-            own.saturating_sub(self.backstop_faces.load(Ordering::Relaxed))
-        };
-        if rendered.display_list.has_glyphs() && own == 0 {
+    fn with_fonts(renderer: &SlideRenderer, rendered: RenderedSlide) -> Result<RenderedSlide> {
+        if rendered.display_list.has_glyphs() && renderer.fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }
         Ok(rendered)

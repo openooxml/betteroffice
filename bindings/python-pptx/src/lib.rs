@@ -17,11 +17,11 @@ use python_common::{generated_client_id, map_io_error};
 use betteroffice_pptx::{
     Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
     EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES,
-    ParagraphSnapshot, ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions,
-    PptxStructuredContent, Presentation as CorePresentation, PresetShapeDraft, ProposalError,
-    ProposalRequest, ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill,
-    ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
+    FindRequest, FontPolicy, MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID,
+    MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft, PptxExportOptions,
+    PptxMarkdownOptions, PptxStructuredContent, Presentation as CorePresentation, PresetShapeDraft,
+    ProposalError, ProposalRequest, ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft,
+    ShapeFill, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
     ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit,
     TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
     TextRunSnapshot, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent,
@@ -1829,13 +1829,20 @@ impl PyPresentation {
             .collect()
     }
 
-    #[pyo3(signature = (index, *, layout = None))]
-    fn insert_slide(&self, index: u32, layout: Option<&str>) -> PyResult<PySlideEdit> {
-        let receipt = self.committed(self.presentation.insert_slide(
-            &self.edit_ctx(),
-            index,
-            layout,
-        ))?;
+    #[pyo3(signature = (index, *, layout = None, placeholders = false))]
+    fn insert_slide(
+        &self,
+        index: u32,
+        layout: Option<&str>,
+        placeholders: bool,
+    ) -> PyResult<PySlideEdit> {
+        let context = self.edit_ctx();
+        let receipt = self.committed(if placeholders {
+            self.presentation
+                .insert_slide_with_placeholders(&context, index, layout)
+        } else {
+            self.presentation.insert_slide(&context, index, layout)
+        })?;
         Ok(PySlideEdit::from_core(receipt))
     }
 
@@ -2641,7 +2648,10 @@ impl PyPresentation {
 
         py.detach(move || {
             let deck = deck;
-            let rendered = deck.0.render_slide(index).map_err(Failure::Engine)?;
+            let rendered = deck
+                .0
+                .render_slide_with_fonts(index, FontPolicy::Strict)
+                .map_err(Failure::Engine)?;
             let payload = serde_json::to_string(&rendered.display_list).map_err(Failure::Json)?;
             Ok(PyDisplayList {
                 payload,
@@ -2676,7 +2686,7 @@ impl PyPresentation {
             background: parse_background(background)?,
             max_shadow_pixels: max_shadow_pixels
                 .unwrap_or_else(|| RenderOptions::default().max_shadow_pixels),
-            ..Default::default()
+            fonts: betteroffice_pptx::FontPolicy::Strict,
         };
         let deck = DetachedDeck(&self.presentation);
         py.detach(move || {
@@ -2902,7 +2912,7 @@ impl PyPresentation {
         let index = Self::slide_index_in(slide, &ids)?;
         let rendered = self
             .presentation
-            .render_proposal(id, index)
+            .render_proposal_with_fonts(id, index, FontPolicy::Strict)
             .map_err(map_error)?;
         Ok(PyDisplayList {
             payload: serde_json::to_string(&rendered.display_list)
