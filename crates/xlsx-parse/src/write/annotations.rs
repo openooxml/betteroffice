@@ -685,12 +685,15 @@ impl FormulaAxis<'_> {
         };
         let moved = match self.map {
             Some(map) => span(map, first, last)?,
-            None => Some((first, last)),
+            None => Some((first.min(last), first.max(last))),
         };
-        if moved.is_some() && abs_first != abs_last && (first > last) != reversed {
+        if first <= last {
+            return Ok(moved);
+        }
+        if moved.is_some() && abs_first != abs_last && !reversed {
             return Err(Refusal::Unreadable);
         }
-        Ok(moved)
+        Ok(moved.map(|(low, high)| (high, low)))
     }
 }
 
@@ -1172,19 +1175,27 @@ mod tests {
             "<formula1>{}</formula1></dataValidation></dataValidations>",
         );
         let axes = rows_inserted(0, 1);
-        let sheets = vec![("Sheet1", Some(&axes)), ("Sheet2", None)];
-        let follower = Follower {
-            axes: None,
-            sheets: &sheets,
-        };
-        for formula in ["$A$1#", "", "SUM(Sheet2!B2:Sheet2!A1)"] {
-            let fragment = xml.replace("{}", formula);
-            let moved = follower.fragment(fragment.as_bytes(), false).unwrap();
-            assert_eq!(moved, None, "{formula:?}");
+        let unedited = SheetAxes::default();
+        for own in [None, Some(&unedited)] {
+            let sheets = vec![("Sheet1", Some(&axes)), ("Sheet2", own)];
+            let follower = Follower {
+                axes: own,
+                sheets: &sheets,
+            };
+            for formula in [
+                "$A$1#",
+                "",
+                "SUM(Sheet2!B2:Sheet2!A1)",
+                "SUM(Sheet2!$B$2:Sheet2!A1)",
+            ] {
+                let fragment = xml.replace("{}", formula);
+                let moved = follower.fragment(fragment.as_bytes(), false).unwrap();
+                assert_eq!(moved, None, "{formula:?}");
+            }
+            let fragment = xml.replace("{}", "Sheet1!$A$1#");
+            let refused = follower.fragment(fragment.as_bytes(), false);
+            assert!(matches!(refused, Err(Refusal::Unreadable)));
         }
-        let fragment = xml.replace("{}", "Sheet1!$A$1#");
-        let refused = follower.fragment(fragment.as_bytes(), false);
-        assert!(matches!(refused, Err(Refusal::Unreadable)));
     }
 
     #[test]
