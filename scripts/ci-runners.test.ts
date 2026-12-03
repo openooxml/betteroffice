@@ -6,7 +6,6 @@ const REPOSITORY = 'openooxml/betteroffice';
 const KYORA_CLASSES = ['kyora-4x8', 'kyora-8x8', 'kyora-8x16', 'kyora-16x32'];
 const GITHUB_HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
 const REUSABLE = '(reusable workflow)';
-const FORK_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
 
 const pullRequest = (headRepository: string | null) => ({
   event_name: 'pull_request',
@@ -21,8 +20,7 @@ const EVENTS: Record<string, object> = {
   'fork pull request': pullRequest('contributor/betteroffice'),
   'pull request from a deleted fork': pullRequest(null),
 };
-const TRUSTED = ['push to main', 'dispatch', 'same-repository pull request'];
-const UNTRUSTED = ['fork pull request', 'pull request from a deleted fork'];
+const FORK_EVENTS = ['fork pull request', 'pull request from a deleted fork'];
 
 const VARIABLES: Record<string, Record<string, string>> = {
   unset: {},
@@ -180,8 +178,9 @@ const kyoraJobs = jobs.filter(({ runners }) =>
   resolved(runners).some((labels) => labels[0] !== REUSABLE && !githubHosted(labels))
 );
 const nativeGateJobs = ['ci.yml native-build', 'ci.yml native-packages', 'ci.yml native-parity', 'ci.yml native'];
+const fixedClassJobs = { 'ci.yml audit': 'kyora-4x8', 'ci.yml native-hooks': 'kyora-8x16' };
 const routedJobs = kyoraJobs.filter(({ id, name }) =>
-  id !== 'route' && !nativeGateJobs.includes(name) && name !== 'ci.yml rust-gate'
+  id !== 'route' && !nativeGateJobs.includes(name) && name !== 'ci.yml rust-gate' && !(name in fixedClassJobs)
 );
 const routers = jobs.filter(({ id }) => id === 'route');
 const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
@@ -190,7 +189,7 @@ const everyGroup = Object.fromEntries(routers.flatMap((router) => groupsOf(route
 const runSteps = (job: any): string[] => (job.steps ?? []).map((step: any) => String(step.run ?? '')).filter(Boolean);
 
 describe('CI runner routing', () => {
-  test('CI and End-to-end default to their kyora classes except for the audit, native panic hooks and timings upload', () => {
+  test('CI and End-to-end default to their kyora classes except for the timings upload', () => {
     expect(Object.fromEntries(kyoraJobs.map(({ name, runners }) => [name, runners['push to main'].unset]))).toEqual({
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
@@ -203,6 +202,8 @@ describe('CI runner routing', () => {
       'ci.yml native-packages': ['kyora-8x16'],
       'ci.yml native-parity': ['kyora-8x16'],
       'ci.yml native': ['kyora-8x16'],
+      'ci.yml audit': ['kyora-4x8'],
+      'ci.yml native-hooks': ['kyora-8x16'],
       'ci.yml route': ['kyora-4x8'],
       'e2e.yml route': ['kyora-4x8'],
       'e2e.yml corpus': ['kyora-8x8'],
@@ -210,9 +211,9 @@ describe('CI runner routing', () => {
       'e2e.yml browser': ['kyora-8x8'],
     });
     const hosted = jobs.filter((entry) => /^(ci|e2e)\.yml /.test(entry.name) && !kyoraJobs.includes(entry));
-    expect(hosted.map(({ name }) => name).sort()).toEqual(['ci.yml audit', 'ci.yml native-hooks', 'e2e.yml publish']);
+    expect(hosted.map(({ name }) => name).sort()).toEqual(['e2e.yml publish']);
     for (const { name, runners } of kyoraJobs) {
-      for (const event of TRUSTED) {
+      for (const event of Object.keys(EVENTS)) {
         expect(runners[event].unset, `${name}: ${event}`).toEqual(runners['push to main'].unset);
         expect(runners[event]['BO_CI_RUNNER=kyora-8x8'], `${name}: ${event}`).toEqual(['kyora-8x8']);
       }
@@ -225,35 +226,43 @@ describe('CI runner routing', () => {
   test('Native gate jobs select their runners without routing or spill', () => {
     for (const name of nativeGateJobs) {
       const { job } = jobs.find((entry) => entry.name === name)!;
-      expect(job['runs-on'], name).toBe(`\${{ ${FORK_PR} && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}`);
+      expect(job['runs-on'], name).toBe("${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}");
     }
   });
 
-  test('fork pull requests and BO_CI_RUNNER=ubuntu-latest keep eligible jobs GitHub-hosted', () => {
-    for (const { name, id, runners } of jobs) {
+  test('the audit and native panic hooks select a fixed class without routing or spill', () => {
+    for (const [name, label] of Object.entries(fixedClassJobs)) {
+      const { job } = jobs.find((entry) => entry.name === name)!;
+      expect(job['runs-on'], name).toBe(`\${{ vars.BO_CI_RUNNER || '${label}' }}`);
+    }
+  });
+
+  test('CI and End-to-end share runner selection across pull requests and honor BO_CI_RUNNER=ubuntu-latest', () => {
+    for (const { name, file, runners } of jobs) {
       if (runners['push to main'].unset[0] === REUSABLE) continue;
-      if (id !== 'route') {
-        for (const event of UNTRUSTED) {
-          for (const variables of Object.keys(VARIABLES)) {
-            expect(githubHosted(runners[event][variables]), `${name}: ${event}, ${variables}`).toBe(true);
+      for (const event of FORK_EVENTS) {
+        for (const variables of Object.keys(VARIABLES)) {
+          const labels = runners[event][variables];
+          const context = `${name}: ${event}, ${variables}`;
+          if (file === 'ci.yml' || file === 'e2e.yml') {
+            expect(labels, context).toEqual(runners['same-repository pull request'][variables]);
+          } else {
+            expect(githubHosted(labels), context).toBe(true);
           }
         }
       }
-      for (const event of id === 'route' ? TRUSTED : Object.keys(EVENTS)) {
+      for (const event of Object.keys(EVENTS)) {
         expect(githubHosted(runners[event]['BO_CI_RUNNER=ubuntu-latest']), `${name}: ${event}`).toBe(true);
       }
     }
   });
 
-  test('each router skips fork pull requests and defaults to kyora-4x8 with router and global overrides', () => {
+  test('each router runs for fork pull requests and defaults to kyora-4x8 with router and global overrides', () => {
     expect(routers.map(({ name }) => name).sort()).toEqual(['ci.yml route', 'e2e.yml route']);
     for (const router of routers) {
       const { name, job } = router;
-      expect(job.if, name).toBe(`\${{ !(${FORK_PR}) }}`);
-      for (const [event, github] of Object.entries(EVENTS)) {
-        expect(evaluate(job.if.slice(3, -2), { github }), `${name}: ${event}`).toBe(TRUSTED.includes(event));
-      }
-      for (const event of TRUSTED) {
+      expect(job.if, name).toBeUndefined();
+      for (const event of Object.keys(EVENTS)) {
         expect(router.runners[event].unset, name).toEqual(['kyora-4x8']);
         expect(router.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], name).toEqual([LABEL]);
         const overrides = { BO_CI_RUNNER: 'kyora-8x8', BO_CI_ROUTER_RUNNER: LABEL };
@@ -292,19 +301,23 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('every route consumer still runs on ubuntu-latest when the router is skipped on a fork', () => {
+  test('every route consumer falls back when router outputs are missing or empty', () => {
     const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
     expect(consumers.map(({ name }) => name).sort()).toEqual([
       'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
       'ci.yml rust', 'ci.yml rust-features',
       'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
     ]);
+    const emptyOutputs = Object.fromEntries(Object.keys(everyGroup).map((group) => [group, '']));
     for (const entry of consumers) {
       expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
-      expect(entry.job['runs-on'].startsWith(`\${{ ${FORK_PR} && 'ubuntu-latest' || `), entry.name).toBe(true);
-      for (const event of UNTRUSTED) {
-        for (const vars of Object.values(VARIABLES)) {
-          expect(entry.runsOn(EVENTS[event], vars), `${entry.name}: ${event}`).toEqual(['ubuntu-latest']);
+      const fallback = entry.runners['push to main'].unset;
+      for (const [event, github] of Object.entries(EVENTS)) {
+        for (const [variables, vars] of Object.entries(VARIABLES)) {
+          const expected = vars.BO_CI_RUNNER ? [vars.BO_CI_RUNNER] : fallback;
+          const context = `${entry.name}: ${event}, ${variables}`;
+          expect(entry.runners[event][variables], context).toEqual(expected);
+          expect(entry.runsOn(github, vars, emptyOutputs), context).toEqual(expected);
         }
       }
     }
@@ -313,7 +326,7 @@ describe('CI runner routing', () => {
   test('ROUTE_PEER_GROUPS matches the other router groups and is empty on E2E dispatch', () => {
     for (const router of routers) {
       const peer = routers.find((other) => other.file !== router.file)!;
-      for (const event of TRUSTED) {
+      for (const event of Object.keys(EVENTS)) {
         const expected = router.file === 'e2e.yml' && event === 'dispatch' ? '' : routingEnv(peer).ROUTE_GROUPS;
         const groups = resolve(routingEnv(router).ROUTE_PEER_GROUPS, { github: EVENTS[event] });
         expect(groups, `${router.name}: ${event}`).toEqual([expected]);
@@ -321,9 +334,9 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('route outputs select GitHub-hosted runners and the fork path and overrides take priority', () => {
+  test('route outputs select GitHub-hosted runners for all events and overrides take priority', () => {
     for (const entry of routedJobs) {
-      for (const event of TRUSTED) {
+      for (const event of Object.keys(EVENTS)) {
         expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual([LABEL]);
         expect(entry.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], entry.name).toEqual(entry.runners[event].unset);
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_ROUTER_RUNNER=ubuntu-latest'], everyGroup), entry.name).toEqual([LABEL]);
@@ -331,9 +344,6 @@ describe('CI runner routing', () => {
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_SPILL=off'], everyGroup), entry.name).toEqual(
           entry.runners['push to main'].unset
         );
-      }
-      for (const event of UNTRUSTED) {
-        expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual(['ubuntu-latest']);
       }
     }
   });
@@ -385,7 +395,7 @@ describe('CI runner routing', () => {
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['rust', 'rust-features']);
     expect(gate.if).toBe('${{ always() }}');
-    expect(gate['runs-on']).toBe(`\${{ ${FORK_PR} && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}`);
+    expect(gate['runs-on']).toBe("${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}");
   });
 
   test('the Rust gate succeeds only when both jobs report success', () => {
@@ -414,10 +424,10 @@ describe('CI runner routing', () => {
     const rust = jobs.find(({ name }) => name === 'ci.yml rust')!;
     const features = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
     expect(features.job['runs-on']).toBe(rust.job['runs-on']);
-    for (const event of UNTRUSTED) {
+    for (const event of FORK_EVENTS) {
       for (const vars of Object.values(VARIABLES)) {
         const rustRunner = rust.runsOn(EVENTS[event], vars);
-        expect(rustRunner, event).toEqual([LABEL]);
+        expect(rustRunner, event).toEqual(rust.runsOn(EVENTS['same-repository pull request'], vars));
         expect(features.runsOn(EVENTS[event], vars), event).toEqual(rustRunner);
       }
     }

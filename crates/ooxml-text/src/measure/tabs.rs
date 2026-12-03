@@ -1,14 +1,15 @@
 //! Tab-stop grid and tab-width math.
 //!
-//! The paragraph's declared stops are overlaid on an implicit 720-twip grid.
-//! A tab advances from the line's current x — in content-area coordinates, the
-//! same origin stop positions use — to the next stop past it, less whatever
-//! the stop's alignment reserves for the runs that follow.
+//! The paragraph's declared stops are overlaid on an implicit grid spaced by
+//! `w:defaultTabStop` (defaulting to 720 twips). A tab advances from the line's
+//! current x — in content-area coordinates, the same origin stop positions
+//! use — to the next stop past it, less whatever the stop's alignment reserves
+//! for the runs that follow.
 //!
 //! The rules enforced here:
 //!
-//! - The grid interval is **always** 720 twips. `w:defaultTabStop` never
-//!   reaches tab-width measurement; it feeds only the list-marker width.
+//! - The grid interval defaults to 720 twips and follows `w:defaultTabStop`
+//!   when it is finite and within `1..=31_680` twips.
 //! - `decimal` stops measure like `start` stops: measurement reserves the full
 //!   span, and a painter places the decimal point within it.
 //! - `bar` stops draw a vertical rule and consume no horizontal space.
@@ -31,7 +32,8 @@ use super::input::TabStopIn;
 
 /// Default tab interval: 720 twips = 0.5in = 48px.
 pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
-/// Two positions closer than this count as the same stop.
+/// Maximum coincidence tolerance: two positions closer than
+/// `min(STOP_COINCIDENCE_TWIPS, interval / 2)` count as the same stop.
 const STOP_COINCIDENCE_TWIPS: f32 = 20.0;
 const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 /// A pen this close to a stop rests *on* it: an `end` stop parks the pen exactly
@@ -41,6 +43,13 @@ const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 const PEN_ON_STOP_TWIPS: f32 = 0.05;
 /// The implicit grid is laid out to ten inches past the left indent.
 const GRID_CEILING_SPAN_TWIPS: f32 = 14_400.0;
+
+/// The paragraph's default tab interval (`w:defaultTabStop`), else 720 twips.
+pub(super) fn default_interval_twips(declared: Option<f32>) -> f32 {
+    declared
+        .filter(|twips| twips.is_finite() && *twips >= 1.0 && *twips <= 31_680.0)
+        .unwrap_or(DEFAULT_TAB_INTERVAL_TWIPS)
+}
 
 /// Converts 96-DPI pixels to twips.
 pub(super) fn px_to_twips(px: f32) -> f32 {
@@ -72,73 +81,133 @@ fn stop_kind(val: &str) -> StopKind {
     }
 }
 
-fn same_stop_position(a: f32, b: f32) -> bool {
-    (a - b).abs() < STOP_COINCIDENCE_TWIPS
+fn stop_coincidence_twips(interval: f32) -> f32 {
+    STOP_COINCIDENCE_TWIPS.min(interval * 0.5)
 }
 
-/// The paragraph's effective stop list, in twips, sorted by position:
-/// declared stops overlaid on the implicit 720-twip grid, with `clear`
-/// entries knocked out.
-fn compute_tab_stops(declared: &[TabStopIn], left_indent_twips: f32) -> Vec<(f32, StopKind)> {
-    let mut kept: Vec<(f32, StopKind)> = Vec::new();
-    let mut cleared_at: Vec<f32> = Vec::new();
+fn same_stop_position(a: f32, b: f32, tolerance: f32) -> bool {
+    (a - b).abs() < tolerance
+}
+
+/// First effective tab stop strictly past `min_pos` (in twips): declared stops
+/// overlaid on the implicit `interval`-twip grid, with `clear` entries knocked
+/// out. Work is bounded by `declared.len()`, independent of `interval`.
+fn next_tab_stop(
+    declared: &[TabStopIn],
+    left_indent_twips: f32,
+    interval: f32,
+    min_pos: f32,
+) -> Option<(f32, StopKind)> {
+    let tolerance = stop_coincidence_twips(interval);
+    let mut rightmost_kept = 0.0f32;
+    let mut best: Option<(f32, StopKind)> = None;
+    let mut indent_shadowed = false;
+    let mut indent_cleared = false;
+
     for stop in declared {
         if stop.val == "clear" {
-            cleared_at.push(stop.pos);
+            if left_indent_twips > 0.0 && same_stop_position(stop.pos, left_indent_twips, tolerance)
+            {
+                indent_cleared = true;
+            }
         } else {
-            kept.push((stop.pos, stop_kind(&stop.val)));
+            rightmost_kept = rightmost_kept.max(stop.pos);
+            if left_indent_twips > 0.0 && same_stop_position(stop.pos, left_indent_twips, tolerance)
+            {
+                indent_shadowed = true;
+            }
+            if stop.pos > min_pos && best.is_none_or(|(pos, _)| stop.pos < pos) {
+                best = Some((stop.pos, stop_kind(&stop.val)));
+            }
         }
     }
 
-    let rightmost_kept = kept.iter().fold(0.0f32, |acc, s| acc.max(s.0));
-    let mut grid = kept.clone();
-
-    // hanging-indent paragraphs get an implicit stop at the indent itself so
-    // a tab in the first line lands on the body text edge, matching Word
     if left_indent_twips > 0.0
-        && !kept
-            .iter()
-            .any(|s| same_stop_position(s.0, left_indent_twips))
+        && !indent_shadowed
+        && !indent_cleared
+        && left_indent_twips > min_pos
+        && best.is_none_or(|(pos, _)| left_indent_twips < pos)
     {
-        let indent_cleared = cleared_at
-            .iter()
-            .any(|&p| same_stop_position(p, left_indent_twips));
-        if !indent_cleared {
-            grid.push((left_indent_twips, StopKind::Start));
-        }
+        best = Some((left_indent_twips, StopKind::Start));
     }
 
-    // implicit default grid past the last declared stop, out to ten inches
-    // beyond the indent (bounded: ceiling − seed ≤ 14400 → ≤ 21 iterations)
     let grid_seed = if rightmost_kept > 0.0 {
         rightmost_kept.max(left_indent_twips)
     } else {
         left_indent_twips
     };
     let grid_ceiling = left_indent_twips + GRID_CEILING_SPAN_TWIPS;
-    let mut grid_pos =
-        ((grid_seed / DEFAULT_TAB_INTERVAL_TWIPS).floor() + 1.0) * DEFAULT_TAB_INTERVAL_TWIPS;
-    while grid_pos - DEFAULT_TAB_INTERVAL_TWIPS < grid_ceiling {
-        let shadowed = kept.iter().any(|s| same_stop_position(s.0, grid_pos));
-        let knocked_out = cleared_at.iter().any(|&p| same_stop_position(p, grid_pos));
-        let duplicates_indent =
-            left_indent_twips > 0.0 && same_stop_position(grid_pos, left_indent_twips);
-        if !shadowed && !knocked_out && !duplicates_indent {
-            grid.push((grid_pos, StopKind::Start));
-        }
-        grid_pos += DEFAULT_TAB_INTERVAL_TWIPS;
+    if min_pos >= grid_ceiling + interval {
+        return best;
     }
 
-    grid.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    grid
+    let interval_f64 = f64::from(interval);
+    let first_k = (f64::from(grid_seed) / interval_f64).floor() + 1.0;
+    let mut k = first_k.max((f64::from(min_pos) / interval_f64).floor());
+    while (k * interval_f64) as f32 <= min_pos {
+        k += 1.0;
+    }
+
+    let start_pos = (k * interval_f64) as f32;
+    if start_pos - interval >= grid_ceiling || best.is_some_and(|(pos, _)| pos <= start_pos) {
+        return best;
+    }
+
+    let upper_pos = best
+        .map(|(pos, _)| pos)
+        .unwrap_or(grid_ceiling + interval)
+        .min(grid_ceiling + interval);
+    let mut blockers: Vec<f32> = declared
+        .iter()
+        .map(|s| s.pos)
+        .filter(|&p| p > start_pos - tolerance && p < upper_pos + tolerance)
+        .collect();
+    if left_indent_twips > 0.0
+        && left_indent_twips > start_pos - tolerance
+        && left_indent_twips < upper_pos + tolerance
+    {
+        blockers.push(left_indent_twips);
+    }
+    blockers.sort_by(f32::total_cmp);
+
+    let mut idx = 0usize;
+    loop {
+        let grid_pos = (k * interval_f64) as f32;
+        if grid_pos - interval >= grid_ceiling || best.is_some_and(|(pos, _)| pos <= grid_pos) {
+            return best;
+        }
+        while idx < blockers.len() && blockers[idx] <= grid_pos - tolerance {
+            idx += 1;
+        }
+        if idx < blockers.len() && blockers[idx] < grid_pos + tolerance {
+            k += 1.0;
+            continue;
+        }
+        return Some((grid_pos, StopKind::Start));
+    }
 }
 
 /// Distance from `from_x_px` to the next default-grid line, a full stride
 /// when already sitting exactly on one.
-fn default_grid_advance(from_x_px: f32) -> f32 {
-    let stride_px = twips_to_px(DEFAULT_TAB_INTERVAL_TWIPS);
-    let advance = stride_px - (from_x_px % stride_px);
-    if advance <= 0.0 { stride_px } else { advance }
+fn default_grid_advance(from_x_px: f32, interval: f32) -> f32 {
+    if interval == DEFAULT_TAB_INTERVAL_TWIPS {
+        let stride_px = twips_to_px(interval);
+        let advance = stride_px - (from_x_px % stride_px);
+        return if advance <= 0.0 { stride_px } else { advance };
+    }
+
+    let interval = f64::from(interval);
+    let tolerance = f64::from(PEN_ON_STOP_TWIPS);
+    let offset = (f64::from(from_x_px) * 15.0).rem_euclid(interval);
+    let remaining = interval - offset;
+    let advance = if offset <= tolerance {
+        interval
+    } else if remaining <= tolerance {
+        interval + remaining
+    } else {
+        remaining
+    };
+    (advance / 15.0) as f32
 }
 
 /// What one tab resolved to: its advance, and whether the stop it landed on
@@ -164,6 +233,7 @@ pub(super) fn calculate_tab_width(
     left_indent_twips: f32,
     following_width_px: f32,
     available_width_px: f32,
+    interval_twips: f32,
 ) -> TabAdvance {
     calculate_line_tab_width(
         current_x_px,
@@ -172,6 +242,7 @@ pub(super) fn calculate_tab_width(
         following_width_px,
         available_width_px,
         false,
+        interval_twips,
     )
 }
 
@@ -185,16 +256,19 @@ pub(super) fn calculate_line_tab_width(
     following_width_px: f32,
     available_width_px: f32,
     line_edge_is_paragraph_edge: bool,
+    interval_twips: f32,
 ) -> TabAdvance {
+    let interval = default_interval_twips(Some(interval_twips));
     let current_x_twips = px_to_twips(current_x_px);
-    let grid = compute_tab_stops(declared, left_indent_twips);
 
     // past every stop in the grid: plain default-interval spacing
-    let Some(&(pos, kind)) = grid
-        .iter()
-        .find(|s| s.0 > current_x_twips + PEN_ON_STOP_TWIPS)
-    else {
-        return TabAdvance::start(default_grid_advance(current_x_px));
+    let Some((pos, kind)) = next_tab_stop(
+        declared,
+        left_indent_twips,
+        interval,
+        current_x_twips + PEN_ON_STOP_TWIPS,
+    ) else {
+        return TabAdvance::start(default_grid_advance(current_x_px, interval));
     };
 
     let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
@@ -232,8 +306,11 @@ pub(super) fn calculate_line_tab_width(
 
     // following content wider than the span: give up on the stop and use the
     // default grid instead
-    if width < 1.0 {
-        return TabAdvance::start(default_grid_advance(current_x_px));
+    if width < 1.0
+        && (interval == DEFAULT_TAB_INTERVAL_TWIPS
+            || matches!(kind, StopKind::Center | StopKind::End))
+    {
+        return TabAdvance::start(default_grid_advance(current_x_px, interval));
     }
     if kind == StopKind::End && width > available_width_px + 1e-3 {
         let clamped = available_width_px - following_width_px;
@@ -247,5 +324,79 @@ pub(super) fn calculate_line_tab_width(
     TabAdvance {
         width,
         reserves_following: matches!(kind, StopKind::End | StopKind::Center),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clear_stop(pos: f32) -> TabStopIn {
+        TabStopIn {
+            pos,
+            val: "clear".to_string(),
+        }
+    }
+
+    #[test]
+    fn default_grid_fallback_spends_a_stop_within_pen_tolerance() {
+        let interval = 368.0;
+        let stride = interval / 15.0;
+        let end_stop = [TabStopIn {
+            pos: 5600.0,
+            val: "end".to_string(),
+        }];
+        for (grid_x, declared) in [(368.0, end_stop.as_slice()), (1104.0, &[][..])] {
+            for offset in [-0.001, 0.0, 0.001, 0.5] {
+                let pen = grid_x + offset;
+                let advance = calculate_tab_width(pen, declared, 0.0, 20.0, 400.0, interval);
+                assert!(!advance.reserves_following);
+                if offset.abs() <= 0.001 {
+                    assert!(advance.width >= stride, "pen {pen}: {advance:?}");
+                }
+                assert!((pen + advance.width - (grid_x + stride)).abs() < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_subpixel_tabs_keep_their_next_uncleared_stop() {
+        for interval in [5.0, 10.0] {
+            let declared = [clear_stop(4.0 * interval)];
+            let mut pen = 0.0;
+            for stop in [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0] {
+                pen += calculate_tab_width(pen, &declared, 0.0, 0.0, 400.0, interval).width;
+                assert!((pen - twips_to_px(stop * interval)).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn small_interval_clear_stop_does_not_knock_out_neighbor() {
+        let declared = [clear_stop(10.0)];
+        let adv = calculate_tab_width(0.0, &declared, 0.0, 0.0, 400.0, 10.0);
+        assert!(
+            (adv.width - twips_to_px(20.0)).abs() < 1e-4,
+            "expected tab to land at 20 twips ({}px), got {}px",
+            twips_to_px(20.0),
+            adv.width
+        );
+    }
+
+    #[test]
+    fn small_interval_with_many_cleared_stops_stays_bounded() {
+        let negative_clears: Vec<TabStopIn> =
+            (1..=1_000).map(|i| clear_stop(-(i as f32))).collect();
+        assert_eq!(
+            next_tab_stop(&negative_clears, 0.0, 1.0, PEN_ON_STOP_TWIPS),
+            Some((1.0, StopKind::Start))
+        );
+
+        let consecutive_clears: Vec<TabStopIn> =
+            (1..=1_000).map(|i| clear_stop(i as f32)).collect();
+        assert_eq!(
+            next_tab_stop(&consecutive_clears, 0.0, 1.0, PEN_ON_STOP_TWIPS),
+            Some((1001.0, StopKind::Start))
+        );
     }
 }

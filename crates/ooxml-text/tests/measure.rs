@@ -57,11 +57,20 @@ fn measure(runs: Value, max_width: f64) -> Result<Value, String> {
 }
 
 fn measure_with(block: Value, max_width: f64) -> Result<Value, String> {
+    measure_with_shaping(block, max_width, false)
+}
+
+fn measure_with_shaping(
+    block: Value,
+    max_width: f64,
+    authoritative_shaping: bool,
+) -> Result<Value, String> {
     let input = json!({
         "block": block,
         "maxWidth": max_width,
         "fontChains": { "liberation sans|0|0": [0] },
-        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" },
+        "authoritativeShaping": authoritative_shaping
     });
     let out = measure_paragraph_json(&store(), &input.to_string())?;
     Ok(serde_json::from_str(&out).expect("output is valid JSON"))
@@ -2279,7 +2288,7 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
     let natural_width = marker_natural_width(&attrs["listMarker"]);
     let grid_interval = 709.0 / 1440.0 * 96.0;
     let body_start = ((natural_width / grid_interval).floor() + 1.0) * grid_interval;
-    let measured = measure_with(
+    let measured = measure_with_shaping(
         json!({
             "kind": "paragraph",
             "runs": [
@@ -2292,17 +2301,19 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
             "attrs": attrs
         }),
         400.0,
+        true,
     )
     .unwrap();
     assert_eq!(measured["lines"].as_array().unwrap().len(), 2);
+    let next_stop = |x: f64| ((x / grid_interval).floor() + 1.0) * grid_interval;
     approx(
         measured["lines"][0]["width"].as_f64().unwrap(),
-        144.0 - body_start + W0,
+        next_stop(body_start) - body_start + W0,
         "first-line tab advances from the marker stop",
     );
     approx(
         measured["lines"][1]["width"].as_f64().unwrap(),
-        144.0 - 113.4 + W0,
+        next_stop(113.4) - 113.4 + W0,
         "second-line tab advances from the left indent",
     );
     assert!(measured["lines"][1].get("markerTabOffset").is_none());
@@ -4198,4 +4209,50 @@ fn auto_spacing_crosses_runs_and_gates_digits_separately() {
         4.0,
         "the digit opt-out leaves the letter boundary alone",
     );
+}
+
+#[test]
+fn default_tab_stops_follow_the_document_interval() {
+    for (interval, expected_stop) in [(Some(368.0), 368.0 / 15.0), (None, 48.0)] {
+        let mut attrs = json!({});
+        if let Some(twips) = interval {
+            attrs["defaultTabStopTwips"] = json!(twips);
+        }
+        let measured = measure_with_shaping(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "text", "text": "0" },
+                    { "kind": "tab" },
+                    { "kind": "text", "text": "0" }
+                ],
+                "attrs": attrs
+            }),
+            400.0,
+            true,
+        )
+        .unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            expected_stop + W0,
+            &format!("tab with interval {interval:?}"),
+        );
+    }
+}
+
+#[test]
+fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() {
+    let block = json!({
+        "kind": "paragraph",
+        "runs": [{ "kind": "tab" }, { "kind": "text", "text": "0" }],
+        "attrs": { "defaultTabStopTwips": 360.0 }
+    });
+    for (authoritative_shaping, stride) in [(false, 48.0), (true, 24.0)] {
+        let measured = measure_with_shaping(block.clone(), 400.0, authoritative_shaping).unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            stride + W0,
+            &format!("line width with authoritativeShaping={authoritative_shaping}"),
+        );
+    }
 }
