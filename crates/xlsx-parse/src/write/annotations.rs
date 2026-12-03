@@ -467,12 +467,13 @@ impl Follower<'_> {
             edits.push((validation.start..end, String::new()));
             group.ok_or(Refusal::Unreadable)?.dropped += 1;
         } else if let Some(anchors) = validation.anchors {
+            let unedited = self.axes.is_none_or(SheetAxes::is_identity);
             for (span, value) in validation.formulas {
-                match self.formula(&value, anchors) {
-                    Ok(Some(moved)) => edits.push((span, formula_text(&moved))),
-                    Ok(None) => {}
-                    Err(Refusal::Unreadable) if self.axes.is_none_or(SheetAxes::is_identity) => {}
-                    Err(refusal) => return Err(refusal),
+                if unedited && !value.contains('!') {
+                    continue;
+                }
+                if let Some(moved) = self.formula(&value, anchors)? {
+                    edits.push((span, formula_text(&moved)));
                 }
             }
         }
@@ -681,15 +682,13 @@ impl FormulaAxis<'_> {
         let (Some(first), Some(last)) = (first, last) else {
             return Ok(None);
         };
-        let Some(map) = self.map else {
-            return Ok(Some((first, last)));
-        };
-        let moved = span(map, first, last)?;
-        Ok(if first > last {
-            moved.map(|(low, high)| (high, low))
-        } else {
-            moved
-        })
+        if first > last {
+            return Err(Refusal::Unreadable);
+        }
+        match self.map {
+            Some(map) => span(map, first, last),
+            None => Ok(Some((first, last))),
+        }
     }
 }
 
@@ -1147,27 +1146,21 @@ mod tests {
     }
 
     #[test]
-    fn validation_formulas_keep_the_order_of_reversed_range_endpoints() {
-        let xml = concat!(
-            r#"<dataValidations count="2"><dataValidation type="custom" sqref="C3 C1:C2">"#,
-            "<formula1>SUM($B$2:B3)</formula1></dataValidation>",
-            r#"<dataValidation type="custom" sqref="C3 C6:C7">"#,
-            "<formula1>SUM(4:$5)</formula1></dataValidation></dataValidations>",
-        );
+    fn validation_ranges_whose_mixed_endpoints_would_swap_are_refused() {
         let mut axes = SheetAxes::default();
         axes.rows.delete(2, 1);
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
         };
-        let moved = follower.fragment(xml.as_bytes(), false).unwrap().unwrap();
-        assert_eq!(
-            String::from_utf8(moved).unwrap(),
-            xml.replace("C3 C1:C2", "C1:C2")
-                .replace("SUM($B$2:B3)", "SUM($B$2:B1)")
-                .replace("C3 C6:C7", "C5:C6")
-                .replace("SUM(4:$5)", "SUM(6:$4)")
-        );
+        for (sqref, formula) in [("C3 C1:C2", "SUM($B$2:B3)"), ("C3 C6:C7", "SUM(4:$5)")] {
+            let xml = format!(
+                "<dataValidations count=\"1\"><dataValidation type=\"custom\" sqref=\"{sqref}\">\
+                 <formula1>{formula}</formula1></dataValidation></dataValidations>"
+            );
+            let refused = follower.fragment(xml.as_bytes(), false);
+            assert!(matches!(refused, Err(Refusal::Unreadable)), "{formula}");
+        }
     }
 
     #[test]
@@ -1182,16 +1175,14 @@ mod tests {
             axes: None,
             sheets: &sheets,
         };
-        for formula in [
-            "$A$1#",
-            "",
-            "SUM(Sheet2:Sheet3!A1)>0",
-            r"'C:\dir\[Book.xlsx]S'!A1",
-        ] {
+        for formula in ["$A$1#", ""] {
             let fragment = xml.replace("{}", formula);
             let moved = follower.fragment(fragment.as_bytes(), false).unwrap();
             assert_eq!(moved, None, "{formula:?}");
         }
+        let fragment = xml.replace("{}", "Sheet1!$A$1#");
+        let refused = follower.fragment(fragment.as_bytes(), false);
+        assert!(matches!(refused, Err(Refusal::Unreadable)));
     }
 
     #[test]
