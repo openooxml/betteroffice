@@ -806,10 +806,11 @@ impl PyWorkbook {
             _ => return Err(invalid()),
         };
         let options = RenderOptions {
+            range: None,
             scale,
             max_width,
             max_height,
-            ..Default::default()
+            fonts: betteroffice_xlsx::FontPolicy::Strict,
         };
         let rendered = py
             .detach(|| self.inner.render_png(target, &options))
@@ -838,7 +839,7 @@ impl PyWorkbook {
             scale,
             max_width,
             max_height,
-            ..Default::default()
+            fonts: betteroffice_xlsx::FontPolicy::Strict,
         };
         let rendered = py
             .detach(|| self.inner.render_sheet(sheet, &options))

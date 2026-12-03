@@ -2,7 +2,8 @@
 
 use betteroffice_docx::fonts::FontSubstitution;
 use betteroffice_docx::{
-    Document, FontPolicy, OpenOptions, PngTarget, RenderOptions, RenderedPage, SubstitutionReason,
+    Document, FontPolicy, LayoutInput, OpenOptions, PngTarget, RenderOptions, RenderedPage,
+    SubstitutionReason,
 };
 
 const BASE_LATIN: &str = "BetterOffice Base Latin";
@@ -69,10 +70,16 @@ fn the_default_policy_is_to_fall_back() {
 }
 
 #[test]
-fn strict_with_no_fonts_keeps_the_missing_chain_error() {
-    let error = render(&no_fonts(), FontPolicy::Strict).unwrap_err();
+fn strict_document_png_refuses_a_missing_family() {
+    let mut document = no_fonts();
+    for family in ["Calibri", "Cambria"] {
+        document
+            .register_font(family, false, false, CARLITO)
+            .unwrap();
+    }
+    let error = render(&document, FontPolicy::Strict).unwrap_err();
     assert!(
-        error.to_string().starts_with("missing font chain for `"),
+        error.to_string().contains("missing font chain for `zapfino imaginary|0|0`"),
         "{error}"
     );
 }
@@ -178,6 +185,62 @@ fn strict_after_a_fallback_render_still_refuses() {
     assert_eq!(again.substitutions.len(), 3);
 }
 
+fn missing_family_layout() -> LayoutInput {
+    serde_json::from_value(serde_json::json!({
+        "measured": [{
+            "block": {
+                "kind": "paragraph", "id": 0, "pmStart": 1, "pmEnd": 8,
+                "runs": [{
+                    "kind": "text", "text": "Script", "pmStart": 1, "pmEnd": 7,
+                    "fontFamily": "Zapfino Imaginary", "fontSize": 12
+                }]
+            },
+            "measure": {
+                "kind": "paragraph", "totalHeight": 24,
+                "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 6,
+                    "width": 40, "ascent": 19, "descent": 5, "lineHeight": 24
+                }]
+            }
+        }],
+        "options": {}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn fallback_png_leaves_document_layout_identical() {
+    let document = no_fonts();
+    let before = document.layout(missing_family_layout()).unwrap();
+    render(&document, FontPolicy::Fallback).unwrap();
+    let after = document.layout(missing_family_layout()).unwrap();
+    assert_eq!(
+        serde_json::to_value((&after.layout, &after.display_list)).unwrap(),
+        serde_json::to_value((&before.layout, &before.display_list)).unwrap()
+    );
+}
+
+#[test]
+fn strict_display_list_png_refuses_layout_built_after_fallback_png() {
+    let document = no_fonts();
+    render(&document, FontPolicy::Fallback).unwrap();
+    let layout = document.layout(missing_family_layout()).unwrap();
+    let error = document
+        .render_display_list_png_with_options(
+            &layout.display_list,
+            0,
+            &RenderOptions {
+                fonts: FontPolicy::Strict,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("missing font chain for `zapfino imaginary|0|0`"),
+        "{error}"
+    );
+}
+
 fn east_asian_docx() -> Vec<u8> {
     let parts = ooxml_opc::unzip_parts(&docx()).unwrap();
     let parts: Vec<_> = parts
@@ -224,14 +287,11 @@ fn a_run_counts_for_the_family_its_text_uses() {
     );
 }
 
-fn text_page(family: &str) -> betteroffice_docx::DisplayList {
-    serde_json::from_value(serde_json::json!({
-        "contractVersion": 1,
-        "pages": [{
-            "pageIndex": 0,
-            "width": 64,
-            "height": 32,
-            "primitives": [{
+fn text_page(families: &[&str]) -> betteroffice_docx::DisplayList {
+    let primitives: Vec<_> = families
+        .iter()
+        .map(|family| {
+            serde_json::json!({
                 "kind": "text",
                 "text": "Ao",
                 "x": 2,
@@ -239,7 +299,16 @@ fn text_page(family: &str) -> betteroffice_docx::DisplayList {
                 "width": 24,
                 "font": format!("400 16px {family}, sans-serif"),
                 "color": "#101010"
-            }]
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "contractVersion": 1,
+        "pages": [{
+            "pageIndex": 0,
+            "width": 64,
+            "height": 32,
+            "primitives": primitives
         }]
     }))
     .unwrap()
@@ -253,7 +322,7 @@ fn concurrent_display_list_renders_report_their_own_substitutions() {
         for family in ["Alpha Face", "Beta Face"] {
             let (document, options) = (&document, &options);
             scope.spawn(move || {
-                let page = text_page(family);
+                let page = text_page(&[family]);
                 for _ in 0..40 {
                     let rendered = document
                         .render_display_list_png_with_options(&page, 0, options)
@@ -273,7 +342,7 @@ fn concurrent_display_list_renders_report_their_own_substitutions() {
 #[test]
 fn a_display_list_strict_after_fallback_refuses() {
     let document = no_fonts();
-    let page = text_page("Alpha Face");
+    let page = text_page(&["Alpha Face"]);
     document.render_display_list_png(&page, 0).unwrap();
     let strict = RenderOptions {
         fonts: FontPolicy::Strict,
@@ -284,4 +353,27 @@ fn a_display_list_strict_after_fallback_refuses() {
             .render_display_list_png_with_options(&page, 0, &strict)
             .is_err()
     );
+}
+
+#[test]
+fn alternating_5000_renders_preserves_font_registration_budget() {
+    let mut document = no_fonts();
+    let page = text_page(&["Alpha Face", "Beta Face"]);
+    let fallback = RenderOptions::default();
+    let strict = RenderOptions {
+        fonts: FontPolicy::Strict,
+        ..Default::default()
+    };
+    for _ in 0..2500 {
+        document
+            .render_display_list_png_with_options(&page, 0, &fallback)
+            .unwrap();
+        let error = document
+            .render_display_list_png_with_options(&page, 0, &strict)
+            .unwrap_err();
+        assert!(error.to_string().contains("missing font chain"), "{error}");
+    }
+    document
+        .register_font("Alpha Face", false, false, CARLITO)
+        .unwrap();
 }

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "fonts")]
@@ -64,8 +63,6 @@ pub struct Presentation {
     primary_font_families: HashSet<String>,
     #[cfg(feature = "fonts")]
     registered_fonts: Vec<RegisteredFont>,
-    /// Faces a fallback PNG render registered from the built-in font.
-    pub(crate) backstop_faces: AtomicUsize,
     #[cfg(feature = "fonts")]
     application_fallbacks: usize,
     #[cfg(feature = "fonts")]
@@ -96,10 +93,9 @@ impl Presentation {
         let scope = slide_scope(&preview, slide_index)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(preview.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(preview.package(), &scope)?;
-        self.with_fonts(rendered, false)
+        let renderer = self.renderer();
+        let rendered = renderer.layout_scoped_slide(preview.package(), &scope)?;
+        Self::with_fonts(&renderer, rendered)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -213,7 +209,6 @@ impl Presentation {
             primary_font_families: HashSet::new(),
             #[cfg(feature = "fonts")]
             registered_fonts: Vec::new(),
-            backstop_faces: AtomicUsize::new(0),
             #[cfg(feature = "fonts")]
             application_fallbacks: 0,
             #[cfg(feature = "fonts")]
@@ -259,7 +254,6 @@ impl Presentation {
             primary_font_families: HashSet::new(),
             #[cfg(feature = "fonts")]
             registered_fonts: Vec::new(),
-            backstop_faces: AtomicUsize::new(0),
             #[cfg(feature = "fonts")]
             application_fallbacks: 0,
             #[cfg(feature = "fonts")]
@@ -1127,7 +1121,10 @@ impl Presentation {
     }
 
     pub fn render_slide(&self, slide_index: usize) -> Result<RenderedSlide> {
-        self.render_slide_with(slide_index, false)
+        let scope = self.prepare_slide(slide_index)?;
+        let renderer = self.renderer();
+        let rendered = renderer.layout_scoped_slide(self.package(), &scope)?;
+        Self::with_fonts(&renderer, rendered)
     }
 
     /// Every family the deck's text asks for, with the scripts it uses, so a
@@ -1146,31 +1143,20 @@ impl Presentation {
         ))
     }
 
-    /// [`Self::render_slide`]; with `backstop`, the built-in face a fallback PNG render registered counts as a font.
-    pub(crate) fn render_slide_with(
-        &self,
-        slide_index: usize,
-        backstop: bool,
-    ) -> Result<RenderedSlide> {
+    pub(crate) fn prepare_slide(&self, slide_index: usize) -> Result<SlideScope> {
         let scope = slide_scope(&self.session, slide_index)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?;
-        self.with_fonts(rendered, backstop)
+        Ok(scope)
     }
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    fn with_fonts(&self, rendered: RenderedSlide, backstop: bool) -> Result<RenderedSlide> {
-        let own = self.renderer().fonts().font_count();
-        let own = if backstop {
-            own
-        } else {
-            own.saturating_sub(self.backstop_faces.load(Ordering::Relaxed))
-        };
-        if rendered.display_list.has_glyphs() && own == 0 {
+    pub(crate) fn with_fonts(
+        renderer: &SlideRenderer,
+        rendered: RenderedSlide,
+    ) -> Result<RenderedSlide> {
+        if rendered.display_list.has_glyphs() && renderer.fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }
         Ok(rendered)

@@ -176,6 +176,94 @@ fn text_container_deck(content: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+fn missing_family_deck() -> Presentation {
+    let bytes = text_container_deck(
+        r#"<p:sp>
+<p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1428750" cy="381000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+<p:txBody><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"><a:normAutofit fontScale="100000"/></a:bodyPr><a:lstStyle/>
+<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Missing Deck Face"/></a:rPr><a:t>Wide letters</a:t></a:r></a:p></p:txBody>
+</p:sp>"#,
+    );
+    Presentation::open_with_options(&bytes, &backstop_options()).unwrap()
+}
+
+#[test]
+fn strict_png_refuses_a_missing_family_without_any_registered_font() {
+    let error = missing_family_deck()
+        .render_png(betteroffice_pptx::PngTarget { slide: 0 }, &strict())
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        betteroffice_pptx::Error::Render(pptx_render::RenderError::NoFont)
+    ));
+}
+
+#[test]
+fn strict_png_pins_substitution_for_a_missing_family_when_one_face_is_registered() {
+    let mut presentation = missing_family_deck();
+    presentation
+        .register_font("Liberation Sans", false, false, FONT)
+        .unwrap();
+    let rendered = presentation
+        .render_png(betteroffice_pptx::PngTarget { slide: 0 }, &strict())
+        .unwrap();
+    assert_eq!(rendered.bytes[..8], PNG_MAGIC);
+    assert!(rendered.substitutions.iter().any(|entry| {
+        entry.requested == "Missing Deck Face"
+            && entry.used == "Liberation Sans"
+            && entry.reason == betteroffice_pptx::SubstitutionReason::Fallback
+            && entry.runs > 0
+    }));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn fallback_png_leaves_autofit_hit_tests_and_save_unchanged() {
+    let presentation = missing_family_deck();
+    let snapshot = presentation.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0];
+    presentation
+        .insert_text(
+            &EditCtx::local("render-test"),
+            &story.id,
+            0,
+            &"WWWW iiii ".repeat(10),
+            &betteroffice_pptx::TextStyle {
+                font_family: Some("Missing Deck Face".to_owned()),
+                font_size_pt: Some(24.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let hit_tests = || {
+        (0..150)
+            .map(|x| presentation.hit_test(0, x as f32, 10.0).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let hits_before = hit_tests();
+    assert!(
+        hits_before
+            .iter()
+            .any(|hit| matches!(hit, Some(betteroffice_pptx::HitTestResult::Text { .. })))
+    );
+    let saved_before = presentation.save().unwrap();
+    let rendered = presentation
+        .render_png(
+            betteroffice_pptx::PngTarget { slide: 0 },
+            &RenderOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        rendered.substitutions.iter().any(|entry| {
+            entry.requested == "Missing Deck Face" && entry.used == "BetterOffice Base Latin"
+        })
+    );
+    let saved_after = presentation.save().unwrap();
+    assert_eq!(hits_before, hit_tests());
+    assert_eq!(saved_before, saved_after);
+}
+
 #[test]
 fn nested_text_without_fonts_is_refused() {
     let table = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/></a:tblGrid><a:tr h="1000000"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"/><a:t>Cell text</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#;
@@ -549,14 +637,17 @@ fn strict_and_render_slide_still_refuse_after_a_fallback_png() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn repeated_fallback_exports_register_the_built_in_faces_once() {
-    let presentation = Presentation::open_with_options(FIXTURE, &backstop_options()).unwrap();
+fn repeated_fallback_exports_are_byte_identical() {
+    let presentation = missing_family_deck();
     let target = betteroffice_pptx::PngTarget { slide: 0 };
-    for _ in 0..3 {
-        presentation
-            .render_png(target, &RenderOptions::default())
-            .unwrap();
-    }
+    let first = presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+    let second = presentation
+        .render_png(target, &RenderOptions::default())
+        .unwrap();
+    assert_eq!(first.bytes, second.bytes);
+    assert_eq!(first.substitutions, second.substitutions);
     assert!(presentation.render_png(target, &strict()).is_err());
     assert!(presentation.render_slide(0).is_err());
 }

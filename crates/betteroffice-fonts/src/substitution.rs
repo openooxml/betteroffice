@@ -10,7 +10,9 @@ pub enum FontPolicy {
     /// Draw with the built-in fallback face and report it.
     #[default]
     Fallback,
-    /// Fail the render, as renders did before fallbacks existed.
+    /// Fail when no face resolves for a requested family.
+    /// In PPTX, a missing family causes a font error only when no font is
+    /// registered. With a registered font, PPTX substitutes a registered face.
     Strict,
 }
 

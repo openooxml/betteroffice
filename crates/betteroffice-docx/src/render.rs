@@ -1,5 +1,6 @@
 //! Server-side rasterization of a display list.
 
+use std::borrow::Cow;
 #[cfg(feature = "render-path-counter")]
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use docx_raster::{
 };
 use serde_json::{Number, Value, json};
 
+use crate::font::BackstopFonts;
 use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
 use crate::{Document, Error, ParseLimits, Result};
 
@@ -142,7 +144,7 @@ impl Document {
             self.source_depth,
         )
         .map_err(render_error)?;
-        let (converted, report) =
+        let (converted, aliases, report) =
             self.seeded_display_list(&engine, &package, options.fonts, |request, chains| {
                 engine
                     .layout_document_with_regions_retained(request)
@@ -155,7 +157,7 @@ impl Document {
         if !unreadable.is_empty() {
             return Ok(None);
         }
-        self.render_display_list_scaled(&display_list, target.page, options, Some(report))
+        self.render_display_list_scaled(&display_list, target.page, options, aliases, Some(report))
             .map(Some)
     }
 
@@ -183,7 +185,7 @@ impl Document {
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                 .map_err(render_error)?;
-            let (display_list, report) =
+            let (display_list, aliases, report) =
                 self.seeded_display_list(&engine, &package, options.fonts, |request, chains| {
                     let output = engine
                         .layout_document_with_regions_json(request)
@@ -196,7 +198,13 @@ impl Document {
                     output["fontChains"] = json!(chains);
                     docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
                 })?;
-            self.render_display_list_scaled(&display_list, target.page, options, Some(report))
+            self.render_display_list_scaled(
+                &display_list,
+                target.page,
+                options,
+                aliases,
+                Some(report),
+            )
         })
     }
 
@@ -214,30 +222,36 @@ impl Document {
         package: &Value,
         policy: FontPolicy,
         layout: impl FnOnce(&str, &BTreeMap<String, Vec<u32>>) -> Result<T>,
-    ) -> Result<(T, Vec<FontSubstitution>)> {
+    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
         let mut request = docx_edit::layout_request::region_layout_request(package, 24.0);
         request["measurement"] = docx_edit::layout_request::measurement(package);
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         let requirements = engine_requirements(engine, &request)?;
         #[cfg(feature = "fonts")]
         fonts.resolve(&self.font_manager, &requirements)?;
-        fonts.backstop(&requirements, policy);
-        let report = fonts.substitutions(&crate::font::run_counts(&requirements));
+        let mut aliases = BackstopFonts::new();
+        fonts.backstop(&requirements, policy, &mut aliases);
+        let report = fonts.substitutions(&crate::font::run_counts(&requirements), &aliases);
         #[cfg(feature = "fonts")]
-        let chains = fonts.layout_chains(&requirements);
+        let mut chains = fonts.layout_chains(&requirements);
         #[cfg(not(feature = "fonts"))]
-        let chains: BTreeMap<String, Vec<u32>> = fonts
+        let mut chains: BTreeMap<String, Vec<u32>> = fonts
             .chains
             .iter()
             .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
             .collect();
+        chains.extend(
+            aliases
+                .iter()
+                .map(|(key, (id, _))| (key.clone(), vec![id.to_u32()])),
+        );
         request["measurement"]["fontChains"] = json!(chains);
         let request = request.to_string();
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
             layout(request.as_str(), &chains)
         });
         drop(fonts);
-        Ok((display_list?, report))
+        Ok((display_list?, aliases, report))
     }
 
     /// Supplies bytes for one relationship id the display list left
@@ -281,7 +295,13 @@ impl Document {
     ) -> Result<RenderedPage> {
         validate_scale(options)?;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            self.render_display_list_scaled(display_list, page_ordinal, options, None)
+            self.render_display_list_scaled(
+                display_list,
+                page_ordinal,
+                options,
+                BackstopFonts::new(),
+                None,
+            )
         })
     }
 
@@ -290,6 +310,7 @@ impl Document {
         display_list: &DisplayList,
         page_ordinal: usize,
         options: &RenderOptions,
+        mut aliases: BackstopFonts,
         report: Option<Vec<FontSubstitution>>,
     ) -> Result<RenderedPage> {
         let scale = options.scale;
@@ -308,6 +329,7 @@ impl Document {
             page_ordinal,
             options.fonts,
             report.is_none(),
+            &mut aliases,
         )?;
         let mut images = self
             .images
@@ -320,7 +342,14 @@ impl Document {
             glyphs,
             ..
         } = &mut *fonts;
-        let resources = RenderResources::new(store, chains, &self.images.entries);
+        let chains = if aliases.is_empty() {
+            Cow::Borrowed(&*chains)
+        } else {
+            let mut chains = chains.clone();
+            chains.extend(aliases.into_iter().map(|(key, (id, _))| (key, vec![id])));
+            Cow::Owned(chains)
+        };
+        let resources = RenderResources::new(store, &chains, &self.images.entries);
         let mut rendered = docx_raster::render_page_cached_scaled(
             display_list,
             page_ordinal,
