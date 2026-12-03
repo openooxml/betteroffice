@@ -280,8 +280,12 @@ cargo add betteroffice-docx --no-default-features --features raster,fonts-latin
 cargo add betteroffice-pptx --no-default-features --features raster,fonts-latin
 ```
 
-Without a font feature the PPTX crate has no faces of its own: rendering a slide
-that has text fails until you register a face with `register_font`.
+A PNG render never fails for a missing font. It draws the stand-in face and lists
+each one in `substitutions`, with the family requested, the face used, a
+`reason` and the number of text `runs`. `RenderOptions { fonts: FontPolicy::Strict, .. }`
+fails the render instead, and `fonts_used()` on `Document`, `Presentation` and
+`Workbook` lists the families and scripts a file needs so you can register them first.
+Native builds fall back to a built-in Latin face; WebAssembly builds have none.
 
 `render_slide` returns a display list and hit-test metadata. With the `raster` feature enabled, `render_png`
 produces PNG bytes and reads embedded images from the presentation. SVG pictures
