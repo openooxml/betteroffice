@@ -3,7 +3,8 @@ use pptx_render::{HitTestResult, Primitive, RenderedSlide, SlideRenderer, Transf
 
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 const NAMESPACES: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
-const TREE_HEADER: &str = r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#;
+const TREE_HEADER: &str =
+    r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#;
 
 const GROUP_FRAME: [i64; 4] = [952_500, 952_500, 3_810_000, 1_905_000];
 const GROUP_CHILD_FRAME: [i64; 4] = [1_905_000, 952_500, 1_905_000, 3_810_000];
