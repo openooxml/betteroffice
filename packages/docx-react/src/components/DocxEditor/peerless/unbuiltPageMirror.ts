@@ -66,16 +66,10 @@ export function createUnbuiltPageMirror<T>(options: {
   const rangesFor = (indices: Set<number>): MirrorRange[] => {
     const ranges: MirrorRange[] = [];
     for (const page of pages) {
-      if (!page.unbuilt) continue;
-      const isSelected = indices.has(page.pageIndex);
-      if (isSelected && records.get(page.id)?.value !== undefined) continue;
-      let range = ranges.at(-1);
-      if (range && range.to === page.pageIndex) range.to += 1;
-      else {
-        range = { from: page.pageIndex + 1, to: page.pageIndex + 1 };
-        ranges.push(range);
-      }
-      if (isSelected) range.pending = true;
+      if (!page.unbuilt || indices.has(page.pageIndex)) continue;
+      const last = ranges.at(-1);
+      if (last && last.to === page.pageIndex) last.to += 1;
+      else ranges.push({ from: page.pageIndex + 1, to: page.pageIndex + 1 });
     }
     return ranges;
   };
@@ -119,17 +113,26 @@ export function createUnbuiltPageMirror<T>(options: {
       ranges = rangesFor(selected);
     }
     const sections: UnbuiltMirrorSnapshot<T>['sections'] = [];
-    let nodeCount = ranges.length * EDGE_NODES;
+    const publishedRanges: MirrorRange[] = [];
+    let sectionNodes = 0;
     for (const page of pages) {
       const record = records.get(page.id);
-      if (!record) continue;
-      if (!selected.has(page.pageIndex)) record.value = undefined;
-      if (record.value !== undefined) {
+      const isSelected = selected.has(page.pageIndex);
+      if (record && !isSelected) record.value = undefined;
+      if (record?.value !== undefined) {
         sections.push({ pageIndex: page.pageIndex, value: record.value });
-        nodeCount += record.nodes ?? 0;
+        sectionNodes += record.nodes ?? 0;
+      } else if (enabled && page.unbuilt) {
+        const pending = isSelected ? true : undefined;
+        const range = publishedRanges.at(-1);
+        if (range && range.to === page.pageIndex && range.pending === pending) range.to += 1;
+        else {
+          const pageNumber = page.pageIndex + 1;
+          publishedRanges.push(pending ? { from: pageNumber, to: pageNumber, pending } : { from: pageNumber, to: pageNumber });
+        }
       }
     }
-    publish({ sections, ranges, nodeCount });
+    publish({ sections, ranges: publishedRanges, nodeCount: publishedRanges.length * EDGE_NODES + sectionNodes });
   };
   const pending = () => [...records.values()].filter((record) => selected.has(record.page.pageIndex) &&
     (record.stale || record.value === undefined)).sort((a, b) => a.page.pageIndex - b.page.pageIndex);

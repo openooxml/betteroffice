@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createUnbuiltPageMirror, scheduleUnbuiltMirrorIdle, UNBUILT_MIRROR_AX_BUDGET, type MirrorPageText, type MirrorStamp, type PageTexts, type UnbuiltMirrorPage, type UnbuiltMirrorSnapshot } from './unbuiltPageMirror';
 
-function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost = 5) {
+function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost: number | ((pageIndex: number) => number) = 5) {
   let blocked = false;
   let focused: number | null = null;
   let frameEpoch = 1;
@@ -20,7 +20,10 @@ function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost = 5) {
     blocked: () => blocked,
     focusedPage: () => focused,
     query: (pages, stamp) => new Promise<PageTexts | null>((resolve) => { reads.push({ pages, stamp, resolve }); }),
-    build(page: MirrorPageText) { built.push(page.pageIndex); return { value: page.paragraphs[0]!.text, nodes: cost }; },
+    build(page: MirrorPageText) {
+      built.push(page.pageIndex);
+      return { value: page.paragraphs[0]!.text, nodes: typeof cost === 'number' ? cost : cost(page.pageIndex) };
+    },
     publish(next) { snapshot = next; published.push(next); },
   });
   const update = () => mirror.update({ identity: 'session:1:1', frameEpoch, layoutRevision, center, pages, enabled });
@@ -39,8 +42,8 @@ function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost = 5) {
       read.resolve({ ...stamp, pages: read.pages.map((pageIndex) => ({ pageIndex, paragraphs: [{ text: `Page ${pageIndex}${suffix}` }] })) });
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     },
-    async fill() {
-      for (let step = 0; idle.length && step < count * 4 + 20; step += 1) {
+    async fill(maxSlices = count * 4 + 20) {
+      for (let step = 0; idle.length && step < maxSlices; step += 1) {
         const before = reads.length;
         this.slice();
         if (reads.length > before) await this.answer();
@@ -50,7 +53,7 @@ function fixture(count = 40, budget = UNBUILT_MIRROR_AX_BUDGET, cost = 5) {
   };
 }
 
-function expectCoverage({ pages, snapshot }: ReturnType<typeof fixture>) {
+function expectCoverage({ pages, snapshot }: Pick<ReturnType<typeof fixture>, 'pages' | 'snapshot'>) {
   const uncovered = pages.filter(({ unbuilt, pageIndex }) => unbuilt &&
     !snapshot.sections.some((section) => section.pageIndex === pageIndex) &&
     !snapshot.ranges.some(({ from, to }) => from <= pageIndex + 1 && pageIndex + 1 <= to));
@@ -77,53 +80,68 @@ test('fills in page order with at most sixteen pages in one read per idle slice'
   expect(f.snapshot.ranges).toEqual([]);
 });
 
-test('reserves room for the range notice until the selected pages have sections', async () => {
-  const f = fixture(6, 8, 1);
+test('keeps the unselected range notice stable while adjacent pages load', async () => {
+  const f = fixture(40, 11, 1);
+  const unselectedRange = { from: 7, to: 40 };
+  const ranges = [{ from: 1, to: 6, pending: true }, unselectedRange];
   expect(f.reads).toEqual([]);
   expectCoverage(f);
   expect(f.snapshot.sections).toEqual([]);
-  expect(f.snapshot.ranges).toEqual([{ from: 1, to: 6, pending: true }]);
+  expect(f.snapshot.ranges).toEqual(ranges);
+  expect(f.snapshot.nodeCount).toBe(10);
 
   f.slice();
-  expect(f.reads[0]!.pages).toEqual([0, 1, 2]);
+  expect(f.reads[0]!.pages).toEqual([0, 1, 2, 3, 4, 5]);
   expectCoverage(f);
-  expect(f.snapshot.ranges).toEqual([{ from: 1, to: 6, pending: true }]);
+  expect(f.snapshot.ranges).toEqual(ranges);
 
   await f.answer();
   f.slice();
-  expect(f.snapshot.sections.map(({ pageIndex }) => pageIndex)).toEqual([0, 1, 2]);
-  expect(f.snapshot.ranges).toEqual([{ from: 4, to: 6 }]);
-  expect(f.snapshot.nodeCount).toBe(8);
+  expect(f.snapshot.sections.map(({ pageIndex }) => pageIndex)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(f.snapshot.ranges).toEqual([unselectedRange]);
+  expect(f.snapshot.nodeCount).toBe(11);
   expectCoverage(f);
 });
 
-test('moves the pending range with the selected window and skips a late answer', async () => {
-  const f = fixture(11, 18, 1);
-  f.frame((pages) => {
-    pages[3] = { ...pages[3]!, unbuilt: false };
-    pages[7] = { ...pages[7]!, unbuilt: false };
-  });
-  const ranges = [{ from: 1, to: 3 }, { from: 5, to: 7 }, { from: 9, to: 11 }];
-  const expectPendingRange = (index: number) => {
-    expectCoverage(f);
-    expect(f.snapshot.sections).toEqual([]);
-    expect(f.snapshot.ranges).toEqual(ranges.map((range, at) => at === index ? { ...range, pending: true } : range));
-  };
-  expectPendingRange(0);
-  f.slice();
-  expect(f.reads[0]!.pages).toEqual([0, 1, 2]);
+test('settles after a costly center page moves the budget window', async () => {
+  const costs = new Map([[8, 6], [9, 29_995], [10, 6]]);
+  const f = fixture(18, undefined, (pageIndex) => costs.get(pageIndex) ?? 1);
+  f.move(9);
 
-  f.move(5);
-  expectPendingRange(1);
-  f.move(10);
-  expectPendingRange(2);
+  await f.fill(20);
+
+  expect(f.reads).toHaveLength(2);
+  expect(f.snapshot).toEqual({
+    sections: [10, 11, 12, 13, 14, 15, 16, 17].map((pageIndex) => ({ pageIndex, value: `Page ${pageIndex}` })),
+    ranges: [{ from: 1, to: 10 }],
+    nodeCount: 18,
+  });
+  for (const snapshot of f.published) expectCoverage({ pages: f.pages, snapshot });
+});
+
+test('moves the pending range with the selected window and skips a late answer', async () => {
+  const f = fixture(18, 13, 1);
+  expectCoverage(f);
+  expect(f.snapshot.ranges).toEqual([{ from: 1, to: 8, pending: true }, { from: 9, to: 18 }]);
+  f.slice();
+  expect(f.reads[0]!.pages).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+  f.move(9);
+  expectCoverage(f);
+  expect(f.snapshot.ranges).toEqual([{ from: 1, to: 8 }, { from: 9, to: 11, pending: true }, { from: 12, to: 18 }]);
+  f.move(17);
+  const ranges = [{ from: 1, to: 10 }, { from: 11, to: 18, pending: true }];
+  expectCoverage(f);
+  expect(f.snapshot.ranges).toEqual(ranges);
   expect(f.reads).toHaveLength(1);
 
   await f.answer(0);
   f.slice();
   expect(f.built).toEqual([]);
-  expectPendingRange(2);
-  expect(f.reads[1]!.pages).toEqual([8, 9, 10]);
+  expectCoverage(f);
+  expect(f.snapshot.sections).toEqual([]);
+  expect(f.snapshot.ranges).toEqual(ranges);
+  expect(f.reads[1]!.pages).toEqual([10, 11, 12, 13, 14, 15, 16, 17]);
 });
 
 test('publishes a completed paragraph batch once per idle slice', async () => {
