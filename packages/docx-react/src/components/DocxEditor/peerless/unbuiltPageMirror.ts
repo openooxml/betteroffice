@@ -206,7 +206,9 @@ export function createUnbuiltPageMirror<T>(options: {
     resume() { disposed = false; },
     update(next: MirrorStamp & { identity: string; pages: readonly UnbuiltMirrorPage[]; center: number; enabled: boolean }) {
       if (disposed) return;
-      if (identity !== next.identity || !next.enabled) { records.clear(); queued = []; }
+      if (identity !== next.identity || !next.enabled) { records.clear(); queued = []; due = null; }
+      if (next.frameEpoch !== stamp.frameEpoch || next.layoutRevision !== stamp.layoutRevision) lastBlocked = performance.now();
+      else blocked();
       identity = next.identity;
       stamp = { frameEpoch: next.frameEpoch, layoutRevision: next.layoutRevision };
       pages = next.pages;
@@ -235,6 +237,6 @@ export function createUnbuiltPageMirror<T>(options: {
       if (due !== null && !hasWork()) due = null;
       schedule();
     },
-    dispose() { disposed = true; cancel?.(); records.clear(); queued = []; },
+    dispose() { disposed = true; cancel?.(); records.clear(); queued = []; due = null; },
   };
 }
