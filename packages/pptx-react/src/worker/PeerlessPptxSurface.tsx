@@ -353,7 +353,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     }
   }, [presentation]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
-    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng }, hiddenToolbarCommands);
+    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
+    fontFamilies: props.fontFamilies }, hiddenToolbarCommands);
   useLayoutEffect(() => {
     if (selectable || !presentation?.current) return;
     const { store, client } = presentation;

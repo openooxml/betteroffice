@@ -37,6 +37,7 @@ import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
 import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -92,6 +93,8 @@ export interface PresentationCommandHostOptions {
   /** Sliced faces registered without an install, so paints already made may be stale. */
   onSlicedFaces?(): void;
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
+  /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
+  loadFontFace?: FontFaceLoader;
 }
 
 export interface PresentationCommandRegistration {
@@ -182,7 +185,8 @@ export function registerPresentationCommandHandlers(
     return fontProvider;
   };
   let requestedFonts: ((slideId?: string) => RequestedFontFace[]) | undefined;
-  const suppliedFonts: { family: string }[] = [];
+  const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
+  let hostFontFaces = false;
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
   const fontSlides = new Set<string>();
   let collectDeckFonts = false;
@@ -280,7 +284,8 @@ export function registerPresentationCommandHandlers(
       Date.now() < defaultFontImportRetryAt)) return false;
     try {
       return requestedFonts(slideId).some((face) => face.scripts?.length || !suppliedFonts.some((font) =>
-        font.family.trim().toLowerCase() === face.family.trim().toLowerCase()));
+        font.family.trim().toLowerCase() === face.family.trim().toLowerCase() &&
+        (!hostFontFaces || (Boolean(font.bold) === face.bold && Boolean(font.italic) === face.italic))));
     } catch { return false; }
   }
 
@@ -303,10 +308,11 @@ export function registerPresentationCommandHandlers(
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
-          (face) => {
+          (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
             const opened = presentation();
             const id = face.kind === 'coverage' ? opened.registerFallbackFont(font) : opened.registerFont(font);
+            if (fromHost) slicedFonts?.plain(face.family, face.bold, face.italic);
             if (face.paintFamily !== undefined) {
               let aliases = defaultPaintFamilies.get(id);
               if (!aliases) defaultPaintFamilies.set(id, aliases = new Map());
@@ -330,7 +336,7 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts);
+          sessionFontProvider(fonts), slicedFonts, hostFontFaces ? options.loadFontFace : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -1558,8 +1564,8 @@ export function registerPresentationCommandHandlers(
       const font = { ...admitted.font, bytes: new Uint8Array(admitted.font.bytes) };
       admitted.fontId = admitted.fallback ? opened.registerFallbackFont(font) : opened.registerFont(font);
       slicedFonts?.forget(font.family, admitted.fontId);
-      if (requestedFonts) suppliedFonts.push({ family: font.family });
-      defaultFonts?.supply(font.family);
+      if (requestedFonts) suppliedFonts.push({ family: font.family, bold: font.bold, italic: font.italic });
+      defaultFonts?.supply(font.family, font.bold, font.italic);
       layouts.clear();
       for (const story of stories.values()) { story.formatting = undefined; story.toolbar = undefined; }
       return false;
@@ -1831,7 +1837,8 @@ export function registerPresentationCommandHandlers(
         typeof input.incarnation !== 'string' || !input.incarnation ||
         (input.readOnly !== undefined && typeof input.readOnly !== 'boolean') ||
         (input.defaultFonts !== undefined && typeof input.defaultFonts !== 'boolean') ||
-        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean')) {
+        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean') ||
+        (input.hostFontFaces !== undefined && typeof input.hostFontFaces !== 'boolean')) {
         throw new TypeError('Invalid presentation command open options');
       }
       useFontCdn(input.fontCdn);
@@ -1863,7 +1870,8 @@ export function registerPresentationCommandHandlers(
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         if (input.defaultFonts !== false) {
-          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family });
+          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
+          hostFontFaces = input.hostFontFaces === true;
           requestedFonts = (slideId) => presentationRequestedFontFaces(handle!, slideId);
         }
         offUpdates = handle.onUpdate((update, origin) => {
@@ -2077,6 +2085,7 @@ export function registerPresentationCommandHandlers(
     defaultPaintFamilies.clear();
     requestedFonts = undefined;
     suppliedFonts.length = 0;
+    hostFontFaces = false;
     fontSlides.clear();
     const opened = handle;
     pipe?.dispose(); pipe = undefined;

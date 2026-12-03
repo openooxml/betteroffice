@@ -580,6 +580,33 @@ def test_listed_proposals_name_their_stale_targets(sample_bytes):
     assert caught.value.cells == wb.list_proposals()[0].stale_targets
 
 
+def test_a_preview_shows_the_outcome_without_applying_it(sample_bytes):
+    wb = bo.Workbook.open(sample_bytes)
+    wb["Budget"]["H1"] = 10
+    wb["Budget"]["H2"] = "=H1*2"
+    proposal = wb.propose("copilot", [("Budget", "H1", 7)])
+    version = wb.version()
+
+    preview = wb.preview_proposal(proposal.id)
+    assert preview.proposal.id == proposal.id
+    [edited] = preview.cells
+    assert (edited.address, edited.input_before, edited.input_after) == ("H1", "10", "7")
+    assert (edited.before, edited.after) == (pytest.approx(10.0), pytest.approx(7.0))
+    [dependent] = preview.recalculated
+    assert (dependent.address, dependent.input_before) == ("H2", None)
+    assert (dependent.before, dependent.after) == (pytest.approx(20.0), pytest.approx(14.0))
+
+    png = wb.render_proposal(proposal.id, "Budget")
+    assert png.bytes != wb.render_sheet("Budget").bytes
+    assert wb.version() == version
+    assert wb["Budget"]["H2"] == pytest.approx(20.0)
+    assert [listed.id for listed in wb.proposals()] == [proposal.id]
+
+    wb["Budget"]["H1"] = 11
+    with pytest.raises(bo.StaleProposalError):
+        wb.preview_proposal(proposal.id)
+
+
 def test_missing_proposal_raises_key_error(sample_bytes):
     with pytest.raises(KeyError, match="missing"):
         bo.Workbook.open(sample_bytes).accept_proposal("missing")

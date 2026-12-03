@@ -1,5 +1,6 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellValue, ChartAnchor, DrawCmd, Op, SheetId, Viewport, Workbook,
+    CalculationOptions, CellRef, CellValue, ChartAnchor, DrawCmd, Op, SheetId, SnapshotBudget,
+    Viewport, Workbook, WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
 };
 #[cfg(feature = "raster")]
 use betteroffice_xlsx::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, RenderOptions};
@@ -978,4 +979,127 @@ fn a_malformed_drawing_relationship_part_fails_the_open() {
         b"<Relationships><Relationship></Relationships>",
     );
     assert!(Workbook::open(&package).is_err());
+}
+
+/// `charts.xlsx` with a `c:userShapes` part on its first chart: a text box
+/// across the chart's bottom edge.
+fn user_shapes_fixture(body_properties: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    rewrite_part(&mut parts, "xl/charts/chart1.xml", |xml| {
+        xml.replace(
+            "</c:chartSpace>",
+            r#"<c:userShapes xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdShapes"/></c:chartSpace>"#,
+        )
+    });
+    set_part(
+        &mut parts,
+        "xl/charts/_rels/chart1.xml.rels",
+        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdShapes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes" Target="../drawings/drawing9.xml"/></Relationships>"#.to_vec(),
+    );
+    set_part(
+        &mut parts,
+        "xl/drawings/drawing9.xml",
+        format!(
+            r#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+              <cdr:relSizeAnchor>
+                <cdr:from><cdr:x>0.05</cdr:x><cdr:y>0.85</cdr:y></cdr:from>
+                <cdr:to><cdr:x>0.95</cdr:x><cdr:y>0.98</cdr:y></cdr:to>
+                <cdr:sp macro="" textlink="">
+                  <cdr:nvSpPr><cdr:cNvPr id="2" name="TextBox 1"/>
+                    <cdr:cNvSpPr txBox="1"/></cdr:nvSpPr>
+                  <cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr>
+                  <cdr:txBody><a:bodyPr {body_properties}/><a:lstStyle/>
+                    <a:p><a:r><a:rPr lang="en-US" sz="1000"/><a:t>Low influence</a:t></a:r></a:p>
+                  </cdr:txBody>
+                </cdr:sp>
+              </cdr:relSizeAnchor>
+            </c:userShapes>"#
+        )
+        .into_bytes(),
+    );
+    rewrite_part(&mut parts, CONTENT_TYPES, |xml| {
+        xml.replace(
+            "</Types>",
+            r#"<Override PartName="/xl/drawings/drawing9.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"/></Types>"#,
+        )
+    });
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_chart_draws_its_user_shapes_inside_its_frame_after_a_snapshot_too() {
+    let book = Workbook::open(&user_shapes_fixture(r#"wrap="square""#)).unwrap();
+    let budget = SnapshotBudget::new(8, 65536).unwrap();
+    let mut encoder = WorkbookSnapshotEncoder::new(&book, None, budget).unwrap();
+    let mut builder = WorkbookSnapshotBuilder::new();
+    while let Some(chunk) = encoder.next(&book).unwrap() {
+        builder.push(&chunk).unwrap();
+    }
+    while !builder.advance(budget).unwrap().is_ready() {}
+    let (restored, _) = builder.finish().unwrap().into_parts();
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 1600.0,
+        height: 1200.0,
+    };
+    for workbook in [&book, &restored] {
+        let frame = workbook.display_list_for(SheetId(0), &viewport).unwrap();
+        let chart = frame
+            .charts
+            .iter()
+            .find(|chart| {
+                chart.id == workbook.model().sheet(SheetId(0)).unwrap().charts[0].frame_id()
+            })
+            .unwrap();
+        let (x, y) = frame
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                DrawCmd::Text { text, x, y, .. } if &**text == "Low influence" => Some((*x, *y)),
+                _ => None,
+            })
+            .expect("the user shape's text is drawn");
+        assert!(
+            x > chart.rect.x && x < chart.rect.x + chart.rect.w * 0.95,
+            "{x}"
+        );
+        assert!(
+            y > chart.rect.y + chart.rect.h * 0.85 && y < chart.rect.y + chart.rect.h,
+            "{y}"
+        );
+    }
+}
+
+#[test]
+fn oversized_user_shape_insets_keep_the_chart_and_text_origin_inside_its_box() {
+    let bytes = user_shapes_fixture(r#"wrap="none" lIns="1e45" tIns="1e45""#);
+    let workbook = Workbook::open(&bytes).unwrap();
+    let frame = workbook
+        .display_list_for(
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 1200.0,
+            },
+        )
+        .unwrap();
+    let id = workbook.model().sheet(SheetId(0)).unwrap().charts[0].frame_id();
+    let chart = frame.charts.iter().find(|chart| chart.id == id).unwrap();
+    assert!(!chart.placeholder);
+    let (x, y) = frame
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            DrawCmd::Text { text, x, y, .. } if &**text == "Low influence" => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("the user shape's text is drawn");
+    let rect = chart.rect;
+    assert!((rect.x + rect.w * 0.05..=rect.x + rect.w * 0.95 + 0.001).contains(&x));
+    assert!((rect.y + rect.h * 0.85..=rect.y + rect.h * 0.98 + 0.001).contains(&y));
 }
