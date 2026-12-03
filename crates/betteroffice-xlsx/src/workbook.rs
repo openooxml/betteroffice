@@ -75,10 +75,9 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry_and_formats,
-    build_print_display_list_with_text_runs, chart_at_point, display_text,
-    display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
-    visible_merged_ranges_with_geometry,
+    Viewport, build_display_list_with_geometry_and_formats, build_print_display_list_with_geometry,
+    chart_at_point, display_text, display_viewport_with_geometry, moved_chart_anchor,
+    resized_chart_anchor, resolve_chart_anchor, visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -3831,23 +3830,59 @@ impl Workbook {
             return Err(Error::InvalidViewport);
         }
         let sheet_ref = self.sheet(sheet)?;
-        let geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
-        let viewport = Viewport {
-            x: geometry.col_x(range.start.col),
-            y: geometry.row_y(range.start.row),
-            width: geometry.col_x(range.end.col + 1) - geometry.col_x(range.start.col),
-            height: geometry.row_y(range.end.row + 1) - geometry.row_y(range.start.row),
+        let index = sheet.0 as usize;
+        let shrink_custom_row = match (
+            self.source_package.as_ref(),
+            self.preserved.origins.get(index).copied().flatten(),
+            self.preserved.axes.get(index).and_then(Option::as_ref),
+        ) {
+            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => {
+                package.source_print_custom_rows(origin).map(|rows| {
+                    move |row| {
+                        axes.rows
+                            .source(row)
+                            .is_some_and(|source| rows.contains(&source))
+                    }
+                })
+            }
+            _ => None,
         };
-        validate_viewport(&viewport)?;
-        let (rows, columns) = geometry.viewport_range(&viewport);
-        validate_display_cells(
-            visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
-            visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
-        )?;
-        let mut frame = build_print_display_list_with_text_runs(
+        let use_source_row_rules = shrink_custom_row.is_some();
+        let mut geometry = GridGeometry::for_print_with_custom_rows(
+            sheet_ref,
+            &self.model.styles,
+            metrics,
+            shrink_custom_row,
+        );
+        let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
+            let x = geometry.col_x(range.start.col);
+            let y = geometry.row_y(range.start.row);
+            let viewport = Viewport {
+                x,
+                y,
+                width: geometry.col_x(range.end.col + 1) - x,
+                height: geometry.row_y(range.end.row + 1) - y,
+            };
+            validate_viewport(&viewport)?;
+            let (rows, columns) = geometry.viewport_range(&viewport);
+            validate_display_cells(
+                visible_count(rows, |rows| sheet_ref.hidden_row_spans(rows)),
+                visible_count(columns, |columns| sheet_ref.hidden_col_spans(columns)),
+            )?;
+            Ok(viewport)
+        };
+        let viewport = match print_viewport(&geometry) {
+            Err(_) if use_source_row_rules => {
+                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
+                print_viewport(&geometry)?
+            }
+            result => result?,
+        };
+        let mut frame = build_print_display_list_with_geometry(
             &self.model,
             sheet,
             &viewport,
+            &geometry,
             metrics,
             gridlines,
             &self.sheet_pictures(sheet),
