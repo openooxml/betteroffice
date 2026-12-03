@@ -16,6 +16,7 @@ mod geometry;
 mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod preserved_fragments;
+mod proposal_preview;
 mod proposals;
 pub(crate) mod reads;
 pub(crate) mod recovery;
@@ -34,7 +35,7 @@ use self::hidden_sizes::{
     AuthoredDimensions, HiddenSizes, LocalDimensions, adopt_authored_sizes,
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
 };
-use self::proposals::proposal_edit_is_stale;
+use self::proposals::{StagedProposal, proposal_edit_is_stale, proposal_targets};
 use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
@@ -2139,17 +2140,8 @@ impl Workbook {
         names: FormulaNames<'_>,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
-        let sheet_ref = self.sheet(sheet)?;
-        let (input, is_formula) = match sheet_ref.cell(cell) {
-            Some(stored) => match &stored.formula {
-                Some(formula) => (format!("={}", display_formula(formula, names)), true),
-                None => (
-                    value_to_input(&self.model, sheet, cell, &stored.value),
-                    false,
-                ),
-            },
-            None => (String::new(), false),
-        };
+        self.sheet(sheet)?;
+        let (input, is_formula) = shown_input(&self.model, sheet, cell, names);
         Ok(CellEdit {
             cell,
             input,
@@ -2597,8 +2589,13 @@ impl Workbook {
                 )?;
                 self.commit_precalculated_cells(prepared, &touched, options, true)?
             } else {
-                let (graph, recalc) =
-                    self.calculate_standalone_cell_preview(&mut preview, &touched, &seeds, options);
+                let (graph, recalc) = self.calculate_standalone_cell_preview(
+                    &mut preview,
+                    &touched,
+                    &seeds,
+                    options,
+                    self.graph.as_ref(),
+                );
                 self.validate_alternate_preview(&preview, &self.preserved)?;
                 let keeps_graph = self.edits_only_values(&touched);
                 let update = self.commit_user(&ops)?;
@@ -3733,14 +3730,7 @@ impl Workbook {
         force: bool,
         options: CalculationOptions,
     ) -> Result<ProposalAcceptance> {
-        let proposal = self
-            .proposals
-            .list()
-            .iter()
-            .find(|proposal| proposal.id == id)
-            .cloned()
-            .ok_or_else(|| Error::ProposalNotFound(id.to_string()))?;
-
+        let proposal = self.pending_proposal(id)?;
         if proposal.edits.is_empty() {
             self.proposals.remove(id);
             return Ok(ProposalAcceptance {
@@ -3748,72 +3738,13 @@ impl Workbook {
                 mutation: MutationResult::default(),
             });
         }
-
-        let stale: Vec<_> = proposal
-            .edits
-            .iter()
-            .filter(|edit| {
-                edit.stale == Some(true) || (!force && proposal_edit_is_stale(&self.model, edit))
-            })
-            .map(|edit| CellAddress {
-                sheet: SheetId(edit.sheet),
-                cell: CellRef::new(edit.row, edit.col),
-            })
-            .collect();
-        if !stale.is_empty() {
-            return Err(Error::StaleProposal(stale));
-        }
-
-        let mut touched = Vec::with_capacity(proposal.edits.len());
-        let mut ops = Vec::with_capacity(proposal.edits.len());
-        let mut per_op = Vec::with_capacity(proposal.edits.len());
+        self.refuse_stale_proposal(&proposal, force)?;
         let mut preview = self.with_staged_model(WorkbookModel::clone);
-        let names = DefinedFunctionNames::new(&preview.defined_names);
-        for edit in &proposal.edits {
-            let sheet = SheetId(edit.sheet);
-            let cell = CellRef::new(edit.row, edit.col);
-            self.validate_target(sheet, cell)?;
-            self.ensure_cells_writable(sheet, [cell], ProtectedSheets::Refuse)?;
-            if edit.number_format.is_some() {
-                self.ensure_cells_formattable(sheet, ProtectedSheets::Refuse)?;
-            }
-            let (mut state, format) = edit_cell_state(
-                &preview,
-                &names,
-                sheet,
-                cell,
-                &edit.input,
-                options.now_serial,
-            );
-            state.formula = entered_formula(&preview, sheet, cell, state.formula)?;
-            let header = xlsx_ops::table_header_at(&preview.tables, sheet, cell).is_some();
-            validate_cell_input_state(&state, header)?;
-            if !cell_write_is_unchanged(&preview, sheet, cell, &state)? {
-                touched.push((sheet, cell, state.formula.clone()));
-                let op = Op::SetCell {
-                    sheet,
-                    at: cell,
-                    cell: state,
-                };
-                self.ensure_table_header_write(&preview, &self.preserved.origins, &op)?;
-                let inverse = xlsx_ops::apply_in_place(&mut preview, &op)?.0;
-                per_op.push(inverse);
-                ops.push(op);
-            }
-            if let Some(format) = format {
-                per_op.push(xlsx_ops::apply_in_place(&mut preview, &format)?.0);
-                ops.push(format);
-            }
-            if let Some(format) = &edit.number_format {
-                let op = Op::SetRangeNumberFormat {
-                    sheet,
-                    range: CellRange::new(cell, cell),
-                    format: format.clone(),
-                };
-                per_op.push(xlsx_ops::apply_in_place(&mut preview, &op)?.0);
-                ops.push(op);
-            }
-        }
+        let StagedProposal {
+            touched,
+            ops,
+            inverses: per_op,
+        } = self.stage_proposal(&proposal, &mut preview, options)?;
         if ops.is_empty()
             || self.with_staged_model(|model| models_semantically_equal(&preview, model))
         {
@@ -3823,42 +3754,12 @@ impl Workbook {
                 mutation: MutationResult::default(),
             });
         }
-        if !force {
-            let mut review = preview.clone();
-            rebuild_and_recalc_all_with_seed(&mut review, options.now_serial, self.rand_seed);
-            let mut refreshed = proposal.clone();
-            for edit in &mut refreshed.edits {
-                edit.new_text = display_text_at(
-                    &review,
-                    SheetId(edit.sheet),
-                    CellRef::new(edit.row, edit.col),
-                )?;
-            }
-            refreshed.ghosts = proposal_ghosts(&self.model, &review, &refreshed.edits)?;
-            if refreshed.ghosts != proposal.ghosts {
-                let targets = refreshed
-                    .edits
-                    .iter()
-                    .map(|edit| CellAddress {
-                        sheet: SheetId(edit.sheet),
-                        cell: CellRef::new(edit.row, edit.col),
-                    })
-                    .collect();
-                *self.proposals.get_mut(id).expect("proposal exists") = refreshed;
-                return Err(Error::StaleProposal(targets));
-            }
+        if !force && let Some(refreshed) = self.moved_results(&proposal, &preview, options)? {
+            let targets = proposal_targets(&refreshed);
+            *self.proposals.get_mut(id).expect("proposal exists") = refreshed;
+            return Err(Error::StaleProposal(targets));
         }
-        let mut inverse = Vec::new();
-        for chunk in per_op.into_iter().rev() {
-            inverse.extend(chunk);
-        }
-        let prepared = self.prepare_commit(
-            ops,
-            StagedApply::new(preview, inverse),
-            SyncOrigin::Agent,
-            CommitHistory::Separate,
-            None,
-        )?;
+        let prepared = self.prepare_proposal_commit(preview, ops, per_op)?;
         let styles_changed = prepared.model.styles != self.model.styles;
         if self.needs_cell_alternate_preview(
             touched.iter().map(|(sheet, ..)| *sheet),
@@ -3894,6 +3795,21 @@ impl Workbook {
             proposal_id: id.to_string(),
             mutation,
         })
+    }
+
+    fn prepare_proposal_commit(
+        &self,
+        model: WorkbookModel,
+        ops: Vec<Op>,
+        inverses: Vec<Vec<Op>>,
+    ) -> Result<PreparedCommit> {
+        self.prepare_commit(
+            ops,
+            StagedApply::new(model, inverses.into_iter().rev().flatten().collect()),
+            SyncOrigin::Agent,
+            CommitHistory::Separate,
+            None,
+        )
     }
 
     pub fn reject_proposal(&mut self, id: &str) -> bool {
@@ -4379,19 +4295,7 @@ impl Workbook {
             validate_range(range)?;
         }
         let geometry = self.sheet_geometry(sheet)?;
-        let mut viewport = match options.range {
-            Some(range) => viewport_for_range_with_geometry(&geometry, range),
-            None => viewport_for_used_range_with_geometry(sheet_ref, &geometry, |grown| {
-                renderable(sheet_ref, &geometry, grown, options.scale)
-            }),
-        };
-        viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
-        viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
-        validate_viewport(&viewport)?;
-        let width = ((viewport.width * options.scale).ceil() as u32).max(1);
-        let height = ((viewport.height * options.scale).ceil() as u32).max(1);
-        validate_render_size(width, height)?;
-        validate_display_region(sheet_ref, &geometry, &viewport)?;
+        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
@@ -4789,43 +4693,50 @@ impl Workbook {
         sheets: impl Iterator<Item = SheetId>,
         styles_may_change: bool,
     ) -> Result<bool> {
+        if let Some(needed) = self.cell_alternate_preview_hint(sheets, styles_may_change)? {
+            return Ok(needed);
+        }
+        self.ensure_graph();
+        Ok(self.has_alternate_formula_cells(self.graph.as_ref().expect("graph initialized")))
+    }
+
+    fn cell_alternate_preview_hint(
+        &self,
+        sheets: impl Iterator<Item = SheetId>,
+        styles_may_change: bool,
+    ) -> Result<Option<bool>> {
         let Some(package) = &self.source_package else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         if package.materialized().is_some() {
-            return Ok(self.needs_alternate_preview());
+            return Ok(Some(self.needs_alternate_preview()));
         }
         for sheet in sheets {
             if let Some(Some(origin)) = self.preserved.origins.get(sheet.0 as usize)
                 && package.sheet_has_alternate_content(*origin)?
             {
-                return Ok(true);
+                return Ok(Some(true));
             }
         }
         if self.preserved.origins.iter().flatten().any(|&origin| {
             package.sheet_may_have_alternate_content(origin)
                 && package.sheet_needs_alternate_validation(origin, styles_may_change)
         }) {
-            return Ok(true);
+            return Ok(Some(true));
         }
-        if !self.needs_alternate_preview() {
-            return Ok(false);
-        }
-        self.ensure_graph();
+        Ok((!self.needs_alternate_preview()).then_some(false))
+    }
+
+    fn has_alternate_formula_cells(&self, graph: &DepGraph) -> bool {
         let package = self.source_package.as_ref().expect("source package");
-        Ok(self
-            .graph
-            .as_ref()
-            .expect("graph initialized")
-            .formula_cells()
-            .any(|(sheet, _)| {
-                self.preserved
-                    .origins
-                    .get(sheet.0 as usize)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|origin| package.sheet_may_have_alternate_content(origin))
-            }))
+        graph.formula_cells().any(|(sheet, _)| {
+            self.preserved
+                .origins
+                .get(sheet.0 as usize)
+                .copied()
+                .flatten()
+                .is_some_and(|origin| package.sheet_may_have_alternate_content(origin))
+        })
     }
 
     fn needs_alternate_preview(&self) -> bool {
@@ -4847,6 +4758,33 @@ impl Workbook {
         preserved: &PreservedSheetState,
     ) -> Result<()> {
         self.validate_alternate_projection(model, &preserved.origins, &preserved.axes)
+    }
+
+    fn validate_prepared_alternate_preview(
+        &self,
+        model: &WorkbookModel,
+        ops: &[Op],
+    ) -> Result<bool> {
+        if !self.needs_alternate_preview() {
+            return Ok(false);
+        }
+        let mut preserved = self.preserved.clone();
+        for op in ops {
+            match *op {
+                Op::AddSheet { index, .. } => preserved.insert(index),
+                Op::RemoveSheet { index } => preserved.remove(index),
+                Op::MoveSheet { from, to } => preserved.move_sheet(from, to),
+                Op::InsertRows { sheet, .. }
+                | Op::DeleteRows { sheet, .. }
+                | Op::InsertCols { sheet, .. }
+                | Op::DeleteCols { sheet, .. }
+                | Op::MoveRows { sheet, .. }
+                | Op::MoveCols { sheet, .. } => preserved.shift(sheet, op),
+                _ => {}
+            }
+        }
+        self.validate_alternate_preview(model, &preserved)?;
+        Ok(true)
     }
 
     fn validate_alternate_projection(
@@ -5120,18 +5058,14 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let keeps_graph =
             tables_changed || self.is_collaborative() || self.edits_only_values(touched);
-        let (graph, result) = if self.is_collaborative() {
-            self.recalculate_edit_preview(&mut prepared, &seeds, options.now_serial)
-        } else if tables_changed {
-            rebuild_and_recalc_all_after(
-                &mut prepared.model,
-                self.graph.as_ref(),
-                options.now_serial,
-                self.rand_seed,
-            )
-        } else {
-            self.calculate_standalone_cell_preview(&mut prepared.model, touched, &seeds, options)
-        };
+        let (graph, result) = self.recalculate_prepared_cells(
+            &mut prepared,
+            touched,
+            &seeds,
+            tables_changed,
+            options,
+            self.graph.as_ref(),
+        );
         let update = if cell_inputs {
             self.commit_prepared_cell_inputs(prepared)?
         } else {
@@ -5141,24 +5075,50 @@ impl Workbook {
         Ok((mutation, update))
     }
 
+    fn recalculate_prepared_cells(
+        &self,
+        prepared: &mut PreparedCommit,
+        touched: &[(SheetId, CellRef, Option<String>)],
+        seeds: &[(SheetId, CellRef)],
+        tables_changed: bool,
+        options: CalculationOptions,
+        previous: Option<&DepGraph>,
+    ) -> (DepGraph, RecalcResult) {
+        let model = &mut prepared.model;
+        if self.is_collaborative() || tables_changed {
+            rebuild_and_recalc_all_after(model, previous, options.now_serial, self.rand_seed)
+        } else {
+            self.calculate_standalone_cell_preview(model, touched, seeds, options, previous)
+        }
+    }
+
     fn calculate_standalone_cell_preview(
         &self,
         model: &mut WorkbookModel,
         touched: &[(SheetId, CellRef, Option<String>)],
         seeds: &[(SheetId, CellRef)],
         options: CalculationOptions,
+        previous: Option<&DepGraph>,
     ) -> (DepGraph, RecalcResult) {
-        let mut graph = DepGraph::build(&self.model);
-        match &self.graph {
+        let mut graph = self.copy_cell_graph(previous);
+        let recalc = recalculate_changed_cell_inputs(
+            model,
+            &mut graph,
+            touched,
+            seeds,
+            options,
+            self.rand_seed,
+        );
+        (graph, recalc)
+    }
+
+    fn copy_cell_graph(&self, previous: Option<&DepGraph>) -> DepGraph {
+        let graph = DepGraph::build(&self.model);
+        match previous {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => assume_unevaluated(&graph, &self.last_calculation),
         }
-        for (sheet, cell, formula) in touched {
-            graph.set_formula(*sheet, *cell, formula.as_deref());
-        }
-        let recalc =
-            recalc_after_with_seed(model, &mut graph, seeds, options.now_serial, self.rand_seed);
-        (graph, recalc)
+        graph
     }
 
     fn adopt_cell_calculation(
@@ -5723,9 +5683,7 @@ impl Workbook {
 
     fn ensure_graph(&mut self) {
         if self.graph.is_none() {
-            let graph = DepGraph::build(&self.model);
-            assume_unevaluated(&graph, &self.last_calculation);
-            self.graph = Some(graph);
+            self.graph = Some(self.copy_cell_graph(None));
             self.mark_graph_current();
         }
     }
@@ -5737,28 +5695,19 @@ impl Workbook {
         tables_changed: bool,
         options: CalculationOptions,
     ) -> RecalcResult {
-        if tables_changed {
-            let (graph, result) = rebuild_and_recalc_all_after(
-                &mut self.model,
-                self.graph.as_ref(),
-                options.now_serial,
-                self.rand_seed,
-            );
-            self.graph = Some(graph);
-            self.mark_graph_current();
-            return result;
-        }
-        let graph = self.graph.as_mut().expect("graph initialized");
-        for (sheet, cell, formula) in touched {
-            graph.set_formula(*sheet, *cell, formula.as_deref());
-        }
-        recalc_after_with_seed(
+        let result = recalculate_committed_cell_inputs(
             &mut self.model,
-            graph,
+            &mut self.graph,
+            touched,
             seeds,
-            options.now_serial,
+            tables_changed,
+            options,
             self.rand_seed,
-        )
+        );
+        if tables_changed {
+            self.mark_graph_current();
+        }
+        result
     }
 
     fn mutation_result(
@@ -6111,6 +6060,46 @@ fn assume_unevaluated(graph: &DepGraph, calculation: &CalculationResult) {
             functions: cell.functions.clone(),
         }
     }));
+}
+
+fn recalculate_committed_cell_inputs(
+    model: &mut WorkbookModel,
+    graph: &mut Option<DepGraph>,
+    touched: &[(SheetId, CellRef, Option<String>)],
+    seeds: &[(SheetId, CellRef)],
+    tables_changed: bool,
+    options: CalculationOptions,
+    rand_seed: Option<u32>,
+) -> RecalcResult {
+    if tables_changed {
+        let (rebuilt, result) =
+            rebuild_and_recalc_all_after(model, graph.as_ref(), options.now_serial, rand_seed);
+        *graph = Some(rebuilt);
+        result
+    } else {
+        recalculate_changed_cell_inputs(
+            model,
+            graph.as_mut().expect("graph initialized"),
+            touched,
+            seeds,
+            options,
+            rand_seed,
+        )
+    }
+}
+
+fn recalculate_changed_cell_inputs(
+    model: &mut WorkbookModel,
+    graph: &mut DepGraph,
+    touched: &[(SheetId, CellRef, Option<String>)],
+    seeds: &[(SheetId, CellRef)],
+    options: CalculationOptions,
+    rand_seed: Option<u32>,
+) -> RecalcResult {
+    for (sheet, cell, formula) in touched {
+        graph.set_formula(*sheet, *cell, formula.as_deref());
+    }
+    recalc_after_with_seed(model, graph, seeds, options.now_serial, rand_seed)
 }
 
 fn calculation_result(result: &RecalcResult) -> CalculationResult {
@@ -7777,6 +7766,22 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+/// The input a cell shows for editing, and whether it is a formula.
+fn shown_input(
+    model: &WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+) -> (String, bool) {
+    match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
+        Some(stored) => match &stored.formula {
+            Some(formula) => (format!("={}", display_formula(formula, names)), true),
+            None => (value_to_input(model, sheet, cell, &stored.value), false),
+        },
+        None => (String::new(), false),
+    }
+}
+
 fn value_to_input(
     workbook: &WorkbookModel,
     sheet: SheetId,
@@ -8131,6 +8136,28 @@ fn renderable(sheet: &Sheet, geometry: &GridGeometry, viewport: &Viewport, scale
     let height = ((viewport.height * scale).ceil() as u32).max(1);
     validate_render_size(width, height).is_ok()
         && validate_display_region(sheet, geometry, viewport).is_ok()
+}
+
+/// The viewport `options` render of `sheet`, and its size in pixels.
+fn png_viewport(
+    sheet: &Sheet,
+    geometry: &GridGeometry,
+    options: &RenderOptions,
+) -> Result<(Viewport, u32, u32)> {
+    let mut viewport = match options.range {
+        Some(range) => viewport_for_range_with_geometry(geometry, range),
+        None => viewport_for_used_range_with_geometry(sheet, geometry, |grown| {
+            renderable(sheet, geometry, grown, options.scale)
+        }),
+    };
+    viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
+    viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
+    validate_viewport(&viewport)?;
+    let width = ((viewport.width * options.scale).ceil() as u32).max(1);
+    let height = ((viewport.height * options.scale).ceil() as u32).max(1);
+    validate_render_size(width, height)?;
+    validate_display_region(sheet, geometry, &viewport)?;
+    Ok((viewport, width, height))
 }
 
 fn validate_render_size(width: u32, height: u32) -> Result<()> {
