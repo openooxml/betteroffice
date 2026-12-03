@@ -113,29 +113,32 @@ async function state(page: Page, worker: boolean) {
     const rect = (scroller ?? document.documentElement).getBoundingClientRect();
     return { x: rect.x, y: rect.y, width: Math.min(rect.width, innerWidth - rect.x), height: Math.min(rect.height, innerHeight - rect.y) };
   });
-  const readTree = async () => ({
-    layout: await readLayout(),
-    text: await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'))
-      .map((element) => `${element.dataset.pageIndex}:${element.textContent ?? ''}`)),
-    aria: await root.ariaSnapshot(),
-  });
-  if (worker) await expect.poll(() => root.evaluate((editor, count) => {
-    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index], [data-docx-unbuilt-page]'),
+  const readUncoveredPages = () => root.evaluate((editor, count) => {
+    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has([data-page-chrome-built]), [data-docx-unbuilt-page]'),
       (element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
     for (const element of editor.querySelectorAll<HTMLElement>('[data-docx-unbuilt-range]')) {
       const [from, to] = element.dataset.docxUnbuiltRange!.split('-');
       for (let index = Number(from) - 1; index < Number(to); index++) covered.add(index);
     }
     return Array.from({ length: count }, (_, index) => index).filter((index) => !covered.has(index));
-  }, PAGES), { timeout: 30_000 }).toEqual([]);
+  }, PAGES);
+  const readTree = async () => ({
+    layout: await readLayout(),
+    text: await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'))
+      .map((element) => `${element.dataset.pageIndex}:${element.textContent ?? ''}`)),
+    aria: await root.ariaSnapshot(),
+    uncovered: worker ? await readUncoveredPages() : [],
+  });
+  if (worker) await expect.poll(readUncoveredPages, { timeout: 30_000 }).toEqual([]);
   let tree = await readTree();
   for (let attempt = 0; attempt < 40; attempt++) {
     await page.waitForTimeout(500);
     const next = await readTree();
-    if (JSON.stringify(next) === JSON.stringify(tree)) break;
+    if (next.uncovered.length === 0 && JSON.stringify(next) === JSON.stringify(tree)) break;
     tree = next;
   }
-  const { layout, ...rest } = tree;
+  const { layout, uncovered, ...rest } = tree;
+  if (worker) expect(uncovered, 'uncovered worker page indexes').toEqual([]);
   return { ...layout, ...rest, pixels: await settledShot(page, clip) };
 }
 
