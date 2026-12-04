@@ -3,7 +3,7 @@
 use pptx_render::{FontSubstitution, RenderedSlide};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Presentation, RenderOptions, Result, ShapeTarget, TextRange};
+use crate::{Error, Presentation, Result, ShapeTarget, TextRange};
 
 /// Pixels one line of margin stands for when the anchor has no text line to measure.
 const LINE_PX: f64 = 16.0;
@@ -195,9 +195,9 @@ impl Presentation {
         .map_err(Error::Raster)?;
         let page = self.rasterize(
             &rendered,
-            &RenderOptions {
+            &pptx_raster::RenderOptions {
                 scale: plan.scale,
-                ..RenderOptions::default()
+                ..pptx_raster::RenderOptions::default()
             },
         )?;
         let png = ooxml_raster::crop_png(&page.bytes, plan.x, plan.y, plan.width, plan.height)

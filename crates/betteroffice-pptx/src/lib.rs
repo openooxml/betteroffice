@@ -10,6 +10,8 @@ pub use open_options::OpenOptions;
 #[cfg(feature = "raster")]
 mod around;
 mod error;
+#[cfg(feature = "raster")]
+mod labels;
 mod presentation;
 #[cfg(feature = "raster")]
 mod render;
@@ -18,6 +20,10 @@ mod types;
 #[cfg(feature = "raster")]
 pub use around::{Anchor, Margin, Rect, RenderAround, RenderedArea, SlideRect};
 pub use error::Error;
+#[cfg(feature = "raster")]
+pub use labels::{Bounds, LabelLevel, LabelOptions, Region};
+#[cfg(feature = "raster")]
+pub use ooxml_raster::LabelStyle;
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{
     Presentation, export_pptx_markdown, export_pptx_structured, render_pptx_markdown,

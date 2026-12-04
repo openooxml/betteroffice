@@ -1237,6 +1237,20 @@ impl RenderedSlide {
 }
 
 impl RenderedSlide {
+    /// The ids of the shapes the slide shows: those with a frame in paint order, then the groups.
+    pub fn shape_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for region in &self.hit_regions {
+            if !ids.contains(&region.shape_id) {
+                ids.push(region.shape_id.clone());
+            }
+        }
+        let mut groups: Vec<&String> = self.groups.keys().filter(|id| !ids.contains(*id)).collect();
+        groups.sort();
+        ids.extend(groups.into_iter().cloned());
+        ids
+    }
+
     /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
     /// applied and text overflowing the frame included; `None` for an id the slide does not show.
     pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
