@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { FORMATS, aggregateReport, corpusSummary, renderSection } from './readme.mjs';
+import { FORMATS, aggregateReport, corpusSummary, isOfficeReferenceVersion, renderSection } from './readme.mjs';
 import { privateMode } from './private-step.mjs';
 import { validatePlan as validateFidelityPlan } from './plan.mjs';
 import { validateComparison } from './results.mjs';
@@ -125,6 +125,17 @@ export function assertCoverage(rows) {
   if (empty.length) fail(`a channel scored no document: ${empty.map(describe).join('; ')}`);
 }
 
+function compareReferenceVersions(left, right) {
+  const leftParts = left.split('.').map(BigInt);
+  const rightParts = right.split('.').map(BigInt);
+  const sharedLength = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < sharedLength; index++) {
+    if (leftParts[index] !== rightParts[index])
+      return leftParts[index] < rightParts[index] ? -1 : 1;
+  }
+  return leftParts.length - rightParts.length;
+}
+
 export function mergeReports(planInput, reportInputs) {
   const plan = normalizePlan(planInput);
   if (!Array.isArray(reportInputs)) fail('reports must be an array');
@@ -181,12 +192,19 @@ export function mergeReports(planInput, reportInputs) {
       fail(`${format} report has missing samples`);
   }
   const samples = plan.samples.map((sample) => reportSamples.get(sample.id));
+  const referenceVersions = new Map(FORMATS.map((format) => [format, new Set()]));
+  for (const { format, metadata } of plan.samples) {
+    const { version } = metadata.reference;
+    if (isOfficeReferenceVersion(version)) referenceVersions.get(format).add(version);
+  }
   return {
     source_sha: plan.source_sha,
     commit: plan.commit,
     versions: plan.versions,
     react_version: plan.react_version,
     samples,
+    reference_versions: Object.fromEntries([...referenceVersions].map(([format, versions]) =>
+      [format, [...versions].sort(compareReferenceVersions)])),
   };
 }
 

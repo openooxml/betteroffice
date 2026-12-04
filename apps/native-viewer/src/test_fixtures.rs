@@ -196,6 +196,28 @@ pub fn language_neutral_pptx() -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+pub(crate) fn centered_pptx() -> Vec<u8> {
+    let mut parts = demo_pptx_parts();
+    let slide = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let mut xml = String::from_utf8(std::mem::take(&mut slide.1)).unwrap();
+    let shape = xml.find(r#"<p:cNvPr id="24" name="PPTX tab"/>"#).unwrap();
+    let start = shape + xml[shape..].find("<a:p>").unwrap();
+    let end = start + xml[start..].find("</a:p>").unwrap();
+    let paragraph = xml[start..end]
+        .replacen(
+            r#"<a:pPr algn="ctr" lvl="0"></a:pPr>"#,
+            r#"<a:pPr algn="ctr" lvl="0"/>"#,
+            1,
+        )
+        .replacen(r#"<a:rPr lang="en-US""#, "<a:rPr", 1);
+    xml.replace_range(start..end, &paragraph);
+    slide.1 = xml.into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 fn demo_pptx_parts() -> Vec<(String, Vec<u8>)> {
     ooxml_opc::unzip_parts(include_bytes!("../../demo/public/betteroffice-demo.pptx")).unwrap()
 }

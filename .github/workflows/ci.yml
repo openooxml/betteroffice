@@ -554,7 +554,10 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- apps/native-viewer crates Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+            apps/native-viewer apps/demo/public crates packages/fonts/assets \
+            packages/docx/src/collaboration shared/collaboration-limits.ts \
+            Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -582,6 +585,15 @@ jobs:
       - name: Clippy
         if: steps.changes.outputs.run == 'true'
         run: cargo clippy --locked --manifest-path apps/native-viewer/Cargo.toml --all-targets -- -D warnings
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.changes.outputs.run == 'true'
+        with:
+          bun-version: "1.4.3"
+
+      - name: Tests
+        if: steps.changes.outputs.run == 'true'
+        run: cargo test --locked --manifest-path apps/native-viewer/Cargo.toml
 
   python:
     name: Python gate

@@ -1142,7 +1142,7 @@ describe('PptxEditor host integration', () => {
     const snapshot = api!.handle.snapshot();
     expect(snapshot.slides.length).toBeGreaterThan(1);
     expect(view.queryByTestId('pptx-editor-toolbar')).toBeNull();
-    expect((view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
     expect(view.container.querySelector('button[aria-current="page"]')?.textContent).toContain('2');
 
     await act(async () => {
@@ -1350,6 +1350,146 @@ describe('PptxEditor viewing transitions', () => {
     expect(api.handle.snapshot()).toEqual(edited);
     expect(opened).toHaveLength(1);
   }, 60_000);
+});
+
+describe('PptxEditor in-thread editing cues', () => {
+  const notesText = 'Remember the demo';
+  const shapeName = 'Test rectangle';
+  const textBoxName = 'Test text';
+  let file: Uint8Array;
+  let fonts: PptxFontFace[];
+
+  beforeAll(() => {
+    fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+    const deck = pptx.openPresentation(fixture, { fonts });
+    try {
+      const originalSlides = deck.snapshot().slides;
+      const { slideId } = deck.insertSlide(0);
+      const notesSlide = deck.insertSlide(1);
+      for (const slide of originalSlides) deck.deleteSlide(slide.id);
+      deck.addTextBox(slideId, {
+        name: textBoxName,
+        text: 'Select this text',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 24 },
+        rect: { x: 900_000, y: 1_000_000, width: 3_800_000, height: 1_400_000 },
+        textInsets: { left: 250_000, top: 250_000 },
+      });
+      deck.addShape(slideId, {
+        name: shapeName,
+        geometry: 'rect',
+        rect: { x: 5_000_000, y: 1_000_000, width: 2_000_000, height: 1_400_000 },
+        fill: '#D9EAF7',
+      });
+      deck.setSlideNotes(notesSlide.slideId, notesText);
+      file = deck.save();
+    } finally {
+      deck.dispose();
+    }
+  });
+
+  async function open(readOnly: boolean) {
+    const opened: PptxEditorApi[] = [];
+    let selection: PptxPluginSelection = null;
+    const plugin = definePptxPlugin({ id: 'test.editing-cues', createState: () => null, onEvent(_context, event) {
+      if (event.type === 'selection-change') selection = event.selection;
+    } });
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={file} fonts={fonts}
+      readOnly={readOnly} plugins={[plugin]} onReady={(api) => { opened.push(api); }} />);
+    await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
+    const api = opened[0]!;
+    const frame = api.handle.layoutSlide(0);
+    const slide = api.handle.snapshot().slides[0]!;
+    const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, frame.width, frame.height);
+    canvas.setPointerCapture = () => {};
+    canvas.hasPointerCapture = () => false;
+    const click = (point: PointerEventInit) => {
+      fireEvent.pointerDown(canvas, point);
+      fireEvent.pointerUp(canvas, point);
+    };
+    const outlines = () => Array.from(canvas.parentElement!.querySelectorAll<HTMLSpanElement>('span[aria-hidden="true"]'))
+      .filter((span) => span.style.zIndex === '3');
+    return { view, api, frame, slide, canvas, click, outlines, selection: () => selection };
+  }
+
+  const pointer = (clientX: number, clientY: number): PointerEventInit => ({
+    clientX, clientY, button: 0, isPrimary: true, pointerId: 1,
+  });
+
+  for (const readOnly of [true, false]) {
+    const mode = readOnly ? 'read-only' : 'editable';
+
+    it(`applies ${mode} shape cues and emits shape selection`, async () => {
+      const { canvas, click, frame, outlines, selection, slide } = await open(readOnly);
+      const shape = slide.shapes.find(({ name }) => name === shapeName)!;
+      const bounds = frame.primitives.find(({ shapeId }) => shapeId === shape.id)!;
+      const point = pointer(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2);
+      fireEvent.pointerMove(canvas, point);
+      act(() => click(point));
+      await waitFor(() => expect(selection()).toEqual({
+        slide: 1, slideId: slide.id, target: { kind: 'shape', shapeId: shape.id },
+      }));
+      expect(canvas.style.cursor).toBe(readOnly ? 'default' : 'move');
+      expect(outlines()).toHaveLength(readOnly ? 0 : 1);
+    });
+
+    it(`applies ${mode} text cues and emits text selection after a click`, async () => {
+      const { api, canvas, click, frame, outlines, selection, slide } = await open(readOnly);
+      const text = slide.shapes.find((shape) => shape.name === textBoxName)!;
+      const storyId = text.textStories[0]!.id;
+      const box = frame.primitives.find((primitive) => primitive.kind === 'textBox' && primitive.shapeId === text.id);
+      if (box?.kind !== 'textBox') throw new Error('Missing test text box');
+      const line = box.lines[0]!;
+      const stop = line.caretStops[2]!;
+      const point = pointer(stop.x, line.y + line.height / 2);
+      const overlay = canvas.parentElement!.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+      const fills: Parameters<CanvasRenderingContext2D['fillRect']>[] = [];
+      const context = {
+        save() {}, restore() {}, setTransform() {}, fillStyle: '',
+        fillRect(...rect: Parameters<CanvasRenderingContext2D['fillRect']>) { fills.push(rect); },
+      } satisfies Pick<CanvasRenderingContext2D, 'save' | 'restore' | 'setTransform' | 'fillStyle' | 'fillRect'>;
+      const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      fireEvent(document, new Event('visibilitychange'));
+      const getContext = spyOn(overlay, 'getContext').mockReturnValue(context as CanvasRenderingContext2D);
+      try {
+        act(() => expect(api.selectText({ slide: 1, shapeId: text.id, storyId, start: 0, end: 4 })).toBe(true));
+        expect(fills.some(([, , width]) => width > 1.5)).toBe(true);
+        fills.length = 0;
+        fireEvent.pointerMove(canvas, point);
+        expect(canvas.style.cursor).toBe('text');
+        act(() => click(point));
+        await waitFor(() => expect(selection()).toEqual({ slide: 1, slideId: slide.id, target: {
+          kind: 'text', shapeId: text.id, storyId, anchor: stop.position, focus: stop.position,
+        } }));
+        expect(fills.some(([, , width]) => width === 1.5)).toBe(!readOnly);
+        expect(outlines()).toHaveLength(readOnly ? 0 : 1);
+      } finally {
+        getContext.mockRestore();
+        if (visibility) Object.defineProperty(document, 'visibilityState', visibility);
+        else Reflect.deleteProperty(document, 'visibilityState');
+      }
+    });
+
+    it(`applies ${mode} speaker notes visibility and editability`, async () => {
+      const { api, view } = await open(readOnly);
+      const placeholder = 'Add speaker notes…';
+      if (readOnly) {
+        expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+        expect(view.queryByPlaceholderText(placeholder)).toBeNull();
+        expect(view.queryByText('Speaker notes')).toBeNull();
+      } else {
+        const empty = view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+        expect(view.getByPlaceholderText(placeholder)).toBe(empty);
+        expect(empty.value).toBe('');
+        expect(empty.disabled).toBe(false);
+      }
+      act(() => expect(api.goToSlide(2)).toBe(true));
+      const notes = view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+      expect(notes.value).toBe(notesText);
+      expect(notes.disabled).toBe(readOnly);
+    });
+  }
 });
 
 describe('PptxEditor caret painting', () => {

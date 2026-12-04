@@ -2,7 +2,7 @@
 //! leading `=` is a formula, leading `'` forces text, numbers/booleans coerce.
 
 use xlsx_calc::parser::parse_formula_for_cell;
-use xlsx_calc::{EvalContext, evaluate, reads_other_workbook};
+use xlsx_calc::{EvalContext, reads_other_workbook};
 use xlsx_model::{CellProvider, CellValue, DateSystem, FormatCode, SheetId};
 
 use crate::op::CellState;
@@ -299,7 +299,7 @@ pub fn cell_state_for_input(input: &str, provider: &dyn CellProvider, sheet: She
             },
             Ok(expr) => {
                 let ctx = EvalContext::new(provider, sheet);
-                let value = evaluate(&expr, &ctx);
+                let value = xlsx_calc::evaluate_entered_formula(&expr, &ctx, &text);
                 CellState {
                     value: if ctx.read_other_workbook() {
                         CellValue::Empty
@@ -778,21 +778,33 @@ mod tests {
     }
 
     #[test]
-    fn currency_formula_entry_matches_recalc() {
+    fn formula_entry_matches_recalc() {
         let mut wb = wb_with(&[]);
         wb.styles.num_fmts.push((164, "£0.00".into()));
-        let state = cell_state_for_input("=\"£12\"+1", &wb, SheetId(0));
-        assert_eq!(state.value, CellValue::Number { value: 13.0 });
         let at = CellRef::new(0, 0);
-        wb.sheets[0].set_cell(
-            at,
-            xlsx_model::Cell {
-                formula: state.formula,
-                ..Default::default()
-            },
-        );
-        xlsx_calc::rebuild_and_recalc_all(&mut wb, None);
-        assert_eq!(state.value, wb.sheets[0].cell(at).unwrap().value);
+        let number = |value| CellValue::Number { value };
+        let difference = 0.3_f64 - (0.1 + 0.2);
+        for (input, expected) in [
+            ("=\"£12\"+1", number(13.0)),
+            ("=0.3-(0.1+0.2)", number(0.0)),
+            ("=(0.3-(0.1+0.2))", number(difference)),
+            ("=0.3-(0.1+0.2)=0", CellValue::Bool { value: false }),
+            ("=(0.3-(0.1+0.2))*2", number(difference * 2.0)),
+            ("=1E-20-0", number(1E-20)),
+            ("=(43.1-43.2)+1", number((43.1_f64 - 43.2) + 1.0)),
+        ] {
+            let state = cell_state_for_input(input, &wb, SheetId(0));
+            assert_eq!(state.value, expected, "{input}");
+            wb.sheets[0].set_cell(
+                at,
+                Cell {
+                    formula: state.formula,
+                    ..Default::default()
+                },
+            );
+            xlsx_calc::rebuild_and_recalc_all(&mut wb, None);
+            assert_eq!(state.value, wb.sheets[0].cell(at).unwrap().value, "{input}");
+        }
     }
 
     #[test]

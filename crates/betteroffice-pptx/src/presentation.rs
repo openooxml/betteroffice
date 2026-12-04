@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::{FontManager, LastResortOffice};
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 
 use pptx_edit::structured::{
     PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
@@ -28,7 +29,7 @@ use pptx_render::{RenderError, RenderedSlide, SlideRenderer};
 
 #[cfg(feature = "fonts")]
 use crate::OpenOptions;
-use crate::Result;
+use crate::{Error, Result};
 
 const STANDALONE_CLIENT_ID: u64 = 1;
 #[cfg(feature = "fonts")]
@@ -90,13 +91,21 @@ impl Presentation {
     }
 
     pub fn render_proposal(&self, id: &str, slide_index: usize) -> Result<RenderedSlide> {
+        self.render_proposal_with_fonts(id, slide_index, FontPolicy::Fallback)
+    }
+
+    /// [`Self::render_proposal`] under `policy`.
+    pub fn render_proposal_with_fonts(
+        &self,
+        id: &str,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
-        #[cfg(feature = "fonts")]
-        self.prepare_fonts(preview.package(), std::slice::from_ref(&scope))?;
-        let renderer = self.renderer();
-        let rendered = renderer.layout_scoped_slide(preview.package(), &scope)?;
-        Self::with_fonts(&renderer, rendered)
+        let (rendered, _) =
+            self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
+        Ok(rendered)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -372,6 +381,14 @@ impl Presentation {
                         request.italic,
                         &bytes,
                     )?;
+                    if !face.family.eq_ignore_ascii_case(request.family.trim()) {
+                        renderer.register_stand_in(
+                            &request.family,
+                            &face.family,
+                            request.bold,
+                            request.italic,
+                        );
+                    }
                 } else if !renderer.has_fallback_font(&face.family, face.bold, face.italic) {
                     renderer.register_fallback_font(
                         &face.family,
@@ -1143,11 +1160,21 @@ impl Presentation {
         &self.caches
     }
 
+    /// Lays out one slide; with no registered font it draws the built-in
+    /// face where one is available. See [`Self::render_slide_with_fonts`].
     pub fn render_slide(&self, slide_index: usize) -> Result<RenderedSlide> {
-        let scope = self.prepare_slide(slide_index)?;
-        let renderer = self.renderer();
-        let rendered = renderer.layout_scoped_slide(self.package(), &scope)?;
-        Self::with_fonts(&renderer, rendered)
+        self.render_slide_with_fonts(slide_index, FontPolicy::Fallback)
+    }
+
+    /// [`Self::render_slide`] under `policy`; `Strict` fails with `NoFont`
+    /// instead of drawing the built-in face.
+    pub fn render_slide_with_fonts(
+        &self,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
+        let (rendered, _) = self.render_slide_with_renderer(slide_index, policy)?;
+        Ok(rendered)
     }
 
     /// Every family the deck's text asks for, with the scripts it uses, so a
@@ -1166,19 +1193,46 @@ impl Presentation {
         ))
     }
 
-    pub(crate) fn prepare_slide(&self, slide_index: usize) -> Result<SlideScope> {
+    pub(super) fn render_slide_with_renderer(
+        &self,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
         let scope = slide_scope(&self.session, slide_index)?;
+        self.render_scoped_slide_with_fonts(self.package(), &scope, policy)
+    }
+
+    fn render_scoped_slide_with_fonts(
+        &self,
+        package: &PptxPackage,
+        scope: &SlideScope,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
         #[cfg(feature = "fonts")]
-        self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
-        Ok(scope)
+        self.prepare_fonts(package, std::slice::from_ref(scope))?;
+        let rendered = {
+            let renderer = self.renderer();
+            renderer
+                .layout_scoped_slide(package, scope)
+                .map_err(Error::from)
+                .and_then(|rendered| Self::with_fonts(&renderer, rendered))
+        };
+        match rendered {
+            Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
+                #[cfg(feature = "raster")]
+                if let Some(fallback) = crate::render::backstop_renderer()? {
+                    let rendered = fallback.layout_scoped_slide(package, scope)?;
+                    return Ok((rendered, Some(fallback)));
+                }
+                Err(error)
+            }
+            rendered => Ok((rendered?, None)),
+        }
     }
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    pub(crate) fn with_fonts(
-        renderer: &SlideRenderer,
-        rendered: RenderedSlide,
-    ) -> Result<RenderedSlide> {
+    fn with_fonts(renderer: &SlideRenderer, rendered: RenderedSlide) -> Result<RenderedSlide> {
         if rendered.display_list.has_glyphs() && renderer.fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }
@@ -1306,4 +1360,30 @@ pub fn render_pptx_markdown(
     Ok(pptx_edit::structured::render_pptx_markdown(
         content, options,
     )?)
+}
+
+/// The stand-in faces a rendered slide drew, with bundled metric-compatible
+/// faces reported as such.
+pub fn font_substitutions(rendered: &RenderedSlide) -> Vec<FontSubstitution> {
+    rendered
+        .font_substitutions
+        .iter()
+        .map(|entry| {
+            #[cfg(feature = "fonts")]
+            let metric = betteroffice_fonts::resolve_metric_compat_family(&entry.requested_family)
+                .is_some_and(|family| family.eq_ignore_ascii_case(&entry.selected_family));
+            #[cfg(not(feature = "fonts"))]
+            let metric = false;
+            FontSubstitution {
+                requested: entry.requested_family.clone(),
+                used: entry.selected_family.clone(),
+                reason: if metric {
+                    SubstitutionReason::MetricCompatible
+                } else {
+                    SubstitutionReason::Fallback
+                },
+                runs: entry.runs,
+            }
+        })
+        .collect()
 }
