@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
 use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
+use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
     ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
     grow_content_sized_columns, has_unknown_content_widths, legacy_preferred_width_px,
@@ -4807,7 +4808,12 @@ fn measure_table_with_compat_shift(
             let mut content_height = 0.0_f64;
             let mut previous_after = 0.0_f64;
             let mut float_bottom = 0.0_f64;
-            for (block, measure) in source_cell.blocks.iter().zip(&measured_cell.blocks) {
+            for (index, (block, measure)) in source_cell
+                .blocks
+                .iter()
+                .zip(&measured_cell.blocks)
+                .enumerate()
+            {
                 if let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, measure)
                     && let Some(offset) = nested_table_float_offset(table.floating.as_ref())
                 {
@@ -4838,7 +4844,20 @@ fn measure_table_with_compat_shift(
                 };
                 let before = spacing.and_then(|value| value.before).unwrap_or(0.0);
                 let after = spacing.and_then(|value| value.after).unwrap_or(0.0);
-                content_height += previous_after.max(before) + visual - before - after;
+                let mut gap_before = before;
+                if let (Some(LayoutBlock::Paragraph(previous)), LayoutBlock::Paragraph(current)) =
+                    (source_cell.blocks[..index].last(), block)
+                {
+                    let (suppress_after, suppress_before) =
+                        contextual_spacing_suppression(previous, current);
+                    if suppress_after {
+                        previous_after = 0.0;
+                    }
+                    if suppress_before {
+                        gap_before = 0.0;
+                    }
+                }
+                content_height += previous_after.max(gap_before) + visual - before - after;
                 previous_after = after;
             }
             if is_rotated(source_cell) {
@@ -8037,6 +8056,181 @@ mod tests {
             let measured = measure_table(&mut table, 100.0, &MeasurementConfig::default()).unwrap();
             assert_eq!(measured.rows[0].height, expected);
             assert_eq!(measured.rows[0].cells[0].height, content as f64 + 15.0);
+        }
+    }
+
+    const CELL_PARAGRAPH_SPACE: f64 = 2.4 * 4.0 / 3.0;
+
+    fn cell_spacing_table(
+        styles: &[&str],
+        contextual_spacing: bool,
+        allow_space_of_same_style_in_table: bool,
+        before: f64,
+        after: f64,
+    ) -> TableBlock {
+        let blocks: Vec<_> = styles
+            .iter()
+            .enumerate()
+            .map(|(index, &style)| {
+                json!({
+                    "kind": "paragraph", "id": index,
+                    "runs": [{"kind": "text", "text": "Cell text"}],
+                    "attrs": {
+                        "styleId": (index != 0).then_some(style),
+                        "effectiveStyleId": style,
+                        "contextualSpacing": contextual_spacing && !allow_space_of_same_style_in_table,
+                        "spacing": {"before": before, "after": after}
+                    }
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "id": "table", "columnWidths": [200],
+            "rows": [{"id": "row", "cells": [{
+                "id": "cell", "padding": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+                "blocks": blocks
+            }]}]
+        }))
+        .unwrap()
+    }
+
+    fn assert_cell_row_spacing(row: &TableRowExtent, spacing: f64) {
+        let cell = &row.cells[0];
+        let line_height: f64 = cell
+            .blocks
+            .iter()
+            .map(|block| {
+                let BlockExtent::Paragraph(paragraph) = block else {
+                    panic!("expected a cell paragraph");
+                };
+                assert_eq!(paragraph.lines.len(), 1);
+                paragraph.lines[0].line_height
+            })
+            .sum();
+        let expected = line_height + spacing;
+        assert!(
+            (cell.height - expected).abs() < 1e-4,
+            "{} != {expected}",
+            cell.height
+        );
+        assert_eq!(row.height, cell.height);
+    }
+
+    fn measure_contextual_cell(
+        styles: &[&str],
+        allow_space_of_same_style_in_table: bool,
+    ) -> TableExtent {
+        let mut table = cell_spacing_table(
+            styles,
+            true,
+            allow_space_of_same_style_in_table,
+            CELL_PARAGRAPH_SPACE,
+            CELL_PARAGRAPH_SPACE,
+        );
+        measure_table(&mut table, 200.0, &MeasurementConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn same_effective_style_collapses_cell_paragraph_gaps() {
+        let measured = measure_contextual_cell(&["Normal"; 3], false);
+        assert_cell_row_spacing(&measured.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+    }
+
+    #[test]
+    fn allow_space_of_same_style_in_table_keeps_cell_paragraph_gaps() {
+        let styles = ["Normal"; 3];
+        let enabled = measure_contextual_cell(&styles, true);
+        assert_cell_row_spacing(&enabled.rows[0], 4.0 * CELL_PARAGRAPH_SPACE);
+        let default = measure_contextual_cell(&styles, false);
+        let added = enabled.rows[0].height - default.rows[0].height;
+        assert!((added - 2.0 * CELL_PARAGRAPH_SPACE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixed_styles_keep_cell_paragraph_gaps() {
+        let mixed = measure_contextual_cell(&["Normal", "Other", "Normal"], false);
+        assert_cell_row_spacing(&mixed.rows[0], 4.0 * CELL_PARAGRAPH_SPACE);
+        let same = measure_contextual_cell(&["Normal"; 3], false);
+        let added = mixed.rows[0].height - same.rows[0].height;
+        assert!((added - 2.0 * CELL_PARAGRAPH_SPACE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn single_cell_paragraph_keeps_spacing_at_both_edges() {
+        let single = measure_contextual_cell(&["Normal"], false);
+        assert_cell_row_spacing(&single.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+        let pair = measure_contextual_cell(&["Normal"; 2], false);
+        let BlockExtent::Paragraph(added) = &pair.rows[0].cells[0].blocks[1] else {
+            panic!("expected a cell paragraph");
+        };
+        let added_height = pair.rows[0].height - single.rows[0].height;
+        assert!((added_height - added.lines[0].line_height).abs() < 1e-4);
+    }
+
+    #[test]
+    fn contextual_bulleted_list_collapses_cell_paragraph_gaps() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut table = cell_spacing_table(
+            &["ListParagraph"; 3],
+            true,
+            false,
+            CELL_PARAGRAPH_SPACE,
+            CELL_PARAGRAPH_SPACE,
+        );
+        for block in &mut table.rows[0].cells[0].blocks {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a cell paragraph");
+            };
+            let attrs = paragraph.attrs.as_mut().unwrap();
+            attrs.num_pr = Some(crate::types::ListNumPr {
+                num_id: Some(1.0),
+                ilvl: Some(0.0),
+            });
+            attrs.list_marker = Some("•".to_owned());
+            attrs.list_is_bullet = Some(true);
+        }
+        let measured = measure_table(&mut table, 200.0, &config).unwrap();
+        assert_cell_row_spacing(&measured.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+    }
+
+    #[test]
+    fn measured_cell_height_matches_placed_paragraph_extent() {
+        for contextual in [false, true] {
+            for middle_style in ["Normal", "Other"] {
+                for before in [0.0, CELL_PARAGRAPH_SPACE] {
+                    for after in [0.0, CELL_PARAGRAPH_SPACE] {
+                        for allow in [false, true] {
+                            let mut table = cell_spacing_table(
+                                &["Normal", middle_style, "Normal"],
+                                contextual,
+                                allow,
+                                before,
+                                after,
+                            );
+                            let measured =
+                                measure_table(&mut table, 200.0, &MeasurementConfig::default())
+                                    .unwrap();
+                            let blocks = &mut table.rows[0].cells[0].blocks;
+                            let cell = &measured.rows[0].cells[0];
+                            crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+                            let placed = crate::cell_layout::layout_cell_content(
+                                Some(blocks),
+                                Some(&cell.blocks),
+                                0.0,
+                            );
+                            assert!(
+                                (cell.height - placed.content_height).abs() < 1e-4,
+                                "contextual={contextual}, middle style={middle_style}, \
+                                 before={before}, after={after}, allow={allow}: {} != {}",
+                                cell.height,
+                                placed.content_height
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
