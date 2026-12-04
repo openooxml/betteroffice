@@ -2095,6 +2095,36 @@ fn symbol_bullet_raise_is_unscaled_at_auto_multiples() {
 }
 
 #[test]
+fn picture_bullet_reservation_keeps_the_unraised_line_box() {
+    let mut fonts = store();
+    let body = FontId::from_u32(0);
+    let symbol = fonts.register_named_substitute(body, "Symbol").unwrap();
+    let mut input = json!({
+        "block": {
+            "kind": "paragraph",
+            "runs": [
+                {"kind": "image", "width": 8, "height": 7, "fallback": "numbering:firstPictureBullet"},
+                {"kind": "text", "text": "First"}
+            ],
+            "attrs": {"listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12}
+        },
+        "maxWidth": 300,
+        "fontChains": {"liberation sans|0|0": [body.to_u32()], "symbol|0|0": [symbol.to_u32()]},
+        "defaults": {"fontFamily": "Liberation Sans", "fontSize": 10}
+    });
+    let measure = |input| measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap();
+    let picture = measure(input.clone());
+    input["block"]["attrs"]["listMarkerHidden"] = json!(true);
+    let hidden = measure(input.clone());
+    assert_eq!(line_box(&picture.lines[0]), line_box(&hidden.lines[0]));
+
+    input["block"]["attrs"]["listMarkerHidden"] = json!(false);
+    input["block"]["runs"][0]["fallback"] = Value::Null;
+    let image = measure(input);
+    assert!(image.lines[0].ascent > picture.lines[0].ascent);
+}
+
+#[test]
 fn shorter_symbol_bullet_keeps_the_body_line_box() {
     let (body, marked) = measure_marker_pair(
         ("Times New Roman", 12.0),

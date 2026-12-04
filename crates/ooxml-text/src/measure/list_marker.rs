@@ -172,6 +172,11 @@ fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
 pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Option<f32> {
     let attrs = input.block.attrs.as_ref()?;
     visible_marker(attrs)?;
+    if input.block.runs.first().is_some_and(|run| {
+        run.kind == "image" && run.fallback.as_deref() == Some("numbering:firstPictureBullet")
+    }) {
+        return None;
+    }
     let (mut family, mut size_pt) = marker_face(input, attrs);
     if attrs.list_marker_font_family.is_none() {
         family = attrs.default_font_family.as_deref().unwrap_or(family);

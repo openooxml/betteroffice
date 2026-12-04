@@ -29,9 +29,19 @@ pub(crate) fn measure_paragraph(
     floating_zones: Option<&[FloatingZone]>,
     cumulative_y: f64,
 ) -> Option<crate::types::ParagraphExtent> {
-    let block = block_in(paragraph, content_width)?;
+    let measured = crate::leading_inline_box::measurement_paragraph(paragraph);
+    let mut block = block_in(&measured, content_width)?;
     let defaults = defaults_in(&config.defaults)?;
     let compat = compat_in(&config.compat, &block)?;
+    // The compatibility check treats fallback strings as text.
+    if let Some(Run::Reserved(reserved)) = measured.runs.first()
+        && reserved.reservation.owner == "numbering"
+        && reserved.reservation.id == "firstPictureBullet"
+        && let Some(run) = block.runs.first_mut()
+        && run.kind == "image"
+    {
+        run.fallback = Some("numbering:firstPictureBullet".to_owned());
+    }
     let zones = match floating_zones {
         None => None,
         Some(zones) => Some(
@@ -77,7 +87,8 @@ pub(crate) fn intrinsic_widths(
     }) {
         return None;
     }
-    let block = block_in(paragraph, content_width)?;
+    let measured = crate::leading_inline_box::measurement_paragraph(paragraph);
+    let block = block_in(&measured, content_width)?;
     let defaults = defaults_in(&config.defaults)?;
     let request = MeasureRequest {
         block: &block,
@@ -104,7 +115,8 @@ pub(crate) fn min_content_width(
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Option<f64> {
-    let block = block_in(paragraph, content_width)?;
+    let measured = crate::leading_inline_box::measurement_paragraph(paragraph);
+    let block = block_in(&measured, content_width)?;
     let defaults = defaults_in(&config.defaults)?;
     let request = MeasureRequest {
         block: &block,
@@ -122,8 +134,6 @@ pub(crate) fn min_content_width(
 }
 
 fn block_in(paragraph: &ParagraphBlock, content_width: f64) -> Option<BlockIn> {
-    let measured = crate::leading_inline_box::measurement_paragraph(paragraph);
-    let paragraph = measured.as_ref();
     let attrs = paragraph.attrs.as_ref();
     let indent = attrs.and_then(|attrs| attrs.indent.as_ref());
     let rule_width = (content_width
