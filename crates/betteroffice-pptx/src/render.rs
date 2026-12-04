@@ -41,8 +41,19 @@ impl Presentation {
         rendered: &pptx_render::RenderedSlide,
         options: &RenderOptions,
     ) -> Result<RenderedPng> {
-        let mut images: AssetMap<'_> = self
-            .media()
+        self.rasterize_in(&self.session, rendered, options)
+    }
+
+    /// Rasterizes a slide laid out from `session`, whose media it resolves.
+    pub(crate) fn rasterize_in(
+        &self,
+        session: &pptx_edit::DeckSession,
+        rendered: &pptx_render::RenderedSlide,
+        options: &RenderOptions,
+    ) -> Result<RenderedPng> {
+        let mut images: AssetMap<'_> = session
+            .package()
+            .media
             .iter()
             .map(|part| (part.part_path.as_str(), part.bytes.as_slice()))
             .collect();
@@ -56,7 +67,7 @@ impl Presentation {
                 } if id.starts_with("pending-media:") => Some(id.as_str()),
                 _ => None,
             })
-            .map(|id| self.media_bytes(id).map(|bytes| (id, bytes)))
+            .map(|id| Ok((id, session.media_bytes(id)?)))
             .collect::<Result<_>>()?;
         images.extend(pending.iter().map(|(id, bytes)| (*id, bytes.as_slice())));
         let renderer = self.renderer();

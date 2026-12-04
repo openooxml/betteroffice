@@ -2,8 +2,9 @@
 
 use betteroffice_pptx::{
     Anchor, ChangeRef, CompareOptions, CompareView, Compared, EditHistory, EditRequest, EditSource,
-    EditStep, Error, Margin, PixelRect, Presentation, ProposalEdit, ProposalRequest, RenderAround,
-    ShapeTarget, TargetEdge, TextParagraphDraft, TextRange, TextRunDraft, TextStyle, TextTarget,
+    EditStep, Error, Margin, PictureDraft, PixelRect, Presentation, ProposalEdit, ProposalRequest,
+    RenderAround, ShapeRect, ShapeTarget, TargetEdge, TextParagraphDraft, TextRange, TextRunDraft,
+    TextStyle, TextTarget,
 };
 use ooxml_raster::{CAPTION, FRAME, GUTTER, OUTLINE, OUTLINE_WIDTH};
 
@@ -495,4 +496,69 @@ fn the_default_views_caption_frame_and_outline_each_half() {
     assert!(outlined > 0);
     let band = &image.2[..marked.after.y as usize * image.0 as usize * 4];
     assert!(band.as_chunks::<4>().0.contains(&CAPTION));
+}
+
+fn red_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[255, 0, 0, 255])
+        .unwrap();
+    bytes
+}
+
+fn agent(edits: Vec<ProposalEdit>) -> ProposalRequest {
+    ProposalRequest {
+        agent_id: "agent".into(),
+        note: None,
+        edits,
+    }
+}
+
+#[test]
+fn a_proposed_picture_renders_from_the_proposal() {
+    let presentation = deck();
+    let target = target(&presentation);
+    let request = around(&target, 4000.0);
+    let id = presentation
+        .propose(agent(vec![ProposalEdit::AddPicture {
+            reference: None,
+            slide_id: target.slide_id.clone(),
+            draft: PictureDraft {
+                name: "Proposed picture".into(),
+                rect: ShapeRect {
+                    x: 0,
+                    y: 0,
+                    width: 1_000_000,
+                    height: 1_000_000,
+                },
+                content_type: "image/png".into(),
+                media_bytes: red_png(),
+            },
+        }]))
+        .unwrap()
+        .id;
+    let area = presentation
+        .render_change_with(
+            ChangeRef::Proposal(id),
+            &request,
+            CompareView::SideBySide,
+            &CompareOptions::PLAIN,
+        )
+        .unwrap();
+    assert_eq!(area.unavailable_images, 0);
+    let compared = area.compared.unwrap();
+    let image = decode(&area.png);
+    let red = |at: PixelRect| {
+        region(&image, at)
+            .iter()
+            .filter(|pixel| **pixel == [255, 0, 0, 255])
+            .count()
+    };
+    assert_eq!(red(compared.before.unwrap()), 0);
+    assert!(red(compared.after) > 0);
 }

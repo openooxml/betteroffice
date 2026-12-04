@@ -263,14 +263,14 @@ impl Presentation {
             scale: plan.scale,
             ..RenderOptions::default()
         };
-        let cut = |slide: &RenderedSlide| -> Result<_> {
-            let page = self.rasterize(slide, &render_options)?;
+        let cut = |session: &DeckSession, slide: &RenderedSlide| -> Result<_> {
+            let page = self.rasterize_in(session, slide, &render_options)?;
             let png = ooxml_raster::crop_png(&page.bytes, plan.x, plan.y, plan.width, plan.height)
                 .map_err(Error::Raster)?;
             Ok((png, page))
         };
-        let (before_png, _) = cut(&before)?;
-        let (after_png, after_page) = cut(&after)?;
+        let (before_png, _) = cut(&self.session, &before)?;
+        let (after_png, after_page) = cut(preview.as_ref().unwrap_or(&self.session), &after)?;
         let [x, y, ..] = plan.bounds;
         let scale = f64::from(plan.scale);
         let (crop_width, crop_height) = (f64::from(plan.width), f64::from(plan.height));
