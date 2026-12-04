@@ -2,4 +2,4 @@
 '@betteroffice/pptx': patch
 ---
 
-A font face without `bytes` now throws a `TypeError` naming the family, instead of failing inside the wasm binding with an unattributable message that refused the whole presentation.
+A font face with missing or non-byte-array `bytes` now throws a `TypeError` naming its family before engine registration, and peer opens report it as a peer error. Byte views from other realms are accepted.
