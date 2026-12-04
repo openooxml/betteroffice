@@ -13,14 +13,16 @@ import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { resizedShapeRect } from '../../../../shared/office-session/shapeResize';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import type { ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
-import { canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, MIN_SHAPE_SIZE_EMU } from './commandShapes';
+import {
+  canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
+  isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
+} from './commandShapes';
 import {
   decodeTiffImage, decodeFontFace, initWasm, openPresentation, presentationMetadata, presentationStoryFormatting,
   presentationDeleteTextJoiningParagraphs, type PresentationCommandReadResult,
@@ -477,7 +479,10 @@ export function registerPresentationCommandHandlers(
     return retained.token;
   }
 
-  function selectedObject(slideId: string, shapeId: string): PresentationCommandObjectSelection | null {
+  function resolveSelectedObject(slideId: string, shapeId: string): {
+    object: PresentationCommandObjectSelection;
+    allowZeroAxis: boolean;
+  } | null {
     const deck = presentation().snapshot();
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
@@ -507,11 +512,18 @@ export function registerPresentationCommandHandlers(
       width: rect.width / units.x, height: rect.height / units.y };
     if (!bounds) return null;
     const story = shape.textStories[0];
-    return { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
-      anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
-      canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
-      canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
-      aspectRatioLocked: shape.aspectRatioLocked ?? false, units };
+    return {
+      object: { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
+        anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
+        canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
+        canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
+        aspectRatioLocked: shape.aspectRatioLocked ?? false, units },
+      allowZeroAxis: isConnectorGeometry(shape.geometry),
+    };
+  }
+
+  function selectedObject(slideId: string, shapeId: string): PresentationCommandObjectSelection | null {
+    return resolveSelectedObject(slideId, shapeId)?.object ?? null;
   }
 
   function objectStory(object: PresentationCommandObjectSelection): PresentationCommandSelection | null {
@@ -526,12 +538,19 @@ export function registerPresentationCommandHandlers(
       tag.coversThroughSeq <= throughSeq && tag.coversThroughSeq >= historyThroughSeq && frames.has(frameKey(tag)));
   }
 
-  function transformTarget(value: PresentationCommandObjectTarget): PresentationCommandObjectSelection | null {
+  function resolveTransformTarget(value: PresentationCommandObjectTarget): {
+    object: PresentationCommandObjectSelection;
+    allowZeroAxis: boolean;
+  } | null {
     if (!value || typeof value.slideId !== 'string' || typeof value.shapeId !== 'string' ||
       typeof value.token !== 'string') return null;
-    const object = selectedObject(value.slideId, value.shapeId);
-    return object?.token === value.token && objectSelection?.token === value.token &&
-      objectSelection.slideId === value.slideId && objectSelection.shapeId === value.shapeId ? object : null;
+    const resolved = resolveSelectedObject(value.slideId, value.shapeId);
+    return resolved && resolved.object.token === value.token && objectSelection?.token === value.token &&
+      objectSelection.slideId === value.slideId && objectSelection.shapeId === value.shapeId ? resolved : null;
+  }
+
+  function transformTarget(value: PresentationCommandObjectTarget): PresentationCommandObjectSelection | null {
+    return resolveTransformTarget(value)?.object ?? null;
   }
 
   function marksAt(at: PresentationCommandSelection): TextStyle {
@@ -1108,9 +1127,10 @@ export function registerPresentationCommandHandlers(
         !relative.delta || !Number.isFinite(relative.delta.x) || !Number.isFinite(relative.delta.y) ||
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
-      const object = relative ? objectSelection?.shapeId === relative.shapeId
-        ? transformTarget(objectSelection) : null : 'target' in command.payload ? transformTarget(command.payload.target) : null;
-      if (!object) return 'bad-target';
+      const resolvedTarget = relative ? objectSelection?.shapeId === relative.shapeId
+        ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
+      if (!resolvedTarget) return 'bad-target';
+      const { object, allowZeroAxis } = resolvedTarget;
       if (!objectFrame(command.payload.frame) || command.payload.frame.slideId !== object.slideId ||
         command.basis.version !== version || presentation().version() !== version) return 'stale-basis';
       if (composition) return 'invalid-composition';
@@ -1125,9 +1145,9 @@ export function registerPresentationCommandHandlers(
           y: Math.round(relativeResize.delta.y * object.units.y),
         }, MIN_SHAPE_SIZE_EMU, object.aspectRatioLocked) : 'rect' in command.payload ? command.payload.rect : null;
       if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger) ||
-        rect.width <= 0 || rect.height <= 0 || !move &&
-        (rect.width !== object.rect.width && rect.width < MIN_SHAPE_SIZE_EMU ||
-          rect.height !== object.rect.height && rect.height < MIN_SHAPE_SIZE_EMU)) return 'invalid-payload';
+        !hasValidShapeSize(rect.width, rect.height, allowZeroAxis) || !move &&
+        (rect.width !== object.rect.width && rect.width < MIN_SHAPE_SIZE_EMU && !(allowZeroAxis && rect.width === 0) ||
+          rect.height !== object.rect.height && rect.height < MIN_SHAPE_SIZE_EMU && !(allowZeroAxis && rect.height === 0))) return 'invalid-payload';
       return { kind: 'transform', object, rect: { ...rect }, move };
     }
     let pointBasis: number | undefined;

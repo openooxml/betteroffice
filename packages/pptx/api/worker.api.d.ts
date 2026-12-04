@@ -315,7 +315,7 @@ export type PptxFindResult = {
 } | PptxEditRefusal;
 
 // ---- proposals.d.ts ----
-import type { DeckSnapshot, ParagraphAlignment, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke, SlideDisplayList, TextParagraphDraft, TextStyleSnapshot } from './types';
+import type { DeckSnapshot, LineDraft, ParagraphAlignment, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke, SlideDisplayList, TextParagraphDraft, TextStyleSnapshot } from './types';
 export type ProposalEdit = {
     type: 'addTextBox';
     ref?: string;
@@ -326,6 +326,11 @@ export type ProposalEdit = {
     ref?: string;
     slideId: string;
     draft: PresetShapeDraft;
+} | {
+    type: 'addLine';
+    ref?: string;
+    slideId: string;
+    draft: LineDraft;
 } | {
     type: 'addPicture';
     ref?: string;
@@ -1752,6 +1757,7 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     setSlideLayout: true;
     addTextBox: true;
     addShape: true;
+    addLine: true;
     addPicture: true;
     removeShape: true;
     moveShape: true;
@@ -3667,6 +3673,26 @@ export interface ShapeDraft {
     autofit?: TextAutofitMode;
     textInsets?: TextInsets;
 }
+export interface ShapePoint {
+    x: number;
+    y: number;
+}
+export type PresetLineDash = 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDash' | 'sysDot' | 'sysDashDot' | 'sysDashDotDot';
+export type LineEndType = 'none' | 'triangle' | 'stealth' | 'diamond' | 'oval' | 'arrow';
+export type LineEndSize = 'sm' | 'med' | 'lg';
+export interface StrokeLineEnd {
+    type: LineEndType;
+    width?: LineEndSize | null;
+    length?: LineEndSize | null;
+}
+export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+export interface LineDraft {
+    name?: string;
+    from: ShapePoint;
+    to: ShapePoint;
+    geometry?: ConnectorGeometry;
+    stroke?: ShapeStroke;
+}
 export interface PresetShapeDraft {
     name: string;
     geometry: string;
@@ -3684,6 +3710,9 @@ export interface PictureDraft {
 export interface ShapeStroke {
     color?: string;
     widthPt?: number;
+    dash?: PresetLineDash;
+    headEnd?: StrokeLineEnd;
+    tailEnd?: StrokeLineEnd;
 }
 export interface ShapeFillReceipt {
     slideId: string;
@@ -3785,6 +3814,7 @@ export interface Stroke {
     color: string;
     width: number;
     dashed?: boolean;
+    dashStyle?: string;
     paint?: Paint;
     join?: 'round' | 'bevel' | 'miter';
     headEnd?: StrokeEnd;
@@ -4111,6 +4141,7 @@ export class PptxDocument {
     [Symbol.dispose](): void;
     acceptProposalJson(args: string): string;
     addCommentJson(args: string): string;
+    addLineJson(args: string): string;
     addPictureJson(args: string): string;
     addShapeJson(args: string): string;
     addTextBoxJson(args: string): string;
@@ -4350,6 +4381,7 @@ export interface InitOutput {
     readonly parsePptxJsonWithoutMedia: (a: number, b: number) => [number, number, number, number];
     readonly pptxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addCommentJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_addLineJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addPictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addShapeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addTextBoxJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4498,7 +4530,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -4673,6 +4705,7 @@ export interface PresentationHandle extends CollaborationReplica {
     addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
     addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
     addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
+    addLine(slideId: string, draft: LineDraft): ShapeReceipt;
     addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
     setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
     setShapeStroke(slideId: string, shapeId: string, stroke: ShapeStroke): ShapeStrokeReceipt;
@@ -4738,7 +4771,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {

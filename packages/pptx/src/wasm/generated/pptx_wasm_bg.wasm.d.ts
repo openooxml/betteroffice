@@ -20,6 +20,7 @@ export const parsePptxJson: (a: number, b: number) => [number, number, number, n
 export const parsePptxJsonWithoutMedia: (a: number, b: number) => [number, number, number, number];
 export const pptxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addCommentJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_addLineJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addPictureJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addShapeJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addTextBoxJson: (a: number, b: number, c: number) => [number, number, number, number];
