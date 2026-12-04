@@ -19,14 +19,15 @@ use betteroffice_pptx::{
     EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
     FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
     MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
-    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent, Presentation as CorePresentation,
-    PresetShapeDraft, ProposalError, ProposalRequest, ReadRequest, RenderOptions,
-    ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeKind, ShapePoint,
-    ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, SlideReceipt,
-    SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TextAutofitMode,
-    TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription,
-    export_outcome_json, outcome_json, oversized_request, snapshot_outcome_json,
+    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
+    ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
+    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    snapshot_outcome_json,
 };
 
 create_exception!(
