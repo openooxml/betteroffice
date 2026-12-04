@@ -343,11 +343,8 @@ impl Canvas {
                 for channel in 0..3 {
                     let below = u32::from(self.pixels[at + channel]);
                     let above = u32::from(color[channel]);
-                    self.pixels[at + channel] = if total == 0 {
-                        0
-                    } else {
-                        ((above * alpha * 255 + below * weight + total / 2) / total) as u8
-                    };
+                    let mixed = above * alpha * 255 + below * weight + total / 2;
+                    self.pixels[at + channel] = mixed.checked_div(total).unwrap_or(0) as u8;
                 }
                 self.pixels[at + 3] = ((total + 127) / 255) as u8;
             }
