@@ -216,8 +216,12 @@ impl PreservedPackage {
         })
     }
 
+    /// the source normal family and custom rows eligible for print rules.
     #[doc(hidden)]
-    pub fn source_print_custom_rows(&self, origin: usize) -> Option<BTreeSet<RowId>> {
+    pub fn source_print_custom_rows(
+        &self,
+        origin: usize,
+    ) -> Option<(&'static str, BTreeSet<RowId>)> {
         let sheet = self
             .sheets
             .get(origin)
@@ -234,10 +238,12 @@ impl PreservedPackage {
                 return None;
             }
         }
-        if !has_default_print_scaling(&sheet.template).ok()? || !uses_calibri_11_normal(self)? {
+        if !has_default_print_scaling(&sheet.template).ok()? {
             return None;
         }
-        read_custom_rows(self.part_bytes(&sheet.path)?).ok()
+        let family = print_normal_family(self)?;
+        let rows = read_custom_rows(self.part_bytes(&sheet.path)?).ok()?;
+        Some((family, rows))
     }
 
     /// Returns retained bytes for a package part.
@@ -1011,7 +1017,7 @@ fn single_print_child<'a>(
     Ok(first)
 }
 
-fn uses_calibri_11_normal(package: &PreservedPackage) -> Option<bool> {
+fn print_normal_family(package: &PreservedPackage) -> Option<&'static str> {
     let rels = package.part_bytes("xl/_rels/workbook.xml.rels");
     let [_, styles_path, theme_path] = workbook_style_and_string_paths(rels).ok()?;
     let styles = package.part_bytes(&styles_path);
@@ -1057,9 +1063,11 @@ fn uses_calibri_11_normal(package: &PreservedPackage) -> Option<bool> {
         .children_in(SPREADSHEET, "sz")
         .next()?
         .attribute(None, "val")?;
-    if size.trim().parse::<f64>().ok() != Some(11.0) {
-        return Some(false);
-    }
+    let family = match size.trim().parse::<f64>().ok()? {
+        11.0 => "Calibri",
+        10.0 => "Arial",
+        _ => return None,
+    };
     let scheme = font.children_in(SPREADSHEET, "scheme").next();
     let group = match scheme.map(|scheme| scheme.attribute(None, "val")) {
         None | Some(Some("none")) => {
@@ -1067,7 +1075,7 @@ fn uses_calibri_11_normal(package: &PreservedPackage) -> Option<bool> {
                 .children_in(SPREADSHEET, "name")
                 .next()?
                 .attribute(None, "val")?;
-            return Some(unescape_name(name) == "Calibri");
+            return (unescape_name(name) == family).then_some(family);
         }
         Some(Some("major")) => "majorFont",
         Some(Some("minor")) => "minorFont",
@@ -1083,7 +1091,7 @@ fn uses_calibri_11_normal(package: &PreservedPackage) -> Option<bool> {
         .next()?
         .children_in(DRAWING, "latin")
         .next()?;
-    Some(latin.attribute(None, "typeface")? == "Calibri")
+    (latin.attribute(None, "typeface")? == family).then_some(family)
 }
 
 fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
