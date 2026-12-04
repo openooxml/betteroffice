@@ -17,7 +17,7 @@ pub use crop::{CropPlan, plan_crop};
 #[doc(hidden)]
 pub use dash::{clip_dashed_polyline, clipped_dash_outline, stroke_path_length};
 pub use glyph::{CachedGlyph, GlyphCache, fill_glyph};
-pub use labels::{Bounds, LabelStyle, Region, draw_labels, smallest_at, word_span};
+pub use labels::{Bounds, LabelStyle, Mark, Region, TagSpot, draw_labels, smallest_at, word_span};
 
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_text::PathCmd;

@@ -1,6 +1,6 @@
 //! Labelled renders: the regions of a sheet render, the ids drawn on them, and hit testing a pixel.
 
-use ooxml_raster::LabelStyle;
+use ooxml_raster::{LabelStyle, Mark, TagSpot};
 use serde::{Deserialize, Serialize};
 use xlsx_model::addr::col_to_letters;
 use xlsx_model::{CellRange, CellRef, CellValue, MAX_COLS, MAX_ROWS, SheetId};
@@ -35,6 +35,47 @@ pub enum LabelLevel {
 pub struct LabelOptions {
     pub level: LabelLevel,
     pub style: LabelStyle,
+}
+
+/// The marks to draw for `regions`: cell tags in the cell's bottom-right corner, header tags in the
+/// first cell of their column or row (top-right for a column, bottom-left for a row), and name
+/// tags beside their range.
+pub(crate) fn marks(regions: &[Region], level: LabelLevel) -> Vec<Mark<'_>> {
+    let is_column = |region: &Region| {
+        region.anchor.range.start.row == 0 && region.anchor.range.end.row == MAX_ROWS - 1
+    };
+    let first_column = regions.iter().find(|region| is_column(region));
+    let first_row = regions.iter().find(|region| !is_column(region));
+    regions
+        .iter()
+        .map(|region| {
+            let mark = Mark::new(&region.label, region.bounds);
+            match level {
+                LabelLevel::Cells => mark.at(TagSpot::BottomRight, region.bounds),
+                LabelLevel::Names => mark,
+                LabelLevel::Headers if is_column(region) => {
+                    let height = first_row.map_or(region.bounds.height, |row| row.bounds.height);
+                    mark.at(
+                        TagSpot::TopRight,
+                        Bounds {
+                            height: height.min(region.bounds.height),
+                            ..region.bounds
+                        },
+                    )
+                }
+                LabelLevel::Headers => {
+                    let width = first_column.map_or(region.bounds.width, |col| col.bounds.width);
+                    mark.at(
+                        TagSpot::BottomLeft,
+                        Bounds {
+                            width: width.min(region.bounds.width),
+                            ..region.bounds
+                        },
+                    )
+                }
+            }
+        })
+        .collect()
 }
 
 pub(crate) struct View {

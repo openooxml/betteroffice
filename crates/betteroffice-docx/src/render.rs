@@ -14,7 +14,7 @@ use docx_raster::{
 use serde_json::{Number, Value, json};
 
 use crate::labels::{Hit, LabelOptions, PageData, page_data};
-use crate::{Anchor, Bounds, Document, DocumentModel, Error, ParseLimits, Region, Result};
+use crate::{Anchor, Document, DocumentModel, Error, ParseLimits, Region, Result};
 
 #[cfg(feature = "render-path-counter")]
 std::thread_local! {
@@ -107,9 +107,9 @@ fn finish(painted: Painted, target: PngTarget, options: &RenderOptions) -> Resul
         .ok_or_else(|| Error::Render("the page did not encode as a PNG".into()))?;
     let (hit, regions) = Hit::new(level, target.page, list, data);
     if let Some(labels) = options.labels {
-        let marks: Vec<(&str, Bounds)> = regions
+        let marks: Vec<ooxml_raster::Mark> = regions
             .iter()
-            .map(|region| (region.label.as_str(), region.bounds))
+            .map(|region| ooxml_raster::Mark::new(&region.label, region.bounds))
             .collect();
         bytes = ooxml_raster::draw_labels(&bytes, &marks, labels.style, options.scale)
             .map_err(Error::Render)?;

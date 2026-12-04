@@ -8,7 +8,6 @@ use serde_json::json;
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
-const TAG_FILL: [u8; 4] = [255, 214, 10, 255];
 
 fn deck() -> Presentation {
     let mut presentation = Presentation::open(FIXTURE).unwrap();
@@ -43,9 +42,9 @@ fn decode(bytes: &[u8]) -> (usize, Vec<u8>) {
     (info.width as usize, pixels)
 }
 
-fn tag_boxes(width: usize, pixels: &[u8]) -> Vec<[usize; 4]> {
+fn tag_boxes(width: usize, pixels: &[u8], plain: &[u8]) -> Vec<[usize; 4]> {
     let height = pixels.len() / (width * 4);
-    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] == TAG_FILL;
+    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] != plain[at * 4..at * 4 + 4];
     let mut seen = vec![false; width * height];
     let mut boxes = Vec::new();
     for start in 0..width * height {
@@ -109,22 +108,29 @@ fn covers(tag: &[usize; 4], region: &Region) -> bool {
         && (tag[3] as f32) > b.y + 1.0
 }
 
-fn assert_tags_sit_beside_their_regions(
-    width: usize,
-    pixels: &[u8],
-    regions: &[Region],
+fn tags(
+    presentation: &Presentation,
+    slide: usize,
+    level: LabelLevel,
     scale: f32,
-) {
-    let boxes = tag_boxes(width, pixels);
-    assert_eq!(boxes.len(), regions.len(), "tags overlap or are missing");
-    let reach = 6.0 * 9.0 * (scale * 2.0).round();
-    for region in regions {
-        assert!(
-            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
-            "no tag near {}",
-            region.label
-        );
-    }
+) -> (RenderedPng, Vec<[usize; 4]>) {
+    let drawn = render(
+        presentation,
+        slide,
+        &labelled(level, LabelStyle::Tag, scale),
+    );
+    let plain = render(
+        presentation,
+        slide,
+        &RenderOptions {
+            scale,
+            ..RenderOptions::default()
+        },
+    );
+    let (width, with) = decode(&drawn.bytes);
+    let (_, without) = decode(&plain.bytes);
+    let boxes = tag_boxes(width, &with, &without);
+    (drawn, boxes)
 }
 
 fn shape_count(shapes: &[ShapeSnapshot]) -> usize {
@@ -141,13 +147,16 @@ fn a_labelled_slide_has_one_region_per_shape_with_its_tag_beside_it() {
     let presentation = deck();
     let snapshot = presentation.snapshot().unwrap();
     for (slide, snap) in snapshot.slides.iter().enumerate() {
-        let options = labelled(LabelLevel::Shape, LabelStyle::Tag, 1.5);
-        let drawn = render(&presentation, slide, &options);
-        let unlabelled = RenderOptions {
-            scale: 1.5,
-            ..RenderOptions::default()
-        };
-        let plain = render(&presentation, slide, &unlabelled);
+        let scale = 1.5;
+        let (drawn, boxes) = tags(&presentation, slide, LabelLevel::Shape, scale);
+        let plain = render(
+            &presentation,
+            slide,
+            &RenderOptions {
+                scale,
+                ..RenderOptions::default()
+            },
+        );
         assert_eq!(drawn.regions, plain.regions);
         assert_eq!(
             drawn.regions.len(),
@@ -159,35 +168,26 @@ fn a_labelled_slide_has_one_region_per_shape_with_its_tag_beside_it() {
             assert!(matches!(&region.anchor, Anchor::Shape(target) if target.slide_id == snap.id));
         }
         assert_ne!(drawn.bytes, plain.bytes);
-
-        let (width, with) = decode(&drawn.bytes);
-        let boxes = tag_boxes(width, &with);
-        let (_, without) = decode(&plain.bytes);
-        for (at, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
-            if a != b {
-                let (x, y) = (at % width, at / width);
-                assert!(
-                    boxes
-                        .iter()
-                        .any(|tag| x >= tag[0] && x < tag[2] && y >= tag[1] && y < tag[3]),
-                    "slide {slide} drew outside every tag at {x},{y}"
-                );
-            }
+        assert_eq!(
+            boxes.len(),
+            drawn.regions.len(),
+            "slide {slide}: tags overlap"
+        );
+        let reach = 6.0 * 9.0 * (scale * 2.0_f32).round();
+        for region in &drawn.regions {
+            assert!(
+                boxes.iter().any(|tag| gap_between(tag, region) <= reach),
+                "slide {slide}: no tag near {}",
+                region.label
+            );
         }
-        assert_tags_sit_beside_their_regions(width, &with, &drawn.regions, 1.5);
     }
 }
 
 #[test]
 fn a_tag_leaves_the_content_of_a_region_with_room_uncovered() {
     let presentation = deck();
-    let drawn = render(
-        &presentation,
-        0,
-        &labelled(LabelLevel::Paragraph, LabelStyle::Tag, 1.5),
-    );
-    let (width, pixels) = decode(&drawn.bytes);
-    let boxes = tag_boxes(width, &pixels);
+    let (drawn, boxes) = tags(&presentation, 0, LabelLevel::Paragraph, 1.5);
     let mut checked = 0;
     for region in &drawn.regions {
         let alone = !drawn.regions.iter().any(|other| {
@@ -214,9 +214,7 @@ fn tags_do_not_overlap_each_other_on_the_demo_slide() {
     let presentation = deck();
     for level in [LabelLevel::Shape, LabelLevel::Paragraph] {
         for scale in [1.0, 1.5, 2.0] {
-            let drawn = render(&presentation, 0, &labelled(level, LabelStyle::Tag, scale));
-            let (width, pixels) = decode(&drawn.bytes);
-            let boxes = tag_boxes(width, &pixels);
+            let (drawn, boxes) = tags(&presentation, 0, level, scale);
             assert_eq!(
                 boxes.len(),
                 drawn.regions.len(),
@@ -227,24 +225,26 @@ fn tags_do_not_overlap_each_other_on_the_demo_slide() {
 }
 
 #[test]
-fn a_tag_grows_with_the_render_scale() {
+fn a_tag_grows_with_the_render_scale_and_shrinks_for_a_small_region() {
     let presentation = deck();
     let tallest = |scale: f32| {
-        let drawn = render(
-            &presentation,
-            0,
-            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
-        );
-        let (width, pixels) = decode(&drawn.bytes);
-        tag_boxes(width, &pixels)
-            .iter()
-            .map(|tag| tag[3] - tag[1])
-            .max()
-            .unwrap()
+        let (_, boxes) = tags(&presentation, 0, LabelLevel::Paragraph, scale);
+        boxes.iter().map(|tag| tag[3] - tag[1]).max().unwrap()
     };
     let (one, wide, two) = (tallest(1.0), tallest(1.5), tallest(2.0));
     assert!(one < wide && wide < two, "{one} {wide} {two}");
     assert!(wide >= 24, "a 1.5x tag is {wide}px tall");
+
+    let (drawn, boxes) = tags(&presentation, 0, LabelLevel::Shape, 1.5);
+    let smallest = drawn
+        .regions
+        .iter()
+        .map(|region| region.bounds.height)
+        .fold(f32::MAX, f32::min);
+    assert!(smallest < 20.0);
+    let heights: Vec<usize> = boxes.iter().map(|tag| tag[3] - tag[1]).collect();
+    assert!(heights.contains(&9), "{heights:?}");
+    assert!(heights.iter().any(|height| *height > 18), "{heights:?}");
 }
 
 #[test]

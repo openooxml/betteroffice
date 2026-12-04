@@ -12,7 +12,6 @@ use betteroffice_docx::{
 
 const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
 const NAMESPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
-const TAG_FILL: [u8; 4] = [255, 214, 10, 255];
 
 fn id(index: usize) -> String {
     format!("{:08X}", 0x1000_0000 + index)
@@ -127,9 +126,9 @@ fn decode(bytes: &[u8]) -> (usize, Vec<u8>) {
     (info.width as usize, pixels)
 }
 
-fn tag_boxes(width: usize, pixels: &[u8]) -> Vec<[usize; 4]> {
+fn tag_boxes(width: usize, pixels: &[u8], plain: &[u8]) -> Vec<[usize; 4]> {
     let height = pixels.len() / (width * 4);
-    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] == TAG_FILL;
+    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] != plain[at * 4..at * 4 + 4];
     let mut seen = vec![false; width * height];
     let mut boxes = Vec::new();
     for start in 0..width * height {
@@ -193,22 +192,25 @@ fn covers(tag: &[usize; 4], region: &Region) -> bool {
         && (tag[3] as f32) > b.y + 1.0
 }
 
-fn assert_tags_sit_beside_their_regions(
-    width: usize,
-    pixels: &[u8],
-    regions: &[Region],
+fn tags(
+    document: &Document,
+    page: usize,
+    level: LabelLevel,
     scale: f32,
-) {
-    let boxes = tag_boxes(width, pixels);
-    assert_eq!(boxes.len(), regions.len(), "tags overlap or are missing");
-    let reach = 6.0 * 9.0 * (scale * 2.0).round();
-    for region in regions {
-        assert!(
-            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
-            "no tag near {}",
-            region.label
-        );
-    }
+) -> (RenderedPng, Vec<[usize; 4]>) {
+    let drawn = render(document, page, &labelled(level, LabelStyle::Tag, scale));
+    let plain = render(
+        document,
+        page,
+        &RenderOptions {
+            scale,
+            labels: None,
+        },
+    );
+    let (width, with) = decode(&drawn.bytes);
+    let (_, without) = decode(&plain.bytes);
+    let boxes = tag_boxes(width, &with, &without);
+    (drawn, boxes)
 }
 
 fn paragraph_ids(regions: &[Region]) -> Vec<String> {
@@ -224,21 +226,36 @@ fn paragraph_ids(regions: &[Region]) -> Vec<String> {
 #[test]
 fn a_labelled_page_has_one_region_per_paragraph_with_its_tag_beside_it() {
     let document = open();
-    for style in [LabelStyle::Tag, LabelStyle::Both] {
-        let first = render(&document, 0, &labelled(LabelLevel::Paragraph, style, 1.0));
-        let plain = render(&document, 0, &RenderOptions::default());
-        assert_eq!(first.regions, plain.regions);
-        let expected: Vec<String> = [0, 1, 2, 3, 100, 101, 102, 103, 4, 5]
-            .iter()
-            .map(|index| id(*index))
-            .collect();
-        assert_eq!(paragraph_ids(&first.regions), expected);
-        for (index, region) in first.regions.iter().enumerate() {
-            assert_eq!(region.label, format!("p{}", index + 1));
-        }
-        let (width, with) = decode(&first.bytes);
-        assert_tags_sit_beside_their_regions(width, &with, &first.regions, 1.0);
+    let (first, boxes) = tags(&document, 0, LabelLevel::Paragraph, 1.0);
+    let plain = render(&document, 0, &RenderOptions::default());
+    assert_eq!(first.regions, plain.regions);
+    let expected: Vec<String> = [0, 1, 2, 3, 100, 101, 102, 103, 4, 5]
+        .iter()
+        .map(|index| id(*index))
+        .collect();
+    assert_eq!(paragraph_ids(&first.regions), expected);
+    for (index, region) in first.regions.iter().enumerate() {
+        assert_eq!(region.label, format!("p{}", index + 1));
     }
+    assert_eq!(
+        boxes.len(),
+        first.regions.len(),
+        "tags overlap or are missing"
+    );
+    let reach = 6.0 * 9.0 * 2.0;
+    for region in &first.regions {
+        assert!(
+            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
+            "no tag near {}",
+            region.label
+        );
+    }
+    let both = render(
+        &document,
+        0,
+        &labelled(LabelLevel::Paragraph, LabelStyle::Both, 1.0),
+    );
+    assert_eq!(both.regions, first.regions);
     let second = render(&document, 1, &RenderOptions::default());
     assert_eq!(paragraph_ids(&second.regions), vec![id(5), id(6)]);
     assert_eq!(second.regions[0].label, "p10");
@@ -249,13 +266,7 @@ fn a_labelled_page_has_one_region_per_paragraph_with_its_tag_beside_it() {
 fn a_tag_leaves_the_paragraphs_at_the_page_margins_uncovered() {
     let document = open();
     for scale in [1.0, 2.0] {
-        let drawn = render(
-            &document,
-            0,
-            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
-        );
-        let (width, pixels) = decode(&drawn.bytes);
-        let boxes = tag_boxes(width, &pixels);
+        let (drawn, boxes) = tags(&document, 0, LabelLevel::Paragraph, scale);
         for region in [&drawn.regions[0], drawn.regions.last().unwrap()] {
             assert!(
                 boxes.iter().all(|tag| !covers(tag, region)),
@@ -267,19 +278,25 @@ fn a_tag_leaves_the_paragraphs_at_the_page_margins_uncovered() {
 }
 
 #[test]
-fn tags_do_not_overlap_each_other_and_grow_with_the_scale() {
+fn tags_do_not_overlap_grow_with_the_scale_and_shrink_for_a_line() {
     let document = open();
     let mut heights = Vec::new();
     for scale in [1.0, 1.5, 2.0] {
-        let drawn = render(
-            &document,
-            0,
-            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
-        );
-        let (width, pixels) = decode(&drawn.bytes);
-        let boxes = tag_boxes(width, &pixels);
+        let (drawn, boxes) = tags(&document, 0, LabelLevel::Paragraph, scale);
         assert_eq!(boxes.len(), drawn.regions.len(), "scale {scale}");
-        heights.push(boxes.iter().map(|tag| tag[3] - tag[1]).max().unwrap());
+        let line = drawn
+            .regions
+            .iter()
+            .map(|region| region.bounds.height)
+            .fold(f32::MAX, f32::min);
+        let tallest = boxes.iter().map(|tag| tag[3] - tag[1]).max().unwrap();
+        let shortest = boxes.iter().map(|tag| tag[3] - tag[1]).min().unwrap();
+        assert!(
+            shortest as f32 <= (line * 0.45).max(9.0),
+            "a {shortest}px tag on a {line}px line at scale {scale}"
+        );
+        assert!(shortest < tallest);
+        heights.push(tallest);
     }
     assert!(
         heights[0] < heights[1] && heights[1] < heights[2],

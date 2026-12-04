@@ -116,9 +116,9 @@ impl Presentation {
             region.bounds.x < page.width as f32 && region.bounds.y < page.height as f32
         });
         if let Some(labels) = options.labels {
-            let marks: Vec<(&str, ooxml_raster::Bounds)> = regions
+            let marks: Vec<ooxml_raster::Mark> = regions
                 .iter()
-                .map(|region| (region.label.as_str(), region.bounds))
+                .map(|region| ooxml_raster::Mark::new(&region.label, region.bounds))
                 .collect();
             page.bytes =
                 ooxml_raster::draw_labels(&page.bytes, &marks, labels.style, options.scale)
