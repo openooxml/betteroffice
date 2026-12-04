@@ -320,3 +320,36 @@ fn a_short_range_stays_on_the_pages_it_covers() {
     assert_eq!(neighbour.len(), 1);
     assert!(neighbour[0].page <= whole[0].page);
 }
+
+#[test]
+fn a_range_inside_a_multiline_run_covers_only_its_lines() {
+    let document = open();
+    let whole = document.locate(&paragraph(SPLIT)).unwrap();
+    assert!(whole[0].rects.len() > 3);
+    let head = document.locate(&range((SPLIT, 0), (SPLIT, 5))).unwrap();
+    assert_eq!(head[0].rects.len(), 1);
+    assert!(head[0].bounds.height * 3.0 < whole[0].bounds.height);
+    assert!((head[0].rects[0].y - whole[0].rects[0].y).abs() < 2.0);
+
+    let neighbour = document.locate(&range((1, 0), (1, 4))).unwrap();
+    assert_eq!(neighbour[0].rects.len(), 1);
+
+    let length = sentence(SPLIT, 500).len() as u32;
+    let everything = document
+        .locate(&range((SPLIT, 0), (SPLIT, length)))
+        .unwrap();
+    assert_eq!(everything.len(), whole.len());
+    assert!(everything[0].rects.len().abs_diff(whole[0].rects.len()) <= 1);
+    assert!(everything[0].rects.len() > 10);
+
+    let crop = document
+        .render_around(&RenderAround {
+            anchor: range((SPLIT, 0), (SPLIT, 5)),
+            margin: Margin::Px(0.0),
+            scale: 1.0,
+            max_width: None,
+            max_height: None,
+        })
+        .unwrap();
+    assert!(crop[0].bounds.height * 3.0 < whole[0].bounds.height);
+}

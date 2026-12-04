@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use docx_edit::structured::{
-    Anchor, DocxLayoutMap, FragmentSlice, PageExportOptions, PageFragment, RevisionView,
-    StorySelection,
+    Anchor, DocxLayoutMap, FragmentSlice, GeometryRect, PageExportOptions, PageFragment,
+    RevisionView, StorySelection,
 };
-use docx_layout::display_list::DisplayList;
+use docx_layout::display_list::{DisplayList, DisplayPage, Primitive};
 use docx_parse::s9::S9ParseOptions;
 use serde::{Deserialize, Serialize};
 
@@ -239,9 +239,36 @@ fn find(
         .content
         .layout;
     let mut hits: Vec<(PageRect, (f64, f64))> = Vec::new();
-    for fragment in select(&map, anchor)? {
+    let mut page_lists: HashMap<u32, Option<DisplayList>> = HashMap::new();
+    for (fragment, wanted) in select(&map, anchor)? {
         let Some(geometry) = &fragment.geometry else {
             continue;
+        };
+        let rects = match (wanted, &fragment.slice) {
+            (Some((from, to)), FragmentSlice::Text { range })
+                if from > range.start.offset || to < range.end.offset =>
+            {
+                let list = page_lists
+                    .entry(fragment.page_index)
+                    .or_insert_with(|| {
+                        engine
+                            .retained_page_display_list(chains, fragment.page_index as usize)
+                            .ok()
+                            .map(|(list, _)| list)
+                    })
+                    .as_ref();
+                list.and_then(|list| {
+                    lines_of_range(
+                        list.pages.get(fragment.page_index as usize)?,
+                        &range.start.para_id,
+                        &geometry.rects,
+                        (range.start.offset, range.end.offset),
+                        (from, to),
+                    )
+                })
+                .unwrap_or_else(|| geometry.rects.clone())
+            }
+            _ => geometry.rects.clone(),
         };
         let at = match hits
             .iter()
@@ -272,15 +299,12 @@ fn find(
                 hits.len() - 1
             }
         };
-        hits[at]
-            .0
-            .rects
-            .extend(geometry.rects.iter().map(|rect| Rect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-            }));
+        hits[at].0.rects.extend(rects.iter().map(|rect| Rect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }));
     }
     hits.retain(|(hit, _)| !hit.rects.is_empty());
     hits.sort_by_key(|(hit, _)| hit.page);
@@ -306,6 +330,77 @@ fn find(
         }
     }
     Ok(Some(Found { hits, lists }))
+}
+
+/// The lines of a text fragment that show offsets `wanted`, out of `rects`, its lines on the
+/// page. Each line's document positions come from the text painted inside it, and the fragment's
+/// offsets are taken to run along those positions. `None` when the page paints no such text.
+fn lines_of_range(
+    page: &DisplayPage,
+    para_id: &str,
+    rects: &[GeometryRect],
+    span: (u32, u32),
+    wanted: (u32, u32),
+) -> Option<Vec<GeometryRect>> {
+    let bands = page
+        .header
+        .iter()
+        .map(|band| &band.primitives)
+        .chain(page.footer.iter().map(|band| &band.primitives))
+        .chain(page.note_areas.iter().map(|area| &area.primitives))
+        .chain(std::iter::once(&page.primitives));
+    let mut lines: Vec<Option<(i64, i64)>> = vec![None; rects.len()];
+    for primitive in bands.flatten() {
+        let located = match primitive {
+            Primitive::Text(run) => run
+                .x
+                .as_f64()
+                .zip(run.baseline_y.as_f64())
+                .map(|origin| (&run.attrs, origin)),
+            Primitive::GlyphRun(run) => run
+                .glyphs
+                .first()
+                .map(|glyph| (&run.attrs, (glyph.x, glyph.y))),
+            _ => None,
+        };
+        let Some((attrs, origin)) = located else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (attrs.doc_start, attrs.doc_end) else {
+            continue;
+        };
+        if attrs.para_id.as_deref() != Some(para_id) {
+            continue;
+        }
+        for (line, rect) in lines.iter_mut().zip(rects) {
+            let inside = origin.0 >= rect.x - 1.0
+                && origin.0 < rect.x + rect.width + 1.0
+                && origin.1 > rect.y
+                && origin.1 <= rect.y + rect.height + 1.0;
+            if inside {
+                *line = Some(line.map_or((start, end), |(lo, hi)| (lo.min(start), hi.max(end))));
+            }
+        }
+    }
+    let first = lines.iter().flatten().map(|line| line.0).min()?;
+    let last = lines.iter().flatten().map(|line| line.1).max()?;
+    let position = |offset: u32| (first + i64::from(offset.saturating_sub(span.0))).min(last);
+    let (from, to) = (position(wanted.0), position(wanted.1.min(span.1)));
+    let kept: Vec<GeometryRect> = rects
+        .iter()
+        .zip(&lines)
+        .filter(|(_, line)| {
+            line.is_some_and(|(lo, hi)| {
+                if from == to {
+                    lo <= from && from <= hi
+                } else {
+                    lo < to && hi > from
+                }
+            })
+        })
+        .map(|(rect, _)| *rect)
+        .collect();
+    (!kept.is_empty()).then_some(kept)
 }
 
 fn union(rects: &[Rect]) -> Rect {
@@ -364,7 +459,10 @@ fn in_story<'a>(
         .filter(move |fragment| paragraph_of(fragment).is_some_and(|(s, _)| s == story))
 }
 
-fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<&'a PageFragment>> {
+fn select<'a>(
+    map: &'a DocxLayoutMap,
+    anchor: &'a Anchor,
+) -> Result<Vec<(&'a PageFragment, Option<(u32, u32)>)>> {
     let range = match anchor {
         Anchor::Paragraph { story, para_id } => {
             let found: Vec<_> = in_story(map, story)
@@ -373,7 +471,7 @@ fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<&'a Page
             return if found.is_empty() {
                 Err(Error::ParagraphNotFound(para_id.clone()))
             } else {
-                Ok(found)
+                Ok(found.into_iter().map(|fragment| (fragment, None)).collect())
             };
         }
         Anchor::Range(range) => range,
@@ -394,27 +492,24 @@ fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<&'a Page
         return Err(Error::ParagraphNotFound(range.start.para_id.clone()));
     };
     let caret = range.start == range.end;
-    let found: Vec<&PageFragment> = in_story(map, &range.story)
-        .filter(|fragment| {
-            let Some((id, start, end)) = inline_span(fragment) else {
-                return false;
-            };
-            let Some(at) = position(id) else {
-                return false;
-            };
+    let found: Vec<(&PageFragment, Option<(u32, u32)>)> = in_story(map, &range.story)
+        .filter_map(|fragment| {
+            let (id, start, end) = inline_span(fragment)?;
+            let at = position(id)?;
             let from = if at == first { range.start.offset } else { 0 };
             let to = if at == last {
                 range.end.offset
             } else {
                 u32::MAX
             };
-            at >= first
+            let overlaps = at >= first
                 && at <= last
                 && if caret {
                     start <= from && from <= end
                 } else {
                     start < to && end > from
-                }
+                };
+            overlaps.then_some((fragment, Some((from, to))))
         })
         .collect();
     if found.is_empty() {
