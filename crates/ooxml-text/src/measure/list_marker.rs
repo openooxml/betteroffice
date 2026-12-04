@@ -169,6 +169,38 @@ fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
         .filter(|marker| !attrs.list_marker_hidden && !marker.is_empty())
 }
 
+pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Option<f32> {
+    let attrs = input.block.attrs.as_ref()?;
+    let marker = visible_marker(attrs)?;
+    if marker.trim().is_empty() {
+        return None;
+    }
+    let first_text_run = input
+        .block
+        .runs
+        .iter()
+        .find(|r| r.kind == "text" && !r.hidden);
+    let family = attrs
+        .list_marker_font_family
+        .as_deref()
+        .or(attrs.default_font_family.as_deref())
+        .or_else(|| first_text_run.and_then(|r| r.font_family.as_deref()))
+        .unwrap_or(&input.defaults.font_family);
+    let size_pt = attrs
+        .list_marker_font_size
+        .or(attrs.default_font_size)
+        .or_else(|| first_text_run.and_then(|r| r.font_size))
+        .unwrap_or(input.defaults.font_size);
+    super::input::validate_pt_size(size_pt, "attrs.listMarkerFontSize").ok()?;
+    let chain = input
+        .chain_for(family, attrs.list_marker_bold, attrs.list_marker_italic)
+        .ok()?;
+    let metrics = store.metrics(chain[0]).ok()?;
+    let units_per_em = f32::from(metrics.units_per_em);
+    (units_per_em > 0.0)
+        .then(|| f32::from(metrics.hhea_ascender) * (pt_to_px(size_pt) / units_per_em))
+}
+
 fn marker_face<'a>(input: &'a MeasureRequest<'_>, attrs: &'a AttrsIn) -> (&'a str, f32) {
     // Font precedence: level, first text run, paragraph, document.
     let first_text_run = input.block.runs.iter().find(|r| r.kind == "text");
