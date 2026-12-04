@@ -52,6 +52,10 @@ fn body() -> String {
 }
 
 fn package() -> Vec<u8> {
+    package_of(&body())
+}
+
+fn package_of(body: &str) -> Vec<u8> {
     let parts = [
         (
             "[Content_Types].xml",
@@ -64,8 +68,7 @@ fn package() -> Vec<u8> {
         (
             "word/document.xml",
             format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#,
-                body()
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#
             ),
         ),
     ];
@@ -450,4 +453,53 @@ fn a_story_offset_anchors_an_empty_range_that_inserts_there() {
         .unwrap()
         .unwrap_err();
     assert_eq!(page.failure.code, EditFailureCode::Unsupported);
+}
+
+fn sections_body() -> String {
+    const BOOKMARK: &str = r#"<w:bookmarkStart w:id="0" w:name="b"/>"#;
+    format!(
+        "{BOOKMARK}{}{}{BOOKMARK}{}",
+        paragraph(1, None, "One"),
+        r#"<w:p w14:paraId="1A000002"><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>"#,
+        paragraph(3, None, "Three"),
+    )
+}
+
+#[test]
+fn blocks_that_share_or_lack_an_anchor_are_read_once_with_their_neighbour() {
+    let document = Document::open(&package_of(&sections_body())).unwrap();
+    let expected = document.export_markdown(&read_options()).unwrap().markdown;
+    assert!(expected.contains("docx-section-break"));
+    assert!(expected.contains("docx-unsupported"));
+    let (markdown, _) = read_all(&document, ReadFormat::Markdown, Budget::Chars(1));
+    assert_eq!(markdown, expected);
+
+    let blocks = document.export_structured(&read_options()).unwrap().stories[0]
+        .blocks
+        .iter()
+        .map(|block| serde_json::to_value(block).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(blocks.len(), 6);
+    let mut read = Vec::new();
+    let mut from = None;
+    for _ in 0..blocks.len() {
+        let page = document
+            .read(&ReadRange {
+                from: from.clone(),
+                to: None,
+                budget: Budget::Chars(1),
+                format: ReadFormat::Structured,
+            })
+            .unwrap()
+            .unwrap();
+        read.extend(serde_json::from_str::<Vec<serde_json::Value>>(&page.content).unwrap());
+        match page.next {
+            Some(next) => {
+                assert_ne!(Some(&next), from.as_ref());
+                from = Some(next);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(read, blocks);
 }

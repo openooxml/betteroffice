@@ -12,6 +12,8 @@ use ooxml_edit::{
     Frame, Location, NoDetail, Outline, OutlineEntry, OutlineKind, OutlineOptions, Piece,
     ReadFormat, ReadRange, ReadResult, context_around, read_pieces, utf16_offset,
 };
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::Document;
@@ -314,36 +316,59 @@ fn unit_key(anchor: &Anchor) -> Option<Anchor> {
     }
 }
 
-fn locatable(anchor: &Anchor) -> bool {
-    unit_key(anchor).is_some()
+/// Pieces that each start at an anchor no earlier piece has, so every anchor locates one piece.
+/// A block without one, such as a section break sharing its paragraph's anchor, joins the
+/// piece before it.
+struct Pieces {
+    pieces: Vec<Piece<Anchor>>,
+    seen: HashSet<String>,
+    joiner: &'static str,
 }
 
-fn push_piece(pieces: &mut Vec<Piece<Anchor>>, anchor: &Anchor, text: String) {
-    match pieces.last_mut() {
-        Some(last) if !locatable(anchor) => last.text.push_str(&text),
-        _ => pieces.push(Piece {
-            anchor: anchor.clone(),
-            text,
-        }),
+impl Pieces {
+    fn new(joiner: &'static str) -> Self {
+        Self {
+            pieces: Vec::new(),
+            seen: HashSet::new(),
+            joiner,
+        }
+    }
+
+    fn starts(&mut self, anchor: &Anchor) -> bool {
+        unit_key(anchor).is_some_and(|key| self.seen.insert(format!("{key:?}")))
+    }
+
+    fn push(&mut self, anchor: &Anchor, text: String) {
+        let starts = self.starts(anchor);
+        match self.pieces.last_mut() {
+            Some(last) if !starts => {
+                last.text.push_str(self.joiner);
+                last.text.push_str(&text);
+            }
+            _ => self.pieces.push(Piece {
+                anchor: anchor.clone(),
+                text,
+            }),
+        }
     }
 }
 
 fn text_pieces(content: &DocxStructuredContent) -> Vec<Piece<Anchor>> {
-    let mut pieces = Vec::new();
+    let mut pieces = Pieces::new("");
     if let Some(story) = content.stories.first() {
         block_pieces(&story.blocks, &mut pieces);
     }
-    pieces
+    pieces.pieces
 }
 
-fn block_pieces(blocks: &[Block], pieces: &mut Vec<Piece<Anchor>>) {
+fn block_pieces(blocks: &[Block], pieces: &mut Pieces) {
     for block in blocks {
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
-                push_piece(pieces, &block.anchor, paragraph_text(paragraph, None));
+                pieces.push(&block.anchor, paragraph_text(paragraph, None));
             }
             BlockKind::Heading { paragraph, .. } => {
-                push_piece(pieces, &block.anchor, paragraph_text(paragraph, None));
+                pieces.push(&block.anchor, paragraph_text(paragraph, None));
             }
             BlockKind::ListItem {
                 paragraph, list, ..
@@ -352,7 +377,7 @@ fn block_pieces(blocks: &[Block], pieces: &mut Vec<Piece<Anchor>>) {
                     .marker
                     .as_deref()
                     .filter(|marker| !list.marker_hidden && !marker.is_empty());
-                push_piece(pieces, &block.anchor, paragraph_text(paragraph, marker));
+                pieces.push(&block.anchor, paragraph_text(paragraph, marker));
             }
             BlockKind::Table { table } => {
                 let mut text = String::new();
@@ -365,7 +390,7 @@ fn block_pieces(blocks: &[Block], pieces: &mut Vec<Piece<Anchor>>) {
                     text.push_str(&cells.join("\t"));
                     text.push('\n');
                 }
-                push_piece(pieces, &block.anchor, text);
+                pieces.push(&block.anchor, text);
             }
             BlockKind::ContentControl { blocks, .. } => block_pieces(blocks, pieces),
             BlockKind::SectionBreak { .. }
@@ -385,9 +410,10 @@ fn paragraph_text(paragraph: &ParagraphData, marker: Option<&str>) -> String {
 }
 
 fn cell_text(blocks: &[Block]) -> String {
-    let mut pieces = Vec::new();
+    let mut pieces = Pieces::new("");
     block_pieces(blocks, &mut pieces);
     pieces
+        .pieces
         .iter()
         .map(|piece| piece.text.trim_end_matches('\n').replace('\n', " "))
         .collect::<Vec<_>>()
@@ -419,15 +445,15 @@ fn inlines_text(inlines: &[Inline], out: &mut String) {
 }
 
 fn structured_pieces(content: &DocxStructuredContent) -> Vec<Piece<Anchor>> {
-    let mut pieces = Vec::new();
+    let mut pieces = Pieces::new(",");
     if let Some(story) = content.stories.first() {
         for block in &story.blocks {
             if let Ok(text) = serde_json::to_string(block) {
-                push_piece(&mut pieces, &block.anchor, text);
+                pieces.push(&block.anchor, text);
             }
         }
     }
-    pieces
+    pieces.pieces
 }
 
 /// The Markdown split before each root block marker, so the pieces joined are the whole text.
@@ -436,6 +462,7 @@ fn markdown_pieces(
     anchors: &[docx_edit::structured::MarkdownAnchor],
 ) -> Vec<Piece<Anchor>> {
     let mut starts: Vec<(usize, &Anchor)> = Vec::new();
+    let mut seen = Pieces::new("");
     let mut from = 0;
     for entry in anchors {
         let marker = format!("<!-- {} -->", entry.marker);
@@ -445,7 +472,7 @@ fn markdown_pieces(
         let at = from + found;
         from = at + marker.len();
         let at_line_start = at == 0 || markdown.as_bytes()[at - 1] == b'\n';
-        if at_line_start && locatable(&entry.anchor) {
+        if at_line_start && seen.starts(&entry.anchor) {
             starts.push((at, &entry.anchor));
         }
     }
