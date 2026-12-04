@@ -515,3 +515,57 @@ fn a_seeded_proposal_renders_with_the_seed_it_was_proposed_under() {
         columns(&after, 0, after.0)
     );
 }
+
+#[test]
+fn a_highlight_across_hidden_rows_outlines_the_changed_cell() {
+    let mut model = WorkbookModel::default();
+    let mut sheet = Sheet::new("Data");
+    let last = 20_000;
+    sheet.row_heights.extend((3..last).map(|row| (row, 0.0)));
+    for row in [0, 1, 2, last] {
+        for col in 0..6u32 {
+            sheet.set_cell(
+                CellRef::new(row, col),
+                Cell {
+                    value: CellValue::Number {
+                        value: f64::from(col),
+                    },
+                    formula: None,
+                    style: None,
+                },
+            );
+        }
+    }
+    model.sheets.push(sheet);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    let request = RenderAround {
+        anchor: Anchor {
+            sheet: SheetId(0),
+            range: CellRange::new(CellRef::new(0, 0), CellRef::new(last, 5)),
+        },
+        ..around("A1", 0)
+    };
+    let edits = batch(&workbook, "C3", "987654");
+    let area = workbook
+        .render_change_with(
+            ChangeRef::Batch(edits.clone()),
+            &request,
+            CompareView::Highlight,
+            &CompareOptions::PLAIN,
+        )
+        .unwrap();
+    assert_eq!(area.range.end.row, last);
+    let highlighted = decode(&area.png);
+    workbook.apply_edits(&edits).unwrap().unwrap();
+    let plain = decode(&workbook.render_around(&request).unwrap().png);
+    let outlined = highlighted
+        .2
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.2.as_chunks::<4>().0)
+        .filter(|(marked, original)| marked != original)
+        .inspect(|(marked, _)| assert_eq!(**marked, OUTLINE))
+        .count();
+    assert!(outlined > 0);
+}

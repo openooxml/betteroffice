@@ -96,9 +96,16 @@ impl Workbook {
                 ]);
             }
         };
-        for row in area.range.start.row..=area.range.end.row {
+        let shown = |start: u32, end: u32, offset: &dyn Fn(u32) -> f32| -> Vec<u32> {
+            (start..=end)
+                .filter(|index| offset(index + 1) > offset(*index))
+                .collect()
+        };
+        let range = area.range;
+        let cols = shown(range.start.col, range.end.col, &|col| geometry.col_x(col));
+        for row in shown(range.start.row, range.end.row, &|row| geometry.row_y(row)) {
             let mut run: Option<(u32, u32)> = None;
-            for col in area.range.start.col..=area.range.end.col {
+            for &col in &cols {
                 let at = CellRef::new(row, col);
                 match (self.cell_changed(after, sheet, at), run) {
                     (true, Some((first, _))) => run = Some((first, col)),
