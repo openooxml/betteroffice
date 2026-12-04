@@ -300,7 +300,7 @@ mod tests {
             height: 24,
             pixels: left.pixels.clone(),
         };
-        let mut mark = |raster: &mut Raster, x: u32, y: u32| {
+        let mark = |raster: &mut Raster, x: u32, y: u32| {
             let at = (y * 40 + x) as usize * 4;
             raster.pixels[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
         };

@@ -236,15 +236,17 @@ fn a_highlight_outlines_the_changed_shape_and_nothing_else() {
     let mut outlined = 0;
     for (at, (marked, original)) in highlighted
         .2
-        .chunks_exact(4)
-        .zip(plain.2.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.2.as_chunks::<4>().0.iter())
         .enumerate()
     {
         if marked == original {
             continue;
         }
         outlined += 1;
-        assert_eq!(marked, OUTLINE);
+        assert_eq!(*marked, OUTLINE);
         let (x, y) = ((at % width) as f64, (at / width) as f64);
         assert!(
             x >= frame.x - grow - 1.0

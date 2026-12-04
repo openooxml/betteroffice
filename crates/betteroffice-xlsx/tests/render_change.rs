@@ -223,15 +223,17 @@ fn a_highlight_outlines_only_the_changed_cell() {
     let mut outlined = 0;
     for (index, (marked, original)) in highlighted
         .2
-        .chunks_exact(4)
-        .zip(plain.2.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.2.as_chunks::<4>().0.iter())
         .enumerate()
     {
         if marked == original {
             continue;
         }
         outlined += 1;
-        assert_eq!(marked, OUTLINE);
+        assert_eq!(*marked, OUTLINE);
         let (x, y) = ((index % width) as f64, (index / width) as f64);
         assert!(
             x >= left - grow && x <= right + grow && y >= top - grow && y <= bottom + grow,

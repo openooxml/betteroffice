@@ -200,15 +200,17 @@ fn a_highlight_outlines_only_what_the_batch_changed() {
     let mut outlined = 0;
     for (index, (marked, original)) in highlighted
         .2
-        .chunks_exact(4)
-        .zip(plain.2.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.2.as_chunks::<4>().0.iter())
         .enumerate()
     {
         if marked == original {
             continue;
         }
         outlined += 1;
-        assert_eq!(marked, OUTLINE);
+        assert_eq!(*marked, OUTLINE);
         let (x, y) = (
             (index % highlighted.0 as usize) as f64,
             (index / highlighted.0 as usize) as f64,
@@ -244,8 +246,10 @@ fn an_anchor_the_batch_removes_shows_blank_after() {
     assert!(
         after
             .2
-            .chunks_exact(4)
-            .all(|pixel| pixel == [224, 224, 224, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [224, 224, 224, 255])
     );
     assert_ne!(half(&joined, 0, side).2, after.2);
 }

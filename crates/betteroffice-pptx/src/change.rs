@@ -272,14 +272,12 @@ impl Presentation {
                         let top = ((area.y - y) * scale).floor().max(0.0);
                         let right = ((area.x + area.width - x) * scale).ceil().min(crop_width);
                         let bottom = ((area.y + area.height - y) * scale).ceil().min(crop_height);
-                        (right > left && bottom > top).then(|| {
-                            [
-                                left as u32,
-                                top as u32,
-                                (right - left) as u32,
-                                (bottom - top) as u32,
-                            ]
-                        })
+                        (right > left && bottom > top).then_some([
+                            left as u32,
+                            top as u32,
+                            (right - left) as u32,
+                            (bottom - top) as u32,
+                        ])
                     })
                     .collect();
                 ooxml_raster::outline_png(&after_png, &pixels)
