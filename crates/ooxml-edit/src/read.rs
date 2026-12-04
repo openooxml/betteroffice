@@ -130,7 +130,8 @@ pub fn read_pieces<A>(
 ) -> ReadResult<A> {
     let limit = budget.chars();
     let mut content = String::from(frame.prefix);
-    let mut used = frame.prefix.chars().count() + frame.suffix.chars().count();
+    let mut offset = frame.prefix.chars().count();
+    let mut used = offset + frame.suffix.chars().count();
     let mut anchors = Vec::new();
     let mut next = None;
     for piece in pieces {
@@ -139,18 +140,21 @@ pub fn read_pieces<A>(
         } else {
             frame.separator
         };
-        let cost = separator.chars().count() + piece.text.chars().count();
-        if !anchors.is_empty() && used + cost > limit {
+        let separator_chars = separator.chars().count();
+        let text_chars = piece.text.chars().count();
+        if !anchors.is_empty() && used + separator_chars + text_chars > limit {
             next = Some(piece.anchor);
             break;
         }
         content.push_str(separator);
+        offset += separator_chars;
         anchors.push(ReadAnchor {
-            offset: content.chars().count(),
+            offset,
             anchor: piece.anchor,
         });
         content.push_str(&piece.text);
-        used += cost;
+        offset += text_chars;
+        used += separator_chars + text_chars;
     }
     content.push_str(frame.suffix);
     ReadResult {
@@ -444,6 +448,27 @@ mod tests {
     }
 
     #[test]
+    fn offsets_count_characters_not_bytes() {
+        let page = read_pieces(
+            version(),
+            pieces(&["\u{1F600}\u{e9}", "b", "c"]),
+            Budget::Chars(10),
+            Frame {
+                prefix: "\u{e9}",
+                separator: "\u{2014}",
+                suffix: "",
+            },
+        );
+        assert_eq!(
+            page.anchors
+                .iter()
+                .map(|anchor| anchor.offset)
+                .collect::<Vec<_>>(),
+            [1, 4, 6]
+        );
+    }
+
+    #[test]
     fn an_oversized_piece_is_returned_alone() {
         let page = read_pieces(
             version(),
@@ -465,6 +490,13 @@ mod tests {
         let page = read_pieces(version(), pieces(&["1", "2", "3"]), Budget::Chars(5), frame);
         assert_eq!(page.content, "[1,2]");
         assert_eq!(page.next, Some(2));
+        assert_eq!(
+            page.anchors
+                .iter()
+                .map(|anchor| anchor.offset)
+                .collect::<Vec<_>>(),
+            [1, 3]
+        );
         let empty = read_pieces(version(), pieces(&[]), Budget::Chars(5), frame);
         assert_eq!(empty.content, "[]");
         assert!(!empty.truncated && empty.next.is_none());
