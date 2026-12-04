@@ -8084,8 +8084,10 @@ mod tests {
         .unwrap();
         let measured = measure_table(&mut table, 100.0, &config).unwrap();
         let row = &measured.rows[0];
-        let [BlockExtent::Paragraph(text), BlockExtent::Paragraph(with_space)] =
-            row.cells[0].blocks.as_slice()
+        let [
+            BlockExtent::Paragraph(text),
+            BlockExtent::Paragraph(with_space),
+        ] = row.cells[0].blocks.as_slice()
         else {
             panic!("expected two paragraph extents");
         };

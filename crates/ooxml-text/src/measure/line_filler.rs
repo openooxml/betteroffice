@@ -768,7 +768,11 @@ impl Filler<'_> {
 
     fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
         let metrics = self.p.store.metrics(font).ok()?;
-        Some(wm::single_line_box(metrics, pt_to_px(size_pt), &self.compat))
+        Some(wm::single_line_box(
+            metrics,
+            pt_to_px(size_pt),
+            &self.compat,
+        ))
     }
 
     /// Records an unbreakable run (tab, field, image) as a single
