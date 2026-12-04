@@ -4851,14 +4851,27 @@ fn measure_table_with_compat_shift(
         for (cell_index, measured_cell) in measured_row.cells.iter_mut().enumerate() {
             let source_cell = &source_row.cells[cell_index];
             let has_table_floats = cell_wraps_nested_table(&source_cell.blocks);
+            let blocks = source_cell.blocks.iter().zip(&measured_cell.blocks);
             let suppress_contextual_spacing = measurement
                 .for_cell(&source_cell.blocks)
-                .suppress_contextual_spacing;
+                .suppress_contextual_spacing
+                && blocks.clone().all(|(block, measure)| {
+                    let (LayoutBlock::Paragraph(paragraph), BlockExtent::Paragraph(extent)) =
+                        (block, measure)
+                    else {
+                        return true;
+                    };
+                    cell_paragraph_covers_placement(
+                        paragraph,
+                        extent,
+                        table_cell_block_height(block, measure),
+                    )
+                });
             let mut content_height = 0.0_f64;
             let mut previous_after = 0.0_f64;
             let mut previous_paragraph = None;
             let mut float_bottom = 0.0_f64;
-            for (block, measure) in source_cell.blocks.iter().zip(&measured_cell.blocks) {
+            for (block, measure) in blocks {
                 let preceding = previous_paragraph.take();
                 if let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, measure)
                     && let Some(offset) = nested_table_float_offset(table.floating.as_ref())
@@ -4892,14 +4905,10 @@ fn measure_table_with_compat_shift(
                 let after = spacing.and_then(|value| value.after).unwrap_or(0.0);
                 let mut gap_before = before;
                 if suppress_contextual_spacing
-                    && let (LayoutBlock::Paragraph(current), BlockExtent::Paragraph(extent)) =
+                    && let (LayoutBlock::Paragraph(current), BlockExtent::Paragraph(_)) =
                         (block, measure)
                 {
-                    let covers_placement =
-                        cell_paragraph_covers_placement(current, extent, visual, before + after);
-                    if let Some((previous, true)) = preceding
-                        && covers_placement
-                    {
+                    if let Some(previous) = preceding {
                         let (suppress_after, suppress_before) =
                             contextual_spacing_suppression(previous, current);
                         if suppress_after {
@@ -4909,7 +4918,7 @@ fn measure_table_with_compat_shift(
                             gap_before = 0.0;
                         }
                     }
-                    previous_paragraph = Some((current, covers_placement));
+                    previous_paragraph = Some(current);
                 }
                 content_height += previous_after.max(gap_before) + visual - before - after;
                 previous_after = after;
@@ -5076,16 +5085,16 @@ fn cell_paragraph_covers_placement(
     paragraph: &ParagraphBlock,
     extent: &ParagraphExtent,
     measured_height: f64,
-    spacing_height: f64,
 ) -> bool {
+    let attrs = paragraph.attrs.as_ref();
     if extent.total_height == 0.0
-        && paragraph
-            .attrs
-            .as_ref()
-            .is_some_and(|attrs| attrs.suppress_empty_paragraph_height == Some(true))
+        && attrs.is_some_and(|attrs| attrs.suppress_empty_paragraph_height == Some(true))
     {
         return false;
     }
+    let spacing = attrs.and_then(|attrs| attrs.spacing.as_ref());
+    let spacing_height = spacing.and_then(|value| value.before).unwrap_or(0.0)
+        + spacing.and_then(|value| value.after).unwrap_or(0.0);
     let placed_height: f64 = extent
         .lines
         .iter()
@@ -8297,6 +8306,97 @@ mod tests {
         let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(&cell.blocks), 0.0);
         assert_eq!(placed.content_height, 80.0);
         assert_eq!(row.height, 97.0);
+    }
+
+    fn assert_cell_keeps_all_paragraph_gaps(
+        paragraphs: &[(serde_json::Value, f64, f64)],
+        measured_height: f64,
+        placed_height: f64,
+    ) {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut table = exact_line_cell(&vec!["Normal"; paragraphs.len()], 0.0, 0.0);
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        for (block, (runs, before, after)) in blocks.iter_mut().zip(paragraphs) {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a cell paragraph");
+            };
+            paragraph.runs = serde_json::from_value(runs.clone()).unwrap();
+            let attrs = paragraph.attrs.as_mut().unwrap();
+            attrs.suppress_empty_paragraph_height = paragraph.runs.is_empty().then_some(true);
+            let spacing = attrs.spacing.as_mut().unwrap();
+            spacing.before = Some(*before);
+            spacing.after = Some(*after);
+        }
+
+        let measured = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
+        let cell = &measured.rows[0].cells[0];
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+        let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(&cell.blocks), 0.0);
+        assert_eq!(cell.height, measured_height);
+        assert_eq!(placed.content_height, placed_height);
+        assert!(cell.height >= placed.content_height);
+    }
+
+    #[test]
+    fn cell_with_leading_zero_height_paragraph_keeps_all_gaps() {
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (json!([]), 12.0, 12.0),
+                (json!([{"kind": "text", "text": "A"}]), 12.0, 12.0),
+                (json!([{"kind": "text", "text": "B"}]), 12.0, 0.0),
+            ],
+            44.0,
+            44.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_consecutive_zero_height_paragraphs_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (text.clone(), 0.0, 5.0),
+                (json!([]), 5.0, 5.0),
+                (json!([]), 5.0, 5.0),
+                (text.clone(), 5.0, 5.0),
+                (text, 5.0, 0.0),
+            ],
+            48.0,
+            48.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_leading_short_inline_image_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        let image = json!([{"kind": "image", "src": "", "width": 1, "height": 1}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (image, 0.0, 10.0),
+                (text.clone(), 10.0, 10.0),
+                (text, 10.0, 0.0),
+            ],
+            53.0,
+            48.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_interior_short_inline_image_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        let image = json!([{"kind": "image", "src": "", "width": 1, "height": 1}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (text.clone(), 0.0, 5.0),
+                (image, 5.0, 5.0),
+                (text.clone(), 5.0, 5.0),
+                (text, 5.0, 0.0),
+            ],
+            64.0,
+            64.0,
+        );
     }
 
     #[test]
