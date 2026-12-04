@@ -2997,6 +2997,54 @@ mod tests {
     }
 
     #[test]
+    fn pptx_save_round_trips_a_centered_paragraph_split() {
+        let demo = include_bytes!("../../demo/public/betteroffice-demo.pptx");
+        let mut parts = ooxml_opc::unzip_parts(demo).unwrap();
+        let (_, slide) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        *slide = br#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+    xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree>
+    <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="Centered"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="762000" y="533400"/><a:ext cx="4000000" cy="2000000"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/>
+        <a:p><a:pPr algn="ctr" lvl="0"/><a:r><a:rPr sz="1800"/><a:t>Centered text</a:t></a:r></a:p>
+      </p:txBody>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#
+            .to_vec();
+        let source_bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let source = test_fixtures::write_pptx("pptx-centered", &source_bytes);
+        let mut document = load_document(&source, 0, 8_192).unwrap();
+        let probe = pptx_probe(&document, 0);
+        assert_eq!(probe.hit.position, 0);
+        assert!(document.pptx_select_hit(probe.hit.clone()));
+        assert!(document.pptx_move_caret(MoveDirection::Right));
+        assert!(document.pptx_enter().unwrap());
+        let output = test_fixtures::write_pptx("pptx-centered-split", b"sentinel");
+        document.save_pptx_to(&output).unwrap();
+
+        let reopened = load_document(&output, 0, 8_192).unwrap();
+        let ReferenceDocument::Pptx(reference) = &reopened.reference else {
+            panic!("expected PPTX reference");
+        };
+        let story = reference.editor.story(&probe.hit.story_id).unwrap();
+        assert_eq!(story.plain_text(), "C\nentered text");
+        assert_eq!(story.paragraphs.len(), 2);
+        for paragraph in &story.paragraphs {
+            assert_eq!(paragraph.alignment.as_deref(), Some("ctr"));
+        }
+        fs::remove_file(source).unwrap();
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
     fn pptx_save_refuses_a_paragraph_split_that_would_drop_run_language() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo/public/betteroffice-demo.pptx");
