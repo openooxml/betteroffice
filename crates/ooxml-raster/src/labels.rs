@@ -447,33 +447,55 @@ const TAG_ALPHA: u32 = 204;
 fn place_corner(mark: &Mark, fit: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
     let image = [i64::from(canvas.width), i64::from(canvas.height)];
     let columns = mark.label.chars().count() as i64;
-    let dot = fitting_dot(columns, dot, fit[2] - fit[0], fit[3] - fit[1]);
-    let (width, height) = (tag_width(columns, dot), tag_height(dot));
-    let gap = dot;
+    let mut dot = fitting_dot(columns, dot, fit[2] - fit[0], fit[3] - fit[1]);
     let top = matches!(mark.spot, TagSpot::TopLeft | TagSpot::TopRight);
     let left = matches!(mark.spot, TagSpot::TopLeft | TagSpot::BottomLeft);
-    let y = if top { fit[1] } else { fit[3] - height };
-    let slot = |k: i64| {
-        let x = if left {
-            fit[0] + k * (width + gap)
+    let bounds = [
+        fit[0].max(0),
+        fit[1].max(0),
+        fit[2].min(image[0]),
+        fit[3].min(image[1]),
+    ];
+    let candidates = |dot: i64| -> Vec<Tag> {
+        let (width, height) = (tag_width(columns, dot), tag_height(dot));
+        let step = width + dot;
+        let y = if top {
+            bounds[1]
         } else {
-            fit[2] - width - k * (width + gap)
+            (bounds[3] - height).max(bounds[1])
         };
-        Tag::new(
-            x.min(image[0] - width).max(0),
-            y.min(image[1] - height).max(0),
-            columns,
-            dot,
-        )
+        (0..=NUDGES + 3)
+            .map(|k| {
+                let x = if left {
+                    bounds[0] + k * step
+                } else {
+                    bounds[2] - width - k * step
+                };
+                Tag::new(x.max(bounds[0]), y, columns, dot)
+            })
+            .filter(|tag| tag.right <= bounds[2].max(bounds[0] + width))
+            .collect()
     };
-    let order: Vec<Tag> = (0..=NUDGES + 3).map(slot).collect();
-    let covered = |tag: &Tag| -> i64 { placed.iter().map(|other| tag.overlap(other, gap)).sum() };
-    order
-        .iter()
-        .find(|tag| covered(tag) == 0)
-        .or_else(|| order.iter().min_by_key(|tag| covered(tag)))
-        .copied()
-        .unwrap_or_else(|| Tag::new(0, 0, columns, dot))
+    let covered =
+        |tag: &Tag, gap: i64| -> i64 { placed.iter().map(|other| tag.overlap(other, gap)).sum() };
+    loop {
+        let tags = candidates(dot);
+        let found = [dot, 0]
+            .into_iter()
+            .find_map(|gap| tags.iter().find(|tag| covered(tag, gap) == 0));
+        if let Some(tag) = found {
+            return *tag;
+        }
+        if dot > 1 {
+            dot -= 1;
+            continue;
+        }
+        return tags
+            .iter()
+            .min_by_key(|tag| covered(tag, 0))
+            .copied()
+            .unwrap_or_else(|| Tag::new(bounds[0], bounds[1], columns, dot));
+    }
 }
 
 /// The first slot at glyph scale `dot` that is in the image and covers neither content nor
@@ -964,6 +986,32 @@ mod tests {
         let [_, top, _, bottom] = extent(&changed(&drawn));
         assert_eq!(bottom - top, 36);
         assert!(bottom <= 60);
+    }
+
+    #[test]
+    fn corner_tags_of_adjacent_boxes_stay_inside_their_own_box() {
+        let left_box = Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 64.0,
+            height: 20.0,
+        };
+        let right_box = Bounds {
+            x: 64.0,
+            ..left_box
+        };
+        for scale in [1.0, 2.0] {
+            let marks = [
+                Mark::new("A1000000", left_box).at(TagSpot::TopRight, left_box),
+                Mark::new("B1000000", right_box).at(TagSpot::TopLeft, right_box),
+            ];
+            let drawn = draw_labels(&blank(200, 40), &marks, LabelStyle::Tag, scale).unwrap();
+            let points = changed(&drawn);
+            let [_, _, right, _] = extent(&points);
+            assert!(right <= 128, "a tag drifted to x={right} at scale {scale}");
+            let inside = |lo: i64, hi: i64| points.iter().any(|(x, _)| (lo..hi).contains(x));
+            assert!(inside(0, 64) && inside(64, 128));
+        }
     }
 
     #[test]
