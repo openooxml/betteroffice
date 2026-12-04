@@ -41,6 +41,10 @@ pub enum Error {
     Render(String),
     /// A structured export refused its options.
     Export(docx_edit::structured::ExportFailure),
+    /// A change reference this format cannot resolve to a before and after state.
+    UnsupportedChange(String),
+    /// A batch the document refuses, so it has no after state to render.
+    ChangeRefused(Box<docx_edit::EditRefusal>),
 }
 
 impl fmt::Display for Error {
@@ -86,6 +90,8 @@ impl fmt::Display for Error {
             ),
             Self::Render(error) => formatter.write_str(error),
             Self::Export(failure) => failure.fmt(formatter),
+            Self::UnsupportedChange(message) => formatter.write_str(message),
+            Self::ChangeRefused(refusal) => formatter.write_str(&refusal.failure.message),
         }
     }
 }
@@ -112,7 +118,9 @@ impl std::error::Error for Error {
             | Self::ResourceLimit(_)
             | Self::RenderTooLarge { .. }
             | Self::RenderAreaTooLarge { .. }
-            | Self::Render(_) => None,
+            | Self::Render(_)
+            | Self::UnsupportedChange(_)
+            | Self::ChangeRefused(_) => None,
         }
     }
 }

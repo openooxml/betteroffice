@@ -9,6 +9,8 @@ pub use open_options::OpenOptions;
 
 #[cfg(feature = "raster")]
 mod around;
+#[cfg(feature = "raster")]
+mod change;
 mod document;
 mod error;
 #[cfg(any(feature = "fonts", feature = "raster"))]
@@ -19,6 +21,8 @@ mod types;
 
 #[cfg(feature = "raster")]
 pub use around::{Margin, PageRect, Rect, RenderAround, RenderedArea};
+#[cfg(feature = "raster")]
+pub use change::{ChangeRef, CompareView};
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
@@ -29,6 +33,7 @@ pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
 
+pub use docx_edit::EditRequest;
 pub use docx_edit::content_controls;
 pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,

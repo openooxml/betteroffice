@@ -69,15 +69,15 @@ pub struct RenderedArea {
     pub skipped_effects: BTreeMap<String, usize>,
 }
 
-struct Found {
-    hits: Vec<(PageRect, (f64, f64))>,
-    lists: Vec<(usize, DisplayList)>,
+pub(crate) struct Found {
+    pub(crate) hits: Vec<(PageRect, (f64, f64))>,
+    pub(crate) lists: Vec<(usize, DisplayList)>,
 }
 
 impl Document {
     /// The pages `anchor` lies on and its rectangles on each, in page order.
     pub fn locate(&self, anchor: &Anchor) -> Result<Vec<PageRect>> {
-        let found = self.through_engine(anchor, false, Ok)?;
+        let found = self.through_engine(anchor, false, &|_| Ok(()), Ok)?;
         Ok(found.hits.into_iter().map(|(hit, _)| hit).collect())
     }
 
@@ -87,7 +87,7 @@ impl Document {
         if !request.scale.is_finite() || request.scale <= 0.0 {
             return Err(Error::Render("scale must be finite and positive".into()));
         }
-        self.through_engine(&request.anchor, true, |found| {
+        self.through_engine(&request.anchor, true, &|_| Ok(()), |found| {
             let mut areas = Vec::with_capacity(found.hits.len());
             for ((hit, page_size), (page, list)) in found.hits.iter().zip(&found.lists) {
                 areas.push(self.crop_page(request, hit, *page_size, *page, list)?);
@@ -96,7 +96,7 @@ impl Document {
         })
     }
 
-    fn crop_page(
+    pub(crate) fn crop_page(
         &self,
         request: &RenderAround,
         hit: &PageRect,
@@ -158,10 +158,11 @@ impl Document {
 
     /// Lays the document out the way [`Document::render_png`] does, finds `anchor` among the page
     /// fragments, and, when `with_lists`, builds the display list of each page it lies on.
-    fn through_engine<R>(
+    pub(crate) fn through_engine<R>(
         &self,
         anchor: &Anchor,
         with_lists: bool,
+        prepare: &dyn Fn(&docx_edit::EngineSession) -> Result<()>,
         finish: impl FnOnce(Found) -> Result<R>,
     ) -> Result<R> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
@@ -176,6 +177,7 @@ impl Document {
                     self.source_depth,
                 )
                 .map_err(render_error)?;
+                prepare(&engine)?;
                 let found = self.seeded_display_list(&engine, &package, |request, chains| {
                     engine
                         .layout_document_with_regions_retained(request)
@@ -202,6 +204,7 @@ impl Document {
                 let engine = docx_edit::EngineSession::new(1);
                 docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                     .map_err(render_error)?;
+                prepare(&engine)?;
                 let found = self.seeded_display_list(&engine, &package, |request, chains| {
                     engine
                         .layout_document_with_regions_retained(request)
@@ -308,7 +311,7 @@ fn find(
     Ok(Some(Found { hits, lists }))
 }
 
-fn union(rects: &[Rect]) -> Rect {
+pub(crate) fn union(rects: &[Rect]) -> Rect {
     let left = rects
         .iter()
         .map(|rect| rect.x)
