@@ -1580,10 +1580,10 @@ fn paragraph_content_eq(left: &ParagraphSnapshot, right: &ParagraphSnapshot) -> 
     left.id.clear();
     right.id.clear();
     match (&left.preserved_xml, &right.preserved_xml) {
-        (Some(xml), None) if modeled_paragraph_template(xml, &left).is_some() => {
+        (Some(xml), None) if modeled_paragraph_template(xml) => {
             left.preserved_xml = None;
         }
-        (None, Some(xml)) if modeled_paragraph_template(xml, &right).is_some() => {
+        (None, Some(xml)) if modeled_paragraph_template(xml) => {
             right.preserved_xml = None;
         }
         _ => {}
@@ -1591,49 +1591,21 @@ fn paragraph_content_eq(left: &ParagraphSnapshot, right: &ParagraphSnapshot) -> 
     left == right
 }
 
-fn modeled_paragraph_template(xml: &str, paragraph: &ParagraphSnapshot) -> Option<()> {
+fn modeled_paragraph_template(xml: &str) -> bool {
     const XML_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
-    let properties = xml
-        .strip_prefix("<a:p>")?
-        .strip_suffix("</a:p>")?
-        .trim_matches(XML_SPACE);
-    let end = xml_tag_end(properties, 0)?;
-    let tag = properties[..end].strip_prefix("<a:pPr")?;
-    let tail = properties[end + 1..].trim_matches(XML_SPACE);
-    let mut attributes = match (tag.strip_suffix('/'), tail) {
-        (Some(attributes), "") => attributes,
-        (None, "</a:pPr>") => tag,
-        _ => return None,
-    };
-    let mut alignment_seen = false;
-    let mut level_seen = false;
-    while !attributes.is_empty() {
-        let trimmed = attributes.trim_start_matches(XML_SPACE);
-        if trimmed.len() == attributes.len() {
-            return None;
-        }
-        if trimmed.is_empty() {
-            break;
-        }
-        let (name, value) = trimmed.split_once('=')?;
-        let value = value.trim_start_matches(XML_SPACE);
-        let quote = value.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
-        let (value, rest) = value[1..].split_once(quote)?;
-        if value.contains(['&', '<']) {
-            return None;
-        }
-        match name.trim_end_matches(XML_SPACE) {
-            "algn" if !alignment_seen && Some(value) == paragraph.alignment.as_deref() => {
-                alignment_seen = true;
-            }
-            "lvl" if !level_seen && value.parse::<u32>() == Ok(paragraph.level) => {
-                level_seen = true;
-            }
-            _ => return None,
-        }
-        attributes = rest;
+    if xml == "<a:p/>" {
+        return true;
     }
-    Some(())
+    let Some(properties) = xml
+        .strip_prefix("<a:p>")
+        .and_then(|xml| xml.strip_suffix("</a:p>"))
+    else {
+        return false;
+    };
+    let properties = properties.trim_matches(XML_SPACE);
+    properties.is_empty()
+        || element_range(properties, "a:pPr", 0)
+            .is_ok_and(|range| range == Some((0, properties.len())))
 }
 
 fn source_shape_block<'a>(xml: &'a str, source_id: u32, path: &str) -> Result<&'a str> {
@@ -1960,7 +1932,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paragraph_content_accepts_only_matching_modeled_templates_in_place_of_none() {
+    fn paragraph_content_accepts_only_properties_templates_in_place_of_none() {
         let reopened = ParagraphSnapshot {
             alignment: Some("ctr".into()),
             ..ParagraphSnapshot::default()
@@ -1968,23 +1940,41 @@ mod tests {
         let mut edited = reopened.clone();
         let template = r#"<a:p><a:pPr algn="ctr" lvl="0"/></a:p>"#;
         let expanded = r#"<a:p><a:pPr algn="ctr" lvl="0"></a:pPr></a:p>"#;
-        for xml in [template, expanded, "<a:p><a:pPr/></a:p>"] {
+        for xml in [
+            "<a:p/>",
+            "<a:p></a:p>",
+            template,
+            expanded,
+            r#"<a:p> <a:pPr marL="1000"><a:buChar char="•"/></a:pPr> </a:p>"#,
+        ] {
             edited.preserved_xml = Some(xml.into());
             assert!(paragraph_content_eq(&edited, &reopened), "{xml}");
             assert!(paragraph_content_eq(&reopened, &edited), "{xml}");
         }
         for xml in [
-            r#"<a:p><a:pPr algn="ctr" lvl="0" marL="1000"/></a:p>"#,
-            r#"<a:p><a:pPr algn="ctr"><a:buNone/></a:pPr></a:p>"#,
-            r#"<a:p><a:pPr algn="ctr"/><a:endParaRPr/></a:p>"#,
-            r#"<a:p><a:pPr algn="l" lvl="0"/></a:p>"#,
-            r#"<a:p><a:pPr algn="ctr" lvl="1"/></a:p>"#,
-            r#"<a:p><a:pPr algn="ctr" lvl="bogus"/></a:p>"#,
+            "<a:p><a:pPr></a:pPr><a:r><a:t>Text</a:t></a:r></a:p>",
+            "<a:p><a:pPr/><a:fld/></a:p>",
+            "<a:p><a:pPr/><a:br/></a:p>",
+            "<a:p><a:pPr/><a:endParaRPr/></a:p>",
+            "<a:p><a:pPr></a:pPr><a:pPr></a:pPr></a:p>",
+            "<a:p>Text<a:pPr/></a:p>",
+            "<a:p><a:pPr/>Text</a:p>",
+            "<a:p><b:pPr/></a:p>",
         ] {
             edited.preserved_xml = Some(xml.into());
             assert!(!paragraph_content_eq(&edited, &reopened), "{xml}");
         }
         edited.preserved_xml = Some(template.into());
+        let different_alignment = ParagraphSnapshot {
+            alignment: Some("l".into()),
+            ..reopened.clone()
+        };
+        let different_level = ParagraphSnapshot {
+            level: 1,
+            ..reopened.clone()
+        };
+        assert!(!paragraph_content_eq(&edited, &different_alignment));
+        assert!(!paragraph_content_eq(&edited, &different_level));
         let mut with_expanded_template = reopened;
         with_expanded_template.preserved_xml = Some(expanded.into());
         assert!(!paragraph_content_eq(&edited, &with_expanded_template));
