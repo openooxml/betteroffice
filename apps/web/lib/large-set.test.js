@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { parseLargeSet } from "../../../shared/large-set.ts";
 import { GET } from "../app/api/charts/benchmarks-large.svg/route.ts";
 import { largeSetFidelity } from "./fidelity.ts";
 
@@ -30,6 +31,7 @@ const formats = {
   },
 };
 const fixture = { schema_version: 1, commit, source_sha: null, run_kind: "private", run_url: runUrl, run_attempt: "2", run_date: "2026-03-04", formats };
+const summary = (value = fixture) => JSON.stringify(parseLargeSet(value));
 
 function requestLargeSet(value) {
   const saved = process.env.BETTEROFFICE_LARGE_SET;
@@ -43,7 +45,7 @@ function requestLargeSet(value) {
 }
 
 test("draws the measured commit and LibreOffice aggregates with their caption and run attempt", async () => {
-  const response = requestLargeSet(JSON.stringify(fixture));
+  const response = requestLargeSet(summary());
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("image/svg+xml");
   const svg = await response.text();
@@ -67,32 +69,42 @@ test("draws the measured commit and LibreOffice aggregates with their caption an
   expect(svg).not.toContain("Scored/total");
   expect(svg).toContain('Large set: DOCX 30, PPTX 16, XLSX 47 documents · commit abcd1234 · <a');
   expect(svg).toContain(`href="${runUrl}/attempts/2" text-decoration="underline">run 12345</a>`);
-  expect(largeSetFidelity(JSON.stringify(fixture)).runDate).toBe("2026-03-04");
+  expect(largeSetFidelity(summary()).runDate).toBe("2026-03-04");
 });
 
-test("captions only the supplied formats and accepts an optional run link and attempt", async () => {
-  const partial = { ...fixture, formats: { docx: formats.docx }, run_attempt: undefined };
-  const response = requestLargeSet(JSON.stringify(partial));
+test("captions all three formats and accepts an optional run link and attempt", async () => {
+  const withoutAttempt = { ...fixture, run_attempt: undefined };
+  const response = requestLargeSet(summary(withoutAttempt));
   const svg = await response.text();
-  expect(svg).toContain("Large set: DOCX 30 documents · commit abcd1234");
-  expect(svg).not.toContain("PPTX");
-  expect(svg).not.toContain("XLSX");
+  expect(svg).toContain("Large set: DOCX 30, PPTX 16, XLSX 47 documents · commit abcd1234");
   expect(svg).toContain(`href="${runUrl}"`);
-  expect(largeSetFidelity(JSON.stringify({ ...partial, run_url: undefined })).runUrl).toBeNull();
+  expect(largeSetFidelity(summary({ ...withoutAttempt, run_url: undefined })).runUrl).toBeNull();
 });
 
-test("rejects empty, malformed, missing-field and wrong-type data and serves an empty 404", () => {
+test("rejects empty, malformed and invalid serialized summaries and serves an empty 404", () => {
+  const valid = JSON.parse(summary());
+  const [docx, ...others] = valid.formats;
   for (const value of [
     "",
     "{",
-    JSON.stringify({ ...fixture, run_date: undefined }),
-    JSON.stringify({ ...fixture, formats: { docx: { ...formats.docx, samples: "30" } } }),
-    JSON.stringify({ ...fixture, formats: { docx: { ...formats.docx, timing: { channels: { commit: {} } } } } }),
-    JSON.stringify({ ...fixture, run_attempt: 2 }),
+    JSON.stringify({ ...valid, runDate: undefined }),
+    JSON.stringify({ ...valid, formats: [{ ...docx, samples: "30" }, ...others] }),
+    JSON.stringify({ ...valid, formats: [{ ...docx, meanMs: { commit: {} } }, ...others] }),
+    JSON.stringify({ ...valid, runId: 12345 }),
   ]) {
     expect(largeSetFidelity(value)).toBeNull();
     const response = requestLargeSet(value);
     expect(response.status).toBe(404);
     expect(response.body).toBeNull();
   }
+});
+
+test("draws the missing marker for every LibreOffice metric when its version is absent", async () => {
+  const xlsx = { ...formats.xlsx, libreoffice_version: null };
+  const response = requestLargeSet(summary({ ...fixture, formats: { ...formats, xlsx } }));
+  expect(response.status).toBe(200);
+  const svg = await response.text();
+  const groups = [...svg.matchAll(/<g data-row="xlsx:[^"]+">.*?<\/g>/g)];
+  expect(groups).toHaveLength(3);
+  for (const [group] of groups) expect(group).toContain(">—<");
 });

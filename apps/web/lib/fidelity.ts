@@ -1,4 +1,4 @@
-import { parseLargeSet } from "../../../shared/large-set";
+import { largeSetRows, parseLargeSetSummary } from "../../../shared/large-set";
 
 // the benchmark summary the Benchmarks action writes into the repository README;
 // values stay the exact strings it published and are only parsed to size chart bars
@@ -49,15 +49,15 @@ export function largeSetFidelity(value = process.env.BETTEROFFICE_LARGE_SET ?? "
   } catch {
     return null;
   }
-  const summary = parseLargeSet(data);
+  const summary = parseLargeSetSummary(data);
   if (!summary) return null;
   const { commit, commitUrl, runDate, runId, runUrl } = summary;
-  const formats: FidelityFormat[] = summary.formats.map(({ format, libreoffice, rows }) => ({
-    format,
+  const formats: FidelityFormat[] = summary.formats.map((entry) => ({
+    format: entry.format,
     commit,
     commitUrl,
-    libreoffice: libreoffice ?? "",
-    rows: rows.filter((row) => row.label !== "Scored/total"),
+    libreoffice: entry.libreoffice ?? "",
+    rows: largeSetRows(entry).filter((row) => row.label !== "Scored/total"),
   }));
   const documents = summary.formats.map(({ format, samples }) => ({ format, count: samples }));
   return { formats, documents, commit, runDate, runId, runUrl };

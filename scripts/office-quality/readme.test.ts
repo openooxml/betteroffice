@@ -543,6 +543,12 @@ test('the repository README large set block matches its committed aggregate', as
   assertFreshLargeSet(readme, stored);
 });
 
+test('the large chart instructions explain when to redeploy', async () => {
+  const readme = await readFile(new URL('README.md', import.meta.url), 'utf8');
+  const instructions = readme.split('\n').find((line) => line.includes('to embed it in the README'));
+  expect(instructions).toMatch(/last \*\*Deploy\*\*.*redeploy.*\*\*Benchmarks\*\*.*`large-set\.json`.*`large_chart` is on/);
+});
+
 function later() {
   const input = report();
   input.commit = 'b'.repeat(40);

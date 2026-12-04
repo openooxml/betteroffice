@@ -180,8 +180,8 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
         const ours = quantity(row.ours);
         const theirs = quantity(row.theirs);
         const better = lowerIsBetter(row.label) ? "lower" : "higher";
-        const fixed = better === "higher" && ours !== null && theirs !== null && ours <= 1 && theirs <= 1;
-        const full = fixed ? 1 : Math.max(ours ?? 0, theirs ?? 0);
+        const largest = Math.max(ours ?? 0, theirs ?? 0);
+        const full = better === "higher" && largest <= 1 ? 1 : largest;
         const share = (value: number | null) => (value === null ? null : full > 0 ? value / full : 0);
         return {
           format: f.format,
