@@ -341,3 +341,39 @@ fn a_slide_and_shape_location_anchors_an_edit_target() {
         EditFailureCode::Unsupported
     );
 }
+
+#[test]
+fn a_read_after_an_edit_shows_the_edit() {
+    let deck = Presentation::open(DECK).unwrap();
+    let text = |deck: &Presentation| {
+        deck.read(&ReadRange {
+            budget: Budget::Chars(1 << 20),
+            ..ReadRange::default()
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let before = text(&deck);
+    let found = deck
+        .find(&FindQuery::<FindScope>::new("e"))
+        .unwrap()
+        .unwrap();
+    let PptxAnchor::Range(range) = &found.matches[0].anchor else {
+        panic!("a match is a range anchor");
+    };
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": deck.version().as_str(),
+        "steps": [{
+            "op": "replaceText",
+            "target": { "kind": "range", "slideId": range.slide_id, "shapeId": range.shape_id,
+                "storyId": range.story_id, "start": range.start, "end": range.end },
+            "text": "<<edited>>",
+        }],
+    }))
+    .unwrap();
+    deck.apply_edits(&request).unwrap().unwrap();
+    let after = text(&deck);
+    assert!(!before.content.contains("<<edited>>"));
+    assert!(after.content.contains("<<edited>>"));
+    assert_eq!(after.version, deck.version());
+}

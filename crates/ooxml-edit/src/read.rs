@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -203,6 +204,39 @@ impl<A: Clone> ReadSource<A> {
         );
         page.truncated |= self.cut && to_end && page.next.is_none();
         page
+    }
+}
+
+/// The last [`ReadSource`] built, so following `next` does not rebuild it.
+#[derive(Debug)]
+pub struct ReadCache<A>(Mutex<Option<Arc<ReadSource<A>>>>);
+
+impl<A> Default for ReadCache<A> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<A> ReadCache<A> {
+    /// The cached source of `version` in `format`, else the one `build` returns, cached.
+    pub fn get_or_build<E>(
+        &self,
+        version: &DocumentVersion,
+        format: ReadFormat,
+        build: impl FnOnce() -> Result<ReadSource<A>, E>,
+    ) -> Result<Arc<ReadSource<A>>, E> {
+        let cached = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|source| source.version == *version && source.format == format);
+        if let Some(source) = cached {
+            return Ok(source);
+        }
+        let source = Arc::new(build()?);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(source.clone());
+        Ok(source)
     }
 }
 
@@ -562,6 +596,31 @@ mod tests {
         assert_eq!((bounded.next, bounded.truncated), (None, false));
         let whole = source(&["a", "b", "c"], false).page(2..3, Budget::Chars(2));
         assert_eq!((whole.next, whole.truncated), (None, false));
+    }
+
+    #[test]
+    fn the_cache_rebuilds_only_for_another_version_or_format() {
+        let cache = ReadCache::default();
+        let mut builds = 0;
+        let mut read = |version: &str, format| {
+            cache
+                .get_or_build::<()>(&DocumentVersion::from(version), format, || {
+                    builds += 1;
+                    Ok(ReadSource {
+                        version: DocumentVersion::from(version),
+                        format,
+                        pieces: pieces(&["a"]),
+                        cut: false,
+                    })
+                })
+                .unwrap()
+        };
+        read("v1", ReadFormat::Text);
+        read("v1", ReadFormat::Text);
+        read("v1", ReadFormat::Markdown);
+        read("v2", ReadFormat::Markdown);
+        read("v2", ReadFormat::Markdown);
+        assert_eq!(builds, 3);
     }
 
     #[test]

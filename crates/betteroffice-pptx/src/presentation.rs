@@ -54,6 +54,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 
 pub struct Presentation {
     session: DeckSession,
+    pub(crate) read_cache: ooxml_edit::ReadCache<pptx_edit::structured::PptxAnchor>,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -198,6 +199,7 @@ impl Presentation {
         session.set_collaborative()?;
         let presentation = Self {
             session,
+            read_cache: ooxml_edit::ReadCache::default(),
             renderer: Mutex::new(SlideRenderer::new()),
             #[cfg(feature = "fonts")]
             font_manager: FontManager::new(
@@ -243,6 +245,7 @@ impl Presentation {
         let session = DeckSession::from_package_with_source(package, bytes, client_id)?;
         let presentation = Self {
             session,
+            read_cache: ooxml_edit::ReadCache::default(),
             renderer: Mutex::new(SlideRenderer::new()),
             #[cfg(feature = "fonts")]
             font_manager: FontManager::new(

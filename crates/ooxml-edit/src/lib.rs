@@ -13,8 +13,8 @@ pub use read::{
     Budget, CHARS_PER_TOKEN, CONTEXT_CHARS, DEFAULT_FIND_LIMIT, DEFAULT_OUTLINE_LIMIT,
     DEFAULT_READ_CHARS, FindQuery, FindResult, Found, Frame, Location, MAX_FIND_LIMIT,
     MAX_OUTLINE_LIMIT, Outline, OutlineEntry, OutlineKind, OutlineOptions, Piece, ReadAnchor,
-    ReadFormat, ReadRange, ReadResult, ReadSource, TextMatcher, context_around, read_pieces,
-    utf16_offset,
+    ReadCache, ReadFormat, ReadRange, ReadResult, ReadSource, TextMatcher, context_around,
+    read_pieces, utf16_offset,
 };
 pub use version::{
     DocumentVersion, EditHistory, EditSource, TargetEdge, mint_nonce, version_token,

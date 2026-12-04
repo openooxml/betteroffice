@@ -503,3 +503,41 @@ fn blocks_that_share_or_lack_an_anchor_are_read_once_with_their_neighbour() {
     }
     assert_eq!(read, blocks);
 }
+
+#[test]
+fn a_read_after_an_edit_shows_the_edit() {
+    let mut document = Document::open(&package()).unwrap();
+    let first = document
+        .read(&ReadRange {
+            budget: Budget::Chars(1),
+            ..ReadRange::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.content, "Chapter 1\n");
+    let chapter = document
+        .find(&FindQuery::<SearchScope>::new("Chapter"))
+        .unwrap()
+        .unwrap();
+    let range = chapter.matches[0].anchor.clone();
+    let request = EditRequest::from_json(
+        &json!({
+            "expectVersion": document.version().as_str(),
+            "steps": [replace_step(&range, "Part")],
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .unwrap();
+    document.apply_edits(&request).unwrap().unwrap();
+    let again = document
+        .read(&ReadRange {
+            budget: Budget::Chars(1),
+            ..ReadRange::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.content, "Part 1\n");
+    assert_eq!(again.version, document.version());
+    assert_ne!(again.version, first.version);
+}

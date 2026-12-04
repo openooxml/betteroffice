@@ -79,7 +79,11 @@ impl Document {
     /// at `request.to`, at most `request.budget` unless one unit is larger, which is then
     /// returned whole. `next` continues the read. Anchors address the current version.
     pub fn read(&self, request: &ReadRange<Anchor>) -> Result<Refused<ReadResult<Anchor>>> {
-        let source = self.read_source(request.format, &read_export())?;
+        let source = self
+            .read_cache
+            .get_or_build(&self.version(), request.format, || {
+                self.read_source(request.format, &read_export())
+            })?;
         let Some(range) = self.bounds(&source.pieces, request) else {
             return Ok(Err(self.bad_anchor(request)));
         };
@@ -597,6 +601,38 @@ mod tests {
             .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
             .collect();
         Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn following_pages_reuse_the_read_source_of_the_version() {
+        let mut document = document(3);
+        let read = |document: &Document, format| {
+            document
+                .read(&ReadRange {
+                    format,
+                    ..ReadRange::default()
+                })
+                .unwrap()
+                .unwrap()
+        };
+        read(&document, ReadFormat::Markdown);
+        let cached = document.read_cache.get_or_build::<()>(
+            &document.version(),
+            ReadFormat::Markdown,
+            || panic!("the source of this version is cached"),
+        );
+        assert!(cached.is_ok());
+
+        document.model_mut();
+        let rebuilt = std::cell::Cell::new(false);
+        document
+            .read_cache
+            .get_or_build::<()>(&document.version(), ReadFormat::Markdown, || {
+                rebuilt.set(true);
+                Err(())
+            })
+            .unwrap_err();
+        assert!(rebuilt.get());
     }
 
     #[test]

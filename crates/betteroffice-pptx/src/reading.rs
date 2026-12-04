@@ -75,9 +75,19 @@ impl Presentation {
     /// returned whole. Slides, notes and tables are read in shape-tree order; hidden slides are
     /// included, hidden shapes are not. Anchors address the current version.
     pub fn read(&self, request: &ReadRange<PptxAnchor>) -> Result<Refused<ReadResult<PptxAnchor>>> {
-        let source = match self.read_source(request.format, &read_export())? {
+        let built = self
+            .read_cache
+            .get_or_build(&self.version(), request.format, || {
+                match self.read_source(request.format, &read_export()) {
+                    Ok(Ok(source)) => Ok(source),
+                    Ok(Err(refusal)) => Err(Ok(refusal)),
+                    Err(error) => Err(Err(error)),
+                }
+            });
+        let source = match built {
             Ok(source) => source,
-            Err(refusal) => return Ok(Err(refusal)),
+            Err(Ok(refusal)) => return Ok(Err(refusal)),
+            Err(Err(error)) => return Err(error),
         };
         let pieces = &source.pieces;
         let locate = |anchor: &PptxAnchor| {
@@ -491,6 +501,18 @@ mod tests {
     use super::*;
 
     const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+
+    #[test]
+    fn following_pages_reuse_the_read_source_of_the_version() {
+        let deck = Presentation::open(DECK).unwrap();
+        deck.read(&ReadRange::default()).unwrap().unwrap();
+        let cached = deck
+            .read_cache
+            .get_or_build::<()>(&deck.version(), ReadFormat::Text, || {
+                panic!("the source of this version is cached")
+            });
+        assert!(cached.is_ok());
+    }
 
     #[test]
     fn reads_an_export_limit_cut_short_end_truncated() {
