@@ -355,6 +355,7 @@ dependencies = [
  "simplecss",
  "svgtypes",
  "tiny-skia",
+ "unicode-segmentation",
 ]
 
 [[package]]

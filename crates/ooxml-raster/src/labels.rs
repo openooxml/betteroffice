@@ -1,6 +1,7 @@
 //! Short id tags and outlines drawn over a rendered PNG, and the regions they stand for.
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A rectangle in image pixels from the top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -126,13 +127,17 @@ pub fn smallest_at<A>(regions: &[Region<A>], x: f32, y: f32) -> Option<&Region<A
 }
 
 /// The word around the caret at UTF-16 offset `at` of `text`, or the empty range at `at` when no
-/// word touches it.
+/// word touches it. A visible character with its combining marks never splits.
 pub fn word_span(text: &str, at: u32) -> (u32, u32) {
     let mut units = 0u32;
     let mut chars: Vec<(u32, u32, bool)> = Vec::new();
-    for ch in text.chars() {
-        let len = ch.len_utf16() as u32;
-        chars.push((units, units + len, ch.is_alphanumeric() || ch == '_'));
+    for cluster in text.graphemes(true) {
+        let len = cluster.encode_utf16().count() as u32;
+        let word = cluster
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        chars.push((units, units + len, word));
         units += len;
     }
     let word = |index: usize| chars.get(index).is_some_and(|ch| ch.2);
@@ -939,6 +944,15 @@ mod tests {
         assert_eq!(smallest_at(&regions, 6.0, 6.0).unwrap().label, "big");
         assert!(smallest_at(&regions, 11.0, 1.0).is_none());
         assert!(smallest_at(&regions, f32::NAN, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_word_keeps_its_combining_marks() {
+        let text = "caf\u{65}\u{301} ok";
+        assert_eq!(word_span(text, 1), (0, 5));
+        assert_eq!(word_span(text, 4), (0, 5));
+        assert_eq!(word_span(text, 5), (0, 5));
+        assert_eq!(word_span(text, 6), (6, 8));
     }
 
     #[test]
