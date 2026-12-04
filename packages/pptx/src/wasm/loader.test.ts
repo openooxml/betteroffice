@@ -1196,6 +1196,19 @@ test('openPresentation reads a font face bytes getter once', () => {
   expect(reads).toBe(1);
 });
 
+test('an object posing as a buffer by its tag is named, not read as bytes', () => {
+  const bytes = { [Symbol.toStringTag]: 'ArrayBuffer', length: 4 };
+  const open = () => openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes } as unknown as PptxFontFace] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('openPresentation accepts a font buffer whose tag was changed', () => {
+  const buffer = new Uint8Array(fontBytes).buffer;
+  Object.defineProperty(buffer, Symbol.toStringTag, { value: 'TaggedBuffer' });
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes: buffer as unknown as Uint8Array }] }).dispose();
+});
+
 test('Selawik mixed scripts draw through coverage and CJK fallbacks without missing glyphs', async () => {
   const provider = createFontProvider();
   const selawik = new Uint8Array(await provider.resolve('Segoe UI', false, false)!());
