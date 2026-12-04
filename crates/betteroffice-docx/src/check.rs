@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use docx_edit::structured::Anchor;
-use docx_layout::display_list::{DocAttrs, Primitive};
+use docx_layout::display_list::{DisplayPage, DocAttrs, Primitive};
 use docx_layout::skipped_effects::Region;
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
 use serde_json::Value;
@@ -91,6 +91,16 @@ impl Document {
         }
         for (index, page) in display_list.pages.iter().enumerate() {
             let number_of_page = index as u32 + 1;
+            if let Some(layout_page) = layout_pages.get(index) {
+                image_problems(
+                    page,
+                    content_width_of(layout_page),
+                    number_of_page,
+                    tolerance,
+                    &mut problems,
+                    &mut units,
+                );
+            }
             let rendered = docx_parse::nesting::with_nesting_stack(depth, || {
                 self.render_display_list_png(&display_list, index)
             })?;
@@ -177,6 +187,63 @@ fn field(value: &Value, key: &str) -> f32 {
     value[key].as_f64().unwrap_or_default() as f32
 }
 
+fn content_width_of(page: &Value) -> f32 {
+    field(&page["size"], "w") - field(&page["margins"], "left") - field(&page["margins"], "right")
+}
+
+fn image_problems(
+    page: &DisplayPage,
+    content_width: f32,
+    number_of_page: u32,
+    tolerance: f32,
+    out: &mut Vec<Problem>,
+    units: &mut BTreeMap<String, u64>,
+) {
+    for primitive in &page.primitives {
+        let Primitive::Image(image) = primitive else {
+            continue;
+        };
+        let Some(para_id) = &image.attrs.para_id else {
+            continue;
+        };
+        let number = |value: &serde_json::Number| value.as_f64().unwrap_or_default() as f32;
+        let (x, y, width, height) = (
+            number(&image.x),
+            number(&image.y),
+            number(&image.w),
+            number(&image.h),
+        );
+        let width_hash = hash_of(width.round() as i64);
+        units
+            .entry(para_id.clone())
+            .and_modify(|hash| *hash = hash_of((*hash, width_hash)))
+            .or_insert(width_hash);
+        let anchor = paragraph_anchor(&image.attrs);
+        if width > content_width + tolerance
+            && !out.iter().any(|problem| {
+                problem.kind == ProblemKind::ImageWiderThanPage
+                    && problem.anchor == anchor
+                    && problem.page == Some(number_of_page)
+            })
+        {
+            out.push(
+                Problem::new(
+                    ProblemKind::ImageWiderThanPage,
+                    anchor,
+                    Severity::Warning,
+                    format!(
+                        "image is {:.0} pt wide, the text area is {:.0} pt",
+                        width * PX_TO_PT,
+                        content_width * PX_TO_PT
+                    ),
+                )
+                .page(number_of_page)
+                .bounds(bounds_pt(x, y, width, height)),
+            );
+        }
+    }
+}
+
 fn fragment_problems(
     page: &Value,
     number_of_page: u32,
@@ -186,8 +253,7 @@ fn fragment_problems(
     units: &mut BTreeMap<String, u64>,
 ) {
     let page_width = field(&page["size"], "w");
-    let content_width =
-        page_width - field(&page["margins"], "left") - field(&page["margins"], "right");
+    let content_width = content_width_of(page);
     let Some(fragments) = page["fragments"].as_array() else {
         return;
     };

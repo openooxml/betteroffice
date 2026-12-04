@@ -5,6 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use betteroffice_docx::{BlockContent, CheckError, CheckScope, Document, Error, ProblemKind};
+use docx_edit::structured::Anchor;
 use docx_parse::formatting::TableMeasurement;
 
 const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
@@ -104,4 +105,80 @@ fn a_document_that_grows_a_page_reports_the_page_count() {
         .expect("page count change");
     assert_eq!(changed.0, 1);
     assert!(changed.1 > 1);
+}
+
+fn png_bytes() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 2, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[200; 12])
+        .unwrap();
+    out
+}
+
+fn with_inline_picture(width_emu: u32) -> Vec<u8> {
+    let package = common::with_part(
+        &common::sample_docx(),
+        "word/_rels/document.xml.rels",
+        |xml| {
+            xml.replace(
+            "</Relationships>",
+            "<Relationship Id=\"rIdImage\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/></Relationships>",
+        )
+        },
+    );
+    let mut parts = ooxml_opc::unzip_parts(&package).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "word/media/image1.png" {
+            *bytes = png_bytes();
+        }
+    }
+    let package = ooxml_opc::rezip_parts(&parts).unwrap();
+    common::with_document_xml(&package, |xml| {
+        let picture = format!(
+            "<w:p w14:paraId=\"66666666\"><w:r><w:drawing><wp:inline><wp:extent cx=\"{width_emu}\" cy=\"914400\"/><wp:docPr id=\"7\" name=\"Picture 7\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"7\" name=\"p\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdImage\"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:sectPr>"
+        );
+        xml.replace("<w:sectPr>", &picture).replacen(
+            "xmlns:r=",
+            "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:r=",
+            1,
+        )
+    })
+}
+
+fn wide_pictures(bytes: &[u8]) -> Vec<betteroffice_docx::Problem> {
+    open(bytes)
+        .check(CheckScope::All)
+        .unwrap()
+        .into_iter()
+        .filter(|problem| problem.kind == ProblemKind::ImageWiderThanPage)
+        .collect()
+}
+
+#[test]
+fn an_inline_picture_wider_than_the_text_area_is_reported_on_its_paragraph() {
+    let found = wide_pictures(&with_inline_picture(7 * 914_400));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].anchor,
+        Anchor::Paragraph {
+            story: "body".to_owned(),
+            para_id: "66666666".to_owned(),
+        }
+    );
+    assert_eq!(found[0].page, Some(1));
+    assert!(
+        found[0].detail.contains("text area is 468 pt"),
+        "{}",
+        found[0].detail
+    );
+}
+
+#[test]
+fn an_inline_picture_inside_the_text_area_is_not_reported() {
+    assert!(wide_pictures(&with_inline_picture(914_400)).is_empty());
 }
