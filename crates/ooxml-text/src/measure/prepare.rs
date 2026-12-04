@@ -75,7 +75,7 @@ impl TextContent {
             content.only_plain_spaces &= ch == ' ';
             match ch {
                 ' ' => {}
-                '\u{a0}' => content.has_nbsp = true,
+                '\u{a0}' | '\u{2007}' | '\u{202f}' => content.has_nbsp = true,
                 ch if ch.is_whitespace() => content.has_other_whitespace = true,
                 ch if needs_glyph(ch) => content.has_visible_text = true,
                 _ => {}
@@ -205,7 +205,6 @@ pub(super) struct PreparedTab {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreparedField {
     pub width: f32,
-    pub(super) content: Option<TextContent>,
     /// Points, for line-metrics bookkeeping.
     pub font_size_pt: f32,
     /// Head of the run's fallback chain (metrics source).
@@ -368,7 +367,6 @@ fn prepare_runs_inner(
             "horizontalRule" => {
                 let mut rule = prepare_field_run(store, input, run, object_level)?;
                 rule.width = validate_image_dim(run.width.unwrap_or(0.0), "run.width")?;
-                rule.content = None;
                 prepared.push(PreparedRun::Field(rule));
             }
             "field" => prepared.push(PreparedRun::Field(prepare_field_run(
@@ -857,7 +855,6 @@ fn prepare_field_run(
     )?;
     Ok(PreparedField {
         width,
-        content: Some(TextContent::from_chars(fallback.chars())),
         font_size_pt: base_size_pt,
         metrics_font: chain[0],
         baseline_shift_px: 0.0,

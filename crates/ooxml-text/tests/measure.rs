@@ -720,12 +720,24 @@ fn wrapped_text_run_only_grows_lines_containing_its_visible_text() {
 }
 
 #[test]
-fn visible_field_result_keeps_its_metrics_beside_tall_plain_spaces() {
+fn page_field_with_space_result_keeps_its_tall_metrics() {
     let runs = json!([
-        { "kind": "field", "fallback": "1" },
-        { "kind": "text", "text": " ", "fontSize": 20.0 }
+        { "kind": "text", "text": "0" },
+        { "kind": "field", "fieldType": "PAGE", "fallback": " ", "fontSize": 20.0 }
     ]);
-    assert_visible_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+}
+
+#[test]
+fn field_on_line_keeps_tall_plain_space_metrics() {
+    for fallback in ["1", ""] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "field", "fieldType": "PAGE", "fallback": fallback },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
 }
 
 #[test]
@@ -792,13 +804,15 @@ fn tab_on_line_keeps_tall_plain_space_metrics() {
 
 #[test]
 fn nbsp_on_line_keeps_tall_plain_space_metrics() {
-    for font_size in [12.0, 16.0] {
-        let runs = json!([
-            { "kind": "text", "text": "0" },
-            { "kind": "text", "text": "\u{a0}", "fontSize": font_size },
-            { "kind": "text", "text": " ", "fontSize": 20.0 }
-        ]);
-        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    for space in ["\u{a0}", "\u{2007}", "\u{202f}"] {
+        for font_size in [12.0, 16.0] {
+            let runs = json!([
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": space, "fontSize": font_size },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]);
+            assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+        }
     }
 }
 

@@ -120,7 +120,8 @@ struct LineState {
     max_font_size_pt: f32,
     max_font: Option<FontId>,
     font_extents: FontExtents,
-    has_plain_space_start: bool,
+    max_plain_space_start_size_pt: f32,
+    max_visible_size_pt: f32,
     /// Tallest inline-image footprint on the line.
     max_image_height_px: f32,
     math_ascent_px: f32,
@@ -293,7 +294,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             max_font_size_pt: p.default_font_size_pt,
             max_font: None,
             font_extents: FontExtents::default(),
-            has_plain_space_start: false,
+            max_plain_space_start_size_pt: 0.0,
+            max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
@@ -494,8 +496,6 @@ impl Filler<'_> {
             self.start_new_line(ri, 0)?;
         }
         self.update_max_font(f.font_size_pt, f.metrics_font, f.baseline_shift_px);
-        self.cur.has_plain_space_start |=
-            f.content.is_some_and(|content| content.only_plain_spaces);
         self.record_atomic(ri, 0, 1, f.width, f.bidi_level);
         self.cur.width += f.width;
         self.cur.tail_run = ri;
@@ -799,17 +799,23 @@ impl Filler<'_> {
     }
 
     fn record_text_clusters(&mut self, run_index: u32, chars: &[CharAdv], spacing: f32) {
-        if !self.cur.has_plain_space_start
-            && chars.first().is_some_and(|c| c.content.only_plain_spaces)
+        // Plain spaces within one run share a font size.
+        if let Some(first) = chars.first()
+            && first.content.only_plain_spaces
             && self
                 .cur
                 .contributions
                 .last()
                 .is_none_or(|part| part.run_index != run_index)
         {
-            self.cur.has_plain_space_start = true;
+            self.cur.max_plain_space_start_size_pt =
+                self.cur.max_plain_space_start_size_pt.max(first.font_size_pt);
         }
         for cluster in chars {
+            if cluster.content.has_visible_text && cluster.font_size_pt > self.cur.max_visible_size_pt
+            {
+                self.cur.max_visible_size_pt = cluster.font_size_pt;
+            }
             if cluster.is_space {
                 self.cur.space_width += cluster.advance_with_spacing(spacing).max(0.0);
             }
@@ -859,7 +865,6 @@ impl Filler<'_> {
     }
 
     fn visible_size_for_space_filter(&self) -> Option<f32> {
-        let mut visible_size = 0.0_f32;
         let mut visible_height = 0.0_f32;
         let mut whitespace_height = 0.0_f32;
         let mut observe = |content: TextContent, size_pt, font| {
@@ -871,7 +876,6 @@ impl Filler<'_> {
                     .font_box(size_pt, font)
                     .map_or(0.0, |line| line.height());
                 if content.has_visible_text {
-                    visible_size = visible_size.max(size_pt);
                     visible_height = visible_height.max(height);
                 }
                 if content.has_other_whitespace {
@@ -889,23 +893,21 @@ impl Filler<'_> {
                         }
                     }
                 }
-                PreparedRun::Field(field) => {
-                    if !observe(field.content?, field.font_size_pt, field.metrics_font) {
-                        return None;
-                    }
-                }
                 PreparedRun::LineBreak | PreparedRun::Hidden { .. } => {}
-                PreparedRun::Tab(_)
+                PreparedRun::Field(_)
+                | PreparedRun::Tab(_)
                 | PreparedRun::InlineImage(_)
                 | PreparedRun::OwnLineImage(_)
                 | PreparedRun::SkippedImage { .. } => return None,
             }
         }
-        (visible_size > 0.0 && whitespace_height <= visible_height).then_some(visible_size)
+        (whitespace_height <= visible_height).then_some(self.cur.max_visible_size_pt)
     }
 
     fn filtered_content_box(&self) -> Option<wm::LineBox> {
-        if !self.cur.has_plain_space_start || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+        if !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+            || self.cur.max_visible_size_pt == 0.0
+            || self.cur.max_plain_space_start_size_pt <= self.cur.max_visible_size_pt
         {
             return None;
         }
@@ -930,15 +932,6 @@ impl Filler<'_> {
                     }
                     for c in clusters {
                         include(c.font_size_pt, c.metrics_font, c.baseline_shift_px);
-                    }
-                }
-                PreparedRun::Field(field) => {
-                    if !field.content?.only_plain_spaces || field.font_size_pt <= visible_size {
-                        include(
-                            field.font_size_pt,
-                            field.metrics_font,
-                            field.baseline_shift_px,
-                        );
                     }
                 }
                 _ => {}
@@ -1276,7 +1269,8 @@ impl Filler<'_> {
             max_font_size_pt: self.p.default_font_size_pt,
             max_font: None,
             font_extents: FontExtents::default(),
-            has_plain_space_start: false,
+            max_plain_space_start_size_pt: 0.0,
+            max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
