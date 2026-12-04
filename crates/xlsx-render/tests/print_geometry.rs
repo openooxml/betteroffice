@@ -174,6 +174,49 @@ fn print_keeps_default_row_heights_with_a_larger_implicit_cell_font() {
 }
 
 #[test]
+fn print_refits_high_arial_defaults_with_fit_to_page_or_scale() {
+    let workbook = Workbook {
+        sheets: vec![sheet(16.0)],
+        styles: styles("Arial", &[10.0, 12.0]),
+        ..Workbook::default()
+    };
+    let metrics = PrintMetrics {
+        dpi: 96.0,
+        ..metrics("Arial", 10.0, 16.0)
+    };
+    for (sheet_pr, scale) in [
+        (r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#, 50),
+        ("", 68),
+    ] {
+        for (style, expected) in [(0, 12.75), (1, 15.75)] {
+            let xml = format!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                    {sheet_pr}<sheetFormatPr defaultRowHeight="16"/><sheetData>
+                        <row r="1"><c r="A1" t="inlineStr"><is><t>Normal</t></is></c></row>
+                        <row r="2"><c r="A2" s="{style}" t="inlineStr"><is><t>Text</t></is></c></row>
+                        <row r="4" hidden="1"><c r="A4" s="1"><v>1</v></c></row>
+                        <row r="5" ht="20"><c r="A5" s="1"><v>1</v></c></row>
+                    </sheetData><pageSetup scale="{scale}"/>
+                </worksheet>"#,
+            );
+            let parsed = print_workbook_from_source(&workbook, &xml);
+            let rules = parsed.package.source_print_custom_rows(0);
+            let grid = GridGeometry::for_print_with_custom_rows(
+                &parsed.workbook.sheets[0],
+                &parsed.workbook.styles,
+                &metrics,
+                rules.map(|(family, rows)| (family, move |row| rows.contains(&row))),
+            );
+            for row in 0..3 {
+                assert_pt(row_pt(&grid, row), expected);
+            }
+            assert_pt(row_pt(&grid, 3), 0.0);
+            assert_pt(row_pt(&grid, 4), 19.5);
+        }
+    }
+}
+
+#[test]
 fn print_shrinks_a_calibri_default_row_well_below_the_font() {
     for (declared, printed) in [(11.25, 10.0), (12.0, 11.0), (12.5, 12.0), (12.75, 12.0)] {
         let styles = styles("Calibri", &[11.0]);
