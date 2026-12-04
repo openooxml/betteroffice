@@ -17,6 +17,7 @@ mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod preserved_fragments;
 mod proposals;
+pub(crate) mod reading;
 pub(crate) mod reads;
 pub(crate) mod recovery;
 mod rich_text;

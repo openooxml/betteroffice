@@ -722,7 +722,12 @@ impl Workbook {
         }))
     }
 
-    fn read_cell(&self, sheet: &Sheet, at: CellRef, names: FormulaNames<'_>) -> CellRead {
+    pub(super) fn read_cell(
+        &self,
+        sheet: &Sheet,
+        at: CellRef,
+        names: FormulaNames<'_>,
+    ) -> CellRead {
         match sheet.cell(at) {
             Some(cell) => CellRead {
                 a1: at.to_a1(),

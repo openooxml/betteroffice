@@ -33,6 +33,10 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+pub use ooxml_edit::{
+    Budget, FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind,
+    OutlineOptions, ReadAnchor, ReadFormat, ReadRange, ReadResult,
+};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -68,6 +72,7 @@ pub use workbook::batch::{
     MAX_RESPONSE_BYTES, RefusedCell, ReplaceLookIn, ReplaceStats, ReplaceWithin, StepGuard,
     ValidationOutcome, outcome_json,
 };
+pub use workbook::reading::{XlsxOutline, XlsxOutlineSummary, XlsxSheetOutline};
 #[doc(hidden)]
 pub use workbook::reads::SheetInfoWire;
 pub use workbook::reads::{
