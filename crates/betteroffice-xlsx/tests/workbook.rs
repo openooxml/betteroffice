@@ -15260,10 +15260,7 @@ fn print_display_list_keeps_high_arial_defaults_with_ambiguous_print_settings() 
 
 #[test]
 fn print_display_list_keeps_low_calibri_defaults_with_fit_to_page() {
-    let xml = sheet_with_print_heights(
-        r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
-        "",
-    );
+    let xml = sheet_with_print_heights(r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#, "");
     let parts = synthetic_print_parts("Calibri", 11.0, &xml);
     assert_synthetic_print_heights(&parts, &[("A1", 99.0), ("A2", 12.0)]);
 }
