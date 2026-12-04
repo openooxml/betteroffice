@@ -1717,7 +1717,11 @@ fn eval_node_with(
     ctx.held_cells = watch;
     let value = match authored {
         Some(_) => NodeValue::Spill(evaluate_spill(&expr, &ctx, cell, authored)),
-        None => NodeValue::Scalar(computed(evaluate_cell_formula(&expr, &ctx))),
+        None => NodeValue::Scalar(computed(evaluate_cell_formula(
+            &expr,
+            &ctx,
+            wb.formula(u.0, cell),
+        ))),
     };
     if ctx.read_other_workbook() {
         return Evaluated {

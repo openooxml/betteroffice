@@ -1,5 +1,5 @@
-use xlsx_calc::rebuild_and_recalc_all;
-use xlsx_model::{Cell, CellRange, CellRef, CellValue, Sheet, Workbook};
+use xlsx_calc::{EvalContext, evaluate, parse_formula, rebuild_and_recalc_all, recalc_after};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, Workbook};
 
 const A: f64 = 30965.770000000004;
 const B: f64 = 30965.77;
@@ -45,14 +45,19 @@ fn assert_number(book: &Workbook, address: &str, expected: f64) {
 }
 
 #[test]
-fn adjusts_subtraction_with_or_without_parentheses() {
+fn adjusts_subtraction_only_without_enclosing_parentheses() {
     let mut book = workbook(
         &[("A1", A), ("B1", B)],
-        &[("C1", "A1-B1"), ("C2", "(A1-B1)")],
+        &[
+            ("C1", "=A1-B1"),
+            ("C2", "=(A1-B1)"),
+            ("C3", "=(0.5-0.4-0.1)"),
+        ],
     );
     rebuild_and_recalc_all(&mut book, None);
     assert_number(&book, "C1", 0.0);
-    assert_number(&book, "C2", 0.0);
+    assert_number(&book, "C2", A - B);
+    assert_number(&book, "C3", 0.5_f64 - 0.4 - 0.1);
 }
 
 #[test]
@@ -88,9 +93,16 @@ fn adjusts_addition() {
 
 #[test]
 fn adjusts_at_the_threshold_after_coercion() {
-    let mut book = workbook(&[], &[("C1", "\"0.9999999999999991\"-1")]);
+    let mut book = workbook(
+        &[],
+        &[
+            ("C1", "\"0.9999999999999991\"-1"),
+            ("C2", "\"0.999999999999999\"-1"),
+        ],
+    );
     rebuild_and_recalc_all(&mut book, None);
     assert_number(&book, "C1", 0.0);
+    assert_number(&book, "C2", 0.999999999999999_f64 - 1.0);
 }
 
 #[test]
@@ -129,4 +141,44 @@ fn preserves_results_outside_the_relative_threshold() {
     rebuild_and_recalc_all(&mut book, None);
     assert_number(&book, "C1", 1E-20);
     assert_number(&book, "C2", 2.0_f64.powi(-40));
+}
+
+#[test]
+fn adjusts_subtraction_on_incremental_recalculation() {
+    let mut book = workbook(&[("A1", B + 1.0), ("B1", B)], &[("C1", "A1-B1")]);
+    let (mut graph, _) = rebuild_and_recalc_all(&mut book, None);
+    assert_number(&book, "C1", 1.0);
+
+    let input = CellRef::parse_a1("A1").unwrap();
+    book.sheets[0].cell_mut(input).unwrap().value = CellValue::Number { value: A };
+    recalc_after(&mut book, &mut graph, &[(SheetId(0), input)], None);
+    assert_number(&book, "C1", 0.0);
+}
+
+#[test]
+fn preserves_subtraction_in_a_defined_name() {
+    let mut book = workbook(&[("A1", A), ("B1", B)], &[("C1", "MyName*1")]);
+    book.defined_names.push(DefinedName {
+        name: "MyName".into(),
+        formula: "A1-B1".into(),
+        local_sheet: None,
+        hidden: false,
+    });
+    rebuild_and_recalc_all(&mut book, None);
+    assert_number(&book, "C1", A - B);
+}
+
+#[test]
+fn preserves_subtraction_in_a_comparison() {
+    let mut book = workbook(&[("A1", A), ("B1", B)], &[("C1", "A1-B1=0")]);
+    rebuild_and_recalc_all(&mut book, None);
+    assert_eq!(value(&book, "C1"), &CellValue::Bool { value: false });
+}
+
+#[test]
+fn preserves_subtraction_in_expression_evaluation() {
+    let book = workbook(&[("A1", A), ("B1", B)], &[]);
+    let expr = parse_formula("A1-B1").unwrap();
+    let ctx = EvalContext::new(&book, SheetId(0));
+    assert_eq!(evaluate(&expr, &ctx), CellValue::Number { value: A - B });
 }

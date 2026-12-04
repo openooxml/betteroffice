@@ -16,8 +16,8 @@ use crate::array::{Binding, evaluate_array};
 use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_workbook};
 use crate::fmath;
 use crate::functions::criteria_index::CriteriaCache;
-use crate::graph::DepGraph;
-use crate::lexer::SheetSpan;
+use crate::graph::{DepGraph, formula_source};
+use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
 use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
 use crate::reference::table_rect;
 
@@ -887,7 +887,36 @@ pub(crate) fn boolean(value: bool) -> CellValue {
     CellValue::Bool { value }
 }
 
-pub(crate) fn evaluate_cell_formula(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
+fn is_grouped_formula(source: &str, ctx: &EvalContext<'_>) -> bool {
+    let source = formula_source(source.trim()).trim();
+    if !source.starts_with('(') || !source.ends_with(')') {
+        return false;
+    }
+    let is_span = |first: &str, last: &str| ctx.is_sheet_span(ctx.sheet, first, last);
+    let Ok(tokens) = lex_for_evaluation(source, Some(&is_span)) else {
+        return false;
+    };
+    let mut depth = 0;
+    for token in tokens {
+        match token.kind {
+            TokKind::LParen => depth += 1,
+            TokKind::RParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return token.end == source.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn evaluate_cell_formula(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    source: Option<&str>,
+) -> CellValue {
     let Expr::Binary {
         op: op @ (BinaryOp::Add | BinaryOp::Sub),
         lhs,
@@ -896,6 +925,9 @@ pub(crate) fn evaluate_cell_formula(expr: &Expr, ctx: &EvalContext<'_>) -> CellV
     else {
         return evaluate(expr, ctx);
     };
+    if source.is_none_or(|source| is_grouped_formula(source, ctx)) {
+        return evaluate(expr, ctx);
+    }
 
     const RELATIVE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
     eval_binary(lhs, rhs, ctx, |lv, rv| {
