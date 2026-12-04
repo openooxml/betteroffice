@@ -472,3 +472,46 @@ fn the_default_views_caption_frame_and_outline_each_half() {
     let band = &image.2[..marked.after.y as usize * image.0 as usize * 4];
     assert!(band.as_chunks::<4>().0.contains(&CAPTION));
 }
+
+#[test]
+fn a_seeded_proposal_renders_with_the_seed_it_was_proposed_under() {
+    let mut workbook = workbook();
+    workbook.set_rand_seed(Some(7));
+    let request = around("C3", 2);
+    let id = workbook
+        .propose(
+            ProposalRequest {
+                agent_id: "agent".into(),
+                note: None,
+                edits: vec![ProposalEditInput {
+                    sheet: SheetId(0),
+                    cell: at("C3"),
+                    input: "=RAND()".into(),
+                    number_format: None,
+                }],
+            },
+            CalculationOptions::default(),
+        )
+        .unwrap()
+        .id;
+    let joined = decode(
+        &workbook
+            .render_change_with(
+                ChangeRef::Proposal(id.clone()),
+                &request,
+                CompareView::SideBySide,
+                &CompareOptions::PLAIN,
+            )
+            .unwrap()
+            .png,
+    );
+    let before = decode(&workbook.render_around(&request).unwrap().png);
+    workbook
+        .accept_proposal(&id, false, CalculationOptions::default())
+        .unwrap();
+    let after = decode(&workbook.render_around(&request).unwrap().png);
+    assert_eq!(
+        columns(&joined, before.0 + GUTTER, joined.0),
+        columns(&after, 0, after.0)
+    );
+}

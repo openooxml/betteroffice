@@ -27,6 +27,7 @@ impl Workbook {
             replica.font_manager = self.font_manager.clone();
             self.copy_fonts_to(&mut replica)?;
         }
+        replica.rand_seed = self.rand_seed;
         replica.version_nonce = self.version_nonce.clone();
         replica.committed_changes = self.committed_changes;
         replica.proposals = self.proposals.clone();
