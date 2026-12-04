@@ -50,7 +50,9 @@ function referenceVersions(value: unknown): string[] | undefined {
   return value.map((version) => text(version, /^\d{1,2}\.\d{1,5}(\.\d{1,5}){0,2}$/));
 }
 
-function fidelity(value: unknown, hasPages: boolean) {
+type Score = { ssim: number | null; scored: number; total: number; exact_pages?: number; paged?: number; page_error?: number };
+
+function fidelity(value: unknown, hasPages: boolean): Score {
   const side = record(value);
   const metrics = { ssim: mean(side.ssim), scored: count(side.scored), total: count(side.total) };
   if (!hasPages) {
