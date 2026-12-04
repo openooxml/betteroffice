@@ -369,7 +369,13 @@ impl Workbook {
                                 .sum()
                         },
                     );
-                    if needs > clip.w + options.bounds_tolerance_pt / PX_TO_PT {
+                    let left = match align {
+                        xlsx_render::Align::Left => *x,
+                        xlsx_render::Align::Center => *x - needs / 2.0,
+                        xlsx_render::Align::Right => *x - needs,
+                    };
+                    let slack = options.bounds_tolerance_pt / PX_TO_PT;
+                    if left < clip.x - slack || left + needs > clip.x + clip.w + slack {
                         out.push(
                             Problem::new(
                                 ProblemKind::TextCutOff,

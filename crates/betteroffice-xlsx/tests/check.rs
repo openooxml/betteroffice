@@ -484,3 +484,77 @@ fn a_wide_sheet_checks_every_row_of_a_band() {
     let cells: Vec<_> = found.iter().map(|problem| a1(&problem.anchor)).collect();
     assert_eq!(cells, ["A80"], "{found:?}");
 }
+
+#[test]
+fn centred_text_cut_off_on_its_blocked_side_is_reported() {
+    let mut workbook = workbook();
+    let options = CalculationOptions::default();
+    workbook
+        .edit_cell(SheetId(0), cell("B1"), "x", options)
+        .unwrap();
+    workbook
+        .edit_cell(
+            SheetId(0),
+            cell("C1"),
+            "A centred label wider than its column",
+            options,
+        )
+        .unwrap();
+    workbook
+        .patch_range_style(
+            SheetId(0),
+            CellRange::new(cell("C1"), cell("C1")),
+            betteroffice_xlsx::StylePatch {
+                horizontal_alignment: Some(betteroffice_xlsx::HorizontalAlignment::Center),
+                ..Default::default()
+            },
+            options,
+        )
+        .unwrap();
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::TextCutOff);
+    assert_eq!(a1(&found[0].anchor), "C1");
+}
+
+#[test]
+fn indented_text_pushed_past_its_cell_is_reported() {
+    use xlsx_model::{Alignment, HAlign, Xf};
+    let mut model = WorkbookModel::default();
+    model.styles.cell_xfs.push(Xf::default());
+    model.styles.cell_xfs.push(Xf {
+        alignment: Some(Alignment {
+            h: Some(HAlign::Left),
+            indent: Some(15),
+            ..Alignment::default()
+        }),
+        ..Xf::default()
+    });
+    let mut sheet = betteroffice_xlsx::Sheet::new("Data");
+    sheet.set_cell(
+        cell("A1"),
+        betteroffice_xlsx::Cell {
+            value: betteroffice_xlsx::CellValue::Text {
+                value: "Label".into(),
+            },
+            style: Some(1),
+            ..Default::default()
+        },
+    );
+    sheet.set_cell(
+        cell("B1"),
+        betteroffice_xlsx::Cell {
+            value: betteroffice_xlsx::CellValue::Text { value: "x".into() },
+            ..Default::default()
+        },
+    );
+    model.sheets.push(sheet);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    workbook
+        .register_font("Calibri", false, false, FONT)
+        .unwrap();
+    let found = workbook.check(CheckScope::All).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ProblemKind::TextCutOff);
+    assert_eq!(a1(&found[0].anchor), "A1");
+}
