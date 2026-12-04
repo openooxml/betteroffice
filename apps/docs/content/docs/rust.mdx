@@ -240,6 +240,31 @@ for slide in &read.content.slides {
 let markdown = betteroffice_pptx::export_pptx_markdown(&pptx_bytes, &options)?;
 ```
 
+## Read in pieces
+
+`Document`, `Presentation` and `Workbook` read a large file in bounded pieces with the same four
+calls. `outline` lists headings, tables and images, slides, or worksheets; `read` returns content
+as `ReadFormat::Text`, `Markdown` or `Structured` from an anchor within a `Budget` and gives the
+`next` anchor to continue (a token is estimated as four characters); `find` matches literal,
+regex or whole-word text; `anchor_at` turns a `Location` into an anchor. Every anchor works as an
+edit target, and a DOCX or PPTX `find` match is a text range for `replaceText`.
+
+```rust
+use betteroffice_docx::{Budget, FindQuery, OutlineOptions, ReadRange};
+
+let outline = document.outline(&OutlineOptions::default())?.expect("usable options");
+let page = document.read(&ReadRange {
+    from: Some(outline.entries[0].anchor.clone()),
+    budget: Budget::Tokens(2_000),
+    ..ReadRange::default()
+})?.expect("an anchor from the outline");
+let more = page.next;
+let found = document.find(&FindQuery::new("quarterly"))?.expect("usable query");
+```
+
+DOCX reads the body and cannot say pages: `Location::Page` is refused and `page_or_slide` is
+empty. `Location::Offset` addresses a story offset instead.
+
 ## PowerPoint comments
 
 `comment_flavor` reports whether a deck uses legacy or modern comments. Modern
