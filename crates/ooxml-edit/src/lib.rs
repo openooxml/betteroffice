@@ -1,13 +1,20 @@
-//! Edit versions, refusals, outcomes and proposal ids shared by the format editors.
+//! Edit versions, refusals, outcomes, proposal ids and bounded reads shared by the format editors.
 
 mod failure;
 mod proposal;
+mod read;
 mod version;
 
 pub use failure::{
     EditFailure, EditFailureCode, EditRefusal, EditValidation, NoReason, outcome_json,
 };
 pub use proposal::{NoDetail, ProposalIds, STALE_PROPOSAL_CODE, StaleProposal};
+pub use read::{
+    Budget, CHARS_PER_TOKEN, CONTEXT_CHARS, DEFAULT_FIND_LIMIT, DEFAULT_OUTLINE_LIMIT,
+    DEFAULT_READ_CHARS, FindQuery, FindResult, Found, Frame, Location, MAX_FIND_LIMIT,
+    MAX_OUTLINE_LIMIT, Outline, OutlineEntry, OutlineKind, OutlineOptions, Piece, ReadAnchor,
+    ReadFormat, ReadRange, ReadResult, TextMatcher, context_around, read_pieces, utf16_offset,
+};
 pub use version::{
     DocumentVersion, EditHistory, EditSource, TargetEdge, mint_nonce, version_token,
 };

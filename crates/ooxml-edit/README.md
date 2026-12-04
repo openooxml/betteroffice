@@ -11,6 +11,9 @@ whatever the format.
 - `EditFailure<Target, Reason>`, `EditRefusal<Failure>`,
   `EditValidation<Preview>` and `outcome_json`, which tags a success body or a
   refusal with `ok`
+- `Budget`, `ReadRange`, `ReadResult`, `Outline`, `FindQuery`, `Found` and `Location`,
+  the bounded read, outline, search and locate calls of every format, with the
+  page filler `read_pieces` and the `TextMatcher` they search with
 - the batch and proposal limits, the `p{n}` proposal id allocator and the
   `staleProposal` error body
 
