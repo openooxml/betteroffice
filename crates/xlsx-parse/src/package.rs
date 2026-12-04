@@ -238,10 +238,11 @@ impl PreservedPackage {
                 return None;
             }
         }
-        if !has_default_print_scaling(&sheet.template).ok()? {
+        let default_scaling = has_default_print_scaling(&sheet.template).ok()?;
+        let family = print_normal_family(self)?;
+        if family != "Arial" && !default_scaling {
             return None;
         }
-        let family = print_normal_family(self)?;
         let rows = read_custom_rows(self.part_bytes(&sheet.path)?).ok()?;
         Some((family, rows))
     }
@@ -971,22 +972,34 @@ const DRAWING: &[&str] = &[
 ];
 
 fn has_default_print_scaling(sheet: &XmlTemplate) -> Result<bool, ParseError> {
+    let mut default_scale = true;
     if let Some(setup) = single_print_child(sheet, "pageSetup")?
-        && attributes_from_fragment(&setup.bytes)?
-            .iter()
-            .any(|attr| attr.name == "scale" && attr.value.trim().parse::<u32>().ok() != Some(100))
+        && let Some(scale) = attributes_from_fragment(&setup.bytes)?
+            .into_iter()
+            .find(|attr| attr.name == "scale")
     {
-        return Ok(false);
+        default_scale = scale
+            .value
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| ParseError::Malformed("invalid print scale".into()))?
+            == 100;
     }
     if let Some(properties) = single_print_child(sheet, "sheetPr")? {
         let properties = sheet.capture_child(properties)?;
-        if let Some(setup) = single_print_child(&properties, "pageSetUpPr")? {
-            return Ok(attributes_from_fragment(&setup.bytes)?.iter().all(|attr| {
-                attr.name != "fitToPage" || matches!(attr.value.trim(), "0" | "false" | "off")
-            }));
+        if let Some(setup) = single_print_child(&properties, "pageSetUpPr")?
+            && let Some(fit) = attributes_from_fragment(&setup.bytes)?
+                .into_iter()
+                .find(|attr| attr.name == "fitToPage")
+        {
+            return match fit.value.trim() {
+                "0" | "false" | "off" => Ok(default_scale),
+                "1" | "true" | "on" => Ok(false),
+                _ => Err(ParseError::Malformed("invalid fitToPage value".into())),
+            };
         }
     }
-    Ok(true)
+    Ok(default_scale)
 }
 
 fn single_print_child<'a>(
