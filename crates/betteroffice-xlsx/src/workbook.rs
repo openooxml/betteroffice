@@ -3831,28 +3831,29 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let index = sheet.0 as usize;
-        let shrink_custom_row = match (
+        let source_row_rules = match (
             self.source_package.as_ref(),
             self.preserved.origins.get(index).copied().flatten(),
             self.preserved.axes.get(index).and_then(Option::as_ref),
         ) {
-            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => {
-                package.source_print_custom_rows(origin).map(|rows| {
-                    move |row| {
+            (Some(PackageSlot::Present(package)), Some(origin), Some(axes)) => package
+                .source_print_custom_rows(origin)
+                .map(|(family, rows)| {
+                    let custom = move |row| {
                         axes.rows
                             .source(row)
                             .is_some_and(|source| rows.contains(&source))
-                    }
-                })
-            }
+                    };
+                    (family, custom)
+                }),
             _ => None,
         };
-        let use_source_row_rules = shrink_custom_row.is_some();
+        let use_source_row_rules = source_row_rules.is_some();
         let mut geometry = GridGeometry::for_print_with_custom_rows(
             sheet_ref,
             &self.model.styles,
             metrics,
-            shrink_custom_row,
+            source_row_rules,
         );
         let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
             let x = geometry.col_x(range.start.col);
