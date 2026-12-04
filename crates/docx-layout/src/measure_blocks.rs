@@ -8062,6 +8062,41 @@ mod tests {
     }
 
     #[test]
+    fn tall_plain_spaces_in_table_cells_keep_visible_line_metrics() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let attrs = json!({"spacing":{"line":1.5,"lineUnit":"multiplier","lineRule":"auto"}});
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id":"table", "columnWidths":[100],
+            "rows":[{"id":"row", "cells":[{
+                "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                "blocks":[
+                    {"kind":"paragraph","id":"text-only","attrs":attrs,
+                        "runs":[{"kind":"text","text":"00"}]},
+                    {"kind":"paragraph","id":"with-space","attrs":attrs,
+                        "runs":[{"kind":"text","text":"0"},
+                            {"kind":"text","text":" ","fontSize":20},
+                            {"kind":"text","text":"0"}]}
+                ]
+            }]}]
+        }))
+        .unwrap();
+        let measured = measure_table(&mut table, 100.0, &config).unwrap();
+        let row = &measured.rows[0];
+        let [BlockExtent::Paragraph(text), BlockExtent::Paragraph(with_space)] =
+            row.cells[0].blocks.as_slice()
+        else {
+            panic!("expected two paragraph extents");
+        };
+        assert_eq!(text.lines.len(), 1);
+        assert_eq!(with_space.lines.len(), 1);
+        assert_eq!(with_space.lines[0].line_height, text.lines[0].line_height);
+        assert_eq!(with_space.lines[0].ascent, text.lines[0].ascent);
+        assert_eq!(row.height, text.lines[0].line_height * 2.0);
+    }
+
+    #[test]
     fn inline_math_only_cells_keep_the_measured_paragraph_height() {
         let fonts = crate::MeasureFonts::default();
         let _fonts = fonts.enter();

@@ -44,6 +44,7 @@ use super::floats;
 use super::input::{CompatIn, FloatSegmentIn, FloatZoneIn, RunIn, SpacingIn, TabStopIn};
 use super::prepare::{
     CharAdv, PreparedField, PreparedImage, PreparedRun, PreparedTab, PreparedText, ShapedSegment,
+    TextContent,
 };
 use super::{
     GlyphRunHead, GlyphRunWriter, MAX_LINES, MeasureError, ParagraphExtentOut, TypesetBidiSliceOut,
@@ -118,9 +119,8 @@ struct LineState {
     word_room: Option<f32>,
     max_font_size_pt: f32,
     max_font: Option<FontId>,
-    max_ascent: f32,
-    max_descent: f32,
-    max_below_baseline: f32,
+    font_extents: FontExtents,
+    has_plain_space_start: bool,
     /// Tallest inline-image footprint on the line.
     max_image_height_px: f32,
     math_ascent_px: f32,
@@ -133,6 +133,31 @@ struct LineState {
     /// Split strips from centered floating exclusions.
     segment_zones: Option<Vec<FloatSegmentIn>>,
     contributions: Vec<LineContribution>,
+}
+
+#[derive(Default)]
+struct FontExtents {
+    ascent: f32,
+    descent: f32,
+    below_baseline: f32,
+}
+
+impl FontExtents {
+    fn include(&mut self, line: wm::LineBox, shift: f32) {
+        self.ascent = self.ascent.max((line.ascent + shift).max(0.0));
+        self.descent = self.descent.max((line.descent - shift).max(0.0));
+        self.below_baseline = self
+            .below_baseline
+            .max((line.descent + line.leading - shift).max(0.0));
+    }
+
+    fn line_box(&self) -> wm::LineBox {
+        wm::LineBox {
+            ascent: self.ascent,
+            descent: self.descent,
+            leading: self.below_baseline - self.descent,
+        }
+    }
 }
 
 /// One advance-bearing piece of the current line, recorded in logical order.
@@ -267,9 +292,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             word_room: None,
             max_font_size_pt: p.default_font_size_pt,
             max_font: None,
-            max_ascent: 0.0,
-            max_descent: 0.0,
-            max_below_baseline: 0.0,
+            font_extents: FontExtents::default(),
+            has_plain_space_start: false,
             max_image_height_px: 0.0,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
@@ -470,6 +494,8 @@ impl Filler<'_> {
             self.start_new_line(ri, 0)?;
         }
         self.update_max_font(f.font_size_pt, f.metrics_font, f.baseline_shift_px);
+        self.cur.has_plain_space_start |=
+            f.content.is_some_and(|content| content.only_plain_spaces);
         self.record_atomic(ri, 0, 1, f.width, f.bidi_level);
         self.cur.width += f.width;
         self.cur.tail_run = ri;
@@ -735,21 +761,14 @@ impl Filler<'_> {
             self.cur.max_font_size_pt = font_size_pt;
             self.cur.max_font = Some(font);
         }
-        if let Ok(metrics) = self.p.store.metrics(font) {
-            let line = wm::single_line_box(metrics, pt_to_px(font_size_pt), &self.compat);
-            self.cur.max_ascent = self
-                .cur
-                .max_ascent
-                .max((line.ascent + baseline_shift_px).max(0.0));
-            self.cur.max_descent = self
-                .cur
-                .max_descent
-                .max((line.descent - baseline_shift_px).max(0.0));
-            self.cur.max_below_baseline = self
-                .cur
-                .max_below_baseline
-                .max((line.descent + line.leading - baseline_shift_px).max(0.0));
+        if let Some(line) = self.font_box(font_size_pt, font) {
+            self.cur.font_extents.include(line, baseline_shift_px);
         }
+    }
+
+    fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
+        let metrics = self.p.store.metrics(font).ok()?;
+        Some(wm::single_line_box(metrics, pt_to_px(size_pt), &self.compat))
     }
 
     /// Records an unbreakable run (tab, field, image) as a single
@@ -776,6 +795,16 @@ impl Filler<'_> {
     }
 
     fn record_text_clusters(&mut self, run_index: u32, chars: &[CharAdv], spacing: f32) {
+        if !self.cur.has_plain_space_start
+            && chars.first().is_some_and(|c| c.content.only_plain_spaces)
+            && self
+                .cur
+                .contributions
+                .last()
+                .is_none_or(|part| part.run_index != run_index)
+        {
+            self.cur.has_plain_space_start = true;
+        }
         for cluster in chars {
             if cluster.is_space {
                 self.cur.space_width += cluster.advance_with_spacing(spacing).max(0.0);
@@ -799,6 +828,119 @@ impl Filler<'_> {
                 is_fit_space: cluster.is_fit_space,
             });
         }
+    }
+
+    fn line_runs(&self) -> impl Iterator<Item = (usize, &PreparedRun)> {
+        let first = self.cur.head_run as usize;
+        let last = self.cur.tail_run as usize;
+        self.p.prepared[first..self.p.prepared.len().min(last + 1)]
+            .iter()
+            .enumerate()
+            .map(move |(offset, run)| (first + offset, run))
+    }
+
+    fn line_clusters<'a>(&self, index: usize, text: &'a PreparedText) -> &'a [CharAdv] {
+        let clusters = &text.chars;
+        let start = if index == self.cur.head_run as usize {
+            clusters.partition_point(|c| c.utf16_offset < self.cur.head_char)
+        } else {
+            0
+        };
+        let end = if index == self.cur.tail_run as usize {
+            clusters.partition_point(|c| c.utf16_offset < self.cur.tail_char)
+        } else {
+            clusters.len()
+        };
+        &clusters[start..end]
+    }
+
+    fn visible_size_for_space_filter(&self) -> Option<f32> {
+        let mut visible_size = 0.0_f32;
+        let mut visible_height = 0.0_f32;
+        let mut whitespace_height = 0.0_f32;
+        let mut observe = |content: TextContent, size_pt, font| {
+            if content.has_nbsp {
+                return false;
+            }
+            if content.has_visible_text || content.has_other_whitespace {
+                let height = self
+                    .font_box(size_pt, font)
+                    .map_or(0.0, |line| line.height());
+                if content.has_visible_text {
+                    visible_size = visible_size.max(size_pt);
+                    visible_height = visible_height.max(height);
+                }
+                if content.has_other_whitespace {
+                    whitespace_height = whitespace_height.max(height);
+                }
+            }
+            true
+        };
+        for (index, run) in self.line_runs() {
+            match run {
+                PreparedRun::Text(text) => {
+                    for c in self.line_clusters(index, text) {
+                        if !observe(c.content, c.font_size_pt, c.metrics_font) {
+                            return None;
+                        }
+                    }
+                }
+                PreparedRun::Field(field) => {
+                    if !observe(field.content?, field.font_size_pt, field.metrics_font) {
+                        return None;
+                    }
+                }
+                PreparedRun::LineBreak | PreparedRun::Hidden { .. } => {}
+                PreparedRun::Tab(_)
+                | PreparedRun::InlineImage(_)
+                | PreparedRun::OwnLineImage(_)
+                | PreparedRun::SkippedImage { .. } => return None,
+            }
+        }
+        (visible_size > 0.0 && whitespace_height <= visible_height).then_some(visible_size)
+    }
+
+    fn filtered_content_box(&self) -> Option<wm::LineBox> {
+        if !self.cur.has_plain_space_start || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+        {
+            return None;
+        }
+        let visible_size = self.visible_size_for_space_filter()?;
+        let mut extents = FontExtents::default();
+        let mut include = |size_pt, font, shift| {
+            if let Some(line) = self.font_box(size_pt, font) {
+                extents.include(line, shift);
+            }
+        };
+        for (index, run) in self.line_runs() {
+            match run {
+                PreparedRun::Text(text) if text.chars.is_empty() => {
+                    include(text.font_size_pt, text.metrics_font, text.baseline_shift_px);
+                }
+                PreparedRun::Text(text) => {
+                    let clusters = self.line_clusters(index, text);
+                    if clusters.iter().all(|c| c.content.only_plain_spaces)
+                        && clusters.iter().any(|c| c.font_size_pt > visible_size)
+                    {
+                        continue;
+                    }
+                    for c in clusters {
+                        include(c.font_size_pt, c.metrics_font, c.baseline_shift_px);
+                    }
+                }
+                PreparedRun::Field(field) => {
+                    if !field.content?.only_plain_spaces || field.font_size_pt <= visible_size {
+                        include(
+                            field.font_size_pt,
+                            field.metrics_font,
+                            field.baseline_shift_px,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(extents.line_box())
     }
 
     /// Whether the current line may snap: the paragraph carries an active
@@ -891,11 +1033,9 @@ impl Filler<'_> {
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
         let mut content = match self.cur.max_font {
-            Some(_) => wm::LineBox {
-                ascent: self.cur.max_ascent,
-                descent: self.cur.max_descent,
-                leading: self.cur.max_below_baseline - self.cur.max_descent,
-            },
+            Some(_) => self
+                .filtered_content_box()
+                .unwrap_or_else(|| self.cur.font_extents.line_box()),
             None => self.markless_box(size_px),
         };
         if self.cur.math_ascent_px > content.ascent {
@@ -1131,9 +1271,8 @@ impl Filler<'_> {
             word_room: None,
             max_font_size_pt: self.p.default_font_size_pt,
             max_font: None,
-            max_ascent: 0.0,
-            max_descent: 0.0,
-            max_below_baseline: 0.0,
+            font_extents: FontExtents::default(),
+            has_plain_space_start: false,
             max_image_height_px: 0.0,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
@@ -1564,6 +1703,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("a".chars()),
                     level: 0,
                     logical_order: 0,
                     font_size_pt: 12.0,
@@ -1577,6 +1717,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("😀".chars()),
                     level: 0,
                     logical_order: 1,
                     font_size_pt: 12.0,
@@ -1590,6 +1731,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("b".chars()),
                     level: 0,
                     logical_order: 2,
                     font_size_pt: 12.0,
@@ -1655,6 +1797,7 @@ mod tests {
                     advance,
                     is_space: text == " ",
                     is_fit_space: text == " ",
+                    content: TextContent::from_chars(text.chars()),
                     level: 0,
                     logical_order: index as u32,
                     font_size_pt: 12.0,

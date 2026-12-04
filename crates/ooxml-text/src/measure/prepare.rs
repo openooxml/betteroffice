@@ -55,6 +55,36 @@ use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_char
 /// than resolving them did. Not a limit on input: nothing is refused.
 const MAX_KEPT_CHAIN_IDS: usize = 64;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextContent {
+    pub(super) only_plain_spaces: bool,
+    pub(super) has_nbsp: bool,
+    pub(super) has_other_whitespace: bool,
+    pub(super) has_visible_text: bool,
+}
+
+impl TextContent {
+    pub(super) fn from_chars(chars: impl Iterator<Item = char>) -> Self {
+        let mut content = Self {
+            only_plain_spaces: true,
+            has_nbsp: false,
+            has_other_whitespace: false,
+            has_visible_text: false,
+        };
+        for ch in chars {
+            content.only_plain_spaces &= ch == ' ';
+            match ch {
+                ' ' => {}
+                '\u{a0}' => content.has_nbsp = true,
+                ch if ch.is_whitespace() => content.has_other_whitespace = true,
+                ch if needs_glyph(ch) => content.has_visible_text = true,
+                _ => {}
+            }
+        }
+        content
+    }
+}
+
 /// One indivisible shaped cluster of a run. A cluster may cover several
 /// source characters (ligature or combining sequence), so every downstream
 /// wrap/hit boundary is cluster-safe by construction.
@@ -69,6 +99,7 @@ pub(super) struct CharAdv {
     pub is_space: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
+    pub(super) content: TextContent,
     pub level: u8,
     pub logical_order: u32,
     pub font_size_pt: f32,
@@ -174,6 +205,7 @@ pub(super) struct PreparedTab {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreparedField {
     pub width: f32,
+    pub(super) content: Option<TextContent>,
     /// Points, for line-metrics bookkeeping.
     pub font_size_pt: f32,
     /// Head of the run's fallback chain (metrics source).
@@ -336,6 +368,7 @@ fn prepare_runs_inner(
             "horizontalRule" => {
                 let mut rule = prepare_field_run(store, input, run, object_level)?;
                 rule.width = validate_image_dim(run.width.unwrap_or(0.0), "run.width")?;
+                rule.content = None;
                 prepared.push(PreparedRun::Field(rule));
             }
             "field" => prepared.push(PreparedRun::Field(prepare_field_run(
@@ -824,6 +857,7 @@ fn prepare_field_run(
     )?;
     Ok(PreparedField {
         width,
+        content: Some(TextContent::from_chars(fallback.chars())),
         font_size_pt: base_size_pt,
         metrics_font: chain[0],
         baseline_shift_px: 0.0,
@@ -1203,6 +1237,7 @@ fn prepare_text_run(
     // Latin, East Asian and complex-script faces without splitting its source
     // positions or losing cross-character shaping inside a same-style slice.
     struct PlanChar {
+        source: char,
         source_index: usize,
         utf16_offset: u32,
         utf16_len: u32,
@@ -1382,6 +1417,7 @@ fn prepare_text_run(
         // advance — rather than routing the block to browser measurement.
         let utf16_len = ch.len_utf16() as u32;
         plan.push(PlanChar {
+            source: ch,
             source_index: char_index,
             utf16_offset,
             utf16_len,
@@ -1522,6 +1558,7 @@ fn prepare_text_run(
                         ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
                     )
                 }),
+                content: TextContent::from_chars(plan[start..end].iter().map(|item| item.source)),
                 level: pc.level,
                 logical_order: pc.source_index as u32,
                 font_size_pt: pc.line_font_size_pt,
@@ -1708,6 +1745,7 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("x".chars()),
                     level: 0,
                     logical_order: rng.below(char_count + 5) as u32,
                     font_size_pt: 11.0,
