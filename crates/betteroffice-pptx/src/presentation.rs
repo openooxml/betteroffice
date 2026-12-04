@@ -43,7 +43,7 @@ struct RegisteredFont {
     fallback: bool,
 }
 
-fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> {
+pub(crate) fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> {
     session
         .slide_scope(slide_index)
         .map_err(|error| match error {
@@ -53,7 +53,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    session: DeckSession,
+    pub(crate) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -309,7 +309,7 @@ impl Presentation {
     }
 
     #[cfg(feature = "fonts")]
-    fn prepare_fonts(&self, package: &PptxPackage, scopes: &[SlideScope]) -> Result<()> {
+    pub(crate) fn prepare_fonts(&self, package: &PptxPackage, scopes: &[SlideScope]) -> Result<()> {
         let mut renderer = self.renderer();
         let requests = renderer.requested_font_faces_with_scripts(package, scopes)?;
         let mut resolved = self
@@ -1133,7 +1133,7 @@ impl Presentation {
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    fn with_fonts(&self, rendered: RenderedSlide) -> Result<RenderedSlide> {
+    pub(crate) fn with_fonts(&self, rendered: RenderedSlide) -> Result<RenderedSlide> {
         if rendered.display_list.has_glyphs() && self.renderer().fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }

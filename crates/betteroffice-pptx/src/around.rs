@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Presentation, RenderOptions, Result, ShapeTarget, TextRange};
 
 /// Pixels one line of margin stands for when the anchor has no text line to measure.
-const LINE_PX: f64 = 16.0;
+pub(crate) const LINE_PX: f64 = 16.0;
 
 /// A rectangle in slide CSS pixels from the slide's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -72,7 +72,7 @@ pub struct RenderedArea {
     pub unavailable_images: usize,
 }
 
-fn rect(bounds: [f32; 4]) -> Rect {
+pub(crate) fn rect(bounds: [f32; 4]) -> Rect {
     Rect {
         x: f64::from(bounds[0]),
         y: f64::from(bounds[1]),
@@ -81,7 +81,7 @@ fn rect(bounds: [f32; 4]) -> Rect {
     }
 }
 
-fn union(rects: &[Rect]) -> Rect {
+pub(crate) fn union(rects: &[Rect]) -> Rect {
     let left = rects.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
     let top = rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
     let right = rects
@@ -100,19 +100,19 @@ fn union(rects: &[Rect]) -> Rect {
     }
 }
 
-fn refusal(message: &str) -> Error {
+pub(crate) fn refusal(message: &str) -> Error {
     Error::Raster(message.to_owned())
 }
 
 impl Presentation {
-    fn slide_index(&self, slide_id: &str) -> Result<usize> {
+    pub(crate) fn slide_index(&self, slide_id: &str) -> Result<usize> {
         self.slide_ids()?
             .iter()
             .position(|id| id == slide_id)
             .ok_or_else(|| refusal(&format!("slide {slide_id} does not exist")))
     }
 
-    fn locate_in(
+    pub(crate) fn locate_in(
         &self,
         rendered: &RenderedSlide,
         slide: usize,
@@ -140,7 +140,7 @@ impl Presentation {
         })
     }
 
-    fn anchor_slide(&self, anchor: &Anchor) -> Result<usize> {
+    pub(crate) fn anchor_slide(&self, anchor: &Anchor) -> Result<usize> {
         match anchor {
             Anchor::Shape(target) => self.slide_index(&target.slide_id),
             Anchor::Text(range) => self.slide_index(&range.slide_id),

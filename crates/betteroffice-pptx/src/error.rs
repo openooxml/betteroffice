@@ -13,6 +13,10 @@ pub enum Error {
     Export(pptx_edit::structured::ExportError),
     /// The raster backend refused a surface or could not paint a primitive.
     Raster(String),
+    /// A change reference this format cannot resolve to a before and after state.
+    UnsupportedChange(String),
+    /// A batch the presentation refuses, so it has no after state to render.
+    ChangeRefused(Box<pptx_edit::EditRefusal>),
 }
 
 impl fmt::Display for Error {
@@ -25,7 +29,10 @@ impl fmt::Display for Error {
             Self::Proposal(error) => error.fmt(formatter),
             Self::Render(error) => error.fmt(formatter),
             Self::Export(error) => error.fmt(formatter),
-            Self::Raster(message) => formatter.write_str(message),
+            Self::Raster(message) | Self::UnsupportedChange(message) => {
+                formatter.write_str(message)
+            }
+            Self::ChangeRefused(refusal) => formatter.write_str(&refusal.failure.message),
         }
     }
 }
@@ -40,7 +47,7 @@ impl std::error::Error for Error {
             Self::Proposal(error) => Some(error),
             Self::Render(error) => Some(error),
             Self::Export(error) => Some(error),
-            Self::Raster(_) => None,
+            Self::Raster(_) | Self::UnsupportedChange(_) | Self::ChangeRefused(_) => None,
         }
     }
 }

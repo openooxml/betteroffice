@@ -17,7 +17,7 @@ fonts = ["betteroffice-fonts/manager", "pptx-render/font-registration"]
 fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
-raster = ["dep:pptx-raster", "dep:ooxml-raster", "dep:serde"]
+raster = ["dep:pptx-raster", "dep:ooxml-raster", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 betteroffice-fonts = { workspace = true }
@@ -25,6 +25,7 @@ pptx-edit = { workspace = true, features = ["engine", "metafile-svg"] }
 pptx-parse.workspace = true
 ooxml-raster = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
 pptx-raster = { workspace = true, optional = true }
 pptx-render.workspace = true
 

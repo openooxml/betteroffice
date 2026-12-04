@@ -1712,6 +1712,29 @@ impl DeckSession {
         }))
     }
 
+    /// The deck as `request` would leave it, on a private stage. Nothing here changes.
+    pub fn preview_edit_batch(
+        &self,
+        request: &EditRequest,
+    ) -> EditResult<Result<DeckSession, EditRefusal>> {
+        let plan = match self.plan(request)? {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let staged = if plan.would_apply() {
+            match self.stage_plan(&plan)? {
+                Ok(staged) => staged,
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        } else {
+            None
+        };
+        Ok(Ok(match staged {
+            Some(staged) => staged.stage,
+            None => self.stage()?,
+        }))
+    }
+
     /// Applies every step or none, resolving all targets against `expect_version`. Policy
     /// failures come back as an [`EditRefusal`] with the deck, history and id allocation
     /// untouched; `Err` means an internal failure. An applied batch commits one transaction.
