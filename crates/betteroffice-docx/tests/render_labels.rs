@@ -62,6 +62,10 @@ fn table() -> String {
 }
 
 fn fixture() -> Vec<u8> {
+    fixture_with(false)
+}
+
+fn fixture_with(header: bool) -> Vec<u8> {
     let mut body = String::new();
     for index in 0..4 {
         body.push_str(&paragraph(index, &sentence(index, 12)));
@@ -73,8 +77,13 @@ fn fixture() -> Vec<u8> {
     ));
     body.push_str(&paragraph(5, &sentence(5, 600)));
     body.push_str(&paragraph(6, &sentence(6, 12)));
-    body.push_str(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#);
-    let parts = vec![
+    let reference = if header {
+        r#"<w:headerReference w:type="default" r:id="rId9"/>"#
+    } else {
+        ""
+    };
+    body.push_str(&format!(r#"<w:sectPr>{reference}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#));
+    let mut parts = vec![
         (
             "[Content_Types].xml".to_owned(),
             br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
@@ -93,6 +102,24 @@ fn fixture() -> Vec<u8> {
             format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NAMESPACES}><w:body>{body}</w:body></w:document>"#).into_bytes(),
         ),
     ];
+    if header {
+        for (name, bytes) in &mut parts {
+            if name.ends_with(".png") {
+                continue;
+            }
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            *bytes = match name.as_str() {
+                "[Content_Types].xml" => text.replace("</Types>", r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#),
+                "word/_rels/document.xml.rels" => text.replace("</Relationships>", r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#),
+                _ => text,
+            }
+            .into_bytes();
+        }
+        parts.push((
+            "word/header1.xml".to_owned(),
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NAMESPACES}><w:p w14:paraId="30000001"><w:r><w:t xml:space="preserve">Header words stay clickable</w:t></w:r></w:p></w:hdr>"#).into_bytes(),
+        ));
+    }
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
@@ -535,4 +562,33 @@ fn replacing_text_at_a_hit_test_result_applies() {
         word_of(&original, end, original.encode_utf16().count() as u32)
     );
     assert_eq!(texts, vec![expected]);
+}
+
+#[test]
+fn a_header_word_hit_returns_the_range_of_that_word() {
+    let mut document = Document::open(&fixture_with(true)).unwrap();
+    for bold in [false, true] {
+        document
+            .register_font("Calibri", bold, false, CARLITO)
+            .unwrap();
+    }
+    let rendered = render(
+        &document,
+        0,
+        &labelled(LabelLevel::Paragraph, LabelStyle::Outline, 1.0),
+    );
+    let region = rendered
+        .regions
+        .iter()
+        .find(|region| matches!(&region.anchor, Anchor::Paragraph { para_id, .. } if para_id == "30000001"))
+        .expect("the header paragraph has a region");
+    let bounds = region.bounds;
+    let y = bounds.y + bounds.height / 2.0;
+    match rendered.hit_test(bounds.x + 4.0, y) {
+        Some(Anchor::Range(range)) => {
+            assert_eq!(range.start.para_id, "30000001");
+            assert_eq!((range.start.offset, range.end.offset), (0, 6));
+        }
+        other => panic!("expected the first header word, got {other:?}"),
+    }
 }

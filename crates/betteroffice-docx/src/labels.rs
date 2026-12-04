@@ -9,6 +9,7 @@ use docx_edit::structured::{
 };
 use docx_edit::{EditTextView, TextPosition, TextRange};
 use docx_layout::display_list::{DisplayList, Primitive};
+use docx_layout::hit::HitRegion;
 use ooxml_raster::{LabelStyle, smallest_at, word_span};
 use serde::{Deserialize, Serialize};
 
@@ -335,15 +336,34 @@ impl Hit {
     }
 
     fn offset_at(&self, story: &str, para_id: &str, x: f64, y: f64) -> Option<u32> {
-        let pos = docx_layout::hit::hit_test_regions(&self.list, self.page, x, y)?.pos?;
+        let hit = docx_layout::hit::hit_test_regions(&self.list, self.page, x, y)?;
+        let pos = hit.pos?;
         let page = self.list.pages.get(self.page)?;
+        let primitives: Vec<&Primitive> = match hit.region {
+            HitRegion::Body => page.primitives.iter().collect(),
+            HitRegion::Header => page
+                .header
+                .iter()
+                .flat_map(|band| &band.primitives)
+                .collect(),
+            HitRegion::Footer => page
+                .footer
+                .iter()
+                .flat_map(|band| &band.primitives)
+                .collect(),
+            HitRegion::Footnote | HitRegion::Endnote => page
+                .note_areas
+                .iter()
+                .flat_map(|area| &area.primitives)
+                .collect(),
+        };
         let spans: Vec<(i64, i64, &TextFrag)> = self
             .frags
             .iter()
             .filter(|frag| frag.story == story && frag.para_id == para_id)
             .filter_map(|frag| {
                 let mut span: Option<(i64, i64)> = None;
-                for primitive in &page.primitives {
+                for primitive in &primitives {
                     let (attrs, origin) = match primitive {
                         Primitive::Text(run) => {
                             (&run.attrs, (run.x.as_f64()?, run.baseline_y.as_f64()?))
