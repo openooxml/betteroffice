@@ -887,6 +887,33 @@ pub(crate) fn boolean(value: bool) -> CellValue {
     CellValue::Bool { value }
 }
 
+pub(crate) fn evaluate_cell_formula(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
+    let Expr::Binary {
+        op: op @ (BinaryOp::Add | BinaryOp::Sub),
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return evaluate(expr, ctx);
+    };
+
+    const RELATIVE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
+    eval_binary(lhs, rhs, ctx, |lv, rv| {
+        apply_arithmetic(lv, rv, ctx, |a, b| {
+            let result = arithmetic(*op, a, b);
+            if let CellValue::Number { value } = result
+                && a.is_finite()
+                && b.is_finite()
+                && value != 0.0
+                && value.abs() <= RELATIVE_TOLERANCE * a.abs().max(b.abs())
+            {
+                return num(0.0);
+            }
+            result
+        })
+    })
+}
+
 /// evaluate an expression against a cell provider.
 pub fn evaluate(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
     match expr {
@@ -914,7 +941,9 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
             None => evaluate_defined_name(scope, name, ctx),
         },
         Expr::Unary { op, expr } => coerced(&evaluate(expr, ctx), ctx, |v| apply_unary(*op, v)),
-        Expr::Binary { op, lhs, rhs } => eval_binary(*op, lhs, rhs, ctx),
+        Expr::Binary { op, lhs, rhs } => {
+            eval_binary(lhs, rhs, ctx, |lv, rv| apply_binary(*op, lv, rv, ctx))
+        }
         Expr::Percent(inner) => coerced(&evaluate(inner, ctx), ctx, apply_percent),
         Expr::Literal(value) => kept(ctx, normalize_provider_value(value.clone())),
         Expr::ArrayLiteral { .. } => crate::array::evaluate_array(expr, ctx).into_scalar(),
@@ -1170,7 +1199,12 @@ pub(crate) fn apply_percent(v: &CellValue) -> CellValue {
     }
 }
 
-fn eval_binary(op: BinaryOp, lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> CellValue {
+fn eval_binary(
+    lhs: &Expr,
+    rhs: &Expr,
+    ctx: &EvalContext<'_>,
+    apply: impl FnOnce(&CellValue, &CellValue) -> CellValue,
+) -> CellValue {
     let lv = evaluate(lhs, ctx);
     if let CellValue::Error { value } = lv {
         return err(value);
@@ -1179,7 +1213,7 @@ fn eval_binary(op: BinaryOp, lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> C
     if let CellValue::Error { value } = rv {
         return err(value);
     }
-    apply_binary(op, &lv, &rv, ctx)
+    apply(&lv, &rv)
 }
 
 /// the operator itself, over values already evaluated; errors propagate
@@ -1198,15 +1232,7 @@ pub(crate) fn apply_binary(
     }
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
-            let a = match operand(lv, ctx) {
-                Ok(n) => n,
-                Err(e) => return err(e),
-            };
-            let b = match operand(rv, ctx) {
-                Ok(n) => n,
-                Err(e) => return err(e),
-            };
-            arithmetic(op, a, b)
+            apply_arithmetic(lv, rv, ctx, |a, b| arithmetic(op, a, b))
         }
         BinaryOp::Concat => {
             let a = match to_text(lv) {
@@ -1224,6 +1250,23 @@ pub(crate) fn apply_binary(
         }
         _ => compare(op, lv, rv),
     }
+}
+
+fn apply_arithmetic(
+    lv: &CellValue,
+    rv: &CellValue,
+    ctx: &EvalContext<'_>,
+    apply: impl FnOnce(f64, f64) -> CellValue,
+) -> CellValue {
+    let a = match operand(lv, ctx) {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    let b = match operand(rv, ctx) {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    apply(a, b)
 }
 
 /// excel reads date text as a number through the author's locale, which the
