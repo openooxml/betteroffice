@@ -469,6 +469,27 @@ fn stage_edits<E: From<ProposalError>>(
         paragraphs.extend(after.texts);
     }
     touched.extend(edits.iter().flat_map(named_paragraphs));
+    let resolved_ranges = application.receipts.iter().filter_map(|receipt| {
+        let step = edits.get(usize::try_from(receipt.step_index).ok()?)?;
+        resolves_its_target(step).then_some(receipt.range.as_ref()?)
+    });
+    for range in resolved_ranges {
+        let (first, last) = (&range.start.para_id, &range.end.para_id);
+        let resolved = before
+            .get(&range.story)
+            .map(|state| span(&state.order, first, last))
+            .unwrap_or_default();
+        let resolved: Vec<&String> = if resolved.is_empty() {
+            vec![first, last]
+        } else {
+            resolved.iter().collect()
+        };
+        touched.extend(
+            resolved
+                .into_iter()
+                .map(|para_id| (range.story.clone(), para_id.clone())),
+        );
+    }
     let checksums = touched
         .into_iter()
         .filter_map(|(story, para_id)| {
@@ -542,6 +563,18 @@ fn addressed_sections(doc: &EditingDoc, edits: &[EditStep]) -> BTreeMap<String, 
             ))
         })
         .collect()
+}
+
+/// Whether a step finds its target at apply time, so its receipt range names what it addressed.
+fn resolves_its_target(step: &EditStep) -> bool {
+    match &step.operation {
+        EditOperation::InsertText { target, .. }
+        | EditOperation::ReplaceText { target, .. }
+        | EditOperation::DeleteText { target }
+        | EditOperation::FormatText { target, .. } => matches!(target, TextTarget::Search { .. }),
+        EditOperation::SetContentControlText { .. } => true,
+        _ => false,
+    }
 }
 
 /// The paragraphs a step names, as (story, session key).

@@ -372,6 +372,46 @@ fn an_edit_elsewhere_keeps_the_proposal_fresh() {
     );
 }
 
+fn bold_search(text: &str) -> Value {
+    json!({
+        "op": "formatText",
+        "target": {
+            "kind": "search",
+            "text": text,
+            "within": { "kind": "story", "story": "body" },
+            "view": "accepted",
+        },
+        "set": { "bold": true },
+    })
+}
+
+#[test]
+fn a_target_the_proposal_leaves_unchanged_still_goes_stale() {
+    let mut document = Document::open(&package()).unwrap();
+    let id = document
+        .propose(proposal(json!([
+            replace("1A000005", "Omega"),
+            bold_search("Alpha bold"),
+        ])))
+        .unwrap()
+        .id;
+    assert!(document.proposals().unwrap()[0].stale_targets.is_empty());
+    apply(
+        &mut document,
+        json!([{ "op": "formatText", "target": paragraph("1A000001"), "clear": ["bold"] }]),
+    );
+    assert_eq!(
+        document.proposals().unwrap()[0].stale_targets,
+        [target("1A000001")]
+    );
+    match document.accept_proposal(&id, false) {
+        Err(Error::Proposal(ProposalError::Stale(targets))) => {
+            assert_eq!(targets, [target("1A000001")])
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 fn delete_span() -> Value {
     json!([{
         "op": "deleteParagraphs", "story": "body",
