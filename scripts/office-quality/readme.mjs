@@ -481,7 +481,7 @@ function largeGenerated(documents, commitLink, date, runUrl, runAttempt) {
   const from = ` from ${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} documents`;
   if (runAttempt !== undefined) {
     const url = runAttemptUrl(runUrl, runAttempt);
-    return `${from} measured at commit ${commitLink} by [run ${runUrl.split('/').at(-1)}](${url}) on ${date}`;
+    return `${from} measured at commit ${commitLink} by [run ${runUrl.split('/').at(-1)}](${url}) on ${date}; documents are not public`;
   }
   return `${from} at ${commitLink} on ${date}; aggregates only; documents are not public`;
 }

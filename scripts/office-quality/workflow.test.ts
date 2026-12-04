@@ -6,12 +6,8 @@ import { expect, test } from 'bun:test';
 import { JOB_TIMEOUT_MINUTES } from './shards.mjs';
 import { CHANNELS, ENGINE_TIMEOUT, HELPER_TIMEOUT, PARALLELISM, SHARD_SIZE, ROUNDTRIP_MATRICES, MAX_MATRIX_JOBS, roundtripMatrices, roundtripShards } from './roundtrip.mjs';
 
-const workflow = Bun.YAML.parse(
-  await readFile(
-    new URL('../../.github/workflows/visual-fidelity.yml', import.meta.url),
-    'utf8'
-  )
-) as any;
+const workflowText = await readFile(new URL('../../.github/workflows/visual-fidelity.yml', import.meta.url), 'utf8');
+const workflow = Bun.YAML.parse(workflowText) as any;
 const { prepare, measure, publish } = workflow.jobs;
 const sourceCheckout = (job: any, path = '.source/native-source') =>
   job.steps.find((step: any) => step.uses?.startsWith('actions/checkout@') && step.with?.path === path);
@@ -20,7 +16,12 @@ test('one frozen plan feeds independent format jobs at the same source revision'
   expect(workflow.on.workflow_dispatch.inputs.collection.default).toBe('office-quality');
   expect(workflow.on.workflow_dispatch.inputs.corpus_origin.default).toBe('');
   expect(workflow.env.QUALITY_CORPUS_ORIGIN).toBe('${{ inputs.corpus_origin }}');
-  expect(prepare.steps.find((step: any) => step.id === 'plan').env.QUALITY_COLLECTION).toBe('${{ inputs.collection }}');
+  const plan = prepare.steps.find((step: any) => step.id === 'plan');
+  expect(plan.env.QUALITY_COLLECTION).toBeUndefined();
+  expect(plan.run.split('\n').slice(0, 2)).toEqual([
+    `collection=$(jq -r '.inputs | .collection // "${workflow.on.workflow_dispatch.inputs.collection.default}"' "$GITHUB_EVENT_PATH")`,
+    'QUALITY_COLLECTION="$collection" node scripts/office-quality/private-step.mjs plan -- node scripts/office-quality/plan.mjs',
+  ]);
   expect(prepare.outputs.formats).toBe('${{ steps.plan.outputs.formats }}');
   expect(measure.needs).toBe('prepare');
   expect(prepare.outputs['measure-shards']).toBe('${{ steps.plan.outputs.measure-shards }}');
@@ -219,7 +220,7 @@ test('a custom corpus origin never publishes renders, and a dispatch asking for 
 const steps = Object.entries<any>(workflow.jobs).flatMap(([job, definition]) =>
   (definition.steps ?? []).map((step: any) => ({ job, step })));
 const CORPUS_FREE = new Set(['build-native.mjs', 'build-format.mjs', 'build-roundtrip.mjs', 'native-fonts.ts',
-  'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'private-store.mjs', 'shards.mjs', 'readme.mjs']);
+  'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'shards.mjs', 'readme.mjs']);
 const BINARY_ARTIFACTS = /^(docx-native-\$\{\{ matrix\.channel \}\}|docx-native-fonts|xlsx-native-\$\{\{ matrix\.channel \}\}|pptx-native-\$\{\{ matrix\.channel \}\}|roundtrip-native-\$\{\{ matrix\.format \}\}-\$\{\{ matrix\.channel \}\})$/;
 const README = "${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}";
 const PUBLIC_README = "${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' }}";
@@ -227,6 +228,7 @@ const LARGE_README = '${{ inputs.private_corpus && inputs.publish_readme && !inp
 const PUBLIC_WRITER = 'Replace the generated public README block';
 const LARGE_WRITER = 'Replace the generated large set README block';
 const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
+const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
 
 test('private corpus runs are an explicit input that refuses sample lists and render publishing', () => {
   expect(workflow.on.workflow_dispatch.inputs.private_corpus).toEqual({
@@ -246,37 +248,40 @@ test('private corpus runs are an explicit input that refuses sample lists and re
   expect(guard.run).toContain('exit 1');
 });
 
-test('every job receiving the collection masks it in its first step', () => {
-  const jobs = Object.entries<any>(workflow.jobs).filter(([, job]) => job.steps.some((step: any) =>
-    Object.values(step.env ?? {}).includes('${{ inputs.collection }}')));
-  expect(jobs.map(([name]) => name)).toContain('prepare');
-  for (const [, job] of jobs) {
-    const [mask, ...remaining] = job.steps;
-    expect(mask.name).toBe('Mask the private collection');
-    expect(mask.if).toBe('inputs.private_corpus');
-    expect(mask.env).toBeUndefined();
-    expect(mask.run).toContain(`VALUE=$(jq -r '.inputs.collection // ""' "$GITHUB_EVENT_PATH")`);
-    expect(mask.run).toContain('if [ -n "$VALUE" ]; then');
-    expect(mask.run).toContain('echo "::add-mask::$VALUE"');
-    expect(mask.run).not.toContain('${{');
-    expect(remaining.some((step: any) => step.env?.QUALITY_COLLECTION === '${{ inputs.collection }}')).toBe(true);
+test('collection expressions appear only in conditions and public asset cache selection', () => {
+  const collection = /\binputs\s*(?:\.\s*collection\b|\[\s*['"]collection['"]\s*\])/i;
+  const cache = "          QUALITY_ASSET_CACHE: ${{ !inputs.private_corpus && inputs.corpus_origin == '' && inputs.collection == 'office-quality' && format('{0}/fidelity-assets', runner.temp) || '' }}";
+  let section = '';
+  const unexpected = [];
+  for (const [index, line] of workflowText.split('\n').entries()) {
+    if (/^ {0,8}\S/.test(line)) section = line;
+    if (collection.test(line) && !/^(?: {4}| {8}| {6}- )if: /.test(line) &&
+        !(section === '        env:' && line === cache)) unexpected.push(`${index + 1}: ${line.trim()}`);
   }
-  for (const { env } of [workflow, ...Object.values<any>(workflow.jobs)])
-    expect(Object.values(env ?? {})).not.toContain('${{ inputs.collection }}');
+  expect(unexpected).toEqual([]);
 });
 
-test('every step that reads the corpus runs through the private-step wrapper', () => {
+test('every corpus reader and private bucket command runs through the private-step wrapper', () => {
   const labels: string[] = [];
+  let bucketCommands = 0;
+  const bucketWrapper = /^(?:cd "\$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="\$RUNNER_TEMP\/private-store-logs" )?node (?:scripts\/office-quality\/private-step\.mjs|"\$GITHUB_WORKSPACE\/scripts\/office-quality\/private-step\.mjs") (?:fetch-plan|fetch-reports|keep-report|keep-diagnostics|keep-logs) -- node (?:scripts\/office-quality\/private-store\.mjs|"\$GITHUB_WORKSPACE\/scripts\/office-quality\/private-store\.mjs"|"\$store") (?:get|put) (?:(?!\$\()[^;&|`])+$/;
   for (const { job, step } of steps) {
     for (const line of String(step.run ?? '').split('\n')) {
-      if (line.includes('private-store.mjs') || line.includes('"$store"')) continue;
+      const command = line.trim();
+      if (command === 'store=scripts/office-quality/private-store.mjs') continue;
+      if (/private-store\.mjs|\$(?:store\b|\{store\})/.test(command)) {
+        expect(command.replace(/^if \$\{\{ [^;]+ \}\}; then (.+); fi$/, '$1')).toMatch(bucketWrapper);
+        bucketCommands += 1;
+        continue;
+      }
       const invoked = [...line.matchAll(/\b(?:node|python3?|bun|bash) scripts\/office-quality\/([\w.-]+\.(?:mjs|py|ts|sh))/g)].map((match) => match[1]);
       if (!invoked.length || invoked.every((name) => CORPUS_FREE.has(name))) continue;
-      const wrapped = line.trim().match(/^node scripts\/office-quality\/private-step\.mjs ([a-z0-9-]+) -- (node|python|bun) scripts\/office-quality\/[\w.-]+$/);
-      expect({ job, line: line.trim(), wrapped: Boolean(wrapped) }).toEqual({ job, line: line.trim(), wrapped: true });
+      const wrapped = command.match(/^(?:QUALITY_COLLECTION="\$collection" )?node scripts\/office-quality\/private-step\.mjs ([a-z0-9-]+) -- (node|python|bun) scripts\/office-quality\/[\w.-]+$/);
+      expect({ job, command, wrapped: Boolean(wrapped) }).toEqual({ job, command, wrapped: true });
       labels.push(`${job}/${wrapped![1]}`);
     }
   }
+  expect(bucketCommands).toBeGreaterThan(20);
   expect(labels.length).toBe(19);
   expect(new Set(labels).size).toBe(labels.length);
 });
@@ -287,8 +292,8 @@ test('private runs publish only the aggregate and numbered data and skip the ass
     const uses = String(step.uses ?? '');
     if (uses.startsWith('actions/upload-artifact@')) {
       if (BINARY_ARTIFACTS.test(step.with.name)) continue;
-      if (step.if === 'inputs.private_corpus') {
-        privateUploads.push({ job, ...step.with });
+      if (step.if === 'inputs.private_corpus' || step.if === NUMBERED_OK) {
+        privateUploads.push({ job, if: step.if, ...step.with });
         continue;
       }
       expect({ job, name: step.with.name, if: step.if }).toEqual({ job, name: step.with.name, if: expect.stringMatching(PRIVATE_OFF) });
@@ -304,8 +309,8 @@ test('private runs publish only the aggregate and numbered data and skip the ass
     if (cache !== undefined) expect(cache).toStartWith('${{ !inputs.private_corpus && ');
   }
   expect(privateUploads.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
-    { job: 'publish', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
-    { job: 'publish', name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json', 'if-no-files-found': 'ignore', 'retention-days': 30 },
+    { job: 'publish', if: 'inputs.private_corpus', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
+    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json', 'if-no-files-found': 'ignore', 'retention-days': 30 },
   ]);
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
   const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
@@ -324,9 +329,11 @@ test('private runs publish only the aggregate and numbered data and skip the ass
   expect(commit.run).toContain('head_branch="benchmarks/readme-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"');
 });
 
-test('private numbering reads the merged report and writes one summary step per format', () => {
+test('private numbering writes summaries on success and reports failure after README publishing', () => {
   const numbering = publish.steps.find((step: any) => step.name === 'Number per-document results');
+  expect(numbering.id).toBe('numbered');
   expect(numbering.if).toBe('inputs.private_corpus');
+  expect(numbering['continue-on-error']).toBe(true);
   expect(numbering.env).toEqual({
     BENCHMARK_NUMBERING_KEY: '${{ secrets.BENCHMARK_NUMBERING_KEY }}',
     PRIVATE_R2_READ_SECRET: '${{ secrets.PRIVATE_R2_READ_SECRET }}',
@@ -340,10 +347,26 @@ test('private numbering reads the merged report and writes one summary step per 
   for (const format of ['docx', 'pptx', 'xlsx']) {
     const fragment = `"$RUNNER_TEMP/fidelity-numbered/${format}.md"`;
     const summary = publish.steps.find((step: any) => step.name === `Summarise numbered ${format.toUpperCase()} results`);
-    expect(summary.if).toBe('inputs.private_corpus');
+    expect(summary.if).toBe(NUMBERED_OK);
     expect(summary.run).toBe(`if [ -f ${fragment} ]; then cat ${fragment} >> "$GITHUB_STEP_SUMMARY"; fi`);
     expect(publish.steps.indexOf(summary)).toBeGreaterThan(publish.steps.indexOf(numbering));
   }
+  const failure = publish.steps.at(-1);
+  expect(failure.if).toBe("always() && inputs.private_corpus && steps.numbered.outcome == 'failure'");
+  expect(failure.run.trim()).toBe("echo 'numbered rows failed'\nexit 1");
+  expect(publish.steps.at(-2).name).toBe('Commit only the generated README');
+});
+
+test('only the approved summary steps can write summaries in private runs', () => {
+  expect(steps.filter(({ step }) => !PRIVATE_OFF.test(step.if ?? '') && /\bGITHUB_STEP_SUMMARY\b/.test(step.run ?? ''))
+    .map(({ job, step }) => `${job}/${step.name}`)).toEqual([
+    'prepare/Freeze the corpus and package versions',
+    "docx-benchmark/Build this checkout's DOCX package and install the published one",
+    'publish/Summarise scored documents and the generated section',
+    'publish/Summarise numbered DOCX results',
+    'publish/Summarise numbered PPTX results',
+    'publish/Summarise numbered XLSX results',
+  ]);
 });
 
 const ENVIRONMENT = { name: "${{ inputs.private_corpus && 'private-corpus' || '' }}", deployment: false };
@@ -361,13 +384,6 @@ const PRIVATE_ON = /^(always\(\) && )?inputs\.private_corpus$/;
 const privateKeys = (env: any) => Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => key.startsWith('PRIVATE_R2_')));
 const stores = steps.flatMap(({ job, step }) => [...String(step.run ?? '').matchAll(/(?:private-store\.mjs"?|"\$store") (put|get) (?:--optional )?('[^']+'|(?:[a-z0-9-]|\$\{\{ [a-z.]+ \}\})+)(?: "([^"]+)")?/g)]
   .map((match) => ({ job, step, mode: match[1], name: match[2].replace(/'/g, ''), path: match[3] })));
-
-test('private fetch and keep steps wrap every bucket command with a fixed label', () => {
-  const stores = steps.flatMap(({ step }) => String(step.run ?? '').split('\n').filter((line) =>
-    /(?:private-store\.mjs"?|"\$store") (?:get|put) /.test(line)));
-  expect(stores.length).toBeGreaterThan(20);
-  for (const line of stores) expect(line).toMatch(/private-step\.mjs"? (fetch-plan|fetch-reports|keep-report|keep-diagnostics|keep-logs) -- node (?:[^ ]*private-store\.mjs"?|"\$store") /);
-});
 
 test('private runs take their secrets from a main-only environment without deployment records', () => {
   const corpusJobs = Object.entries<any>(workflow.jobs).filter(([, job]) =>

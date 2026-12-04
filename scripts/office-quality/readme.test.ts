@@ -803,7 +803,7 @@ test('the large set writer saves the commit and run attempt in a reproducible su
       expect(keys).toEqual([...keys].sort());
     }
     const block = span(readme, LARGE_BEGIN, LARGE_END);
-    expect(block).toContain(`measured at commit <a href="https://github.com/openooxml/betteroffice/commit/${commit}">${commit.slice(0, 8)}</a> by [run 123](${runUrl}/attempts/2)`);
+    expect(block).toContain(`measured at commit <a href="https://github.com/openooxml/betteroffice/commit/${commit}">${commit.slice(0, 8)}</a> by [run 123](${runUrl}/attempts/2) on ${DATE}; documents are not public`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -96,17 +96,6 @@ jobs:
       timing-formats: ${{ steps.plan.outputs.timing-formats }}
       parallel: ${{ steps.plan.outputs.parallel }}
     steps:
-      - name: Mask the private collection
-        if: inputs.private_corpus
-        run: |
-          VALUE=$(jq -r '.inputs.collection // ""' "$GITHUB_EVENT_PATH")
-          if [ -n "$VALUE" ]; then
-            VALUE=${VALUE//%/%25}
-            VALUE=${VALUE//$'\r'/%0D}
-            VALUE=${VALUE//$'\n'/%0A}
-            echo "::add-mask::$VALUE"
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.private_corpus && github.sha || inputs.branch }}
@@ -183,13 +172,13 @@ jobs:
         env:
           MAX_PARALLEL: ${{ inputs.max_parallel }}
           QUALITY_SAMPLES: ${{ inputs.samples }}
-          QUALITY_COLLECTION: ${{ inputs.collection }}
           QUALITY_OUTPUT: ${{ runner.temp }}/fidelity-plan
           PRIVATE_R2_ENDPOINT: ${{ secrets.PRIVATE_R2_ENDPOINT }}
           PRIVATE_R2_READ_KEY_ID: ${{ secrets.PRIVATE_R2_READ_KEY_ID }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
         run: |
-          node scripts/office-quality/private-step.mjs plan -- node scripts/office-quality/plan.mjs
+          collection=$(jq -r '.inputs | .collection // "office-quality"' "$GITHUB_EVENT_PATH")
+          QUALITY_COLLECTION="$collection" node scripts/office-quality/private-step.mjs plan -- node scripts/office-quality/plan.mjs
           node --input-type=module - <<'JS'
           import { appendFile, readFile } from 'node:fs/promises';
           import { docxShards } from './scripts/office-quality/docx-benchmark.mjs';
@@ -1786,7 +1775,9 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity report.json section.md aggregate.json failures.json
 
       - name: Number per-document results
+        id: numbered
         if: inputs.private_corpus
+        continue-on-error: true
         env:
           BENCHMARK_NUMBERING_KEY: ${{ secrets.BENCHMARK_NUMBERING_KEY }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
@@ -1796,18 +1787,18 @@ jobs:
         run: node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs
 
       - name: Summarise numbered DOCX results
-        if: inputs.private_corpus
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
         run: if [ -f "$RUNNER_TEMP/fidelity-numbered/docx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/docx.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Summarise numbered PPTX results
-        if: inputs.private_corpus
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
         run: if [ -f "$RUNNER_TEMP/fidelity-numbered/pptx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/pptx.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Summarise numbered XLSX results
-        if: inputs.private_corpus
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
         run: if [ -f "$RUNNER_TEMP/fidelity-numbered/xlsx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/xlsx.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - if: inputs.private_corpus
+      - if: inputs.private_corpus && steps.numbered.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: visual-fidelity-numbered
@@ -1908,3 +1899,9 @@ jobs:
           else
             git push origin "HEAD:refs/heads/$TARGET_BRANCH"
           fi
+
+      - name: Report a numbering failure
+        if: always() && inputs.private_corpus && steps.numbered.outcome == 'failure'
+        run: |
+          echo 'numbered rows failed'
+          exit 1
