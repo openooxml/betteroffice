@@ -1324,16 +1324,31 @@ impl RenderedSlide {
                     line.x + line.width
                 };
                 let (left, right) = (left.min(right), left.max(right));
-                rects.push(rotated_extent(
-                    PxRect {
-                        x: left,
-                        y: line.y,
-                        w: right - left,
-                        h: line.height,
-                    },
-                    text.rect,
-                    text.transform,
-                ));
+                let mut shown = PxRect {
+                    x: left,
+                    y: line.y,
+                    w: right - left,
+                    h: line.height,
+                };
+                if !text.overflow {
+                    let frame = text.rect;
+                    let (clipped_left, clipped_right) =
+                        (left.max(frame.x), right.min(frame.x + frame.w));
+                    let (top, bottom) = (
+                        line.y.max(frame.y),
+                        (line.y + line.height).min(frame.y + frame.h),
+                    );
+                    if bottom <= top || clipped_right < clipped_left {
+                        continue;
+                    }
+                    shown = PxRect {
+                        x: clipped_left,
+                        y: top,
+                        w: clipped_right - clipped_left,
+                        h: bottom - top,
+                    };
+                }
+                rects.push(rotated_extent(shown, text.rect, text.transform));
             }
         }
         rects
@@ -12384,6 +12399,78 @@ mod tests {
             .layout_slide(&PptxPackage::default(), &snapshot, 0)
             .unwrap();
         assert_eq!(beveled.hit_test(117.0, 158.0), None);
+    }
+
+    #[test]
+    fn story_bounds_leave_out_lines_a_clipping_frame_hides() {
+        let line = |y: f32, start: u32, end: u32| PositionedTextLine {
+            column_offset: 0.0,
+            x: 110.0,
+            y,
+            width: 100.0,
+            height: 20.0,
+            baseline: y + 15.0,
+            start,
+            end,
+            runs: Vec::new(),
+            caret_stops: Vec::new(),
+        };
+        let slide = |overflow| RenderedSlide {
+            display_list: SurfaceDisplayList {
+                contract_version: CONTRACT_VERSION,
+                width: 400.0,
+                height: 400.0,
+                background: None,
+                primitives: Vec::new(),
+                alt_text: BTreeMap::new(),
+                title_shape: None,
+            },
+            font_substitutions: Vec::new(),
+            autofit: HashMap::new(),
+            groups: HashMap::new(),
+            hit_regions: vec![HitRegion {
+                shape_id: "box".to_owned(),
+                rect: PxRect {
+                    x: 100.0,
+                    y: 100.0,
+                    w: 120.0,
+                    h: 50.0,
+                },
+                hit_rect: PxRect {
+                    x: 100.0,
+                    y: 100.0,
+                    w: 120.0,
+                    h: 50.0,
+                },
+                transform: Transform::default(),
+                bent_connector: None,
+                text: Some(TextHit {
+                    overflow,
+                    story_id: "story".to_owned(),
+                    rect: PxRect {
+                        x: 100.0,
+                        y: 100.0,
+                        w: 120.0,
+                        h: 50.0,
+                    },
+                    transform: Transform::default(),
+                    lines: vec![
+                        line(110.0, 0, 5),
+                        line(130.0, 6, 11),
+                        line(150.0, 12, 17),
+                        line(170.0, 18, 23),
+                    ],
+                }),
+            }],
+        };
+        let clipped = slide(false).story_bounds("story", 0, 23);
+        assert_eq!(clipped.len(), 2, "{clipped:?}");
+        assert!(clipped.iter().all(|rect| rect[1] + rect[3] <= 150.0));
+        assert_eq!(
+            slide(false).story_bounds("story", 18, 23),
+            Vec::<[f32; 4]>::new()
+        );
+        assert_eq!(slide(true).story_bounds("story", 0, 23).len(), 4);
     }
 
     #[test]
