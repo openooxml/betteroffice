@@ -95,6 +95,7 @@ impl Workbook {
                 scale: request.scale,
                 max_width: request.max_width,
                 max_height: request.max_height,
+                labels: None,
             },
         )?;
         let geometry = self.sheet_geometry(sheet)?;

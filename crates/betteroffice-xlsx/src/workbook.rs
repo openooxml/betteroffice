@@ -4256,7 +4256,14 @@ impl Workbook {
                 } else {
                     scaled(display_list, options.scale)
                 };
-                self.rasterize_display_list(&display_list, width, height, faces)
+                let view = crate::labels::View {
+                    sheet,
+                    viewport,
+                    scale: options.scale,
+                    width,
+                    height,
+                };
+                self.rasterize_display_list(&display_list, &view, options, faces)
             }
             crate::PngTarget::Range { sheet, range } => self.render_sheet_with_faces(
                 sheet,
@@ -4281,8 +4288,8 @@ impl Workbook {
     fn rasterize_display_list(
         &self,
         display_list: &DisplayList,
-        width: u32,
-        height: u32,
+        view: &crate::labels::View,
+        options: &RenderOptions,
         faces: Option<&[crate::PngFontFace<'_>]>,
     ) -> Result<RenderedPng> {
         let media: Vec<(&str, Vec<u8>)> = display_list
@@ -4322,10 +4329,29 @@ impl Workbook {
             }
             xlsx_raster::render_png_with_images(display_list, &images).map_err(Error::Raster)?
         };
+        let level = options
+            .labels
+            .map(|labels| labels.level)
+            .unwrap_or_default();
+        let (regions, hit) = self.describe_render(view, level)?;
+        let bytes = match options.labels {
+            Some(labels) => {
+                let marks: Vec<(&str, crate::Bounds)> = regions
+                    .iter()
+                    .map(|region| (region.label.as_str(), region.bounds))
+                    .collect();
+                ooxml_raster::draw_labels(&bytes, &marks, labels.style, view.scale)
+                    .map_err(Error::Raster)?
+            }
+            None => bytes,
+        };
         Ok(RenderedPng {
             bytes,
-            width,
-            height,
+            width: view.width,
+            height: view.height,
+            scale: view.scale,
+            regions,
+            hit: Some(hit),
         })
     }
 
@@ -4358,8 +4384,15 @@ impl Workbook {
         options: &RenderOptions,
         faces: Option<&[crate::PngFontFace<'_>]>,
     ) -> Result<RenderedPng> {
-        let (display_list, width, height) = self.range_png_display_list_for(sheet, options)?;
-        self.rasterize_display_list(&display_list, width, height, faces)
+        let (display_list, viewport, width, height) = self.range_png_view_for(sheet, options)?;
+        let view = crate::labels::View {
+            sheet,
+            viewport,
+            scale: options.scale,
+            width,
+            height,
+        };
+        self.rasterize_display_list(&display_list, &view, options, faces)
     }
 
     #[doc(hidden)]
@@ -4368,6 +4401,15 @@ impl Workbook {
         sheet: SheetId,
         options: &RenderOptions,
     ) -> Result<(DisplayList, u32, u32)> {
+        let (display_list, _, width, height) = self.range_png_view_for(sheet, options)?;
+        Ok((display_list, width, height))
+    }
+
+    fn range_png_view_for(
+        &self,
+        sheet: SheetId,
+        options: &RenderOptions,
+    ) -> Result<(DisplayList, Viewport, u32, u32)> {
         if !(options.scale.is_finite() && options.scale > 0.0) {
             return Err(Error::InvalidScale(options.scale));
         }
@@ -4410,7 +4452,7 @@ impl Workbook {
         } else {
             scaled(display_list, options.scale)
         };
-        Ok((display_list, width, height))
+        Ok((display_list, viewport, width, height))
     }
 
     pub fn format_address(&self, address: CellAddress) -> String {

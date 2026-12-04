@@ -368,6 +368,19 @@ fn sheet_kind(
 }
 
 impl Workbook {
+    /// The edit-batch target of `anchor`: the same sheet and range, addressed as a batch step does.
+    #[cfg(feature = "raster")]
+    pub fn range_target(&self, anchor: &crate::Anchor) -> Result<RangeTarget> {
+        self.sheet(anchor.sheet)?;
+        let keys = self.sheet_keys();
+        Ok(RangeTarget {
+            sheet_id: keys[anchor.sheet.0 as usize].clone(),
+            range: RangeAddress::A1 {
+                a1: anchor.range.to_a1(),
+            },
+        })
+    }
+
     /// Sheet ids in sheet order: the collaborative sheet keys, or `sheet:{index}` standalone.
     pub(super) fn sheet_keys(&self) -> Vec<String> {
         match &self.mode {

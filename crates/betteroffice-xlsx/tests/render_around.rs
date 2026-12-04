@@ -52,6 +52,7 @@ fn a_range_with_margin_is_the_render_of_the_widened_range() {
                 scale: 1.5,
                 max_width: None,
                 max_height: None,
+                labels: None,
             },
         )
         .unwrap();
@@ -112,6 +113,7 @@ fn a_capped_render_reports_what_it_drew() {
                 scale: request.scale,
                 max_width: Some(150),
                 max_height: None,
+                labels: None,
             },
         )
         .unwrap();

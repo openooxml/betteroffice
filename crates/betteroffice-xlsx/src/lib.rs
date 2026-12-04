@@ -15,6 +15,8 @@ mod error;
 mod fill;
 #[cfg(all(feature = "fonts", feature = "raster"))]
 mod font;
+#[cfg(feature = "raster")]
+mod labels;
 mod move_range;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -37,6 +39,10 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+#[cfg(feature = "raster")]
+pub use labels::{Bounds, LabelLevel, LabelOptions, MAX_REGIONS, Region};
+#[cfg(feature = "raster")]
+pub use ooxml_raster::LabelStyle;
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,

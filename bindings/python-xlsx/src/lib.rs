@@ -838,6 +838,7 @@ impl PyWorkbook {
             scale,
             max_width,
             max_height,
+            ..Default::default()
         };
         let rendered = py
             .detach(|| self.inner.render_sheet(sheet, &options))

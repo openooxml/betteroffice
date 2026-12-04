@@ -283,6 +283,7 @@ dependencies = [
  "jpeg-decoder",
  "png",
  "resvg",
+ "serde",
  "simplecss",
  "svgtypes",
  "tiny-skia",
@@ -559,6 +560,7 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",

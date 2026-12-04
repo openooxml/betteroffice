@@ -269,6 +269,9 @@ pub struct RenderOptions {
     pub scale: f32,
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
+    /// Draws a label on each region. Off by default; `regions` is returned either way.
+    #[cfg(feature = "raster")]
+    pub labels: Option<crate::LabelOptions>,
 }
 
 impl Default for RenderOptions {
@@ -278,13 +281,42 @@ impl Default for RenderOptions {
             scale: 1.0,
             max_width: None,
             max_height: None,
+            #[cfg(feature = "raster")]
+            labels: None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A rendered range: PNG bytes and, with `raster`, the elements on it.
+#[derive(Debug, Clone)]
 pub struct RenderedPng {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// The scale the sheet was painted at.
+    #[cfg(feature = "raster")]
+    pub scale: f32,
+    /// Every element at the labelled level, in image pixels; set whether or not labels are drawn.
+    #[cfg(feature = "raster")]
+    pub regions: Vec<crate::Region>,
+    #[cfg(feature = "raster")]
+    pub(crate) hit: Option<crate::labels::Hit>,
+}
+
+impl PartialEq for RenderedPng {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "raster")]
+        if self.scale != other.scale || self.regions != other.regions {
+            return false;
+        }
+        self.bytes == other.bytes && self.width == other.width && self.height == other.height
+    }
+}
+
+#[cfg(feature = "raster")]
+impl RenderedPng {
+    /// The cell under the image pixel (`x`, `y`), or the merged range holding it.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<crate::Anchor> {
+        self.hit.as_ref()?.at(x, y)
+    }
 }
