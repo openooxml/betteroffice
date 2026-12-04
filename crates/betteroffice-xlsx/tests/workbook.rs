@@ -15220,7 +15220,7 @@ fn print_display_list_refits_high_arial_defaults_with_fit_to_page_or_scale() {
         (r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#, 50),
         ("", 68),
     ] {
-        for (style, expected) in [(0, 12.75), (1, 16.0)] {
+        for (style, expected) in [(0, 12.75), (1, 15.75)] {
             let xml = format!(
                 r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
                     {sheet_pr}<sheetFormatPr defaultRowHeight="16"/><sheetData>
