@@ -476,13 +476,17 @@ mod tests {
             TextMatcher::new(text, regex, whole_word, match_case)
                 .unwrap()
                 .ranges("Cat concat cat. a.b")
+                .map(|range| (range.start, range.end))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(find("cat", false, false, false), [0..3, 7..10, 11..14]);
-        assert_eq!(find("cat", false, false, true), [7..10, 11..14]);
-        assert_eq!(find("cat", false, true, false), [0..3, 11..14]);
-        assert_eq!(find("a.b", false, false, true), [16..19]);
-        assert_eq!(find("c.t", true, true, true), [11..14]);
+        assert_eq!(
+            find("cat", false, false, false),
+            [(0, 3), (7, 10), (11, 14)]
+        );
+        assert_eq!(find("cat", false, false, true), [(7, 10), (11, 14)]);
+        assert_eq!(find("cat", false, true, false), [(0, 3), (11, 14)]);
+        assert_eq!(find("a.b", false, false, true), [(16, 19)]);
+        assert_eq!(find("c.t", true, true, true), [(11, 14)]);
         assert!(TextMatcher::new("(", true, false, false).is_err());
         assert!(TextMatcher::new("", false, false, false).is_err());
     }
