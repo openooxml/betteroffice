@@ -583,6 +583,10 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: cargo clippy --locked --manifest-path apps/native-viewer/Cargo.toml --all-targets -- -D warnings
 
+      - name: Tests
+        if: steps.changes.outputs.run == 'true'
+        run: cargo test --locked --manifest-path apps/native-viewer/Cargo.toml
+
   python:
     name: Python gate
     needs: route
