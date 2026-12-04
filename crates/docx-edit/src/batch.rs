@@ -1610,7 +1610,6 @@ fn plan_insert_paragraphs<T: ReadTxn>(
         ));
     }
     let anchor_style = anchor.mark.style_id();
-    let defaults_numbered = source.doc_defaults_have_numbering();
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
         let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
@@ -1634,7 +1633,7 @@ fn plan_insert_paragraphs<T: ReadTxn>(
         let mut styled = source
             .styled_paragraph(style)
             .map_err(|message| invalid(message, &requested))?;
-        if defaults_numbered || settle_style_numbering(&mut styled.properties) {
+        if settle_style_numbering(&mut styled.properties) {
             let named = style.map_or_else(
                 || "the default paragraph style".to_owned(),
                 |id| format!("style {id:?}"),
@@ -1642,7 +1641,7 @@ fn plan_insert_paragraphs<T: ReadTxn>(
             let record = paragraph
                 .style_id
                 .as_deref()
-                .filter(|_| !defaults_numbered && target.story == "body")
+                .filter(|_| target.story == "body")
                 .and_then(|id| source.numbered_paragraph(views.doc(), id, &runs, &styled.run));
             records.push(record.ok_or_else(|| {
                 unsupported(

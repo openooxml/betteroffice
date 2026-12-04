@@ -476,7 +476,7 @@ test('DocxAgentEdit keeps insert_paragraphs paragraphs[i].text as string while D
   expect(blocks(xml).find(paragraph => textOf(paragraph) === 'Styled line')).toContain('<w:pStyle w:val="Heading1"/>');
 });
 
-async function numberedStyleFixture(): Promise<Uint8Array> {
+async function numberedStyleFixture(withDefaultFonts = true): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(await editFixture());
   const types = await zip.file('[Content_Types].xml')!.async('string');
   zip.file('[Content_Types].xml', types.replace('</Types>', '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
@@ -488,7 +488,8 @@ async function numberedStyleFixture(): Promise<Uint8Array> {
   zip.file('word/numbering.xml', `<w:numbering xmlns:w="${w}"><w:abstractNum w:abstractNumId="1">${directLevels}</w:abstractNum><w:abstractNum w:abstractNumId="2">${numberedLevel}</w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num></w:numbering>`);
   const listStyles = '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style>'
     + '<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr><w:spacing w:after="60"/></w:pPr></w:style>';
-  zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', `${listStyles}</w:styles>`));
+  const styles = (await zip.file('word/styles.xml')!.async('string')).replace('</w:styles>', `${listStyles}</w:styles>`);
+  zip.file('word/styles.xml', withDefaultFonts ? styles : styles.replace(/<w:rFonts[^>]*\/>/, ''));
   const body = p('<w:pStyle w:val="ListNumber"/>', 'Style one')
     + p('<w:pStyle w:val="ListNumber"/>', 'Style two', '<w:b/>')
     + p('<w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr>', 'Direct numbered')
@@ -510,7 +511,7 @@ test('runs can continue a list or use an explicit numbered style', async () => {
 
   await expect(insert(doc, 'Style one', { before: 'x', paragraphs: [{ runs: [{ text: 'Refused', bold: true }] }] })).rejects.toMatchObject({
     code: 'UNSUPPORTED',
-    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up',
+    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
   });
   expect(doc.list().version).toBe(version);
   expect(await documentXml(await doc.export())).toBe(baseline);
@@ -574,7 +575,7 @@ test('runs can continue a list or use an explicit numbered style', async () => {
     { text: 'item', bold: false, italic: false, underline: true },
   ]);
 
-  const explicit = await open(await numberedStyleFixture());
+  const explicit = await open(await numberedStyleFixture(false));
   for (const [where, text] of [[{ before: 'x' }, 'Explicit before'], [{ after: 'x' }, 'Explicit after']] as const) {
     await insert(explicit, 'Plain', { ...where, paragraphs: [{ style: 'ListNumber', runs: [{ text, bold: true }] }] });
   }
@@ -585,7 +586,9 @@ test('runs can continue a list or use an explicit numbered style', async () => {
     expect(item(explicit, text).list).toEqual({ level: 0 });
     expect(item(reopened, text).list).toEqual({ level: 0 });
     const pilcrow = (source: DocxAgentDocument) => source.session.paragraphs('body').find(entry => entry.text === text)!.properties;
-    expect(pilcrow(reopened)).toEqual(pilcrow(explicit));
+    const { numPrFromStyle, ...inserted } = pilcrow(explicit);
+    expect(numPrFromStyle).toEqual(inserted.numPr);
+    expect(pilcrow(reopened)).toEqual(inserted);
     const paragraph = blocks(saved).find(block => textOf(block) === text)!;
     expect(paragraph).toContain('<w:pStyle w:val="ListNumber"/>');
     expect(paragraph).not.toMatch(/<w:(numPr|ind|jc|pageBreakBefore|bidi)\b/);

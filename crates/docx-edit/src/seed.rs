@@ -358,22 +358,6 @@ struct NumberedParagraphParser {
 }
 
 impl NumberedParagraphParser {
-    fn new(
-        theme: docx_parse::Theme,
-        definitions: Option<docx_parse::StyleDefinitions>,
-    ) -> Option<Self> {
-        let definitions = definitions?;
-        Some(Self {
-            theme,
-            styles: definitions
-                .styles
-                .into_iter()
-                .map(|style| (style.style_id.clone(), style))
-                .collect(),
-            defaults: definitions.doc_defaults,
-        })
-    }
-
     fn from_source(source: &SourceIndex) -> Option<Self> {
         let limits = docx_parse::ParseLimits::default();
         let parts =
@@ -384,7 +368,16 @@ impl NumberedParagraphParser {
             })
             .ok()?;
         let (theme, styles) = parse_package_styles(&parts).ok()?;
-        Self::new(theme, styles)
+        let definitions = styles?;
+        Some(Self {
+            theme,
+            styles: definitions
+                .styles
+                .into_iter()
+                .map(|style| (style.style_id.clone(), style))
+                .collect(),
+            defaults: definitions.doc_defaults,
+        })
     }
 }
 
@@ -797,18 +790,9 @@ impl SourceMetadata {
         })
     }
 
-    pub(crate) fn doc_defaults_have_numbering(&self) -> bool {
-        field(field(self.styles.doc_defaults.as_ref(), "pPr"), "numPr").is_some()
-    }
-
     fn numbered_insert_style_supported(&self, style_id: &str) -> bool {
-        // The writers use the parsed paragraph's original formatting bag. Only the live
-        // overrides can become direct pPr, and the auto-spacing switches inherit on equality.
         const INHERITED: &[&str] = &[
-            "adjustRightInd",
             "afterAutospacing",
-            "autoSpaceDE",
-            "autoSpaceDN",
             "beforeAutospacing",
             "borders",
             "contextualSpacing",
@@ -839,13 +823,16 @@ impl SourceMetadata {
             "tabs",
         ];
         let supported = |style| {
-            field(style, "pPr")
-                .and_then(Value::as_object)
-                .is_none_or(|properties| {
+            let ppr = field(style, "pPr");
+            field(field(style, "rPr"), "fontFamily").is_none()
+                && field(field(ppr, "runProperties"), "fontFamily").is_none()
+                && ppr.and_then(Value::as_object).is_none_or(|properties| {
                     properties.keys().all(|key| INHERITED.contains(&key.as_str()))
                 })
         };
-        if !supported(self.styles.doc_defaults.as_ref()) {
+        let defaults = self.styles.doc_defaults.as_ref();
+        // The parser keeps numPr only when it has a numId or ilvl child.
+        if field(field(defaults, "pPr"), "numPr").is_some() || !supported(defaults) {
             return false;
         }
         let mut current = Some(style_id);
@@ -866,8 +853,21 @@ impl SourceMetadata {
         runs: &[OverlayRun],
         inherited_run: &[(String, Any)],
     ) -> Option<ParagraphRecord> {
-        if !self.numbered_insert_style_supported(style_id) {
+        if !self.numbered_insert_style_supported(style_id)
+            || runs
+                .iter()
+                .any(|run| !run.text.is_ascii() || run.text.contains('\t'))
+        {
             return None;
+        }
+        if runs.len() > 1 {
+            let mut marks = HashSet::new();
+            for run in runs {
+                let overlay = serde_json::to_value(&run.overlay).ok()?;
+                if !marks.insert(docx_parse::paragraph_patch::canonical_json_v1(&overlay)) {
+                    return None;
+                }
+            }
         }
         let parser = self
             .numbered_paragraph_parser
@@ -914,9 +914,19 @@ impl SourceMetadata {
         paragraph.list_rendering.as_ref()?;
         let mut paragraph = serde_json::to_value(paragraph).ok()?;
         resolve_seed_font_names(&mut paragraph, &parser.theme);
-        let seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+        let mut seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+        let num_pr = seeded.ppr.get("numPr")?.clone();
+        if field(field(Some(&paragraph), "formatting"), "numPrFromStyle") != Some(&num_pr) {
+            return None;
+        }
+        seeded.ppr.insert("numPrFromStyle".to_owned(), num_pr);
         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-        if units_text(&seeded.units) != text {
+        if units_text(&seeded.units) != text
+            || seeded
+                .units
+                .windows(2)
+                .any(|units| units[0].attrs == units[1].attrs)
+        {
             return None;
         }
         let runs = seeded
@@ -1986,7 +1996,7 @@ fn parse_package_styles(
     let part = |name: &str| {
         parts
             .iter()
-            .find(|(path, _)| path.eq_ignore_ascii_case(name))
+            .find(|(path, _)| path == name)
             .map(|(_, bytes)| bytes.as_slice())
     };
     let limits = docx_parse::ParseLimits::default();
@@ -7828,7 +7838,6 @@ struct LoweredDocx {
     roots: Vec<SourceRoot>,
     relationships: Vec<(String, docx_parse::Relationship)>,
     read: ReadSource,
-    numbered_paragraph_parser: Option<NumberedParagraphParser>,
     preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
 }
 
@@ -7997,10 +8006,7 @@ fn lower_docx_with(
     } else {
         BTreeMap::new()
     };
-    let theme = std::mem::take(&mut envelope.document.package.theme);
-    let styles = envelope.document.package.styles.take();
     drop(envelope);
-    let numbered_paragraph_parser = NumberedParagraphParser::new(theme, styles);
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
     let mut read = read_source(package, &parsed, parts);
@@ -8015,7 +8021,6 @@ fn lower_docx_with(
         read.resolve_sources(parts, comment_raw, &represented);
     }
     Ok(LoweredDocx {
-        numbered_paragraph_parser,
         context,
         shape_styles,
         referenced_fonts,
@@ -8079,7 +8084,6 @@ fn seed_lowered(
         mut referenced_fonts,
         mut script_fonts,
         mut read,
-        numbered_paragraph_parser,
         preview_shape_sources,
         ..
     } = lowered;
@@ -8174,7 +8178,7 @@ fn seed_lowered(
             read,
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
-            numbered_paragraph_parser: OnceLock::from(numbered_paragraph_parser),
+            numbered_paragraph_parser: OnceLock::new(),
             preview_shape_sources,
         },
         0,
@@ -8357,7 +8361,6 @@ pub(crate) fn replica_source(
         roots,
         relationships,
         read,
-        numbered_paragraph_parser,
         ..
     } = lower_docx_with(envelope, Some(&parts), false, depth)?;
     let index = build_source_index(
@@ -8376,7 +8379,7 @@ pub(crate) fn replica_source(
             read,
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
-            numbered_paragraph_parser: OnceLock::from(numbered_paragraph_parser),
+            numbered_paragraph_parser: OnceLock::new(),
             preview_shape_sources: None,
         },
         index,

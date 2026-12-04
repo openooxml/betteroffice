@@ -1752,9 +1752,6 @@ export class DocxAgentDocument {
         if (edit.list && edit.paragraphs.some(({ style }) => style)) {
           throw new DocumentToolError('INVALID_ARGUMENT', 'list: continue takes the style of the anchor list item. Omit style.');
         }
-        if (edit.after !== undefined && fallback && this.defaultParagraphStyleIsNumbered && edit.paragraphs.some(paragraph => !paragraph.style)) {
-          throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(fallback)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
-        }
         const paragraphs = edit.paragraphs.map((paragraph): DocxParagraphInput => {
           const resolved = paragraph.style ? resolveStyle(this.styles(), paragraph.style) : undefined;
           const styleId = edit.before !== undefined ? resolved : resolved ?? fallback;
@@ -1784,6 +1781,17 @@ export class DocxAgentDocument {
         }
         return draft => {
           requireParagraph(draft, target);
+          if (edit.after !== undefined && !edit.list && edit.runFormat !== 'anchor' && fallback && this.defaultParagraphStyleIsNumbered) {
+            const implicit = edit.paragraphs.findIndex(paragraph => !paragraph.style);
+            if (implicit !== -1) {
+              const validation = draft.validateEdits({
+                expectVersion: draft.version(), source: 'agent', history: 'none',
+                steps: [{ op: 'insertParagraphs', target, at: 'end', paragraphs: paragraphs.slice(0, implicit + 1) }],
+              });
+              if (!validation.ok) throw new DocumentToolError(validation.failure.code.toUpperCase().replaceAll('-', '_'), validation.failure.message);
+              throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(fallback)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
+            }
+          }
           const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
             : edit.list ? continueList(draft, target, paragraphs)
               : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)

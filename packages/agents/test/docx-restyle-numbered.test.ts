@@ -346,7 +346,7 @@ test('set_paragraph_style refuses a numbered style for plain and directly number
       edits: [{ op: 'set_paragraph_style', paragraph: target.ref, style: 'Numbered Heading' }],
     }));
     expect(error.code).toBe('UNSUPPORTED');
-    expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet');
+    expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet No batch edits were applied.');
     expect(doc.list().version).toBe(version);
     expect(doc.read(target.ref)).toEqual(before);
   }
@@ -368,7 +368,7 @@ test('set_paragraph_style refuses a style whose numbering the document does not 
     edits: [{ op: 'set_paragraph_style', paragraph: target.ref, style: 'Numbered Heading' }],
   }));
   expect(error.code).toBe('UNSUPPORTED');
-  expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet');
+  expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet No batch edits were applied.');
   expect(doc.list().version).toBe(version);
   expect(doc.read(target.ref).style).not.toBe('NumberedHeading');
 }, 30_000);

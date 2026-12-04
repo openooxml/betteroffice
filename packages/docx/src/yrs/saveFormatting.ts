@@ -43,12 +43,10 @@ export interface ParagraphSaveAttrs extends Record<string, unknown> {
 }
 
 function isStyleSourcedNumPr(attrs: ParagraphSaveAttrs): boolean {
-  const style = attrs.numPrFromStyle ?? attrs._originalFormatting?.numPrFromStyle;
   return (
-    style != null &&
+    attrs.numPrFromStyle != null &&
     attrs.numPr != null &&
-    attrs.numPr.numId === style.numId &&
-    attrs.numPr.ilvl === style.ilvl
+    JSON.stringify(attrs.numPr) === JSON.stringify(attrs.numPrFromStyle)
   );
 }
 
