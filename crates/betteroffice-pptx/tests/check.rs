@@ -409,6 +409,71 @@ fn a_removed_shape_no_longer_reports_its_broken_link() {
     );
 }
 
+fn title_story(presentation: &Presentation) -> String {
+    let snapshot = presentation.snapshot().unwrap();
+    snapshot.slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Title")
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone()
+}
+
+#[test]
+fn deleting_the_linked_text_no_longer_reports_its_broken_link() {
+    let presentation = broken_link_deck();
+    let (_, title) = shape_named(&presentation, 0, "Title");
+    presentation
+        .delete_text(
+            &EditCtx::local("check"),
+            &title_story(&presentation),
+            0,
+            "Office files,".len() as u32,
+        )
+        .unwrap();
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        !on(&problems, ProblemKind::BrokenLink, &title),
+        "{problems:?}"
+    );
+    let saved = deck_of(&presentation.save().unwrap());
+    let (_, title) = shape_named(&saved, 0, "Title");
+    let problems = saved.check(CheckScope::All).unwrap();
+    assert!(
+        !on(&problems, ProblemKind::BrokenLink, &title),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn trimming_the_linked_text_still_reports_its_broken_link() {
+    let presentation = broken_link_deck();
+    let (_, title) = shape_named(&presentation, 0, "Title");
+    let comma = "Office files".len() as u32;
+    presentation
+        .delete_text(
+            &EditCtx::local("check"),
+            &title_story(&presentation),
+            comma,
+            comma + 1,
+        )
+        .unwrap();
+    let problems = presentation.check(CheckScope::All).unwrap();
+    assert!(
+        on(&problems, ProblemKind::BrokenLink, &title),
+        "{problems:?}"
+    );
+    let saved = deck_of(&presentation.save().unwrap());
+    let (_, title) = shape_named(&saved, 0, "Title");
+    let problems = saved.check(CheckScope::All).unwrap();
+    assert!(
+        on(&problems, ProblemKind::BrokenLink, &title),
+        "{problems:?}"
+    );
+}
+
 #[test]
 fn an_unpainted_shape_over_the_title_is_not_reported() {
     let presentation = patched(text_edit("ppt/slides/slide1.xml", |xml| {

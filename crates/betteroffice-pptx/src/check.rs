@@ -3,6 +3,7 @@ use std::hash::{Hash, Hasher};
 
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
 use pptx_edit::ShapeSnapshot;
+use pptx_edit::paragraph::{common_ends, source_paragraph};
 use pptx_edit::structured::PptxAnchor;
 use pptx_parse::ShapeNode;
 use pptx_render::{Primitive, RenderedSlide, Transform};
@@ -221,10 +222,10 @@ impl Presentation {
                 else {
                     continue;
                 };
-                let broken = text
-                    .paragraphs
+                let broken = candidate
+                    .text_stories
                     .iter()
-                    .flat_map(|paragraph| &paragraph.runs)
+                    .flat_map(|story| live_runs(text, story))
                     .filter(|run| {
                         run.properties.hyperlink_action.as_deref()
                             == Some("ppaction://hlinksldjump")
@@ -254,6 +255,49 @@ impl Presentation {
         }
         Ok(())
     }
+}
+
+/// Source runs of `body` that a save of `story` may still write, erring towards keeping them.
+fn live_runs<'a>(
+    body: &'a pptx_parse::TextBody,
+    story: &pptx_edit::StorySnapshot,
+) -> Vec<&'a pptx_parse::TextRun> {
+    let mut kept = Vec::new();
+    for paragraph in &story.paragraphs {
+        let own = source_paragraph(body, &story.id, &paragraph.id);
+        let sources: Vec<&pptx_parse::TextParagraph> = if paragraph.source_paragraphs.len() > 1
+            || (own.is_none() && !paragraph.source_paragraphs.is_empty())
+        {
+            paragraph
+                .source_paragraphs
+                .iter()
+                .filter_map(|joined| source_paragraph(body, &story.id, &joined.id))
+                .collect()
+        } else {
+            own.into_iter().collect()
+        };
+        let runs: Vec<&pptx_parse::TextRun> =
+            sources.iter().flat_map(|source| &source.runs).collect();
+        let seeded: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let live: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+        let (prefix, suffix) = common_ends(&seeded, &live);
+        let tail = seeded.len() - suffix;
+        let rewritten = live.len() - suffix > prefix;
+        let mut start = 0;
+        for run in runs {
+            let end = start + run.text.len();
+            let in_ends = if start == end {
+                start <= prefix || start >= tail
+            } else {
+                start < prefix || end > tail
+            };
+            if rewritten || in_ends {
+                kept.push(run);
+            }
+            start = end;
+        }
+    }
+    kept
 }
 
 fn slide_problems(
