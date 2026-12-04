@@ -295,7 +295,9 @@ returns a PNG crop of the anchor plus a margin, one per page for DOCX. A crop eq
 from the full render at the same scale.
 
 `render_change` (all three) shows a `ChangeRef` before and after as one image: `SideBySide`, `Stacked`, or
-`Highlight`, the after image with changed areas outlined. A batch is rendered on a copy and never applied.
+`Highlight`, the after image with changed areas outlined. Each half gets a caption, a frame and, on the
+after half, outlines; `render_change_with` and `CompareOptions` turn them off, and `compared` on the
+result gives each half's rectangle. A batch is rendered on a copy and never applied.
 `Since` takes only the current version, and DOCX supports batches only.
 
 PPTX saves preserve untouched parts and patch edited slides to retain unsupported
