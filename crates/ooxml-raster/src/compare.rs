@@ -252,8 +252,22 @@ pub fn compose_view(
     let stacked = matches!(view, CompareView::Stacked);
     let (mut width, mut height) = (0u64, 0u64);
     let mut places = Vec::new();
+    let caption_width = |caption: &str| -> u64 {
+        if !options.labels {
+            return 0;
+        }
+        let columns = caption::dots(caption)
+            .iter()
+            .map(|(column, _)| column + 1)
+            .max()
+            .unwrap_or(0);
+        u64::from((columns + 4) * unit)
+    };
+    let mut widths = Vec::new();
     for cell in &cells {
-        let cell_width = u64::from(cell.crop.width) + 2 * u64::from(edge);
+        let cell_width =
+            (u64::from(cell.crop.width) + 2 * u64::from(edge)).max(caption_width(cell.caption));
+        widths.push(cell_width);
         let cell_height = u64::from(cell.crop.height) + 2 * u64::from(edge) + u64::from(band);
         let (x, y) = if stacked {
             (
@@ -290,7 +304,7 @@ pub fn compose_view(
         pixels: GUTTER_FILL.repeat((width * height) as usize),
     };
     let mut rects = Vec::new();
-    for (cell, (x, y)) in cells.iter().zip(places) {
+    for ((cell, (x, y)), cell_width) in cells.iter().zip(places).zip(widths) {
         let (x, y) = (x as u32, y as u32);
         let crop = [x + edge, y + band + edge, cell.crop.width, cell.crop.height];
         if options.borders {
@@ -307,7 +321,7 @@ pub fn compose_view(
         }
         blit(&mut canvas, &cell.crop, crop[0], crop[1]);
         if options.labels {
-            let right = x + cell.crop.width + 2 * edge;
+            let right = x + cell_width as u32;
             for (column, row) in caption::dots(cell.caption) {
                 let left = x + 2 * unit + column * unit;
                 let top = y + 2 * unit + row * unit;
@@ -687,6 +701,31 @@ mod tests {
         assert_eq!(at(&on, before.x + 4, before.y + 6), WHITE);
         let (highlight, _) = compose(CompareView::Highlight, &changed, &plain);
         assert_eq!(at(&highlight, 4, 6), OUTLINE);
+    }
+
+    #[test]
+    fn a_narrow_half_keeps_its_whole_caption() {
+        let (before, after) = (solid(6, 20, WHITE), solid(6, 20, BLACK));
+        let dots = (caption::dots("Before").len() + caption::dots("After").len()) as u32;
+        for view in [CompareView::SideBySide, CompareView::Stacked] {
+            let (png, compared) =
+                compose_view(&before, &after, view, &[], 1.0, &CompareOptions::default()).unwrap();
+            let image = decode(&png).unwrap();
+            let lit = image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| **pixel == CAPTION)
+                .count() as u32;
+            assert_eq!(lit, dots * 4);
+            for (half, color) in [(compared.before.unwrap(), WHITE), (compared.after, BLACK)] {
+                assert_eq!((half.width, half.height), (6, 20));
+                assert_eq!(at(&image, half.x, half.y), color);
+                assert_eq!(at(&image, half.x + 5, half.y + 19), color);
+                assert_eq!(at(&image, half.x + 6, half.y + 5), FRAME);
+            }
+        }
     }
 
     #[test]
