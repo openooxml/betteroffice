@@ -13816,25 +13816,29 @@ fn postprocess_cell_primitives(
     selectable: bool,
     cell_ref: Option<&TableCellRef>,
 ) {
-    let mut k = start;
-    while k < prims.len() {
+    let mut write = start;
+    for read in start..prims.len() {
+        let primitive = &mut prims[read];
         let (top, bottom) = if windowed_lines {
-            primitive_painted_v_extent(&prims[k])
+            primitive_painted_v_extent(primitive)
         } else {
-            primitive_v_extent(&prims[k])
+            primitive_v_extent(primitive)
         };
         if bottom < clip_top_y || top > clip_bottom_y {
-            prims.remove(k);
-        } else {
-            if !selectable {
-                strip_doc_positions(&mut prims[k]);
-            }
-            if let Some(cell_ref) = cell_ref {
-                set_cell_ref(&mut prims[k], cell_ref);
-            }
-            k += 1;
+            continue;
         }
+        if !selectable {
+            strip_doc_positions(primitive);
+        }
+        if let Some(cell_ref) = cell_ref {
+            set_cell_ref(primitive, cell_ref);
+        }
+        if read != write {
+            prims.swap(read, write);
+        }
+        write += 1;
     }
+    prims.truncate(write);
 }
 
 /// Resolves a cell-anchored floating image to a cell-content-relative origin.
@@ -20023,6 +20027,132 @@ mod tests {
             (child["x"].as_i64(), child["y"].as_i64()),
             (Some(145), Some(125))
         );
+    }
+
+    fn postprocess_cell_primitives_reference(
+        prims: &mut Vec<Primitive>,
+        start: usize,
+        clip_top_y: f64,
+        clip_bottom_y: f64,
+        windowed_lines: bool,
+        selectable: bool,
+        cell_ref: Option<&TableCellRef>,
+    ) {
+        let mut k = start;
+        while k < prims.len() {
+            let (top, bottom) = if windowed_lines {
+                primitive_painted_v_extent(&prims[k])
+            } else {
+                primitive_v_extent(&prims[k])
+            };
+            if bottom < clip_top_y || top > clip_bottom_y {
+                prims.remove(k);
+            } else {
+                if !selectable {
+                    strip_doc_positions(&mut prims[k]);
+                }
+                if let Some(cell_ref) = cell_ref {
+                    set_cell_ref(&mut prims[k], cell_ref);
+                }
+                k += 1;
+            }
+        }
+    }
+
+    fn cell_test_rect(y: f64, doc_start: i64) -> Primitive {
+        Primitive::Rect(RectPrimitive {
+            x: px(0.0),
+            y: px(y),
+            w: px(10.0),
+            h: px(4.0),
+            fill: "#000000".to_owned(),
+            attrs: DocAttrs {
+                doc_start: Some(doc_start),
+                doc_end: Some(doc_start + 1),
+                para_id: Some(doc_start.to_string()),
+                ..DocAttrs::default()
+            },
+        })
+    }
+
+    fn assert_cell_postprocess_matches_reference(prims: &[Primitive], start: usize) {
+        let cell: TableCellRef = serde_json::from_value(serde_json::json!({
+            "row": 2, "col": 3, "rowSpan": 1, "colSpan": 1,
+        }))
+        .unwrap();
+        for windowed_lines in [false, true] {
+            for selectable in [false, true] {
+                for cell_ref in [None, Some(&cell)] {
+                    let mut actual = prims.to_vec();
+                    let mut expected = prims.to_vec();
+                    postprocess_cell_primitives(
+                        &mut actual,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    postprocess_cell_primitives_reference(
+                        &mut expected,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "windowed_lines={windowed_lines}, selectable={selectable}, cell_ref={cell_ref:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_primitives_clipped_on_both_sides() {
+        let line = Primitive::Line(LinePrimitive {
+            x1: px(0.0),
+            y1: px(8.0),
+            x2: px(10.0),
+            y2: px(8.0),
+            stroke_width: px(4.0),
+            ..LinePrimitive::contract_defaults()
+        });
+        let prims = [
+            cell_test_rect(0.0, 0),
+            cell_test_rect(20.0, 1),
+            cell_test_rect(2.0, 2),
+            cell_test_rect(13.0, 3),
+            cell_test_rect(35.0, 4),
+            line,
+            cell_test_rect(6.0, 5),
+            cell_test_rect(30.0, 6),
+            cell_test_rect(40.0, 7),
+        ];
+        assert_cell_postprocess_matches_reference(&prims, 2);
+    }
+
+    #[test]
+    fn cell_primitives_unclipped() {
+        let prims = [cell_test_rect(15.0, 0), cell_test_rect(20.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_all_clipped() {
+        let prims = [cell_test_rect(0.0, 0), cell_test_rect(35.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_single_kept_or_clipped() {
+        for y in [15.0, 35.0] {
+            assert_cell_postprocess_matches_reference(&[cell_test_rect(y, 0)], 0);
+        }
     }
 
     #[test]
