@@ -503,14 +503,15 @@ async function numberedStyleFixture(): Promise<Uint8Array> {
 const markers = (doc: DocxAgentDocument) => (doc.session.yrsBlocksForStory('body') as Array<{ kind: string; attrs?: { listMarker?: string } }>)
   .flatMap(block => block.kind === 'paragraph' && block.attrs?.listMarker ? [block.attrs.listMarker] : []);
 
-test('runs work with numbered list paragraph styles: continue succeeds, direct numbered style is refused', async () => {
+test('runs can continue a list or use an explicit numbered style', async () => {
   const doc = await open(await numberedStyleFixture());
   const version = doc.list().version;
   const baseline = await documentXml(await doc.export());
 
-  expect(await code(insert(doc, 'Plain', { after: 'x', paragraphs: [{ style: 'ListNumber', runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
-  expect(await code(insert(doc, 'Plain', { before: 'x', paragraphs: [{ style: 'ListNumber', runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
-  expect(await code(insert(doc, 'Style one', { before: 'x', paragraphs: [{ runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
+  await expect(insert(doc, 'Style one', { before: 'x', paragraphs: [{ runs: [{ text: 'Refused', bold: true }] }] })).rejects.toMatchObject({
+    code: 'UNSUPPORTED',
+    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up',
+  });
   expect(doc.list().version).toBe(version);
   expect(await documentXml(await doc.export())).toBe(baseline);
 
@@ -572,6 +573,24 @@ test('runs work with numbered list paragraph styles: continue succeeds, direct n
     { text: 'Sub: ', bold: true, italic: false, underline: false },
     { text: 'item', bold: false, italic: false, underline: true },
   ]);
+
+  const explicit = await open(await numberedStyleFixture());
+  for (const [where, text] of [[{ before: 'x' }, 'Explicit before'], [{ after: 'x' }, 'Explicit after']] as const) {
+    await insert(explicit, 'Plain', { ...where, paragraphs: [{ style: 'ListNumber', runs: [{ text, bold: true }] }] });
+  }
+  const bytes = await explicit.export();
+  const reopened = await open(bytes);
+  const saved = await documentXml(bytes);
+  for (const text of ['Explicit before', 'Explicit after']) {
+    expect(item(explicit, text).list).toEqual({ level: 0 });
+    expect(item(reopened, text).list).toEqual({ level: 0 });
+    const pilcrow = (source: DocxAgentDocument) => source.session.paragraphs('body').find(entry => entry.text === text)!.properties;
+    expect(pilcrow(reopened)).toEqual(pilcrow(explicit));
+    const paragraph = blocks(saved).find(block => textOf(block) === text)!;
+    expect(paragraph).toContain('<w:pStyle w:val="ListNumber"/>');
+    expect(paragraph).not.toMatch(/<w:(numPr|ind|jc|pageBreakBefore|bidi)\b/);
+    expect(marks(paragraph)).toEqual([{ text, bold: true, italic: false, underline: false }]);
+  }
 });
 
 test('runs inserted before a paragraph after a table format only the new paragraph', async () => {

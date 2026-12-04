@@ -172,6 +172,7 @@ export class DocxAgentDocument {
   private nextMatch = 1;
   private closed = false;
   private paragraphStyles?: ParagraphStyle[];
+  private defaultParagraphStyleIsNumbered = false;
   private commentPartCheck?: { source: ArrayBuffer; allowLegacy: boolean; check: Promise<CommentSource> };
   private commentPackageBaseline?: { version: number; deletion: boolean; bytes: Promise<Uint8Array> };
   private resolvedComments = new Map<string, boolean>();
@@ -1751,6 +1752,9 @@ export class DocxAgentDocument {
         if (edit.list && edit.paragraphs.some(({ style }) => style)) {
           throw new DocumentToolError('INVALID_ARGUMENT', 'list: continue takes the style of the anchor list item. Omit style.');
         }
+        if (edit.after !== undefined && fallback && this.defaultParagraphStyleIsNumbered && edit.paragraphs.some(paragraph => !paragraph.style)) {
+          throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(fallback)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
+        }
         const paragraphs = edit.paragraphs.map((paragraph): DocxParagraphInput => {
           const resolved = paragraph.style ? resolveStyle(this.styles(), paragraph.style) : undefined;
           const styleId = edit.before !== undefined ? resolved : resolved ?? fallback;
@@ -1869,9 +1873,13 @@ export class DocxAgentDocument {
   }
 
   private styles(): ParagraphStyle[] {
-    return this.paragraphStyles ??= (this.session.materializeDocx()?.package.styles?.styles ?? [])
-      .filter(style => style.type === 'paragraph')
-      .map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
+    if (!this.paragraphStyles) {
+      const styles = (this.session.materializeDocx()?.package.styles?.styles ?? [])
+        .filter(style => style.type === 'paragraph');
+      this.defaultParagraphStyleIsNumbered = !!styles.find(style => style.default)?.pPr?.numPr?.numId;
+      this.paragraphStyles = styles.map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
+    }
+    return this.paragraphStyles;
   }
 }
 

@@ -7,6 +7,7 @@ use docx_parse::theme::{Theme, resolve_theme_font_ref};
 use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use yrs::Any;
 
 use super::paragraph::{good, same_option, set};
 use super::{
@@ -285,9 +286,44 @@ pub(super) fn make_run(
             .table_run_attrs(paragraph_style, style, table.clone()),
         None => context.inheritance.run_attrs(paragraph_style, style),
     };
-    let inherited = direct(&inherited.into_iter().collect());
+    formatted_run(
+        text,
+        attrs,
+        &inherited.into_iter().collect(),
+        source,
+        context.theme,
+    )
+}
+
+pub(crate) fn project_style_run(
+    run: crate::ops::text::RunSlice<'_>,
+    base: &[(String, Any)],
+    theme: &Theme,
+) -> Result<Run, ProjectionError> {
+    let attrs: Attrs = crate::ops::text::overlaid(base, run)
+        .into_iter()
+        .filter(|(key, _)| !crate::format::PROTECTED_ATTRS.contains(&key.as_str()))
+        .collect();
+    let inherited: Attrs = base.iter().cloned().collect();
+    formatted_run(
+        run.text,
+        &attributes(&attrs)?,
+        &attributes(&inherited)?,
+        None,
+        theme,
+    )
+}
+
+fn formatted_run(
+    text: &str,
+    attrs: &Properties,
+    inherited: &Properties,
+    source: Option<&TextFormatting>,
+    theme: &Theme,
+) -> Result<Run, ProjectionError> {
+    let inherited = direct(inherited);
     let live = direct(attrs);
-    let formatting = relative(attrs, &live, &inherited, source, context.theme)?;
+    let formatting = relative(attrs, &live, &inherited, source, theme)?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,

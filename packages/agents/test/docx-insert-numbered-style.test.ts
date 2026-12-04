@@ -87,6 +87,7 @@ test('insert_paragraphs with numbered styles adds bullet and numbered list items
   const reopened = await open(bytes);
   for (const text of ['First bullet', 'Second bullet', 'First step', 'Second step']) {
     expect(item(reopened, text).list).toEqual({ level: 0 });
+    expect(pilcrow(reopened, text)).toEqual(pilcrow(doc, text));
   }
   expect(reopened.read(item(reopened, 'First bullet').ref).style).toBe('ListBullet');
   expect(pilcrow(reopened, 'Second bullet')).toMatchObject({ numPr: { numId: 1 }, listIsBullet: true });
@@ -108,7 +109,7 @@ test('insert_paragraphs refuses a numbered style whose numbering the document do
     error = caught as DocumentToolError;
   }
   expect(error?.code).toBe('UNSUPPORTED');
-  expect(error?.message).toContain('style "ListBullet" names list numbering that the document\'s numbering part does not define');
+  expect(error?.message).toBe('style "ListBullet" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up');
   expect(doc.list().version).toBe(version);
   expect(item(doc, 'Orphan bullet')).toBeUndefined();
 }, 30_000);

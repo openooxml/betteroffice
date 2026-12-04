@@ -3,4 +3,4 @@
 '@betteroffice/docx': patch
 ---
 
-`insert_paragraphs` and `set_paragraph_style` now apply paragraph styles that define list numbering, such as List Bullet or List Number, so the paragraphs become real list items instead of being refused.
+`insert_paragraphs` creates list items when given a supported style that defines list numbering. `set_paragraph_style` still refuses numbered styles.

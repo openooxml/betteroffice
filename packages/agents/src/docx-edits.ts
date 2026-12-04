@@ -726,6 +726,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
   let created: DocxParagraphTarget[] = [];
   let anchorInherited: Record<string, unknown> = {};
   let inherited: Record<string, unknown>[] = [];
+  const numberedByStyle: boolean[] = [];
   try {
     const direct = directProperties(markProperties, inheritance.paragraphFormatting(anchorStyle, anchor.tableParagraph));
     const sourceRunProperties = anchor.paragraphFormatting?.runProperties;
@@ -738,16 +739,16 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
     } : direct;
     if (useAnchor) anchorInherited = inheritance.attributes(anchorStyle, anchorRunStyle, anchor.tableRun);
     inherited = effective.map((style, index) => inheritance.attributes(style, plain[index] === undefined ? anchorRunStyle : null, anchor.tableRun));
-    const seeded: DocxParagraphInput[] = paragraphs.map((paragraph, index) => {
-      const styleId = effective[index];
-      if (paragraph.runs) return styleId ? { runs: paragraph.runs, styleId } : { runs: paragraph.runs };
-      return styleId ? { text: paragraph.text, styleId } : { text: paragraph.text };
-    });
-    created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'start', paragraphs: seeded }).newParagraphs;
+    created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'start', paragraphs }).newParagraphs;
     const current = new Map(draft.storySegments(target.story).flatMap((segment): Array<[string, Record<string, unknown>]> => segment.kind === 'pilcrow' ? [[segment.paraId, segment.properties]] : []));
     created.forEach((entry, index) => {
-      applyDirectProperties(draft, entry, current.get(entry.paraId),
-        plain[index] === undefined ? withAuthoredFonts : direct, effective[index], markProperties);
+      const properties = current.get(entry.paraId);
+      const original = properties?._originalFormatting as ParagraphFormatting | undefined;
+      numberedByStyle[index] = original?.numPrFromStyle != null;
+      if (!numberedByStyle[index]) {
+        applyDirectProperties(draft, entry, properties,
+          plain[index] === undefined ? withAuthoredFonts : direct, effective[index], markProperties);
+      }
     });
   } finally { inheritance.dispose(); }
   const defaultFormatting = markProperties.defaultTextFormatting as TextFormatting | null | undefined;
@@ -755,7 +756,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
     applyAnchorRunFormat(draft, created, plain, plainAttrs, anchor.formatting);
   } else {
     created.forEach((entry, index) => {
-      if (plain[index]) applyPlainRunAttrs(draft, entry, inherited[index]);
+      if (plain[index] && !numberedByStyle[index]) applyPlainRunAttrs(draft, entry, inherited[index]);
     });
   }
   if (useAnchor) {
@@ -778,7 +779,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
       draft,
       created,
       paragraphs,
-      index => plain[index] === undefined ? { attrs: inherited[index], inherited: inherited[index] } : undefined,
+      index => plain[index] === undefined && !numberedByStyle[index] ? { attrs: inherited[index], inherited: inherited[index] } : undefined,
     );
   }
   return created;

@@ -334,33 +334,22 @@ test('restyling after inserting text into a directly formatted heading keeps a p
       .replace('<w:pStyle w:val="ListParagraph"/>', '<w:pStyle w:val="Heading1"/>'));
 }, 30_000);
 
-test('set_paragraph_style to a style that defines list numbering puts the paragraph on its list', async () => {
+test('set_paragraph_style refuses a numbered style for plain and directly numbered targets', async () => {
   const source = await restyleFixture();
   const doc = await open(source.bytes);
-  const target = item(doc, 'Plain paragraph');
-  expect(target.list).toBeUndefined();
-  await doc.edit({
-    version: doc.list().version,
-    edits: [{ op: 'set_paragraph_style', paragraph: target.ref, style: 'Numbered Heading' }],
-  });
-  expect(doc.read(target.ref).style).toBe('NumberedHeading');
-  expect(item(doc, 'Plain paragraph').list).toEqual({ level: 0 });
-  const pilcrow = doc.session.paragraphs('body').find(entry => entry.text === 'Plain paragraph')!.properties;
-  expect(pilcrow.numPr).toMatchObject({ numId: 43, ilvl: 0 });
-  expect(pilcrow.listNumFmt).toBe('decimal');
-
-  const bytes = await doc.export();
-  const saved = await JSZip.loadAsync(bytes);
-  const paragraph = byText(await saved.file('word/document.xml')!.async('string'), 'Plain paragraph');
-  expect(paragraph).toContain('<w:pStyle w:val="NumberedHeading"/>');
-  expect(paragraph).not.toContain('<w:numPr>');
-  expect(paragraph).not.toContain('<w:ind');
-  expect(await saved.file('word/styles.xml')!.async('string')).toBe(source.styles);
-  expect(await saved.file('word/numbering.xml')!.async('string')).toBe(NUMBERING);
-
-  const reopened = await open(bytes);
-  expect(reopened.read(item(reopened, 'Plain paragraph').ref).style).toBe('NumberedHeading');
-  expect(item(reopened, 'Plain paragraph').list).toEqual({ level: 0 });
+  const version = doc.list().version;
+  for (const text of ['Plain paragraph', 'Some heading']) {
+    const target = item(doc, text);
+    const before = doc.read(target.ref);
+    const error = await refusal(doc.edit({
+      version,
+      edits: [{ op: 'set_paragraph_style', paragraph: target.ref, style: 'Numbered Heading' }],
+    }));
+    expect(error.code).toBe('UNSUPPORTED');
+    expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet');
+    expect(doc.list().version).toBe(version);
+    expect(doc.read(target.ref)).toEqual(before);
+  }
 }, 30_000);
 
 test('set_paragraph_style refuses a style whose numbering the document does not define', async () => {
@@ -379,7 +368,7 @@ test('set_paragraph_style refuses a style whose numbering the document does not 
     edits: [{ op: 'set_paragraph_style', paragraph: target.ref, style: 'Numbered Heading' }],
   }));
   expect(error.code).toBe('UNSUPPORTED');
-  expect(error.message).toContain('names list numbering that the document\'s numbering part does not define');
+  expect(error.message).toBe('style "NumberedHeading" defines list numbering; set_paragraph_style cannot apply a numbered style yet');
   expect(doc.list().version).toBe(version);
   expect(doc.read(target.ref).style).not.toBe('NumberedHeading');
 }, 30_000);

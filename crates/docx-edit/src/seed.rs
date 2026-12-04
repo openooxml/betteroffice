@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use docx_parse::serializer::{XmlWriter, js_number};
+use docx_parse::serializer::{
+    SerializerContext, SerializerDeterminism, XmlWriter, escape_xml, js_number, serialize_run,
+};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,7 @@ use crate::identity::{
     OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC, SeededParagraph, SourceIndex,
     SourcePackage, SourcePartInput, SourceStory, SourceStoryKind,
 };
+use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
     CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
@@ -343,7 +346,46 @@ pub(crate) struct SourceMetadata {
     #[serde(skip)]
     patch_paragraph_styles: OnceLock<Option<PatchParagraphStyles>>,
     #[serde(skip)]
+    numbered_paragraph_parser: OnceLock<Option<NumberedParagraphParser>>,
+    #[serde(skip)]
     pub(crate) preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
+}
+
+struct NumberedParagraphParser {
+    theme: docx_parse::Theme,
+    styles: docx_parse::StyleMap,
+    defaults: Option<docx_parse::DocDefaults>,
+}
+
+impl NumberedParagraphParser {
+    fn new(
+        theme: docx_parse::Theme,
+        definitions: Option<docx_parse::StyleDefinitions>,
+    ) -> Option<Self> {
+        let definitions = definitions?;
+        Some(Self {
+            theme,
+            styles: definitions
+                .styles
+                .into_iter()
+                .map(|style| (style.style_id.clone(), style))
+                .collect(),
+            defaults: definitions.doc_defaults,
+        })
+    }
+
+    fn from_source(source: &SourceIndex) -> Option<Self> {
+        let limits = docx_parse::ParseLimits::default();
+        let parts =
+            ooxml_opc::unzip_parts_where(&source.bytes(), limits.max_xml_bytes as u64, |name| {
+                ["word/styles.xml", "word/theme/theme1.xml", "word/settings.xml"]
+                    .iter()
+                    .any(|part| name.eq_ignore_ascii_case(part))
+            })
+            .ok()?;
+        let (theme, styles) = parse_package_styles(&parts).ok()?;
+        Self::new(theme, styles)
+    }
 }
 
 struct PatchParagraphStyles {
@@ -755,6 +797,149 @@ impl SourceMetadata {
         })
     }
 
+    pub(crate) fn doc_defaults_have_numbering(&self) -> bool {
+        field(field(self.styles.doc_defaults.as_ref(), "pPr"), "numPr").is_some()
+    }
+
+    fn numbered_insert_style_supported(&self, style_id: &str) -> bool {
+        // The writers use the parsed paragraph's original formatting bag. Only the live
+        // overrides can become direct pPr, and the auto-spacing switches inherit on equality.
+        const INHERITED: &[&str] = &[
+            "adjustRightInd",
+            "afterAutospacing",
+            "autoSpaceDE",
+            "autoSpaceDN",
+            "beforeAutospacing",
+            "borders",
+            "contextualSpacing",
+            "hangingIndent",
+            "hangingIndentChars",
+            "indentFirstLine",
+            "indentFirstLineChars",
+            "indentLeft",
+            "indentLeftChars",
+            "indentRight",
+            "indentRightChars",
+            "keepLines",
+            "keepNext",
+            "lineSpacing",
+            "lineSpacingRule",
+            "numPr",
+            "outlineLevel",
+            "runProperties",
+            "shading",
+            "snapToGrid",
+            "spaceAfter",
+            "spaceAfterLines",
+            "spaceBefore",
+            "spaceBeforeLines",
+            "spacingExplicit",
+            "suppressAutoHyphens",
+            "suppressLineNumbers",
+            "tabs",
+        ];
+        let supported = |style| {
+            field(style, "pPr")
+                .and_then(Value::as_object)
+                .is_none_or(|properties| {
+                    properties.keys().all(|key| INHERITED.contains(&key.as_str()))
+                })
+        };
+        if !supported(self.styles.doc_defaults.as_ref()) {
+            return false;
+        }
+        let mut current = Some(style_id);
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) || !supported(self.styles.style(id)) {
+                return false;
+            }
+            current = string(field(self.styles.style(id), "basedOn"));
+        }
+        true
+    }
+
+    pub(crate) fn numbered_paragraph(
+        &self,
+        doc: &EditingDoc,
+        style_id: &str,
+        runs: &[OverlayRun],
+        inherited_run: &[(String, Any)],
+    ) -> Option<ParagraphRecord> {
+        if !self.numbered_insert_style_supported(style_id) {
+            return None;
+        }
+        let parser = self
+            .numbered_paragraph_parser
+            .get_or_init(|| NumberedParagraphParser::from_source(doc.source_index()?.as_ref()))
+            .as_ref()?;
+        let seed = "0".repeat(64);
+        let mut ids = docx_parse::HexIdAllocator::from_sha256(&seed).ok()?;
+        let mut serializer = SerializerContext::new(&SerializerDeterminism {
+            seed,
+            now: "2000-01-01T00:00:00.000Z".to_owned(),
+        })
+        .ok()?;
+        let mut xml = format!(
+            r#"<w:p xmlns:w="{}"><w:pPr><w:pStyle w:val="{}"/></w:pPr>"#,
+            docx_parse::namespaces::W,
+            escape_xml(style_id),
+        );
+        for run in runs.iter().filter(|run| !run.text.is_empty()) {
+            let run =
+                crate::projection::project_style_run(run.slice(), inherited_run, &parser.theme)
+                    .ok()?;
+            xml.push_str(&serialize_run(&run, &mut serializer).ok()?);
+        }
+        xml.push_str("</w:p>");
+        let part = &self.read.document_part;
+        let limits = docx_parse::ParseLimits::default();
+        let mut budget = docx_parse::ParseBudget::new(&limits);
+        let xml = docx_parse::parse_xml(xml.as_bytes(), part, &mut budget).ok()?;
+        let paragraph = docx_parse::parse_paragraph(
+            xml.root()?,
+            None,
+            Some(&parser.theme),
+            Some(&parser.styles),
+            parser.defaults.as_ref(),
+            Some(&self.read.numbering),
+            part,
+            &mut budget,
+            &mut ids,
+            None,
+            false,
+            0,
+        )
+        .ok()?;
+        paragraph.list_rendering.as_ref()?;
+        let mut paragraph = serde_json::to_value(paragraph).ok()?;
+        resolve_seed_font_names(&mut paragraph, &parser.theme);
+        let seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        if units_text(&seeded.units) != text {
+            return None;
+        }
+        let runs = seeded
+            .units
+            .into_iter()
+            .map(|unit| {
+                let UnitContent::Text(text) = unit.content else {
+                    return None;
+                };
+                Some(OverlayRun {
+                    text,
+                    overlay: payload(unit.attrs).ok()?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(ParagraphRecord {
+            text: String::new(),
+            runs,
+            properties: payload(seeded.ppr).ok()?,
+            run: Vec::new(),
+        })
+    }
+
     /// The run formatting typed text takes in a paragraph of `style_id` inside a content control
     /// whose own run properties are `control` (a parsed `w:rPr`).
     pub(crate) fn control_run(
@@ -882,27 +1067,6 @@ impl SourceMetadata {
             .or_else(|| field(field(self.styles.doc_defaults.as_ref(), "pPr"), "numPr"))
             .cloned()
             .and_then(|value| any_from_value(value).ok())
-    }
-
-    /// Whether the `basedOn` chain of paragraph style `style_id` sets the left and the first-line
-    /// indent, which parsing gives precedence over the indents of the list the style numbers.
-    pub(crate) fn style_chain_indents(&self, style_id: Option<&str>) -> (bool, bool) {
-        let mut current = style_id.map(str::to_owned);
-        let mut seen = Vec::new();
-        let mut result = (false, false);
-        while let Some(id) = current.filter(|id| !seen.contains(id)) {
-            let Some(style) = self.styles.style(&id) else {
-                break;
-            };
-            let properties = field(Some(style), "pPr");
-            let set = |key: &str| field(properties, key).is_some_and(|value| !value.is_null());
-            result.0 |= set("indentLeft") || set("indentLeftChars");
-            result.1 |=
-                set("indentFirstLine") || set("hangingIndent") || set("indentFirstLineChars");
-            current = string(field(Some(style), "basedOn")).map(str::to_owned);
-            seen.push(id);
-        }
-        result
     }
 
     /// The outline level `style_id` defines, its `basedOn` chain included.
@@ -1808,10 +1972,21 @@ fn merge_paragraph_formatting(target: Option<&Value>, source: Option<&Value>) ->
 pub(crate) fn package_styles(
     parts: &[(String, Vec<u8>)],
 ) -> Result<(docx_parse::Theme, Option<Value>), String> {
+    let (theme, definitions) = parse_package_styles(parts)?;
+    let definitions = definitions
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok((theme, definitions))
+}
+
+fn parse_package_styles(
+    parts: &[(String, Vec<u8>)],
+) -> Result<(docx_parse::Theme, Option<docx_parse::StyleDefinitions>), String> {
     let part = |name: &str| {
         parts
             .iter()
-            .find(|(path, _)| path == name)
+            .find(|(path, _)| path.eq_ignore_ascii_case(name))
             .map(|(_, bytes)| bytes.as_slice())
     };
     let limits = docx_parse::ParseLimits::default();
@@ -1832,7 +2007,6 @@ pub(crate) fn package_styles(
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
                 .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
         .transpose()?;
     Ok((theme, definitions))
@@ -7654,6 +7828,7 @@ struct LoweredDocx {
     roots: Vec<SourceRoot>,
     relationships: Vec<(String, docx_parse::Relationship)>,
     read: ReadSource,
+    numbered_paragraph_parser: Option<NumberedParagraphParser>,
     preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
 }
 
@@ -7822,7 +7997,10 @@ fn lower_docx_with(
     } else {
         BTreeMap::new()
     };
+    let theme = std::mem::take(&mut envelope.document.package.theme);
+    let styles = envelope.document.package.styles.take();
     drop(envelope);
+    let numbered_paragraph_parser = NumberedParagraphParser::new(theme, styles);
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
     let mut read = read_source(package, &parsed, parts);
@@ -7837,6 +8015,7 @@ fn lower_docx_with(
         read.resolve_sources(parts, comment_raw, &represented);
     }
     Ok(LoweredDocx {
+        numbered_paragraph_parser,
         context,
         shape_styles,
         referenced_fonts,
@@ -7900,6 +8079,7 @@ fn seed_lowered(
         mut referenced_fonts,
         mut script_fonts,
         mut read,
+        numbered_paragraph_parser,
         preview_shape_sources,
         ..
     } = lowered;
@@ -7994,6 +8174,7 @@ fn seed_lowered(
             read,
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
+            numbered_paragraph_parser: OnceLock::from(numbered_paragraph_parser),
             preview_shape_sources,
         },
         0,
@@ -8176,6 +8357,7 @@ pub(crate) fn replica_source(
         roots,
         relationships,
         read,
+        numbered_paragraph_parser,
         ..
     } = lower_docx_with(envelope, Some(&parts), false, depth)?;
     let index = build_source_index(
@@ -8194,6 +8376,7 @@ pub(crate) fn replica_source(
             read,
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
+            numbered_paragraph_parser: OnceLock::from(numbered_paragraph_parser),
             preview_shape_sources: None,
         },
         index,
