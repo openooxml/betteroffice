@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { FORMATS, aggregateReport, corpusSummary, renderSection } from './readme.mjs';
+import { FORMATS, aggregateReport, checked, corpusSummary, renderSection } from './readme.mjs';
 import { privateMode } from './private-step.mjs';
 import { validatePlan as validateFidelityPlan } from './plan.mjs';
 import { validateComparison } from './results.mjs';
@@ -181,12 +181,19 @@ export function mergeReports(planInput, reportInputs) {
       fail(`${format} report has missing samples`);
   }
   const samples = plan.samples.map((sample) => reportSamples.get(sample.id));
+  const referenceVersions = new Map(FORMATS.map((format) => [format, new Set()]));
+  for (const { format, metadata } of plan.samples) {
+    const { version } = metadata.reference;
+    if (version != null)
+      referenceVersions.get(format).add(checked('officeReference', version, `${format} reference version`));
+  }
   return {
     source_sha: plan.source_sha,
     commit: plan.commit,
     versions: plan.versions,
     react_version: plan.react_version,
     samples,
+    reference_versions: Object.fromEntries([...referenceVersions].map(([format, versions]) => [format, [...versions].sort()])),
   };
 }
 
