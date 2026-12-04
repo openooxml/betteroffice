@@ -4336,7 +4336,7 @@ impl Workbook {
         let (regions, hit) = self.describe_render(view, level)?;
         let bytes = match options.labels {
             Some(labels) => {
-                let marks = crate::labels::marks(&regions, labels.level);
+                let marks = self.marks(&regions, labels.level);
                 ooxml_raster::draw_labels(&bytes, &marks, labels.style, view.scale)
                     .map_err(Error::Raster)?
             }

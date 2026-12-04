@@ -75,6 +75,8 @@ pub enum TagSpot {
     Beside,
     /// Inside the bottom-right corner of the box.
     BottomRight,
+    /// Inside the top-left corner of the box.
+    TopLeft,
     /// Inside the top-right corner of the box.
     TopRight,
     /// Inside the bottom-left corner of the box.
@@ -442,14 +444,14 @@ fn place_corner(mark: &Mark, fit: [i64; 4], canvas: &Canvas, dot: i64, placed: &
     let dot = fitting_dot(columns, dot, fit[2] - fit[0], fit[3] - fit[1]);
     let (width, height) = (tag_width(columns, dot), tag_height(dot));
     let gap = dot;
-    let y = match mark.spot {
-        TagSpot::TopRight => fit[1],
-        _ => fit[3] - height,
-    };
+    let top = matches!(mark.spot, TagSpot::TopLeft | TagSpot::TopRight);
+    let left = matches!(mark.spot, TagSpot::TopLeft | TagSpot::BottomLeft);
+    let y = if top { fit[1] } else { fit[3] - height };
     let slot = |k: i64| {
-        let x = match mark.spot {
-            TagSpot::BottomLeft => fit[0] + k * (width + gap),
-            _ => fit[2] - width - k * (width + gap),
+        let x = if left {
+            fit[0] + k * (width + gap)
+        } else {
+            fit[2] - width - k * (width + gap)
         };
         Tag::new(
             x.min(image[0] - width).max(0),
@@ -468,14 +470,54 @@ fn place_corner(mark: &Mark, fit: [i64; 4], canvas: &Canvas, dot: i64, placed: &
         .unwrap_or_else(|| Tag::new(0, 0, columns, dot))
 }
 
-/// Where the tag for a region goes: above its top-left corner or left of it where the image has
-/// room, whichever hides less. A taken slot is nudged further left, a region too small for its tag
-/// takes it below, and only a region with no room outside takes it over its own corner.
+/// Where the tag for a region goes. At its full size it takes the first slot above the region's
+/// top-left corner or left of it that is in the image and covers neither content nor another tag.
+/// With no such slot it shrinks to at most 45% of the region's height, and takes a slot as
+/// `place_capped` describes.
 fn place_tag(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
     let image = [i64::from(canvas.width), i64::from(canvas.height)];
     let columns = label.chars().count() as i64;
-    let dot = fitting_dot(columns, dot, region[2] - region[0], region[3] - region[1]);
-    let dot = fitting_dot(columns, dot, image[0], image[1]);
+    let mut full = dot.max(1);
+    while full > 1 && (tag_width(columns, full) > image[0] || tag_height(full) > image[1]) {
+        full -= 1;
+    }
+    let gap = full;
+    let (width, height) = (tag_width(columns, full), tag_height(full));
+    let outside = (0..=NUDGES)
+        .map(|k| (region[0] + k * (width + gap), region[1] - height))
+        .chain((0..=NUDGES).map(|k| (region[0] - (k + 1) * width - k * gap, region[1])))
+        .map(|(x, y)| Tag::new(x, y, columns, full));
+    let clean = outside.into_iter().find(|tag| {
+        tag.left >= 0
+            && tag.top >= 0
+            && tag.right <= image[0]
+            && tag.bottom <= image[1]
+            && placed.iter().all(|other| tag.overlap(other, gap) == 0)
+            && canvas.busy(tag) == 0
+    });
+    clean.unwrap_or_else(|| place_capped(label, region, canvas, dot, placed))
+}
+
+/// The slot for a tag with no clean slot at its full size: shrunk to the region (never below dot 2
+/// when the render is at least 1.5x and that fits inside it), above or left of the corner where
+/// that hides least, nudged left when taken, below for a region too small for it, and over the
+/// region's own corner only where there is no room outside.
+fn place_capped(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+    let image = [i64::from(canvas.width), i64::from(canvas.height)];
+    let columns = label.chars().count() as i64;
+    let (region_width, region_height) = (region[2] - region[0], region[3] - region[1]);
+    let mut capped = fitting_dot(columns, dot, region_width, region_height);
+    if dot >= 3
+        && capped < 2
+        && tag_width(columns, 2) <= region_width
+        && tag_height(2) <= region_height
+    {
+        capped = 2;
+    }
+    let mut dot = capped;
+    while dot > 1 && (tag_width(columns, dot) > image[0] || tag_height(dot) > image[1]) {
+        dot -= 1;
+    }
     let (width, height) = (tag_width(columns, dot), tag_height(dot));
     let gap = dot;
     let fits = |tag: &Tag| {
@@ -544,10 +586,11 @@ fn place_tag(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &
 }
 
 /// `png` with each mark drawn over it: an outline just inside its bounds, a tag with its label, or
-/// both. Marks are in image pixels and `scale` sizes the strokes and glyphs, a tag never taller
-/// than 45% of its region. A tag sits beside its mark's top-left corner or in the corner its
-/// `spot` names, over content only where there is no room, and never over another tag where a free
-/// slot exists. Its fill is translucent and its label opaque.
+/// both. Marks are in image pixels and `scale` sizes the strokes and glyphs. A tag sits beside its
+/// mark's top-left corner at full size where a slot there is clear of content and other tags;
+/// otherwise it shrinks to at most 45% of its region's height and takes the least busy slot. A mark
+/// with a `spot` takes that corner of its box, capped the same way. Its fill is translucent and its
+/// label opaque.
 pub fn draw_labels(
     png: &[u8],
     marks: &[Mark],
@@ -810,33 +853,92 @@ mod tests {
         assert!(wide >= 24, "a 1.5x tag is {wide}px tall");
     }
 
+    fn striped(width: u32, height: u32) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|index| {
+                let ink = if ((index % width) / 2).is_multiple_of(2) {
+                    0
+                } else {
+                    255
+                };
+                [ink, ink, ink, 255]
+            })
+            .collect();
+        writer.write_image_data(&pixels).unwrap();
+        drop(writer);
+        data
+    }
+
+    fn drawn_extent(before: &[u8], after: &[u8]) -> [i64; 4] {
+        let (width, was) = decode(before);
+        let (_, now) = decode(after);
+        let points: Vec<(i64, i64)> = was
+            .chunks(4)
+            .zip(now.chunks(4))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(index, _)| {
+                (
+                    (index % width as usize) as i64,
+                    (index / width as usize) as i64,
+                )
+            })
+            .collect();
+        extent(&points)
+    }
+
     #[test]
-    fn a_tag_is_capped_by_the_height_of_its_region() {
-        let tall = |height: f32| {
-            let bounds = Bounds {
-                x: 100.0,
-                y: 100.0,
-                width: 150.0,
-                height,
-            };
+    fn a_tag_keeps_its_full_size_beside_a_region_with_a_clear_slot() {
+        let bounds = Bounds {
+            x: 60.0,
+            y: 60.0,
+            width: 80.0,
+            height: 20.0,
+        };
+        let drawn = draw_labels(
+            &blank(200, 140),
+            &marks(&[("p1", bounds)]),
+            LabelStyle::Tag,
+            2.0,
+        )
+        .unwrap();
+        let [_, top, _, bottom] = extent(&changed(&drawn));
+        assert_eq!(bottom - top, 36);
+        assert!(bottom <= 60);
+    }
+
+    #[test]
+    fn a_tag_is_capped_by_its_region_only_where_no_clear_slot_exists() {
+        let bounds = |height: f32| Bounds {
+            x: 60.0,
+            y: 60.0,
+            width: 80.0,
+            height,
+        };
+        let height = |image: &[u8], height: f32, scale: f32| {
             let drawn = draw_labels(
-                &blank(300, 400),
-                &marks(&[("p1", bounds)]),
+                image,
+                &marks(&[("p1", bounds(height))]),
                 LabelStyle::Tag,
-                2.0,
+                scale,
             )
             .unwrap();
-            let [_, top, _, bottom] = extent(&changed(&drawn));
-            (bottom - top, height)
+            let [_, top, _, bottom] = drawn_extent(image, &drawn);
+            bottom - top
         };
-        for (tag, height) in [tall(20.0), tall(40.0), tall(80.0), tall(200.0)] {
-            assert!(
-                tag as f32 <= (height * 0.45).max(9.0),
-                "a {tag}px tag on a {height}px region"
-            );
-        }
-        assert!(tall(200.0).0 > tall(40.0).0);
-        assert_eq!(tall(20.0).0, 9);
+        let busy = striped(200, 200);
+        assert_eq!(height(&busy, 100.0, 2.0), 36);
+        assert_eq!(height(&busy, 60.0, 2.0), 27);
+        assert_eq!(height(&busy, 40.0, 2.0), 18);
+        assert_eq!(height(&busy, 20.0, 2.0), 18);
+        assert_eq!(height(&busy, 12.0, 2.0), 9);
+        assert_eq!(height(&busy, 20.0, 1.0), 9);
+        assert_eq!(height(&blank(200, 200), 20.0, 2.0), 36);
     }
 
     #[test]
@@ -848,7 +950,7 @@ mod tests {
             height: 40.0,
         };
         for (spot, right, bottom) in [
-            (TagSpot::BottomRight, true, true),
+            (TagSpot::TopLeft, false, false),
             (TagSpot::TopRight, true, false),
             (TagSpot::BottomLeft, false, true),
         ] {
@@ -880,8 +982,8 @@ mod tests {
             height: 40.0,
         };
         let marks = [
-            Mark::new("A1", cell).at(TagSpot::BottomRight, cell),
-            Mark::new("A2", cell).at(TagSpot::BottomRight, cell),
+            Mark::new("A1", cell).at(TagSpot::TopRight, cell),
+            Mark::new("A2", cell).at(TagSpot::TopRight, cell),
         ];
         let drawn = draw_labels(&blank(200, 140), &marks, LabelStyle::Tag, 2.0).unwrap();
         let [l, ..] = extent(&changed(&drawn));

@@ -3,7 +3,7 @@
 use ooxml_raster::{LabelStyle, Mark, TagSpot};
 use serde::{Deserialize, Serialize};
 use xlsx_model::addr::col_to_letters;
-use xlsx_model::{CellRange, CellRef, CellValue, MAX_COLS, MAX_ROWS, SheetId};
+use xlsx_model::{CellRange, CellRef, CellValue, HAlign, MAX_COLS, MAX_ROWS, SheetId};
 use xlsx_render::Viewport;
 
 use crate::{Anchor, Result, Workbook};
@@ -37,45 +37,93 @@ pub struct LabelOptions {
     pub style: LabelStyle,
 }
 
-/// The marks to draw for `regions`: cell tags in the cell's bottom-right corner, header tags in the
-/// first cell of their column or row (top-right for a column, bottom-left for a row), and name
-/// tags beside their range.
-pub(crate) fn marks(regions: &[Region], level: LabelLevel) -> Vec<Mark<'_>> {
-    let is_column = |region: &Region| {
-        region.anchor.range.start.row == 0 && region.anchor.range.end.row == MAX_ROWS - 1
-    };
-    let first_column = regions.iter().find(|region| is_column(region));
-    let first_row = regions.iter().find(|region| !is_column(region));
-    regions
-        .iter()
-        .map(|region| {
-            let mark = Mark::new(&region.label, region.bounds);
-            match level {
-                LabelLevel::Cells => mark.at(TagSpot::BottomRight, region.bounds),
-                LabelLevel::Names => mark,
-                LabelLevel::Headers if is_column(region) => {
-                    let height = first_row.map_or(region.bounds.height, |row| row.bounds.height);
-                    mark.at(
-                        TagSpot::TopRight,
-                        Bounds {
-                            height: height.min(region.bounds.height),
-                            ..region.bounds
-                        },
-                    )
+impl Workbook {
+    /// The marks to draw for `regions`: tags in the corner of a cell opposite its content (left
+    /// for right-aligned content, right otherwise), at the top for cells and column headers and at
+    /// the bottom for row headers, which sit in the first cell of their column or row. Name tags
+    /// go beside their range.
+    pub(crate) fn marks<'a>(&self, regions: &'a [Region], level: LabelLevel) -> Vec<Mark<'a>> {
+        let is_column = |region: &Region| {
+            region.anchor.range.start.row == 0 && region.anchor.range.end.row == MAX_ROWS - 1
+        };
+        let first_column = regions.iter().find(|region| is_column(region));
+        let first_row = regions.iter().find(|region| !is_column(region));
+        let first_col_index = first_column.map_or(0, |region| region.anchor.range.start.col);
+        let first_row_index = first_row.map_or(0, |region| region.anchor.range.start.row);
+        regions
+            .iter()
+            .map(|region| {
+                let mark = Mark::new(&region.label, region.bounds);
+                let sheet = region.anchor.sheet;
+                match level {
+                    LabelLevel::Cells => {
+                        let at = region.anchor.range.start;
+                        let spot = if self.right_aligned(sheet, at) {
+                            TagSpot::TopLeft
+                        } else {
+                            TagSpot::TopRight
+                        };
+                        mark.at(spot, region.bounds)
+                    }
+                    LabelLevel::Names => mark,
+                    LabelLevel::Headers if is_column(region) => {
+                        let height =
+                            first_row.map_or(region.bounds.height, |row| row.bounds.height);
+                        let at = cell(first_row_index, region.anchor.range.start.col);
+                        let spot = if self.right_aligned(sheet, at) {
+                            TagSpot::TopLeft
+                        } else {
+                            TagSpot::TopRight
+                        };
+                        mark.at(
+                            spot,
+                            Bounds {
+                                height: height.min(region.bounds.height),
+                                ..region.bounds
+                            },
+                        )
+                    }
+                    LabelLevel::Headers => {
+                        let width =
+                            first_column.map_or(region.bounds.width, |col| col.bounds.width);
+                        let at = cell(region.anchor.range.start.row, first_col_index);
+                        let spot = if self.right_aligned(sheet, at) {
+                            TagSpot::BottomLeft
+                        } else {
+                            TagSpot::BottomRight
+                        };
+                        mark.at(
+                            spot,
+                            Bounds {
+                                width: width.min(region.bounds.width),
+                                ..region.bounds
+                            },
+                        )
+                    }
                 }
-                LabelLevel::Headers => {
-                    let width = first_column.map_or(region.bounds.width, |col| col.bounds.width);
-                    mark.at(
-                        TagSpot::BottomLeft,
-                        Bounds {
-                            width: width.min(region.bounds.width),
-                            ..region.bounds
-                        },
-                    )
-                }
-            }
-        })
-        .collect()
+            })
+            .collect()
+    }
+
+    /// Whether the cell at `at` shows its content against the right edge.
+    fn right_aligned(&self, sheet: SheetId, at: CellRef) -> bool {
+        let Ok(sheet) = self.sheet(sheet) else {
+            return false;
+        };
+        let Some(cell) = sheet.cell(at) else {
+            return false;
+        };
+        let explicit = cell
+            .style
+            .and_then(|style| self.model().styles.xf(style))
+            .and_then(|xf| xf.alignment.as_ref())
+            .and_then(|alignment| alignment.h);
+        match explicit {
+            Some(HAlign::Right) => true,
+            Some(HAlign::General) | None => matches!(cell.value, CellValue::Number { .. }),
+            Some(_) => false,
+        }
+    }
 }
 
 pub(crate) struct View {

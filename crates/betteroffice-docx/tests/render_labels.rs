@@ -305,24 +305,18 @@ fn a_tag_leaves_the_paragraphs_at_the_page_margins_uncovered() {
 }
 
 #[test]
-fn tags_do_not_overlap_grow_with_the_scale_and_shrink_for_a_line() {
+fn tags_do_not_overlap_and_grow_with_the_scale() {
     let document = open();
     let mut heights = Vec::new();
-    for scale in [1.0, 1.5, 2.0] {
+    for scale in [1.0_f32, 1.5, 2.0] {
         let (drawn, boxes) = tags(&document, 0, LabelLevel::Paragraph, scale);
         assert_eq!(boxes.len(), drawn.regions.len(), "scale {scale}");
-        let line = drawn
-            .regions
-            .iter()
-            .map(|region| region.bounds.height)
-            .fold(f32::MAX, f32::min);
         let tallest = boxes.iter().map(|tag| tag[3] - tag[1]).max().unwrap();
+        let dot = ((scale * 2.0).round() as usize).max(2);
+        assert_eq!(tallest, 9 * dot, "scale {scale}");
         let shortest = boxes.iter().map(|tag| tag[3] - tag[1]).min().unwrap();
-        assert!(
-            shortest as f32 <= (line * 0.45).max(9.0),
-            "a {shortest}px tag on a {line}px line at scale {scale}"
-        );
-        assert!(shortest < tallest);
+        let floor = if scale >= 1.5 { 18 } else { 9 };
+        assert!(shortest >= floor, "{shortest}px tag at scale {scale}");
         heights.push(tallest);
     }
     assert!(

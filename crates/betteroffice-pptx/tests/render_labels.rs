@@ -225,7 +225,7 @@ fn tags_do_not_overlap_each_other_on_the_demo_slide() {
 }
 
 #[test]
-fn a_tag_grows_with_the_render_scale_and_shrinks_for_a_small_region() {
+fn a_tag_grows_with_the_render_scale_and_never_drops_below_the_floor() {
     let presentation = deck();
     let tallest = |scale: f32| {
         let (_, boxes) = tags(&presentation, 0, LabelLevel::Paragraph, scale);
@@ -243,7 +243,7 @@ fn a_tag_grows_with_the_render_scale_and_shrinks_for_a_small_region() {
         .fold(f32::MAX, f32::min);
     assert!(smallest < 20.0);
     let heights: Vec<usize> = boxes.iter().map(|tag| tag[3] - tag[1]).collect();
-    assert!(heights.contains(&9), "{heights:?}");
+    assert!(heights.iter().all(|height| *height >= 18), "{heights:?}");
     assert!(heights.iter().any(|height| *height > 18), "{heights:?}");
 }
 

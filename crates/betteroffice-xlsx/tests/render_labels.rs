@@ -57,6 +57,34 @@ fn open() -> Workbook {
     Workbook::open(&fixture()).unwrap()
 }
 
+fn aligned_fixture() -> Vec<u8> {
+    let xf = |h| xlsx_model::styles::Xf {
+        alignment: Some(xlsx_model::styles::Alignment {
+            h: Some(h),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut model = WorkbookModel::default();
+    model.styles.cell_xfs = vec![
+        xlsx_model::styles::Xf::default(),
+        xf(xlsx_model::styles::HAlign::Right),
+        xf(xlsx_model::styles::HAlign::Left),
+        xf(xlsx_model::styles::HAlign::Center),
+    ];
+    let mut data = Sheet::new("Data");
+    let styled = |value, style| Cell {
+        value,
+        formula: None,
+        style: Some(style),
+    };
+    data.set_cell(cell("A1"), styled(text("right"), 1));
+    data.set_cell(cell("B2"), styled(CellValue::Number { value: 5.0 }, 2));
+    data.set_cell(cell("C3"), styled(text("centre"), 3));
+    model.sheets.push(data);
+    ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap()
+}
+
 fn range(address: &str) -> CellRange {
     CellRange::parse_a1(address).unwrap()
 }
@@ -165,7 +193,7 @@ fn inside(tag: &[usize; 4], region: &Region) -> bool {
 }
 
 #[test]
-fn cells_are_labelled_by_address_with_the_tag_in_the_cell_corner() {
+fn cells_are_labelled_by_address_with_the_tag_in_the_corner_away_from_the_content() {
     let workbook = open();
     for scale in [1.0, 2.0] {
         let (drawn, boxes) = tags(&workbook, LabelLevel::Cells, scale);
@@ -189,20 +217,23 @@ fn cells_are_labelled_by_address_with_the_tag_in_the_cell_corner() {
                 .find(|tag| inside(tag, region))
                 .unwrap_or_else(|| panic!("no tag inside {} at scale {scale}", region.label));
             assert!(
-                tag[0] as f32 >= b.x + b.width / 2.0,
-                "{} covers the start",
+                tag[1] as f32 <= b.y + 1.5,
+                "{} is not at the top",
                 region.label
             );
-            assert!(
-                tag[2] as f32 >= b.x + b.width - 1.5,
-                "{} is not at the right",
-                region.label
-            );
-            assert!(
-                tag[3] as f32 >= b.y + b.height - 1.5,
-                "{} is not at the bottom",
-                region.label
-            );
+            if region.label == "B2" {
+                assert!(
+                    tag[0] as f32 <= b.x + 1.5,
+                    "the number {} is not tagged at the left",
+                    region.label
+                );
+            } else {
+                assert!(
+                    tag[2] as f32 >= b.x + b.width - 1.5,
+                    "the text {} is not tagged at the right",
+                    region.label
+                );
+            }
             let height = (tag[3] - tag[1]) as f32;
             assert!(
                 height <= (b.height * 0.45).max(9.0),
@@ -234,10 +265,16 @@ fn the_column_and_row_header_tags_stay_in_the_first_cell_and_do_not_overlap() {
                     ..region.bounds
                 }
             };
+            let is_row = region.label.chars().all(|ch| ch.is_ascii_digit());
             assert!(
                 boxes.iter().any(|tag| {
                     let b = strip;
-                    tag[0] as f32 >= b.x - 1.0
+                    let edge = if is_row {
+                        tag[3] as f32 >= b.y + b.height - 1.5
+                    } else {
+                        tag[1] as f32 <= b.y + 1.5
+                    };
+                    edge && tag[0] as f32 >= b.x - 1.0
                         && tag[1] as f32 >= b.y - 1.0
                         && tag[2] as f32 <= b.x + b.width + 1.0
                         && tag[3] as f32 <= b.y + b.height + 1.0
@@ -394,4 +431,27 @@ fn replacing_text_at_a_hit_test_result_applies() {
         .cell(cell("A1"))
         .unwrap();
     assert_eq!(untouched.value, text("alpha"));
+}
+
+#[test]
+fn an_explicit_alignment_decides_the_corner_of_a_cell_tag() {
+    let workbook = Workbook::open(&aligned_fixture()).unwrap();
+    let (drawn, boxes) = tags(&workbook, LabelLevel::Cells, 2.0);
+    for (label, at_left) in [("A1", true), ("B2", false), ("C3", false)] {
+        let region = label_of(&drawn.regions, label);
+        let b = region.bounds;
+        let tag = boxes
+            .iter()
+            .find(|tag| inside(tag, region))
+            .unwrap_or_else(|| panic!("no tag in {label}"));
+        assert!(tag[1] as f32 <= b.y + 1.5, "{label} is not at the top");
+        if at_left {
+            assert!(tag[0] as f32 <= b.x + 1.5, "{label} is not at the left");
+        } else {
+            assert!(
+                tag[2] as f32 >= b.x + b.width - 1.5,
+                "{label} is not at the right"
+            );
+        }
+    }
 }
