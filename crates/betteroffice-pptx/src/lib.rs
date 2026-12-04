@@ -20,7 +20,7 @@ mod types;
 #[cfg(feature = "raster")]
 pub use around::{Anchor, Margin, Rect, RenderAround, RenderedArea, SlideRect};
 #[cfg(feature = "raster")]
-pub use change::{ChangeRef, CompareView};
+pub use change::{ChangeRef, CompareOptions, CompareView, Compared, PixelRect};
 pub use error::Error;
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{

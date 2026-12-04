@@ -38,7 +38,7 @@ pub use conditional::{
 };
 pub use error::Error;
 #[cfg(feature = "raster")]
-pub use ooxml_raster::CompareView;
+pub use ooxml_raster::{CompareOptions, CompareView, Compared, PixelRect};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,

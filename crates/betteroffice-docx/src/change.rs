@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use docx_edit::structured::Anchor;
 use docx_edit::{DocumentVersion, EditRequest, EngineSession, UndoSession};
 
-pub use ooxml_raster::CompareView;
+pub use ooxml_raster::{CompareOptions, CompareView, Compared, PixelRect};
 
 use crate::around::{Found, PageRect, union};
 use crate::{Document, Error, Rect, RenderAround, RenderedArea, Result};
@@ -67,12 +67,24 @@ impl Document {
     /// crop of that page as it is beside the crop after the batch. A crop covers the anchor in
     /// both states; a page the anchor is not on in one of them shows blank on that side.
     /// `Highlight` outlines what differs between the two crops. `Proposal` and `Since` are not
-    /// supported for documents.
+    /// supported for documents. The views come with the default [`CompareOptions`].
     pub fn render_change(
         &self,
         change: ChangeRef,
         around: &RenderAround,
         view: CompareView,
+    ) -> Result<Vec<RenderedArea>> {
+        self.render_change_with(change, around, view, &CompareOptions::default())
+    }
+
+    /// [`Document::render_change`] with `options` for the captions, frames and outlines. Each
+    /// area's `compared` gives the rectangle of each half in `png`.
+    pub fn render_change_with(
+        &self,
+        change: ChangeRef,
+        around: &RenderAround,
+        view: CompareView,
+        options: &CompareOptions,
     ) -> Result<Vec<RenderedArea>> {
         let request = match change {
             ChangeRef::Batch(request) => request,
@@ -141,25 +153,30 @@ impl Document {
                 Some(area) => area.png.clone(),
                 None => blank()?,
             };
-            let png = match view {
-                CompareView::SideBySide => {
-                    ooxml_raster::compose_png(&before_png, &after_png, false)
-                }
-                CompareView::Stacked => ooxml_raster::compose_png(&before_png, &after_png, true),
-                CompareView::Highlight => {
-                    let (width, height) = ooxml_raster::png_size(&after_png)
-                        .ok_or_else(|| Error::Render("a crop is not a PNG".to_owned()))?;
-                    let changed = if before_area.is_some() && after_area.is_some() {
-                        ooxml_raster::changed_areas(&before_png, &after_png)
-                    } else {
-                        Ok(vec![[0, 0, width, height]])
-                    };
-                    changed.and_then(|areas| ooxml_raster::outline_png(&after_png, &areas))
-                }
-            }
-            .map_err(Error::Render)?;
+            let (width, height) = ooxml_raster::png_size(&after_png)
+                .ok_or_else(|| Error::Render("a crop is not a PNG".to_owned()))?;
+            let changed = if !(matches!(view, CompareView::Highlight) || options.changes) {
+                Ok(Vec::new())
+            } else if before_area.is_some() && after_area.is_some() {
+                ooxml_raster::changed_areas(&before_png, &after_png)
+            } else {
+                Ok(vec![[0, 0, width, height]])
+            };
+            let (png, compared) = changed
+                .and_then(|areas| {
+                    ooxml_raster::compose_view(
+                        &before_png,
+                        &after_png,
+                        view,
+                        &areas,
+                        template.scale,
+                        options,
+                    )
+                })
+                .map_err(Error::Render)?;
             areas.push(RenderedArea {
                 png,
+                compared: Some(compared),
                 ..template.clone()
             });
         }

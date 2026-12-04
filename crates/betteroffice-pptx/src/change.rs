@@ -6,7 +6,7 @@ use pptx_edit::{DeckSession, DocumentVersion, EditRequest};
 use pptx_render::RenderedSlide;
 use serde_json::Value;
 
-pub use ooxml_raster::CompareView;
+pub use ooxml_raster::{CompareOptions, CompareView, Compared, PixelRect};
 
 use crate::around::{LINE_PX, rect, refusal, union};
 use crate::presentation::slide_scope;
@@ -181,12 +181,25 @@ impl Presentation {
     /// The slide of `around` as it is and as `change` would leave it, in one image cut around
     /// the anchor as [`Presentation::render_around`] cuts it. The crop covers the anchor in both
     /// states; the area's `anchor_bounds` are those of the state after, or before when the
-    /// anchor is gone. `Highlight` outlines the shapes whose painting differs.
+    /// anchor is gone. `Highlight` outlines the shapes whose painting differs. The views come
+    /// with the default [`CompareOptions`].
     pub fn render_change(
         &self,
         change: ChangeRef,
         around: &RenderAround,
         view: CompareView,
+    ) -> Result<RenderedArea> {
+        self.render_change_with(change, around, view, &CompareOptions::default())
+    }
+
+    /// [`Presentation::render_change`] with `options` for the captions, frames and outlines. The
+    /// area's `compared` gives the rectangle of each half in `png`.
+    pub fn render_change_with(
+        &self,
+        change: ChangeRef,
+        around: &RenderAround,
+        view: CompareView,
+        options: &CompareOptions,
     ) -> Result<RenderedArea> {
         let preview = self.after_session(&change)?;
         let id = slide_id(&around.anchor);
@@ -246,44 +259,44 @@ impl Presentation {
             },
         )
         .map_err(Error::Raster)?;
-        let options = RenderOptions {
+        let render_options = RenderOptions {
             scale: plan.scale,
             ..RenderOptions::default()
         };
         let cut = |slide: &RenderedSlide| -> Result<_> {
-            let page = self.rasterize(slide, &options)?;
+            let page = self.rasterize(slide, &render_options)?;
             let png = ooxml_raster::crop_png(&page.bytes, plan.x, plan.y, plan.width, plan.height)
                 .map_err(Error::Raster)?;
             Ok((png, page))
         };
         let (before_png, _) = cut(&before)?;
         let (after_png, after_page) = cut(&after)?;
-        let png = match view {
-            CompareView::SideBySide => ooxml_raster::compose_png(&before_png, &after_png, false),
-            CompareView::Stacked => ooxml_raster::compose_png(&before_png, &after_png, true),
-            CompareView::Highlight => {
-                let [x, y, ..] = plan.bounds;
-                let scale = f64::from(plan.scale);
-                let (crop_width, crop_height) = (f64::from(plan.width), f64::from(plan.height));
-                let pixels: Vec<[u32; 4]> = changed_areas(&before, &after)
-                    .iter()
-                    .filter_map(|area| {
-                        let left = ((area.x - x) * scale).floor().max(0.0);
-                        let top = ((area.y - y) * scale).floor().max(0.0);
-                        let right = ((area.x + area.width - x) * scale).ceil().min(crop_width);
-                        let bottom = ((area.y + area.height - y) * scale).ceil().min(crop_height);
-                        (right > left && bottom > top).then_some([
-                            left as u32,
-                            top as u32,
-                            (right - left) as u32,
-                            (bottom - top) as u32,
-                        ])
-                    })
-                    .collect();
-                ooxml_raster::outline_png(&after_png, &pixels)
-            }
-        }
-        .map_err(Error::Raster)?;
+        let [x, y, ..] = plan.bounds;
+        let scale = f64::from(plan.scale);
+        let (crop_width, crop_height) = (f64::from(plan.width), f64::from(plan.height));
+        let outlined = matches!(view, CompareView::Highlight) || options.changes;
+        let pixels: Vec<[u32; 4]> = if outlined {
+            changed_areas(&before, &after)
+                .iter()
+                .filter_map(|area| {
+                    let left = ((area.x - x) * scale).floor().max(0.0);
+                    let top = ((area.y - y) * scale).floor().max(0.0);
+                    let right = ((area.x + area.width - x) * scale).ceil().min(crop_width);
+                    let bottom = ((area.y + area.height - y) * scale).ceil().min(crop_height);
+                    (right > left && bottom > top).then_some([
+                        left as u32,
+                        top as u32,
+                        (right - left) as u32,
+                        (bottom - top) as u32,
+                    ])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (png, compared) =
+            ooxml_raster::compose_view(&before_png, &after_png, view, &pixels, plan.scale, options)
+                .map_err(Error::Raster)?;
         let [x, y, width, height] = plan.bounds;
         let anchor_bounds = last.rects.clone();
         Ok(RenderedArea {
@@ -300,6 +313,7 @@ impl Presentation {
             substitutions: after.font_substitutions.clone(),
             skipped_images: after_page.skipped_images,
             unavailable_images: after_page.unavailable_images,
+            compared: Some(compared),
         })
     }
 }

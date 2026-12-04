@@ -22,7 +22,7 @@ mod types;
 #[cfg(feature = "raster")]
 pub use around::{Margin, PageRect, Rect, RenderAround, RenderedArea};
 #[cfg(feature = "raster")]
-pub use change::{ChangeRef, CompareView};
+pub use change::{ChangeRef, CompareOptions, CompareView, Compared, PixelRect};
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};

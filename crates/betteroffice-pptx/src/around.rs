@@ -1,5 +1,6 @@
 //! Where an anchor lies on its slide, and a crop of the slide around it.
 
+use ooxml_raster::Compared;
 use pptx_render::{FontSubstitution, RenderedSlide};
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +71,8 @@ pub struct RenderedArea {
     pub substitutions: Vec<FontSubstitution>,
     pub skipped_images: usize,
     pub unavailable_images: usize,
+    /// Where each half of a rendered change lies in `png`; `None` for a plain crop.
+    pub compared: Option<Compared>,
 }
 
 pub(crate) fn rect(bounds: [f32; 4]) -> Rect {
@@ -217,6 +220,7 @@ impl Presentation {
             substitutions: rendered.font_substitutions.clone(),
             skipped_images: page.skipped_images,
             unavailable_images: page.unavailable_images,
+            compared: None,
         })
     }
 }

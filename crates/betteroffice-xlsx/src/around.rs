@@ -1,5 +1,6 @@
 //! A render of a cell range widened by rows and columns of context.
 
+use ooxml_raster::Compared;
 use serde::{Deserialize, Serialize};
 use xlsx_model::{CellRange, CellRef, MAX_COLS, MAX_ROWS, SheetId};
 use xlsx_render::Viewport;
@@ -45,6 +46,8 @@ pub struct RenderedArea {
     pub anchor_bounds: Vec<Viewport>,
     pub width: u32,
     pub height: u32,
+    /// Where each half of a rendered change lies in `png`; `None` for a plain crop.
+    pub compared: Option<Compared>,
 }
 
 fn cell(row: u32, col: u32) -> CellRef {
@@ -130,6 +133,7 @@ impl Workbook {
             anchor_bounds: vec![viewport_for_range_with_geometry(&geometry, range)],
             width: rendered.width,
             height: rendered.height,
+            compared: None,
         })
     }
 }

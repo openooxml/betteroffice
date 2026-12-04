@@ -8,6 +8,7 @@ use docx_edit::structured::{
 };
 use docx_layout::display_list::DisplayList;
 use docx_parse::s9::S9ParseOptions;
+use ooxml_raster::Compared;
 use serde::{Deserialize, Serialize};
 
 use crate::render::{layout_package, render_error};
@@ -67,6 +68,8 @@ pub struct RenderedArea {
     pub skipped_images: usize,
     pub skipped_pictures: Vec<docx_raster::SkippedPicture>,
     pub skipped_effects: BTreeMap<String, usize>,
+    /// Where each half of a rendered change lies in `png`; `None` for a plain crop.
+    pub compared: Option<Compared>,
 }
 
 pub(crate) struct Found {
@@ -153,6 +156,7 @@ impl Document {
             skipped_images,
             skipped_pictures,
             skipped_effects,
+            compared: None,
         })
     }
 

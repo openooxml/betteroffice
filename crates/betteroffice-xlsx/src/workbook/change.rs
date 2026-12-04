@@ -1,6 +1,6 @@
 //! A change to a workbook shown as before and after images.
 
-use ooxml_raster::CompareView;
+use ooxml_raster::{CompareOptions, CompareView};
 use xlsx_model::{CellRange, CellRef, SheetId};
 use xlsx_render::region::viewport_for_range_with_geometry;
 
@@ -118,26 +118,43 @@ impl Workbook {
 
     /// The range of `around` as it is and as `change` would leave it, in one image. The area's
     /// `range`, `bounds` and `anchor_bounds` are those after the change; `Highlight` outlines
-    /// the runs of cells whose entered or shown content differs.
+    /// the runs of cells whose entered or shown content differs. The views come with the default
+    /// [`CompareOptions`].
     pub fn render_change(
         &self,
         change: ChangeRef,
         around: &RenderAround,
         view: CompareView,
     ) -> Result<RenderedArea> {
+        self.render_change_with(change, around, view, &CompareOptions::default())
+    }
+
+    /// [`Workbook::render_change`] with `options` for the captions, frames and outlines. The
+    /// area's `compared` gives the rectangle of each half in `png`.
+    pub fn render_change_with(
+        &self,
+        change: ChangeRef,
+        around: &RenderAround,
+        view: CompareView,
+        options: &CompareOptions,
+    ) -> Result<RenderedArea> {
         let after_workbook = self.after_workbook(&change)?;
         let after_ref = after_workbook.as_ref().unwrap_or(self);
         let before = self.render_around(around)?;
         let after = after_ref.render_around(around)?;
-        let png = match view {
-            CompareView::SideBySide => ooxml_raster::compose_png(&before.png, &after.png, false),
-            CompareView::Stacked => ooxml_raster::compose_png(&before.png, &after.png, true),
-            CompareView::Highlight => {
-                let pixels =
-                    self.changed_pixels(after_ref, around.anchor.sheet, &after, around.scale)?;
-                ooxml_raster::outline_png(&after.png, &pixels)
-            }
-        }
+        let pixels = if matches!(view, CompareView::Highlight) || options.changes {
+            self.changed_pixels(after_ref, around.anchor.sheet, &after, around.scale)?
+        } else {
+            Vec::new()
+        };
+        let (png, compared) = ooxml_raster::compose_view(
+            &before.png,
+            &after.png,
+            view,
+            &pixels,
+            around.scale,
+            options,
+        )
         .map_err(Error::Raster)?;
         let (width, height) = ooxml_raster::png_size(&png)
             .ok_or_else(|| Error::Raster("the composed image is not a PNG".to_owned()))?;
@@ -145,6 +162,7 @@ impl Workbook {
             png,
             width,
             height,
+            compared: Some(compared),
             ..after
         })
     }

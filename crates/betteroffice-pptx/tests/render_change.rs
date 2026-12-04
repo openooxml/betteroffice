@@ -1,11 +1,11 @@
 #![cfg(feature = "raster")]
 
 use betteroffice_pptx::{
-    Anchor, ChangeRef, CompareView, EditHistory, EditRequest, EditSource, EditStep, Error, Margin,
-    Presentation, ProposalEdit, ProposalRequest, RenderAround, ShapeTarget, TargetEdge,
-    TextParagraphDraft, TextRange, TextRunDraft, TextStyle, TextTarget,
+    Anchor, ChangeRef, CompareOptions, CompareView, Compared, EditHistory, EditRequest, EditSource,
+    EditStep, Error, Margin, PixelRect, Presentation, ProposalEdit, ProposalRequest, RenderAround,
+    ShapeTarget, TargetEdge, TextParagraphDraft, TextRange, TextRunDraft, TextStyle, TextTarget,
 };
-use ooxml_raster::{GUTTER, OUTLINE, OUTLINE_WIDTH};
+use ooxml_raster::{CAPTION, FRAME, GUTTER, OUTLINE, OUTLINE_WIDTH};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -119,6 +119,99 @@ fn rows(image: &(u32, u32, Vec<u8>), from: u32, to: u32) -> Vec<u8> {
     pixels[from as usize * row..to as usize * row].to_vec()
 }
 
+const FILL: [u8; 4] = [224, 224, 224, 255];
+
+fn region(image: &(u32, u32, Vec<u8>), at: PixelRect) -> Vec<[u8; 4]> {
+    let mut out = Vec::new();
+    for y in at.y..at.y + at.height {
+        let start = (y * image.0 + at.x) as usize * 4;
+        out.extend_from_slice(
+            image.2[start..start + at.width as usize * 4]
+                .as_chunks::<4>()
+                .0,
+        );
+    }
+    out
+}
+
+fn pixels(image: &(u32, u32, Vec<u8>)) -> Vec<[u8; 4]> {
+    image.2.as_chunks::<4>().0.to_vec()
+}
+
+fn check_options(
+    composed: &[u8],
+    compared: Compared,
+    before: &(u32, u32, Vec<u8>),
+    after: &(u32, u32, Vec<u8>),
+    options: &CompareOptions,
+) {
+    let image = decode(composed);
+    let first = compared.before.unwrap_or(compared.after);
+    assert_eq!(first.x > 0, options.borders);
+    let edge = first.x;
+    assert_eq!(first.y > edge, options.labels);
+    let band = first.y - edge;
+
+    let before_at = compared.before.unwrap();
+    assert_eq!((before_at.width, before_at.height), (before.0, before.1));
+    assert_eq!(region(&image, before_at), pixels(before));
+
+    assert_eq!(
+        (compared.after.width, compared.after.height),
+        (after.0, after.1)
+    );
+    let mut outlined = 0;
+    for (shown, plain) in region(&image, compared.after).iter().zip(pixels(after)) {
+        if *shown != plain {
+            assert_eq!(*shown, OUTLINE);
+            outlined += 1;
+        }
+    }
+    assert_eq!(outlined > 0, options.changes);
+
+    for half in [before_at, compared.after] {
+        let (left, top) = (half.x - edge, half.y - edge - band);
+        let (width, height) = (half.width + 2 * edge, half.height + 2 * edge);
+        let mut captions = 0;
+        for y in top..top + band {
+            for x in left..left + width {
+                let at = (y * image.0 + x) as usize * 4;
+                let pixel: [u8; 4] = image.2[at..at + 4].try_into().unwrap();
+                if pixel == CAPTION {
+                    captions += 1;
+                } else {
+                    assert_eq!(pixel, FILL, "band pixel at ({x}, {y})");
+                }
+            }
+        }
+        assert_eq!(captions > 0, options.labels);
+        if options.borders {
+            for y in top + band..top + band + height {
+                for x in left..left + width {
+                    let inside = x >= half.x
+                        && x < half.x + half.width
+                        && y >= half.y
+                        && y < half.y + half.height;
+                    if !inside {
+                        let at = (y * image.0 + x) as usize * 4;
+                        assert_eq!(image.2[at..at + 4], FRAME, "frame pixel at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn every_option() -> Vec<CompareOptions> {
+    (0..8u8)
+        .map(|bits| CompareOptions {
+            labels: bits & 1 != 0,
+            borders: bits & 2 != 0,
+            changes: bits & 4 != 0,
+        })
+        .collect()
+}
+
 #[test]
 fn a_proposal_side_by_side_is_the_current_render_and_the_proposed_one() {
     let presentation = deck();
@@ -147,10 +240,11 @@ fn a_proposal_side_by_side_is_the_current_render_and_the_proposed_one() {
     );
 
     let area = presentation
-        .render_change(
+        .render_change_with(
             ChangeRef::Proposal(id.clone()),
             &request,
             CompareView::SideBySide,
+            &CompareOptions::PLAIN,
         )
         .unwrap();
     let joined = decode(&area.png);
@@ -164,7 +258,12 @@ fn a_proposal_side_by_side_is_the_current_render_and_the_proposed_one() {
 
     let stacked = decode(
         &presentation
-            .render_change(ChangeRef::Proposal(id), &request, CompareView::Stacked)
+            .render_change_with(
+                ChangeRef::Proposal(id),
+                &request,
+                CompareView::Stacked,
+                &CompareOptions::PLAIN,
+            )
             .unwrap()
             .png,
     );
@@ -187,10 +286,11 @@ fn a_batch_renders_as_applying_it_would_and_changes_nothing() {
 
     let joined = decode(
         &presentation
-            .render_change(
+            .render_change_with(
                 ChangeRef::Batch(edits.clone()),
                 &request,
                 CompareView::SideBySide,
+                &CompareOptions::PLAIN,
             )
             .unwrap()
             .png,
@@ -219,10 +319,11 @@ fn a_highlight_outlines_the_changed_shape_and_nothing_else() {
 
     let highlighted = decode(
         &presentation
-            .render_change(
+            .render_change_with(
                 ChangeRef::Batch(edits.clone()),
                 &request,
                 CompareView::Highlight,
+                &CompareOptions::PLAIN,
             )
             .unwrap()
             .png,
@@ -266,10 +367,11 @@ fn nothing_is_outlined_when_nothing_changed() {
     let request = around(&target, 24.0);
     let plain = decode(&presentation.render_around(&request).unwrap().png);
     let same = presentation
-        .render_change(
+        .render_change_with(
             ChangeRef::Since(presentation.version()),
             &request,
             CompareView::Highlight,
+            &CompareOptions::PLAIN,
         )
         .unwrap();
     assert_eq!(decode(&same.png), plain);
@@ -283,24 +385,114 @@ fn what_cannot_be_rendered_is_a_typed_error() {
     let mut stale = batch(&presentation, &target);
     stale.expect_version = "not-a-version".into();
     assert!(matches!(
-        presentation.render_change(ChangeRef::Batch(stale), &request, CompareView::Highlight),
+        presentation.render_change_with(
+            ChangeRef::Batch(stale),
+            &request,
+            CompareView::Highlight,
+            &CompareOptions::PLAIN
+        ),
         Err(Error::ChangeRefused(_))
     ));
     assert!(matches!(
-        presentation.render_change(
+        presentation.render_change_with(
             ChangeRef::Since("older".into()),
             &request,
-            CompareView::Highlight
+            CompareView::Highlight,
+            &CompareOptions::PLAIN
         ),
         Err(Error::UnsupportedChange(_))
     ));
     assert!(
         presentation
-            .render_change(
+            .render_change_with(
                 ChangeRef::Proposal("missing".into()),
                 &request,
-                CompareView::Highlight
+                CompareView::Highlight,
+                &CompareOptions::PLAIN
             )
             .is_err()
     );
+}
+
+#[test]
+fn every_option_toggles_on_its_own_in_both_views() {
+    let presentation = deck();
+    let target = target(&presentation);
+    let request = around(&target, 24.0);
+    let edits = batch(&presentation, &target);
+    let before = decode(&presentation.render_around(&request).unwrap().png);
+    let mut composed = Vec::new();
+    for view in [CompareView::SideBySide, CompareView::Stacked] {
+        for options in every_option() {
+            let area = presentation
+                .render_change_with(ChangeRef::Batch(edits.clone()), &request, view, &options)
+                .unwrap();
+            composed.push((area.png, area.compared.unwrap(), options));
+        }
+    }
+    presentation.apply_edits(&edits).unwrap().unwrap();
+    let after = decode(&presentation.render_around(&request).unwrap().png);
+    assert_ne!(before, after);
+    for (png, compared, options) in composed {
+        check_options(&png, compared, &before, &after, &options);
+    }
+}
+
+#[test]
+fn the_default_views_caption_frame_and_outline_each_half() {
+    let presentation = deck();
+    let target = target(&presentation);
+    let request = around(&target, 24.0);
+    let edits = batch(&presentation, &target);
+    let before = decode(&presentation.render_around(&request).unwrap().png);
+    let area = presentation
+        .render_change(
+            ChangeRef::Batch(edits.clone()),
+            &request,
+            CompareView::SideBySide,
+        )
+        .unwrap();
+    let explicit = presentation
+        .render_change_with(
+            ChangeRef::Batch(edits.clone()),
+            &request,
+            CompareView::SideBySide,
+            &CompareOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(area.png, explicit.png);
+    let compared = area.compared.unwrap();
+    assert_eq!(compared, explicit.compared.unwrap());
+
+    let highlight = presentation
+        .render_change(
+            ChangeRef::Batch(edits.clone()),
+            &request,
+            CompareView::Highlight,
+        )
+        .unwrap();
+    let marked = highlight.compared.unwrap();
+    assert_eq!(marked.before, None);
+    presentation.apply_edits(&edits).unwrap().unwrap();
+    let after = decode(&presentation.render_around(&request).unwrap().png);
+    check_options(
+        &area.png,
+        compared,
+        &before,
+        &after,
+        &CompareOptions::default(),
+    );
+
+    let image = decode(&highlight.png);
+    assert!(marked.after.y > marked.after.x && marked.after.x > 0);
+    assert_eq!(marked.after.width, after.0);
+    let outlined = region(&image, marked.after)
+        .iter()
+        .zip(pixels(&after))
+        .filter(|(shown, plain)| *shown != plain)
+        .inspect(|(shown, _)| assert_eq!(**shown, OUTLINE))
+        .count();
+    assert!(outlined > 0);
+    let band = &image.2[..marked.after.y as usize * image.0 as usize * 4];
+    assert!(band.as_chunks::<4>().0.contains(&CAPTION));
 }

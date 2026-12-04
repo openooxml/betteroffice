@@ -7,10 +7,10 @@
 
 use betteroffice_docx::structured::Anchor;
 use betteroffice_docx::{
-    ChangeRef, CompareView, Document, EditRequest, Error, Margin, PngTarget, Rect, RenderAround,
-    RenderOptions,
+    ChangeRef, CompareOptions, CompareView, Compared, Document, EditRequest, Error, Margin,
+    PixelRect, PngTarget, Rect, RenderAround, RenderOptions,
 };
-use ooxml_raster::{GUTTER, OUTLINE, OUTLINE_WIDTH};
+use ooxml_raster::{CAPTION, FRAME, GUTTER, OUTLINE, OUTLINE_WIDTH};
 use serde_json::json;
 
 const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
@@ -139,15 +139,109 @@ fn page_cut(document: &Document, bounds: &Rect) -> (u32, u32, Vec<u8>) {
 const EDITED: usize = 8;
 const REPLACEMENT: &str = "A reviewed sentence that replaces the old one";
 
+const FILL: [u8; 4] = [224, 224, 224, 255];
+
+fn region(image: &(u32, u32, Vec<u8>), at: PixelRect) -> Vec<[u8; 4]> {
+    let mut out = Vec::new();
+    for y in at.y..at.y + at.height {
+        let start = (y * image.0 + at.x) as usize * 4;
+        out.extend_from_slice(
+            image.2[start..start + at.width as usize * 4]
+                .as_chunks::<4>()
+                .0,
+        );
+    }
+    out
+}
+
+fn pixels(image: &(u32, u32, Vec<u8>)) -> Vec<[u8; 4]> {
+    image.2.as_chunks::<4>().0.to_vec()
+}
+
+fn check_options(
+    composed: &[u8],
+    compared: Compared,
+    before: &(u32, u32, Vec<u8>),
+    after: &(u32, u32, Vec<u8>),
+    options: &CompareOptions,
+) {
+    let image = decode(composed);
+    let first = compared.before.unwrap_or(compared.after);
+    assert_eq!(first.x > 0, options.borders);
+    let edge = first.x;
+    assert_eq!(first.y > edge, options.labels);
+    let band = first.y - edge;
+
+    let before_at = compared.before.unwrap();
+    assert_eq!((before_at.width, before_at.height), (before.0, before.1));
+    assert_eq!(region(&image, before_at), pixels(before));
+
+    assert_eq!(
+        (compared.after.width, compared.after.height),
+        (after.0, after.1)
+    );
+    let mut outlined = 0;
+    for (shown, plain) in region(&image, compared.after).iter().zip(pixels(after)) {
+        if *shown != plain {
+            assert_eq!(*shown, OUTLINE);
+            outlined += 1;
+        }
+    }
+    assert_eq!(outlined > 0, options.changes);
+
+    for half in [before_at, compared.after] {
+        let (left, top) = (half.x - edge, half.y - edge - band);
+        let (width, height) = (half.width + 2 * edge, half.height + 2 * edge);
+        let mut captions = 0;
+        for y in top..top + band {
+            for x in left..left + width {
+                let at = (y * image.0 + x) as usize * 4;
+                let pixel: [u8; 4] = image.2[at..at + 4].try_into().unwrap();
+                if pixel == CAPTION {
+                    captions += 1;
+                } else {
+                    assert_eq!(pixel, FILL, "band pixel at ({x}, {y})");
+                }
+            }
+        }
+        assert_eq!(captions > 0, options.labels);
+        if options.borders {
+            for y in top + band..top + band + height {
+                for x in left..left + width {
+                    let inside = x >= half.x
+                        && x < half.x + half.width
+                        && y >= half.y
+                        && y < half.y + half.height;
+                    if !inside {
+                        let at = (y * image.0 + x) as usize * 4;
+                        assert_eq!(image.2[at..at + 4], FRAME, "frame pixel at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn every_option() -> Vec<CompareOptions> {
+    (0..8u8)
+        .map(|bits| CompareOptions {
+            labels: bits & 1 != 0,
+            borders: bits & 2 != 0,
+            changes: bits & 4 != 0,
+        })
+        .collect()
+}
+
 #[test]
 fn a_batch_side_by_side_is_the_page_before_and_the_page_after() {
     let document = open();
     let saved = document.save().unwrap();
     let areas = document
-        .render_change(
+        .render_change_with(
             ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
             &around(EDITED),
             CompareView::SideBySide,
+            &CompareOptions::PLAIN,
         )
         .unwrap();
     assert_eq!(areas.len(), 1);
@@ -183,10 +277,11 @@ fn a_highlight_outlines_only_what_the_batch_changed() {
         ..around(EDITED)
     };
     let areas = document
-        .render_change(
+        .render_change_with(
             ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
             &area,
             CompareView::Highlight,
+            &CompareOptions::PLAIN,
         )
         .unwrap();
     let highlighted = decode(&areas[0].png);
@@ -233,10 +328,11 @@ fn an_anchor_the_batch_removes_shows_blank_after() {
         "lastParaId": id(EDITED),
     }]));
     let areas = document
-        .render_change(
+        .render_change_with(
             ChangeRef::Batch(batch),
             &around(EDITED),
             CompareView::SideBySide,
+            &CompareOptions::PLAIN,
         )
         .unwrap();
     assert_eq!(areas.len(), 1);
@@ -258,18 +354,20 @@ fn an_anchor_the_batch_removes_shows_blank_after() {
 fn what_cannot_be_rendered_is_a_typed_error() {
     let document = open();
     assert!(matches!(
-        document.render_change(
+        document.render_change_with(
             ChangeRef::Proposal("p1".into()),
             &around(EDITED),
-            CompareView::Highlight
+            CompareView::Highlight,
+            &CompareOptions::PLAIN
         ),
         Err(Error::UnsupportedChange(_))
     ));
     assert!(matches!(
-        document.render_change(
+        document.render_change_with(
             ChangeRef::Since("older".into()),
             &around(EDITED),
-            CompareView::Highlight
+            CompareView::Highlight,
+            &CompareOptions::PLAIN
         ),
         Err(Error::UnsupportedChange(_))
     ));
@@ -279,11 +377,129 @@ fn what_cannot_be_rendered_is_a_typed_error() {
         "text": "x",
     }]));
     assert!(matches!(
-        document.render_change(
+        document.render_change_with(
             ChangeRef::Batch(missing),
             &around(EDITED),
-            CompareView::Highlight
+            CompareView::Highlight,
+            &CompareOptions::PLAIN
         ),
         Err(Error::ChangeRefused(_))
     ));
+}
+
+#[test]
+fn every_option_toggles_on_its_own_in_both_views() {
+    let document = open();
+    let request = around(EDITED);
+    let mut composed = Vec::new();
+    for view in [CompareView::SideBySide, CompareView::Stacked] {
+        for options in every_option() {
+            let areas = document
+                .render_change_with(
+                    ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
+                    &request,
+                    view,
+                    &options,
+                )
+                .unwrap();
+            assert_eq!(areas.len(), 1);
+            composed.push((
+                areas[0].png.clone(),
+                areas[0].compared.unwrap(),
+                areas[0].bounds,
+                options,
+            ));
+        }
+    }
+    let mut applied = open();
+    applied
+        .replace_paragraph_text(&id(EDITED), REPLACEMENT)
+        .unwrap();
+    for (png, compared, bounds, options) in composed {
+        check_options(
+            &png,
+            compared,
+            &page_cut(&document, &bounds),
+            &page_cut(&applied, &bounds),
+            &options,
+        );
+    }
+}
+
+#[test]
+fn the_default_views_caption_frame_and_outline_each_half() {
+    let document = open();
+    let request = around(EDITED);
+    let areas = document
+        .render_change(
+            ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
+            &request,
+            CompareView::SideBySide,
+        )
+        .unwrap();
+    let explicit = document
+        .render_change_with(
+            ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
+            &request,
+            CompareView::SideBySide,
+            &CompareOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(areas[0].png, explicit[0].png);
+    let compared = areas[0].compared.unwrap();
+    assert!(compared.before.is_some());
+    assert!(compared.after.y > 0);
+
+    let highlight = document
+        .render_change(
+            ChangeRef::Batch(replace(EDITED, REPLACEMENT)),
+            &request,
+            CompareView::Highlight,
+        )
+        .unwrap();
+    let marked = highlight[0].compared.unwrap();
+    assert_eq!(marked.before, None);
+    let mut applied = open();
+    applied
+        .replace_paragraph_text(&id(EDITED), REPLACEMENT)
+        .unwrap();
+    let after = page_cut(&applied, &highlight[0].bounds);
+    let image = decode(&highlight[0].png);
+    assert!(marked.after.y > marked.after.x && marked.after.x > 0);
+    let outlined = region(&image, marked.after)
+        .iter()
+        .zip(pixels(&after))
+        .filter(|(shown, plain)| *shown != plain)
+        .inspect(|(shown, _)| assert_eq!(**shown, OUTLINE))
+        .count();
+    assert!(outlined > 0);
+    let band = &image.2[..marked.after.y as usize * image.0 as usize * 4];
+    assert!(band.as_chunks::<4>().0.contains(&CAPTION));
+}
+
+#[test]
+fn a_side_the_batch_removes_is_blank_and_marked_changed() {
+    let document = open();
+    let batch = batch(json!([{
+        "op": "deleteParagraphs",
+        "story": "body",
+        "firstParaId": id(EDITED),
+        "lastParaId": id(EDITED),
+    }]));
+    let areas = document
+        .render_change(
+            ChangeRef::Batch(batch),
+            &around(EDITED),
+            CompareView::Stacked,
+        )
+        .unwrap();
+    let compared = areas[0].compared.unwrap();
+    let image = decode(&areas[0].png);
+    let blank = region(&image, compared.after);
+    assert!(
+        blank
+            .iter()
+            .all(|pixel| *pixel == FILL || *pixel == OUTLINE)
+    );
+    assert!(blank.contains(&OUTLINE));
 }
