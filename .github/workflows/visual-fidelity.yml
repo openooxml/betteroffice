@@ -43,6 +43,11 @@ on:
         default: false
         required: false
         type: boolean
+      large_chart:
+        description: Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.
+        default: false
+        required: false
+        type: boolean
       readme_pr:
         description: "Open a pull request with the refreshed README instead of committing to the branch (bot app needs Pull requests: write)"
         default: false
@@ -1841,7 +1846,14 @@ jobs:
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
-        run: node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "${{ needs.prepare.outputs.run-date }}" README.md
+          QUALITY_LARGE_CHART: ${{ inputs.large_chart }}
+          BENCHMARK_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
+        run: |
+          chart=()
+          if [[ "$QUALITY_LARGE_CHART" == true ]]; then
+            chart+=(--large-chart)
+          fi
+          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "${chart[@]}" README.md
 
       - name: Detect a changed report
         id: changed

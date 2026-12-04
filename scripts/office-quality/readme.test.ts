@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { mergeReports } from './merge.mjs';
-import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
+import { aggregateReport, chart, LARGE_CHART_URL, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
 const row = (label: string, published: string, current: string) =>
   `<tr><td>${label}</td><td align="right">${published}</td><td align="right">${current}</td></tr>`;
@@ -523,7 +523,8 @@ function assertFreshLargeSet(readme: string, stored?: string) {
     if (readme.includes(LARGE_BEGIN) || readme.includes(LARGE_END)) throw new Error(STALE_LARGE_SET);
     return;
   }
-  const section = renderLargeSection(JSON.parse(stored));
+  const largeChart = span(readme, LARGE_BEGIN, LARGE_END).includes(LARGE_CHART_URL);
+  const section = renderLargeSection(JSON.parse(stored), { largeChart });
   let updated;
   try {
     updated = updateReadme(readme, section);
@@ -761,6 +762,50 @@ test('the large set staleness check catches a one-character edit or markers with
   expect(() => assertFreshLargeSet(readme)).toThrow(STALE_LARGE_SET);
   expect(() => assertFreshLargeSet(LARGE_END)).toThrow(STALE_LARGE_SET);
   expect(() => assertFreshLargeSet(shell(renderSection(report())), stored)).toThrow(STALE_LARGE_SET);
+});
+
+test('--large-chart adds one themed chart line with aggregate alt text and keeps both README variants fresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-large-chart-'));
+  try {
+    const path = join(dir, 'README.md');
+    const summaryPath = join(dir, 'large-set.json');
+    const input = fullReport();
+    const aggregate = merged(input);
+    const visual = renderSection(input);
+    const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/123';
+    const args = ['--as', 'large', 'aggregate.json', '--date', DATE, '--run-url', runUrl, '--run-attempt', '2', 'README.md'];
+    const run = (flags: string[]) => cli([...args, ...flags], dir, true, { QUALITY_LARGE_SET_SUMMARY: 'large-set.json' });
+    await writeFile(path, shell(visual));
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+
+    ok(run([]));
+    const plain = await readFile(path, 'utf8');
+    const stored = await readFile(summaryPath, 'utf8');
+    expect(plain).toBe(shell(`${visual}\n\n${renderSection(input, { privateCorpus: true, date: DATE, runUrl, runAttempt: '2' })}`));
+    expect(plain).not.toContain(LARGE_CHART_URL);
+    assertFreshLargeSet(plain, stored);
+
+    ok(run(['--large-chart']));
+    const embedded = await readFile(path, 'utf8');
+    const url = 'https://betteroffice.dev/api/charts/benchmarks-large.svg';
+    const { docx, pptx, xlsx } = aggregate.formats;
+    const accuracy = ({ correct, total }: { correct: number; total: number }) => `${(100 * correct / total).toFixed(2)}%`;
+    const expected = chart([
+      `XLSX SSIM ${xlsx.fidelity.commit.ssim.toFixed(4)} vs ${xlsx.fidelity.libreoffice.ssim.toFixed(4)}`,
+      `XLSX Recalc accuracy ${accuracy(xlsx.recalc.commit)} vs ${accuracy(xlsx.recalc.libreoffice)}`,
+    ], [
+      ['docx', 'Render time (avg)', `${docx.timing.channels.commit.mean_ms} ms`, `${docx.timing.channels.libreoffice.mean_ms} ms`],
+      ['xlsx', 'Recalc time (avg)', `${xlsx.timing.channels.commit.mean_ms} ms`, `${xlsx.timing.channels.libreoffice.mean_ms} ms`],
+    ], { url, lead: `Large set: ${docx.samples} DOCX, ${pptx.samples} PPTX and ${xlsx.samples} XLSX documents. ` });
+    const chartLine = expected.replaceAll('\n', '');
+    expect(embedded.split('\n').filter((line) => line.includes(url))).toEqual([chartLine]);
+    expect(embedded.replace(`${chartLine}\n`, '')).toBe(plain);
+    expect(await readFile(summaryPath, 'utf8')).toBe(stored);
+    assertFreshLargeSet(embedded, stored);
+    expect(() => assertFreshLargeSet(embedded.replace('Large set: ', 'Large set. '), stored)).toThrow(STALE_LARGE_SET);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('the large set summary rejects document rows, file names, sample IDs and paths', () => {
