@@ -681,6 +681,50 @@ fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
 }
 
 #[test]
+fn list_marker_first_line_keeps_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    for (spacing, multiplier) in [
+        (Value::Null, 1.0),
+        (
+            json!({ "lineRule": "auto", "lineUnit": "multiplier", "line": 0.5 }),
+            0.5,
+        ),
+    ] {
+        let (_, marked) = measure_marker_pair_with_runs(
+            ("Arial", 12.0),
+            json!({ "listMarker": "1.", "spacing": spacing }),
+            runs.clone(),
+        );
+        let (ascent, descent, height) = line_box(&marked.lines[0]);
+        let scale = 20.0 / 12.0 * multiplier;
+        approx(f64::from(ascent), ASC * scale, "20pt ascent");
+        approx(f64::from(descent), DESC * scale, "20pt descent");
+        approx(f64::from(height), LH * scale, "20pt height");
+    }
+}
+
+#[test]
+fn wrapped_list_marker_paragraph_filters_tall_plain_spaces_on_second_line() {
+    let (_, marked) = measure_marker_pair_with_runs(
+        ("Arial", 12.0),
+        json!({ "listMarker": "1." }),
+        json!([
+            { "kind": "text", "text": format!("{} ", "0".repeat(26)) },
+            { "kind": "text", "text": "0000000000" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 },
+            { "kind": "text", "text": "0" }
+        ]),
+    );
+    assert_eq!(marked.lines.len(), 2);
+    let second = &marked.lines[1];
+    assert_eq!((second.head_run, second.tail_run), (1, 3));
+    assert_eq!(line_box(second), line_box(&marked.lines[0]));
+}
+
+#[test]
 fn tall_plain_spaces_between_text_keep_visible_metrics() {
     let runs = json!([
         { "kind": "text", "text": "0" },
