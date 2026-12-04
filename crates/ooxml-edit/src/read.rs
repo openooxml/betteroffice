@@ -58,6 +58,20 @@ pub enum ReadFormat {
     Structured,
 }
 
+impl ReadFormat {
+    /// The frame of a page in this format: Structured pages are JSON arrays.
+    pub fn frame(self) -> Frame {
+        match self {
+            Self::Structured => Frame {
+                prefix: "[",
+                separator: ",",
+                suffix: "]",
+            },
+            Self::Text | Self::Markdown => Frame::default(),
+        }
+    }
+}
+
 /// What to read: from `from` (the start when absent) up to, not including, the unit at `to` (the
 /// end when absent), at most `budget`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -92,8 +106,8 @@ pub struct ReadAnchor<A> {
     pub anchor: A,
 }
 
-/// A bounded read. `next` is the anchor to read from to continue, `None` at the end of the range;
-/// `truncated` says the budget stopped the read before the end of the range.
+/// A bounded read. `next` continues it, `None` at the end of the range. `truncated` says it stopped
+/// short of that end: at the budget when `next` is set, else at a size limit of the file.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadResult<A> {
@@ -163,6 +177,32 @@ pub fn read_pieces<A>(
         anchors,
         truncated: next.is_some(),
         next,
+    }
+}
+
+/// Every piece of one version in one format. `cut` says a size limit ended the pieces before the
+/// end of the file.
+#[derive(Clone, Debug)]
+pub struct ReadSource<A> {
+    pub version: DocumentVersion,
+    pub format: ReadFormat,
+    pub pieces: Vec<Piece<A>>,
+    pub cut: bool,
+}
+
+impl<A: Clone> ReadSource<A> {
+    /// One page of `pieces[range]`. A page that reaches the end of cut pieces is `truncated`
+    /// with no `next`.
+    pub fn page(&self, range: Range<usize>, budget: Budget) -> ReadResult<A> {
+        let to_end = range.end == self.pieces.len();
+        let mut page = read_pieces(
+            self.version.clone(),
+            self.pieces[range].iter().cloned(),
+            budget,
+            self.format.frame(),
+        );
+        page.truncated |= self.cut && to_end && page.next.is_none();
+        page
     }
 }
 
@@ -500,6 +540,28 @@ mod tests {
         let empty = read_pieces(version(), pieces(&[]), Budget::Chars(5), frame);
         assert_eq!(empty.content, "[]");
         assert!(!empty.truncated && empty.next.is_none());
+    }
+
+    fn source(texts: &[&str], cut: bool) -> ReadSource<usize> {
+        ReadSource {
+            version: version(),
+            format: ReadFormat::Text,
+            pieces: pieces(texts),
+            cut,
+        }
+    }
+
+    #[test]
+    fn only_the_last_page_of_cut_pieces_says_it_is_truncated() {
+        let cut = source(&["a", "b", "c"], true);
+        let first = cut.page(0..3, Budget::Chars(2));
+        assert_eq!((first.next, first.truncated), (Some(2), true));
+        let last = cut.page(2..3, Budget::Chars(2));
+        assert_eq!((last.next, last.truncated), (None, true));
+        let bounded = cut.page(0..2, Budget::Chars(2));
+        assert_eq!((bounded.next, bounded.truncated), (None, false));
+        let whole = source(&["a", "b", "c"], false).page(2..3, Budget::Chars(2));
+        assert_eq!((whole.next, whole.truncated), (None, false));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use ooxml_edit::{
-    FindQuery, FindResult, Found, Frame, Location, Outline, OutlineEntry, OutlineKind,
-    OutlineOptions, Piece, ReadFormat, ReadRange, ReadResult, context_around, read_pieces,
+    FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind, OutlineOptions,
+    Piece, ReadFormat, ReadRange, ReadResult, context_around, read_pieces,
 };
 use serde::{Deserialize, Serialize};
 use xlsx_model::addr::col_to_letters;
@@ -153,14 +153,6 @@ impl Workbook {
                 request.to.clone(),
             )));
         }
-        let frame = match request.format {
-            ReadFormat::Structured => Frame {
-                prefix: "[",
-                separator: ",",
-                suffix: "]",
-            },
-            _ => Frame::default(),
-        };
         let defined = DefinedFunctionNames::new(&self.model.defined_names);
         let rows = Rows {
             book: self,
@@ -172,7 +164,12 @@ impl Workbook {
             end,
             current: None,
         };
-        Ok(Ok(read_pieces(self.version(), rows, request.budget, frame)))
+        Ok(Ok(read_pieces(
+            self.version(),
+            rows,
+            request.budget,
+            request.format.frame(),
+        )))
     }
 
     /// Finds `query.text` in the display text of stored cells, one match per cell: the sheets,

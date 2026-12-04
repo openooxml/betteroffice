@@ -9,8 +9,8 @@ use docx_edit::{
 };
 use ooxml_edit::{FindQuery, FindResult, Found};
 use ooxml_edit::{
-    Frame, Location, NoDetail, Outline, OutlineEntry, OutlineKind, OutlineOptions, Piece,
-    ReadFormat, ReadRange, ReadResult, context_around, read_pieces, utf16_offset,
+    Location, NoDetail, Outline, OutlineEntry, OutlineKind, OutlineOptions, Piece, ReadFormat,
+    ReadRange, ReadResult, ReadSource, context_around, utf16_offset,
 };
 use std::collections::HashSet;
 
@@ -50,7 +50,7 @@ impl Document {
             ..read_export()
         })?;
         let mut entries = Vec::new();
-        let mut truncated = false;
+        let mut truncated = content.truncated;
         if let Some(story) = content.stories.first() {
             let mut walk = OutlineWalk {
                 max_level: options.max_level,
@@ -79,43 +79,45 @@ impl Document {
     /// at `request.to`, at most `request.budget` unless one unit is larger, which is then
     /// returned whole. `next` continues the read. Anchors address the current version.
     pub fn read(&self, request: &ReadRange<Anchor>) -> Result<Refused<ReadResult<Anchor>>> {
-        let content = self.export_structured(&read_export())?;
-        let (pieces, frame) = match request.format {
-            ReadFormat::Text => (text_pieces(&content), Frame::default()),
-            ReadFormat::Structured => (
-                structured_pieces(&content),
-                Frame {
-                    prefix: "[",
-                    separator: ",",
-                    suffix: "]",
-                },
-            ),
-            ReadFormat::Markdown => {
-                let markdown = render_docx_markdown(
-                    &content,
-                    &MarkdownOptions {
-                        max_bytes: Some(MAX_BYTES_LIMIT),
-                    },
-                )?;
-                (
-                    markdown_pieces(&markdown.markdown, &markdown.anchors),
-                    Frame::default(),
-                )
-            }
-        };
-        let Some(range) = self.bounds(&pieces, request) else {
+        let source = self.read_source(request.format, &read_export())?;
+        let Some(range) = self.bounds(&source.pieces, request) else {
             return Ok(Err(self.bad_anchor(request)));
         };
         let range = match range {
             Ok(range) => range,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        Ok(Ok(read_pieces(
-            self.version(),
-            pieces[range].iter().cloned(),
-            request.budget,
-            frame,
-        )))
+        Ok(Ok(source.page(range, request.budget)))
+    }
+
+    fn read_source(
+        &self,
+        format: ReadFormat,
+        export: &ExportOptions,
+    ) -> Result<ReadSource<Anchor>> {
+        let content = self.export_structured(export)?;
+        let (pieces, cut) = match format {
+            ReadFormat::Text => (text_pieces(&content), content.truncated),
+            ReadFormat::Structured => (structured_pieces(&content), content.truncated),
+            ReadFormat::Markdown => {
+                let markdown = render_docx_markdown(
+                    &content,
+                    &MarkdownOptions {
+                        max_bytes: export.max_bytes,
+                    },
+                )?;
+                (
+                    markdown_pieces(&markdown.markdown, &markdown.anchors),
+                    markdown.truncated,
+                )
+            }
+        };
+        Ok(ReadSource {
+            version: self.version(),
+            format,
+            pieces,
+            cut,
+        })
     }
 
     /// Finds `query.text` in the stories `query.within` names (every story when absent),
@@ -316,9 +318,8 @@ fn unit_key(anchor: &Anchor) -> Option<Anchor> {
     }
 }
 
-/// Pieces that each start at an anchor no earlier piece has, so every anchor locates one piece.
-/// A block without one, such as a section break sharing its paragraph's anchor, joins the
-/// piece before it.
+/// Pieces that each start at an anchor no earlier piece has; a block without one, such as a
+/// section break sharing its paragraph's anchor, joins the piece before it.
 struct Pieces {
     pieces: Vec<Piece<Anchor>>,
     seen: HashSet<String>,
@@ -569,6 +570,53 @@ impl OutlineWalk<'_> {
                 InlineKind::ContentControl { inlines, .. } => self.images(inlines),
                 _ => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(paragraphs: usize) -> Document {
+        let body: String = (0..paragraphs)
+            .map(|index| {
+                format!(r#"<w:p w14:paraId="1A{index:06X}"><w:r><w:t>P{index}</w:t></w:r></w:p>"#)
+            })
+            .collect();
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{body}</w:body></w:document>"#
+        );
+        let parts = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
+            ("word/document.xml", xml),
+        ];
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+            .collect();
+        Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reads_an_export_limit_cut_short_end_truncated() {
+        let document = document(5);
+        let capped = ExportOptions {
+            max_blocks: Some(2),
+            ..read_export()
+        };
+        for format in [
+            ReadFormat::Text,
+            ReadFormat::Structured,
+            ReadFormat::Markdown,
+        ] {
+            let source = document.read_source(format, &capped).unwrap();
+            assert!(source.cut, "{format:?}");
+            let page = source.page(0..source.pieces.len(), ooxml_edit::Budget::Chars(1_000));
+            assert!(page.truncated && page.next.is_none(), "{format:?}");
+            let whole = document.read_source(format, &read_export()).unwrap();
+            assert!(!whole.cut, "{format:?}");
         }
     }
 }

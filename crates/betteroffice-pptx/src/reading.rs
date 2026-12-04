@@ -1,7 +1,6 @@
 use ooxml_edit::{
-    FindQuery, FindResult, Found, Frame, Location, Outline, OutlineEntry, OutlineKind,
-    OutlineOptions, Piece, ReadFormat, ReadRange, ReadResult, context_around, read_pieces,
-    utf16_offset,
+    FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind, OutlineOptions,
+    Piece, ReadFormat, ReadRange, ReadResult, ReadSource, context_around, utf16_offset,
 };
 use pptx_edit::structured::{
     ExportFailureCode, ExportRefusal, ExportRunKind, ExportShape, ExportSlide, MarkdownAnchor,
@@ -76,38 +75,11 @@ impl Presentation {
     /// returned whole. Slides, notes and tables are read in shape-tree order; hidden slides are
     /// included, hidden shapes are not. Anchors address the current version.
     pub fn read(&self, request: &ReadRange<PptxAnchor>) -> Result<Refused<ReadResult<PptxAnchor>>> {
-        let read = match self.export_structured(&read_export())? {
-            Ok(read) => read,
-            Err(refusal) => return Ok(Err(export_refused(refusal))),
+        let source = match self.read_source(request.format, &read_export())? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        let (pieces, frame) = match request.format {
-            ReadFormat::Text => (text_pieces(&read.content), Frame::default()),
-            ReadFormat::Structured => (
-                structured_pieces(&read.content),
-                Frame {
-                    prefix: "[",
-                    separator: ",",
-                    suffix: "]",
-                },
-            ),
-            ReadFormat::Markdown => {
-                let markdown = match render_pptx_markdown(
-                    &read.content,
-                    &PptxMarkdownOptions {
-                        max_bytes: read_export().max_bytes,
-                    },
-                ) {
-                    Ok(markdown) => markdown,
-                    Err(failure) => {
-                        return Ok(Err(self.invalid(failure.message)));
-                    }
-                };
-                (
-                    markdown_pieces(&markdown.markdown, &markdown.anchors),
-                    Frame::default(),
-                )
-            }
-        };
+        let pieces = &source.pieces;
         let locate = |anchor: &PptxAnchor| {
             pieces
                 .iter()
@@ -132,12 +104,43 @@ impl Presentation {
                 self.invalid("`to` comes before `from` in the deck".to_owned())
             ));
         }
-        Ok(Ok(read_pieces(
-            read.version,
-            pieces[start..end].iter().cloned(),
-            request.budget,
-            frame,
-        )))
+        Ok(Ok(source.page(start..end, request.budget)))
+    }
+
+    fn read_source(
+        &self,
+        format: ReadFormat,
+        export: &PptxExportOptions,
+    ) -> Result<Refused<ReadSource<PptxAnchor>>> {
+        let read = match self.export_structured(export)? {
+            Ok(read) => read,
+            Err(refusal) => return Ok(Err(export_refused(refusal))),
+        };
+        let (pieces, cut) = match format {
+            ReadFormat::Text => (text_pieces(&read.content), read.content.truncated),
+            ReadFormat::Structured => (structured_pieces(&read.content), read.content.truncated),
+            ReadFormat::Markdown => {
+                let markdown = match render_pptx_markdown(
+                    &read.content,
+                    &PptxMarkdownOptions {
+                        max_bytes: export.max_bytes,
+                    },
+                ) {
+                    Ok(markdown) => markdown,
+                    Err(failure) => return Ok(Err(self.invalid(failure.message))),
+                };
+                (
+                    markdown_pieces(&markdown.markdown, &markdown.anchors),
+                    markdown.truncated,
+                )
+            }
+        };
+        Ok(Ok(ReadSource {
+            version: read.version,
+            format,
+            pieces,
+            cut,
+        }))
     }
 
     /// Finds `query.text` in the paragraphs of the deck, or of the slide, shape or story
@@ -481,4 +484,32 @@ fn markdown_pieces(markdown: &str, anchors: &[MarkdownAnchor]) -> Vec<Piece<Pptx
         });
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+
+    #[test]
+    fn reads_an_export_limit_cut_short_end_truncated() {
+        let deck = Presentation::open(DECK).unwrap();
+        let capped = PptxExportOptions {
+            max_blocks: Some(3),
+            ..read_export()
+        };
+        for format in [
+            ReadFormat::Text,
+            ReadFormat::Structured,
+            ReadFormat::Markdown,
+        ] {
+            let source = deck.read_source(format, &capped).unwrap().unwrap();
+            assert!(source.cut, "{format:?}");
+            let page = source.page(0..source.pieces.len(), ooxml_edit::Budget::Chars(1 << 20));
+            assert!(page.truncated && page.next.is_none(), "{format:?}");
+            let whole = deck.read_source(format, &read_export()).unwrap().unwrap();
+            assert!(!whole.cut, "{format:?}");
+        }
+    }
 }
