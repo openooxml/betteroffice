@@ -13,7 +13,7 @@ pub enum CompareView {
 
 /// Pixels between the two images of a side-by-side or stacked view.
 pub const GUTTER: u32 = 8;
-/// Thickness in pixels of an outline, drawn outside the area it marks.
+/// Thickness in pixels of an outline, drawn along the inside edge of the area it marks.
 pub const OUTLINE_WIDTH: u32 = 2;
 /// The colour of an outline.
 pub const OUTLINE: [u8; 4] = [255, 0, 0, 255];
@@ -109,25 +109,115 @@ pub fn compose_png(before: &[u8], after: &[u8], stacked: bool) -> Result<Vec<u8>
     encode(&canvas)
 }
 
-/// `bytes` with a [`OUTLINE_WIDTH`] frame in [`OUTLINE`] drawn around each of `areas`
-/// (`[x, y, width, height]` in pixels), outside the area and clipped to the image.
+/// `bytes` with a [`OUTLINE_WIDTH`] frame in [`OUTLINE`] drawn along the inside edge of each of
+/// `areas` (`[x, y, width, height]` in pixels), clipped to the image.
 pub fn outline_png(bytes: &[u8], areas: &[[u32; 4]]) -> Result<Vec<u8>, String> {
     let mut raster = decode(bytes)?;
-    let (width, height) = (i64::from(raster.width), i64::from(raster.height));
-    let grow = i64::from(OUTLINE_WIDTH);
-    for [x, y, w, h] in areas.iter().map(|area| area.map(i64::from)) {
-        let (left, top, right, bottom) = (x - grow, y - grow, x + w + grow, y + h + grow);
-        for row in top.max(0)..bottom.min(height) {
-            for column in left.max(0)..right.min(width) {
-                if column >= x && column < x + w && row >= y && row < y + h {
-                    continue;
+    let (width, height) = (u64::from(raster.width), u64::from(raster.height));
+    let edge = u64::from(OUTLINE_WIDTH);
+    for [x, y, w, h] in areas.iter().map(|area| area.map(u64::from)) {
+        for row in y..(y + h).min(height) {
+            for column in x..(x + w).min(width) {
+                let inside = column >= x + edge
+                    && column + edge < x + w
+                    && row >= y + edge
+                    && row + edge < y + h;
+                if !inside {
+                    let at = (row * width + column) as usize * 4;
+                    raster.pixels[at..at + 4].copy_from_slice(&OUTLINE);
                 }
-                let at = (row * width + column) as usize * 4;
-                raster.pixels[at..at + 4].copy_from_slice(&OUTLINE);
             }
         }
     }
     encode(&raster)
+}
+
+/// A `width` x `height` image of the gutter colour, standing in for a side that does not exist.
+pub fn blank_png(width: u32, height: u32) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || (width as usize).saturating_mul(height as usize) > MAX_PIXELS {
+        return Err("a blank image needs a size within the image limits".to_owned());
+    }
+    encode(&Raster {
+        width,
+        height,
+        pixels: GUTTER_FILL.repeat(width as usize * height as usize),
+    })
+}
+
+const TILE: u32 = 8;
+
+/// The rectangles of `after` (`[x, y, width, height]` in pixels) that differ from `before`, laid
+/// over each other from the top left; what `before` does not cover counts as different.
+/// Differing pixels in touching 8-pixel tiles share one rectangle.
+pub fn changed_areas(before: &[u8], after: &[u8]) -> Result<Vec<[u32; 4]>, String> {
+    let (before, after) = (decode(before)?, decode(after)?);
+    let (columns, rows) = (after.width.div_ceil(TILE), after.height.div_ceil(TILE));
+    let mut tiles: Vec<Option<[u32; 4]>> = vec![None; columns as usize * rows as usize];
+    for y in 0..after.height {
+        for x in 0..after.width {
+            let at = (y * after.width + x) as usize * 4;
+            let same = x < before.width && y < before.height && {
+                let there = (y * before.width + x) as usize * 4;
+                before.pixels[there..there + 4] == after.pixels[at..at + 4]
+            };
+            if same {
+                continue;
+            }
+            let tile = &mut tiles[((y / TILE) * columns + x / TILE) as usize];
+            let [left, top, right, bottom] = tile.get_or_insert([x, y, x, y]);
+            *left = (*left).min(x);
+            *top = (*top).min(y);
+            *right = (*right).max(x);
+            *bottom = (*bottom).max(y);
+        }
+    }
+    let mut seen = vec![false; tiles.len()];
+    let mut areas = Vec::new();
+    for start in 0..tiles.len() {
+        if seen[start] || tiles[start].is_none() {
+            continue;
+        }
+        let mut stack = vec![start];
+        seen[start] = true;
+        let mut hull = tiles[start].unwrap();
+        while let Some(tile) = stack.pop() {
+            let (column, row) = (
+                (tile as u32 % columns) as i64,
+                (tile as u32 / columns) as i64,
+            );
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                let (next_column, next_row) = (column + dx, row + dy);
+                if next_column < 0
+                    || next_row < 0
+                    || next_column >= i64::from(columns)
+                    || next_row >= i64::from(rows)
+                {
+                    continue;
+                }
+                let next = (next_row * i64::from(columns) + next_column) as usize;
+                if seen[next] {
+                    continue;
+                }
+                if let Some([left, top, right, bottom]) = tiles[next] {
+                    seen[next] = true;
+                    hull = [
+                        hull[0].min(left),
+                        hull[1].min(top),
+                        hull[2].max(right),
+                        hull[3].max(bottom),
+                    ];
+                    stack.push(next);
+                }
+            }
+        }
+        areas.push([
+            hull[0],
+            hull[1],
+            hull[2] - hull[0] + 1,
+            hull[3] - hull[1] + 1,
+        ]);
+    }
+    Ok(areas)
 }
 
 #[cfg(test)]
@@ -176,20 +266,57 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_stays_outside_its_area_and_inside_the_image() {
+    fn an_outline_runs_along_the_inside_edge_of_its_area() {
         let white = [255, 255, 255, 255];
-        let drawn = decode(&outline_png(&solid(20, 20, white), &[[0, 5, 6, 4]]).unwrap()).unwrap();
+        let drawn = decode(&outline_png(&solid(20, 20, white), &[[2, 5, 8, 6]]).unwrap()).unwrap();
         let at = |x: u32, y: u32| {
             let at = (y * 20 + x) as usize * 4;
             drawn.pixels[at..at + 4].to_vec()
         };
-        assert_eq!(at(2, 6), white);
-        assert_eq!(at(6, 6), OUTLINE);
-        assert_eq!(at(7, 6), OUTLINE);
-        assert_eq!(at(8, 6), white);
-        assert_eq!(at(2, 4), OUTLINE);
-        assert_eq!(at(2, 3), OUTLINE);
-        assert_eq!(at(2, 2), white);
-        assert_eq!(at(10, 15), white);
+        assert_eq!(at(2, 7), OUTLINE);
+        assert_eq!(at(3, 7), OUTLINE);
+        assert_eq!(at(4, 7), white);
+        assert_eq!(at(9, 7), OUTLINE);
+        assert_eq!(at(5, 5), OUTLINE);
+        assert_eq!(at(5, 6), OUTLINE);
+        assert_eq!(at(5, 7), white);
+        assert_eq!(at(5, 10), OUTLINE);
+        assert_eq!(at(1, 7), white);
+        assert_eq!(at(10, 7), white);
+        assert_eq!(at(5, 4), white);
+        assert_eq!(at(5, 11), white);
+    }
+
+    #[test]
+    fn changed_areas_group_touching_differences() {
+        let white = [255, 255, 255, 255];
+        let mut left = Raster {
+            width: 40,
+            height: 24,
+            pixels: white.repeat(40 * 24),
+        };
+        let mut right = Raster {
+            width: 40,
+            height: 24,
+            pixels: left.pixels.clone(),
+        };
+        let mut mark = |raster: &mut Raster, x: u32, y: u32| {
+            let at = (y * 40 + x) as usize * 4;
+            raster.pixels[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
+        };
+        mark(&mut right, 2, 3);
+        mark(&mut right, 9, 4);
+        mark(&mut right, 35, 20);
+        mark(&mut left, 10, 4);
+        let areas = changed_areas(&encode(&left).unwrap(), &encode(&right).unwrap()).unwrap();
+        assert_eq!(areas, vec![[2, 3, 9, 2], [35, 20, 1, 1]]);
+        let taller = encode(&Raster {
+            width: 40,
+            height: 10,
+            pixels: white.repeat(400),
+        })
+        .unwrap();
+        let areas = changed_areas(&taller, &encode(&left).unwrap()).unwrap();
+        assert_eq!(areas, vec![[0, 4, 40, 20]]);
     }
 }

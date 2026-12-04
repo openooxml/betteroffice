@@ -13,7 +13,9 @@ pub mod downscale;
 #[cfg(all(feature = "downscale", target_arch = "wasm32"))]
 compile_error!("the reduced raster decoder is native only");
 
-pub use compare::{CompareView, GUTTER, OUTLINE, OUTLINE_WIDTH, compose_png, outline_png};
+pub use compare::{
+    CompareView, GUTTER, OUTLINE, OUTLINE_WIDTH, blank_png, changed_areas, compose_png, outline_png,
+};
 pub use crop::{CropPlan, plan_crop};
 #[doc(hidden)]
 pub use dash::{clip_dashed_polyline, clipped_dash_outline, stroke_path_length};
