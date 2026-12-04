@@ -779,14 +779,14 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
   }
 });
 
-test('the large set writer saves a reproducible summary', async () => {
+test('the large set writer saves the commit and run attempt in a reproducible summary', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
   try {
     const path = join(dir, 'README.md');
     const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/123';
     await writeFile(path, shell(renderSection(report())));
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
-    ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--date', DATE, 'README.md'], dir, true, {
+    ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--run-attempt', '2', '--date', DATE, 'README.md'], dir, true, {
       QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
     }));
     const readme = await readFile(path, 'utf8');
@@ -795,16 +795,34 @@ test('the large set writer saves a reproducible summary', async () => {
     const aggregate = JSON.parse(stored);
     expect(aggregate.run_date).toBe(DATE);
     expect(aggregate.run_url).toBe(runUrl);
+    expect(aggregate.run_attempt).toBe('2');
+    expect(aggregate.commit).toBe(commit);
     expect(stored).toBe(`${JSON.stringify(aggregate, null, 2)}\n`);
     for (const object of [aggregate, aggregate.formats.docx, aggregate.formats.docx.timing.channels]) {
       const keys = Object.keys(object);
       expect(keys).toEqual([...keys].sort());
     }
     const block = span(readme, LARGE_BEGIN, LARGE_END);
-    expect(block).toContain(runUrl);
+    expect(block).toContain(`measured at commit <a href="https://github.com/openooxml/betteroffice/commit/${commit}">${commit.slice(0, 8)}</a> by [run 123](${runUrl}/attempts/2)`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('old large set summaries still render with or without their original run badge', () => {
+  const aggregate = { ...merged(fullReport()), run_date: DATE };
+  const section = renderLargeSection(aggregate);
+  expect(section).toContain(`on ${DATE}; aggregates only`);
+  expect(section).not.toContain('by [run ');
+  expect(renderLargeSection({ ...aggregate, run_url: RUN })).toContain(`<a href="${RUN}">`);
+});
+
+test('the stored large set run attempt and commit accept only digits and a full SHA', () => {
+  const aggregate = { ...merged(fullReport()), run_date: DATE, run_url: RUN };
+  for (const run_attempt of [2, '', '2 or 3', '2\n', '2/3'])
+    expect(() => renderLargeSection({ ...aggregate, run_attempt })).toThrow('Invalid large-set.json.run_attempt');
+  for (const commit of ['a'.repeat(39), 'g'.repeat(40), 'a'.repeat(40) + '\n'])
+    expect(() => renderLargeSection({ ...aggregate, commit })).toThrow('Invalid large-set.json.commit');
 });
 
 test('the large set summary writer rejects timing and missing reference overrides', async () => {

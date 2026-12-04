@@ -230,11 +230,11 @@ const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 
 test('private corpus runs are an explicit input that refuses sample lists and render publishing', () => {
   expect(workflow.on.workflow_dispatch.inputs.private_corpus).toEqual({
-    description: 'Private corpus run; logs, artifacts and caches carry no per-document data',
+    description: 'Private corpus run with aggregate and numbered results',
     default: false, required: false, type: 'boolean',
   });
   expect(workflow.env.QUALITY_PRIVATE).toBe("${{ inputs.private_corpus && 'true' || 'false' }}");
-  const guard = prepare.steps.find((step: any) => step.name === 'Keep private runs aggregate-only');
+  const guard = prepare.steps.find((step: any) => step.name === 'Refuse private sample lists, custom origins and render publishing');
   expect(prepare.steps.indexOf(guard)).toBeLessThan(prepare.steps.findIndex((step: any) => step.id === 'plan'));
   expect(guard.if).toBe('inputs.private_corpus');
   expect(guard.env).toEqual({
@@ -246,10 +246,30 @@ test('private corpus runs are an explicit input that refuses sample lists and re
   expect(guard.run).toContain('exit 1');
 });
 
+test('every job receiving the collection masks it in its first step', () => {
+  const jobs = Object.entries<any>(workflow.jobs).filter(([, job]) => job.steps.some((step: any) =>
+    Object.values(step.env ?? {}).includes('${{ inputs.collection }}')));
+  expect(jobs.map(([name]) => name)).toContain('prepare');
+  for (const [, job] of jobs) {
+    const [mask, ...remaining] = job.steps;
+    expect(mask.name).toBe('Mask the private collection');
+    expect(mask.if).toBe('inputs.private_corpus');
+    expect(mask.env).toBeUndefined();
+    expect(mask.run).toContain(`VALUE=$(jq -r '.inputs.collection // ""' "$GITHUB_EVENT_PATH")`);
+    expect(mask.run).toContain('if [ -n "$VALUE" ]; then');
+    expect(mask.run).toContain('echo "::add-mask::$VALUE"');
+    expect(mask.run).not.toContain('${{');
+    expect(remaining.some((step: any) => step.env?.QUALITY_COLLECTION === '${{ inputs.collection }}')).toBe(true);
+  }
+  for (const { env } of [workflow, ...Object.values<any>(workflow.jobs)])
+    expect(Object.values(env ?? {})).not.toContain('${{ inputs.collection }}');
+});
+
 test('every step that reads the corpus runs through the private-step wrapper', () => {
   const labels: string[] = [];
   for (const { job, step } of steps) {
     for (const line of String(step.run ?? '').split('\n')) {
+      if (line.includes('private-store.mjs') || line.includes('"$store"')) continue;
       const invoked = [...line.matchAll(/\b(?:node|python3?|bun|bash) scripts\/office-quality\/([\w.-]+\.(?:mjs|py|ts|sh))/g)].map((match) => match[1]);
       if (!invoked.length || invoked.every((name) => CORPUS_FREE.has(name))) continue;
       const wrapped = line.trim().match(/^node scripts\/office-quality\/private-step\.mjs ([a-z0-9-]+) -- (node|python|bun) scripts\/office-quality\/[\w.-]+$/);
@@ -257,17 +277,18 @@ test('every step that reads the corpus runs through the private-step wrapper', (
       labels.push(`${job}/${wrapped![1]}`);
     }
   }
-  expect(labels.length).toBe(18);
+  expect(labels.length).toBe(19);
   expect(new Set(labels).size).toBe(labels.length);
 });
 
-test('private runs upload no per-document artifact and touch no asset cache, render bucket or README', () => {
+test('private runs publish only the aggregate and numbered data and skip the asset cache and render bucket', () => {
+  const privateUploads = [];
   for (const { job, step } of steps) {
     const uses = String(step.uses ?? '');
     if (uses.startsWith('actions/upload-artifact@')) {
       if (BINARY_ARTIFACTS.test(step.with.name)) continue;
       if (step.if === 'inputs.private_corpus') {
-        expect({ job, name: step.with.name, path: step.with.path }).toEqual({ job, name: 'visual-fidelity', path: AGGREGATE_ONLY });
+        privateUploads.push({ job, ...step.with });
         continue;
       }
       expect({ job, name: step.with.name, if: step.if }).toEqual({ job, name: step.with.name, if: expect.stringMatching(PRIVATE_OFF) });
@@ -282,6 +303,10 @@ test('private runs upload no per-document artifact and touch no asset cache, ren
     const cache = step.env?.QUALITY_ASSET_CACHE;
     if (cache !== undefined) expect(cache).toStartWith('${{ !inputs.private_corpus && ');
   }
+  expect(privateUploads.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+    { job: 'publish', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
+    { job: 'publish', name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json', 'if-no-files-found': 'ignore', 'retention-days': 30 },
+  ]);
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
   const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
   const commit = publish.steps.find((step: any) => step.name === 'Commit only the generated README');
@@ -299,6 +324,28 @@ test('private runs upload no per-document artifact and touch no asset cache, ren
   expect(commit.run).toContain('head_branch="benchmarks/readme-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"');
 });
 
+test('private numbering reads the merged report and writes one summary step per format', () => {
+  const numbering = publish.steps.find((step: any) => step.name === 'Number per-document results');
+  expect(numbering.if).toBe('inputs.private_corpus');
+  expect(numbering.env).toEqual({
+    BENCHMARK_NUMBERING_KEY: '${{ secrets.BENCHMARK_NUMBERING_KEY }}',
+    PRIVATE_R2_READ_SECRET: '${{ secrets.PRIVATE_R2_READ_SECRET }}',
+    QUALITY_REPORT: '${{ runner.temp }}/fidelity-report/report.json',
+    QUALITY_AGGREGATE: '${{ runner.temp }}/fidelity-report/aggregate.json',
+    QUALITY_OUTPUT: '${{ runner.temp }}/fidelity-numbered',
+  });
+  expect(numbering.run).toBe('node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs');
+  expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step)).toEqual([numbering]);
+  expect(publish.steps.indexOf(numbering)).toBeGreaterThan(publish.steps.findIndex((step: any) => step.run?.includes('merge.mjs')));
+  for (const format of ['docx', 'pptx', 'xlsx']) {
+    const fragment = `"$RUNNER_TEMP/fidelity-numbered/${format}.md"`;
+    const summary = publish.steps.find((step: any) => step.name === `Summarise numbered ${format.toUpperCase()} results`);
+    expect(summary.if).toBe('inputs.private_corpus');
+    expect(summary.run).toBe(`if [ -f ${fragment} ]; then cat ${fragment} >> "$GITHUB_STEP_SUMMARY"; fi`);
+    expect(publish.steps.indexOf(summary)).toBeGreaterThan(publish.steps.indexOf(numbering));
+  }
+});
+
 const ENVIRONMENT = { name: "${{ inputs.private_corpus && 'private-corpus' || '' }}", deployment: false };
 const READ = {
   PRIVATE_R2_ENDPOINT: '${{ secrets.PRIVATE_R2_ENDPOINT }}',
@@ -314,6 +361,13 @@ const PRIVATE_ON = /^(always\(\) && )?inputs\.private_corpus$/;
 const privateKeys = (env: any) => Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => key.startsWith('PRIVATE_R2_')));
 const stores = steps.flatMap(({ job, step }) => [...String(step.run ?? '').matchAll(/(?:private-store\.mjs"?|"\$store") (put|get) (?:--optional )?('[^']+'|(?:[a-z0-9-]|\$\{\{ [a-z.]+ \}\})+)(?: "([^"]+)")?/g)]
   .map((match) => ({ job, step, mode: match[1], name: match[2].replace(/'/g, ''), path: match[3] })));
+
+test('private fetch and keep steps wrap every bucket command with a fixed label', () => {
+  const stores = steps.flatMap(({ step }) => String(step.run ?? '').split('\n').filter((line) =>
+    /(?:private-store\.mjs"?|"\$store") (?:get|put) /.test(line)));
+  expect(stores.length).toBeGreaterThan(20);
+  for (const line of stores) expect(line).toMatch(/private-step\.mjs"? (fetch-plan|fetch-reports|keep-report|keep-diagnostics|keep-logs) -- node (?:[^ ]*private-store\.mjs"?|"\$store") /);
+});
 
 test('private runs take their secrets from a main-only environment without deployment records', () => {
   const corpusJobs = Object.entries<any>(workflow.jobs).filter(([, job]) =>
@@ -343,6 +397,8 @@ test('read keys reach only corpus readers and bucket reads, write keys only buck
       const modes = new Set(stores.filter((store) => store.step === step).map((store) => store.mode));
       expect([...modes]).toHaveLength(1);
       expect(keys).toEqual(modes.has('put') ? WRITE : READ);
+    } else if (run.includes('numbered.mjs')) {
+      expect(keys).toEqual({ PRIVATE_R2_READ_SECRET: READ.PRIVATE_R2_READ_SECRET });
     } else {
       expect({ ...label, run }).toEqual({ ...label, run: expect.stringMatching(/private-step\.mjs (plan|measure|[a-z-]+-stage) -- node /) });
       expect(keys).toEqual(READ);
@@ -354,7 +410,7 @@ test('read keys reach only corpus readers and bucket reads, write keys only buck
   expect(checks.env).toEqual({ QUALITY_PRIVATE: 'false' });
 });
 
-test('every per-document artifact has a private bundle of the same name and directory', () => {
+test('every public raw-document artifact has a private bundle of the same name and directory', () => {
   const normalize = (path: string) => path.replace('${{ runner.temp }}', '$RUNNER_TEMP').replace('$parts', '$RUNNER_TEMP/fidelity-parts');
   for (const { job, step } of steps) {
     const uses = String(step.uses ?? '');
@@ -460,7 +516,7 @@ test('a public run writes the public block from section.md and a private run the
     { job: 'publish', name: PUBLIC_WRITER, if: PUBLIC_README,
       run: `node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" ${runUrl} ${date} README.md` },
     { job: 'publish', name: LARGE_WRITER, if: LARGE_README,
-      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} ${date} README.md` },
+      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" ${date} README.md` },
   ]);
   expect(README).toBe(`\${{ (${PUBLIC_README.slice(4, -3)}) || (${LARGE_README.slice(4, -3)}) }}`);
   expect(publish.needs).toContain('prepare');
@@ -579,6 +635,7 @@ test('the reconciler fails on a channel that scored nothing, and the summary lea
   const reconcile = publish.steps.find((step: any) => step.name === 'Reconcile the format reports');
   expect(reconcile.env.QUALITY_REQUIRE_COVERAGE).toBe('true');
   expect(reconcile.env.QUALITY_COVERAGE).toBe('${{ runner.temp }}/coverage.md');
+  expect(reconcile.env.QUALITY_RUN_DATE).toBe('${{ needs.prepare.outputs.run-date }}');
   expect(reconcile.run).toBe('node scripts/office-quality/private-step.mjs merge -- node scripts/office-quality/merge.mjs');
   const summary = publish.steps[publish.steps.indexOf(reconcile) + 1];
   expect(summary.name).toBe('Summarise scored documents and the generated section');
