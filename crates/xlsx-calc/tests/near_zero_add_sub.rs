@@ -1,8 +1,8 @@
 use xlsx_calc::{EvalContext, evaluate, parse_formula, rebuild_and_recalc_all, recalc_after};
 use xlsx_model::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, Workbook};
 
-const A: f64 = 30965.770000000004;
-const B: f64 = 30965.77;
+const A: f64 = 0.30000000000000004;
+const B: f64 = 0.3;
 
 fn workbook(numbers: &[(&str, f64)], formulas: &[(&str, &str)]) -> Workbook {
     let mut sheet = Sheet::new("Sheet1");
