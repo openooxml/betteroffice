@@ -171,19 +171,26 @@ fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
 
 pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Option<f32> {
     let attrs = input.block.attrs.as_ref()?;
-    visible_marker(attrs)?;
-    if input.block.runs.first().is_some_and(|run| {
-        run.kind == "image" && run.fallback.as_deref() == Some("numbering:firstPictureBullet")
-    }) {
+    let marker = visible_marker(attrs)?;
+    if marker.trim().is_empty() {
         return None;
     }
-    let (mut family, mut size_pt) = marker_face(input, attrs);
-    if attrs.list_marker_font_family.is_none() {
-        family = attrs.default_font_family.as_deref().unwrap_or(family);
-    }
-    if attrs.list_marker_font_size.is_none() {
-        size_pt = attrs.default_font_size.unwrap_or(size_pt);
-    }
+    let first_text_run = input
+        .block
+        .runs
+        .iter()
+        .find(|r| r.kind == "text" && !r.hidden);
+    let family = attrs
+        .list_marker_font_family
+        .as_deref()
+        .or(attrs.default_font_family.as_deref())
+        .or_else(|| first_text_run.and_then(|r| r.font_family.as_deref()))
+        .unwrap_or(&input.defaults.font_family);
+    let size_pt = attrs
+        .list_marker_font_size
+        .or(attrs.default_font_size)
+        .or_else(|| first_text_run.and_then(|r| r.font_size))
+        .unwrap_or(input.defaults.font_size);
     super::input::validate_pt_size(size_pt, "attrs.listMarkerFontSize").ok()?;
     let chain = input
         .chain_for(family, attrs.list_marker_bold, attrs.list_marker_italic)

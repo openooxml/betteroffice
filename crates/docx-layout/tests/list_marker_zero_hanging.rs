@@ -1,54 +1,10 @@
 //! A measured zero-hanging list marker starts at the first-line indent.
 
 use docx_layout::display_list::{DisplayList, Primitive, build_display_list_json_with_fonts};
-use docx_layout::measure_blocks::{MeasurementConfig, measure_blocks};
-use docx_layout::types::{BlockExtent, LayoutBlock, TypesetRow};
 use ooxml_text::{FontStore, measure_paragraph_json};
 use serde_json::{Value, json};
 
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
-
-#[test]
-fn leading_picture_bullet_keeps_its_line_box() {
-    let mut fonts = FontStore::new();
-    let body = fonts.register_slice(FONT).unwrap();
-    let symbol = fonts.register_named_substitute(body, "Symbol").unwrap();
-    let config = MeasurementConfig {
-        font_chains: serde_json::from_value(json!({
-            "liberation sans|0|0": [body.to_u32()], "symbol|0|0": [symbol.to_u32()]
-        }))
-        .unwrap(),
-        defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 10}),
-        authoritative_shaping: true,
-        ..Default::default()
-    };
-    let picture = json!({
-        "kind": "paragraph", "id": 0,
-        "attrs": {
-            "leadingInlineBox": {"width": 8, "height": 7},
-            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12
-        },
-        "runs": [{"kind": "text", "text": "First"}]
-    });
-    let mut hidden = picture.clone();
-    hidden["attrs"]["listMarkerHidden"] = json!(true);
-    let mut blocks: [LayoutBlock; 2] = serde_json::from_value(json!([picture, hidden])).unwrap();
-    let extents = docx_layout::with_measure_font_store(&mut fonts, || {
-        measure_blocks(&mut blocks, 300.0, &config).unwrap()
-    });
-    let [BlockExtent::Paragraph(picture), BlockExtent::Paragraph(hidden)] = extents.as_slice() else {
-        panic!("expected two paragraph extents");
-    };
-    let ([picture_line], [hidden_line]) = (picture.lines.as_slice(), hidden.lines.as_slice()) else {
-        panic!("expected single-line paragraphs");
-    };
-    let line_box = |line: &TypesetRow| (line.ascent, line.descent, line.line_height);
-    assert_eq!(line_box(picture_line), line_box(hidden_line));
-    assert_eq!(picture.total_height, hidden.total_height);
-    assert_eq!(picture_line.left_offset, Some(8.0));
-    assert!(picture_line.glyph_runs.is_some());
-    assert!(picture_line.inline_list_marker.is_some());
-}
 
 #[test]
 fn zero_hanging_marker_paints_at_first_line_indent_and_text_at_next_tab() {

@@ -359,8 +359,8 @@ pub(super) fn empty_paragraph_extent(
     let rule = rule_from_spacing(spacing);
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
-    let auto_rule = matches!(rule, wm::LineSpacingRule::Auto { .. });
-    let snapped = match snap_pitch_px.filter(|_| auto_rule) {
+    let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
+    let snapped = match snap_pitch_px {
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
@@ -373,10 +373,10 @@ pub(super) fn empty_paragraph_extent(
     };
     ruled.leading += line_height - ruled_height;
     let mut ruled = center_grid_line(ruled, snapped.height() - content.height());
-    let raise = marker_ascent_raise(marker_ascent, content, rule, line_height);
-    if raise > 0.0 {
+    if snap_pitch_px.is_none() {
+        let raise = marker_ascent_raise(marker_ascent, content, rule, ruled_height);
         ruled.ascent += raise;
-        line_height += raise;
+        line_height = line_height.max(ruled_height + raise);
     }
 
     let (zones, paragraph_y_offset) = floats;
@@ -967,6 +967,9 @@ impl Filler<'_> {
                 line_height = image_h + buffer;
                 ascent = image_h;
             }
+            content.ascent = content.ascent.max(ascent);
+            content.descent = descent;
+            content.leading = 0.0;
             // The grid snaps the final box of an `auto`-ruled line,
             // whatever grew it (`line_may_snap` still gates pinned rules
             // out). Ascent/descent stay put so the extra lands below the
@@ -974,9 +977,9 @@ impl Filler<'_> {
             line_height = self.snap_line_height(line_height);
         }
 
-        if self.lines.is_empty() {
-            let raise =
-                marker_ascent_raise(self.p.marker_ascent, content, self.rule, text_line_height);
+        if self.lines.is_empty() && !self.line_may_snap() {
+            content.ascent = content.ascent.max(self.cur.max_image_height_px);
+            let raise = marker_ascent_raise(self.p.marker_ascent, content, self.rule, line_height);
             if raise > 0.0 {
                 ascent += raise;
                 line_height += raise;

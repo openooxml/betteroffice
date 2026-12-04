@@ -102,10 +102,14 @@ fn list_free_display_list_matches_body_line_boxes() {
 
     let mut fonts = FontStore::new();
     let sans = fonts
-        .register_slice(include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"))
+        .register_slice(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
         .unwrap();
     let serif = fonts
-        .register_slice(include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf"))
+        .register_slice(include_bytes!(
+            "../../../packages/fonts/assets/LiberationSerif-Regular.ttf"
+        ))
         .unwrap();
     let config = MeasurementConfig {
         font_chains: serde_json::from_value(json!({
@@ -130,17 +134,26 @@ fn list_free_display_list_matches_body_line_boxes() {
     };
     let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
         paragraph("single", 1, json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1})),
-        paragraph("multiple", 6, json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15})),
+        paragraph(
+            "multiple",
+            6,
+            json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15}),
+        ),
         {"kind": "table", "id": "table", "layoutMode": "fixed", "columnWidths": [120],
          "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [
-             paragraph("cell-text", 11, json!({"lineRule": "atLeast", "lineUnit": "px", "line": 26}))
+             paragraph(
+                 "cell-text",
+                 11,
+                 json!({"lineRule": "atLeast", "lineUnit": "px", "line": 26}),
+             )
          ]}]}]},
         paragraph("exact", 16, json!({"lineRule": "exact", "lineUnit": "px", "line": 24}))
     ]))
     .unwrap();
     let measures = docx_layout::with_measure_font_store(&mut fonts, || {
-        measure_blocks(&mut blocks, 220.0, &config).unwrap()
-    });
+        measure_blocks(&mut blocks, 220.0, &config)
+    })
+    .unwrap();
     let input = Input {
         measured: blocks
             .into_iter()
