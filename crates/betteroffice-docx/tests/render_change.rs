@@ -29,6 +29,10 @@ fn sentence(index: usize, words: usize) -> String {
 }
 
 fn fixture() -> Vec<u8> {
+    fixture_with_margin(1440)
+}
+
+fn fixture_with_margin(left: u32) -> Vec<u8> {
     let mut body = String::new();
     for index in 0..PARAGRAPHS {
         let words = if index == SPLIT { 500 } else { 12 };
@@ -38,7 +42,7 @@ fn fixture() -> Vec<u8> {
             sentence(index, words)
         ));
     }
-    body.push_str(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#);
+    body.push_str(&format!(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="{left}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#));
     let parts = vec![
         (
             "[Content_Types].xml".to_owned(),
@@ -502,4 +506,57 @@ fn a_side_the_batch_removes_is_blank_and_marked_changed() {
             .all(|pixel| *pixel == FILL || *pixel == OUTLINE)
     );
     assert!(blank.contains(&OUTLINE));
+}
+
+#[test]
+fn a_batch_that_sets_the_margins_lays_the_after_side_out_with_them() {
+    let document = open();
+    let areas = document
+        .render_change_with(
+            ChangeRef::Batch(batch(json!([{
+                "op": "setSectionProperties",
+                "section": "final",
+                "properties": { "margins": { "left": 4320 } },
+            }]))),
+            &around(EDITED),
+            CompareView::SideBySide,
+            &CompareOptions::PLAIN,
+        )
+        .unwrap();
+    let joined = decode(&areas[0].png);
+    let bounds = areas[0].bounds;
+    let side = (joined.0 - GUTTER) / 2;
+    assert_eq!(half(&joined, 0, side), page_cut(&document, &bounds));
+    let mut narrower = Document::open(&fixture_with_margin(4320)).unwrap();
+    for bold in [false, true] {
+        narrower
+            .register_font("Calibri", bold, false, CARLITO)
+            .unwrap();
+    }
+    assert_ne!(page_cut(&document, &bounds), page_cut(&narrower, &bounds));
+    assert_eq!(
+        half(&joined, side + GUTTER, joined.0),
+        page_cut(&narrower, &bounds)
+    );
+}
+
+#[test]
+fn a_batch_that_breaks_the_section_moves_the_anchor_to_the_next_page() {
+    let document = open();
+    let areas = document
+        .render_change_with(
+            ChangeRef::Batch(batch(json!([{
+                "op": "insertSectionBreakAfter",
+                "target": { "story": "body", "paraId": id(EDITED - 1) },
+                "kind": "nextPage",
+            }]))),
+            &around(EDITED),
+            CompareView::SideBySide,
+            &CompareOptions::PLAIN,
+        )
+        .unwrap();
+    assert_eq!(
+        areas.iter().map(|area| area.page).collect::<Vec<_>>(),
+        [Some(0), Some(1)]
+    );
 }

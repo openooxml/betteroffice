@@ -171,7 +171,7 @@ impl Document {
     ) -> Result<R> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.renders_from_model() {
-                let package = layout_package(self.model())?;
+                let mut package = layout_package(self.model())?;
                 let engine = docx_edit::EngineSession::new(1);
                 docx_edit::seed_from_parsed_docx(
                     engine.doc(),
@@ -181,7 +181,7 @@ impl Document {
                     self.source_depth,
                 )
                 .map_err(render_error)?;
-                prepare(&engine)?;
+                prepare_sections(&engine, &mut package, prepare)?;
                 let found = self.seeded_display_list(&engine, &package, |request, chains| {
                     engine
                         .layout_document_with_regions_retained(request)
@@ -203,12 +203,12 @@ impl Document {
                 &ParseLimits::default(),
             )?;
             docx_parse::nesting::with_nesting_stack(depth, || {
-                let package = serde_json::to_value(&parsed.document.package)
+                let mut package = serde_json::to_value(&parsed.document.package)
                     .map_err(|error| Error::Render(error.to_string()))?;
                 let engine = docx_edit::EngineSession::new(1);
                 docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                     .map_err(render_error)?;
-                prepare(&engine)?;
+                prepare_sections(&engine, &mut package, prepare)?;
                 let found = self.seeded_display_list(&engine, &package, |request, chains| {
                     engine
                         .layout_document_with_regions_retained(request)
@@ -219,6 +219,44 @@ impl Document {
             })
         })
     }
+}
+
+/// Runs `prepare` and, when it changed the sections, lays them out as the engine now holds them.
+fn prepare_sections(
+    engine: &docx_edit::EngineSession,
+    package: &mut serde_json::Value,
+    prepare: &dyn Fn(&docx_edit::EngineSession) -> Result<()>,
+) -> Result<()> {
+    let key = |sections: &[docx_edit::SectionInfo]| -> Vec<(String, serde_json::Value)> {
+        sections
+            .iter()
+            .map(|section| {
+                (
+                    section.closing_paragraph_id.clone(),
+                    section.authored.clone(),
+                )
+            })
+            .collect()
+    };
+    let live = || engine.doc().list_sections().unwrap_or_default();
+    let before = key(&live());
+    prepare(engine)?;
+    let after = live();
+    let Some(last) = after.last().filter(|_| key(&after) != before) else {
+        return Ok(());
+    };
+    let document = &mut package["document"];
+    document["finalSectionProperties"] = last.authored.clone();
+    document["sections"] = after
+        .iter()
+        .map(|section| {
+            serde_json::json!({
+                "id": section.closing_paragraph_id,
+                "properties": section.authored,
+            })
+        })
+        .collect();
+    Ok(())
 }
 
 /// The anchor's pages, or `None` when `strict` and a page's display list left content unpainted.
