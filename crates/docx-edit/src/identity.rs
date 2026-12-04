@@ -105,7 +105,24 @@ pub(crate) fn platform_random<const N: usize>() -> Option<[u64; N]> {
     }))
 }
 
-#[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]
+/// Without the `wasm` feature `wasm32-unknown-unknown` has no clock or random source: a
+/// process-wide counter, unique per call but neither random nor secret. Hosts that need
+/// reproducible or distinct sessions pass a seed to [`EditingDoc::open_with`].
+#[cfg(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    not(all(feature = "wasm", target_arch = "wasm32"))
+))]
+pub(crate) fn entropy() -> [u64; 2] {
+    static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let draw = DRAWS.fetch_add(1, Ordering::Relaxed);
+    [0u64, 1].map(|lane| crate::batch::splitmix64(crate::batch::splitmix64(draw) ^ lane))
+}
+
+#[cfg(not(any(
+    all(feature = "wasm", target_arch = "wasm32"),
+    all(target_family = "wasm", target_os = "unknown")
+)))]
 pub(crate) fn entropy() -> [u64; 2] {
     use std::hash::{BuildHasher, Hasher};
     static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

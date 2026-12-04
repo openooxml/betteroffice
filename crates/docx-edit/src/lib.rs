@@ -193,8 +193,9 @@ pub use raw::RawOp;
 pub use read_state::{RevisionInfo, SelectionContextInfo, TriState};
 pub use search::{TextSearchError, TextSearchMatch};
 pub use seed::{
-    OPAQUE_SEED_BUDGET_BYTES, StyleResolver, field_run_digest, is_opaque_seed_budget_error,
-    opaque_seed_budget_exceeded, seed_docx_preview, seed_from_docx, seed_from_docx_with_generation,
+    OPAQUE_SEED_BUDGET_BYTES, OpenEntropy, StyleResolver, field_run_digest,
+    is_opaque_seed_budget_error, opaque_seed_budget_exceeded, seed_docx_preview, seed_from_docx,
+    seed_from_docx_with_generation,
 };
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
@@ -1289,6 +1290,13 @@ impl EditingDoc {
             batch::mint_nonce(self.client_id, entropy),
             Ordering::Relaxed,
         );
+    }
+
+    /// Invalidates every version handed out so far and derives the new nonce from `seed` alone.
+    pub(crate) fn seed_version(&self, seed: u128) {
+        self.save_story_states.lock().unwrap().clear();
+        self.version_nonce
+            .store(batch::seeded_nonce(self.client_id, seed), Ordering::Relaxed);
     }
 
     /// Retains the opened package's style and structure context and rotates the version.
