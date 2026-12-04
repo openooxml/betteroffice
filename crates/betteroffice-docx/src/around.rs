@@ -459,10 +459,10 @@ fn in_story<'a>(
         .filter(move |fragment| paragraph_of(fragment).is_some_and(|(s, _)| s == story))
 }
 
-fn select<'a>(
-    map: &'a DocxLayoutMap,
-    anchor: &'a Anchor,
-) -> Result<Vec<(&'a PageFragment, Option<(u32, u32)>)>> {
+/// A fragment and the offsets of it a range asked for, or `None` for all of it.
+type Selected<'a> = (&'a PageFragment, Option<(u32, u32)>);
+
+fn select<'a>(map: &'a DocxLayoutMap, anchor: &'a Anchor) -> Result<Vec<Selected<'a>>> {
     let range = match anchor {
         Anchor::Paragraph { story, para_id } => {
             let found: Vec<_> = in_story(map, story)
@@ -492,7 +492,7 @@ fn select<'a>(
         return Err(Error::ParagraphNotFound(range.start.para_id.clone()));
     };
     let caret = range.start == range.end;
-    let found: Vec<(&PageFragment, Option<(u32, u32)>)> = in_story(map, &range.story)
+    let found: Vec<Selected<'_>> = in_story(map, &range.story)
         .filter_map(|fragment| {
             let (id, start, end) = inline_span(fragment)?;
             let at = position(id)?;
