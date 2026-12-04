@@ -181,8 +181,13 @@ const kyoraJobs = jobs.filter(({ runners }) =>
 );
 const nativeGateJobs = ['ci.yml native-build', 'ci.yml native-packages', 'ci.yml native-parity', 'ci.yml native'];
 const fixedClassJobs = { 'ci.yml audit': 'kyora-4x8', 'ci.yml native-hooks': 'kyora-8x16' };
+const macJobs = ['macos-app.yml build'];
 const routedJobs = kyoraJobs.filter(({ id, name }) =>
-  id !== 'route' && !nativeGateJobs.includes(name) && name !== 'ci.yml rust-gate' && !(name in fixedClassJobs)
+  id !== 'route' &&
+  !nativeGateJobs.includes(name) &&
+  name !== 'ci.yml rust-gate' &&
+  !(name in fixedClassJobs) &&
+  !macJobs.includes(name)
 );
 const routers = jobs.filter(({ id }) => id === 'route');
 const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
@@ -211,10 +216,11 @@ describe('CI runner routing', () => {
       'e2e.yml corpus': ['kyora-8x8'],
       'e2e.yml browser-build': ['kyora-8x8'],
       'e2e.yml browser': ['kyora-8x8'],
+      'macos-app.yml build': ['kyora-macos'],
     });
     const hosted = jobs.filter((entry) => /^(ci|e2e)\.yml /.test(entry.name) && !kyoraJobs.includes(entry));
     expect(hosted.map(({ name }) => name).sort()).toEqual(['e2e.yml publish']);
-    for (const { name, runners } of kyoraJobs) {
+    for (const { name, runners } of kyoraJobs.filter((entry) => !macJobs.includes(entry.name))) {
       for (const event of TRUSTED) {
         expect(runners[event].unset, `${name}: ${event}`).toEqual(runners['push to main'].unset);
         expect(runners[event]['BO_CI_RUNNER=kyora-8x8'], `${name}: ${event}`).toEqual(['kyora-8x8']);
@@ -236,6 +242,20 @@ describe('CI runner routing', () => {
     for (const [name, label] of Object.entries(fixedClassJobs)) {
       const { job } = jobs.find((entry) => entry.name === name)!;
       expect(job['runs-on'], name).toBe(`\${{ ${FORK_PR} && 'ubuntu-latest' || vars.BO_CI_RUNNER || '${label}' }}`);
+    }
+  });
+
+  test('the macOS app build is self-hosted only for trusted events while BO_CI_RUNNER is unset', () => {
+    const { job, runners } = jobs.find((entry) => entry.name === 'macos-app.yml build')!;
+    expect(job['runs-on']).toBe(`\${{ (${FORK_PR} || vars.BO_CI_RUNNER) && 'macos-15' || 'kyora-macos' }}`);
+    for (const [event, byVariables] of Object.entries(runners)) {
+      for (const [variables, labels] of Object.entries(byVariables)) {
+        const selfHosted = TRUSTED.includes(event) && !('BO_CI_RUNNER' in VARIABLES[variables]);
+        expect(labels, `${event}, ${variables}`).toEqual([selfHosted ? 'kyora-macos' : 'macos-15']);
+      }
+    }
+    for (const id of ['sign', 'release']) {
+      expect(jobs.find((entry) => entry.name === `macos-app.yml ${id}`)!.job['runs-on'], id).toBe('macos-15');
     }
   });
 
