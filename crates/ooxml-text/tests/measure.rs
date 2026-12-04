@@ -2045,9 +2045,8 @@ fn measure_marker_pair_with_runs(
         },
         "defaults": {"fontFamily": family, "fontSize": size}
     });
-    let measure = |input| {
-        measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap()
-    };
+    let measure =
+        |input| measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap();
     let marked = measure(input.clone());
     input["block"]["attrs"]
         .as_object_mut()

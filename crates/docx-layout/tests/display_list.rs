@@ -97,7 +97,9 @@ fn list_free_display_list_matches_body_line_boxes() {
     use docx_layout::display_list::build_display_list_value_from_resident_with_fonts;
     use docx_layout::measure_blocks::{MeasurementConfig, measure_blocks};
     use docx_layout::types::{BlockExtent, Input, LayoutBlock, MeasuredBlock};
-    use ooxml_text::{CompatFlags, FontStore, LineSpacingRule, apply_spacing_rule, single_line_box};
+    use ooxml_text::{
+        CompatFlags, FontStore, LineSpacingRule, apply_spacing_rule, single_line_box,
+    };
     use serde_json::json;
 
     let mut fonts = FontStore::new();

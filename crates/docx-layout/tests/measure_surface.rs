@@ -70,10 +70,9 @@ fn picture_bullet_follows_text_marker_raise() {
     body["attrs"]["listMarkerHidden"] = json!(true);
     let mut blocks: [LayoutBlock; 3] =
         serde_json::from_value(json!([picture, text, body])).unwrap();
-    let extents = with_measure_font_store(&mut fonts, || {
-        measure_blocks(&mut blocks, 300.0, &config)
-    })
-    .unwrap();
+    let extents =
+        with_measure_font_store(&mut fonts, || measure_blocks(&mut blocks, 300.0, &config))
+            .unwrap();
     let [Paragraph(picture), Paragraph(text), Paragraph(body)] = extents.as_slice() else {
         panic!("expected three paragraph extents");
     };
