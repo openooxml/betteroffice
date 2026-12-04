@@ -59,7 +59,7 @@ pub struct Region<A> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LabelStyle {
-    /// The label on a tag in the region's top-left corner.
+    /// The label on a tag beside the region's top-left corner.
     #[default]
     Tag,
     Outline,
@@ -287,17 +287,29 @@ fn pixel_box(bounds: &Bounds) -> [i64; 4] {
     ]
 }
 
+#[derive(Clone, Copy)]
 struct Tag {
     left: i64,
     top: i64,
     right: i64,
     bottom: i64,
+    dot: i64,
 }
 
 impl Tag {
-    fn overlap(&self, other: &Tag) -> i64 {
-        let width = self.right.min(other.right) - self.left.max(other.left);
-        let height = self.bottom.min(other.bottom) - self.top.max(other.top);
+    fn new(left: i64, top: i64, columns: i64, dot: i64) -> Self {
+        Self {
+            left,
+            top,
+            right: left + tag_width(columns, dot),
+            bottom: top + tag_height(dot),
+            dot,
+        }
+    }
+
+    fn overlap(&self, other: &Tag, gap: i64) -> i64 {
+        let width = self.right.min(other.right + gap) - self.left.max(other.left - gap);
+        let height = self.bottom.min(other.bottom + gap) - self.top.max(other.top - gap);
         if width > 0 && height > 0 {
             width * height
         } else {
@@ -306,52 +318,132 @@ impl Tag {
     }
 }
 
-fn place_tag(label: &str, clip: [i64; 4], dot: i64, placed: &[Tag]) -> (Tag, i64) {
-    let columns = label.chars().count() as i64;
+fn tag_width(columns: i64, dot: i64) -> i64 {
+    (columns * i64::from(ADVANCE) + 1) * dot
+}
+
+fn tag_height(dot: i64) -> i64 {
+    (i64::from(GLYPH_H) + 2) * dot
+}
+
+fn fitting_dot(columns: i64, dot: i64, width: i64, height: i64) -> i64 {
     let mut dot = dot.max(1);
-    let (width, height) = loop {
-        let width = (columns * i64::from(ADVANCE) + 1) * dot;
-        let height = (i64::from(GLYPH_H) + 2) * dot;
-        if dot == 1 || (width <= clip[2] - clip[0] && height <= clip[3] - clip[1]) {
-            break (width, height);
-        }
+    while dot > 1 && (tag_width(columns, dot) > width || tag_height(dot) > height) {
         dot -= 1;
-    };
-    let at = |left: i64, top: i64| Tag {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-    };
-    let mut best: Option<(i64, Tag)> = None;
-    let mut top = clip[1];
-    loop {
-        let mut left = clip[0];
-        loop {
-            let tag = at(left, top);
-            let covered: i64 = placed.iter().map(|other| tag.overlap(other)).sum();
-            if covered == 0 {
-                return (tag, dot);
-            }
-            if best.as_ref().is_none_or(|(least, _)| covered < *least) {
-                best = Some((covered, tag));
-            }
-            left += width;
-            if left + width > clip[2] {
-                break;
+    }
+    dot
+}
+
+impl Canvas {
+    fn busy(&self, tag: &Tag) -> i64 {
+        let at = |x: i64, y: i64| {
+            let at = (y as usize * self.width as usize + x as usize) * 4;
+            &self.pixels[at..at + 3]
+        };
+        let (left, top) = (tag.left.max(0), tag.top.max(0));
+        let right = tag.right.min(i64::from(self.width));
+        let bottom = tag.bottom.min(i64::from(self.height));
+        if right <= left || bottom <= top {
+            return 0;
+        }
+        let ground = at(left, top).to_vec();
+        let mut busy = 0;
+        for y in top..bottom {
+            for x in left..right {
+                let differs: i32 = at(x, y)
+                    .iter()
+                    .zip(&ground)
+                    .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                    .sum();
+                busy += i64::from(differs >= 120);
             }
         }
-        top += height;
-        if top + height > clip[3] {
-            let (_, tag) = best.expect("the first slot is always tried");
-            return (tag, dot);
-        }
+        busy
     }
 }
 
-/// `png` with each mark drawn over it: an outline just inside its bounds, a tag with its label in
-/// its top-left corner, or both. Marks are in image pixels and `scale` sizes the strokes and
-/// glyphs. Everything drawn for a mark stays inside its bounds, shrinking the tag to fit.
+const NUDGES: i64 = 3;
+
+/// Where the tag for a region goes: above its top-left corner or left of it where the image has
+/// room, whichever hides less. A taken slot is nudged further left, a region too small for its tag
+/// takes it below, and only a region with no room outside takes it over its own corner.
+fn place_tag(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+    let image = [i64::from(canvas.width), i64::from(canvas.height)];
+    let columns = label.chars().count() as i64;
+    let dot = fitting_dot(columns, dot, image[0], image[1]);
+    let (width, height) = (tag_width(columns, dot), tag_height(dot));
+    let gap = dot;
+    let fits = |tag: &Tag| {
+        tag.left >= 0 && tag.top >= 0 && tag.right <= image[0] && tag.bottom <= image[1]
+    };
+    let above = |k: i64| {
+        Tag::new(
+            region[0] + k * (width + gap),
+            region[1] - height,
+            columns,
+            dot,
+        )
+    };
+    let left = |k: i64| {
+        Tag::new(
+            region[0] - (k + 1) * width - k * gap,
+            region[1],
+            columns,
+            dot,
+        )
+    };
+
+    let inside_dot = fitting_dot(columns, dot, region[2] - region[0], region[3] - region[1]);
+    let (inside_width, inside_height) = (tag_width(columns, inside_dot), tag_height(inside_dot));
+    let anchor_x = region[0].min(image[0] - inside_width).max(0);
+    let anchor_y = region[1].min(image[1] - inside_height).max(0);
+    let mut inside = vec![Tag::new(anchor_x, anchor_y, columns, inside_dot)];
+    let mut x = anchor_x + inside_width + inside_dot;
+    while x + inside_width <= region[2] {
+        inside.push(Tag::new(x, anchor_y, columns, inside_dot));
+        x += inside_width + inside_dot;
+    }
+    let mut y = anchor_y + inside_height + inside_dot;
+    while y + inside_height <= region[3] {
+        inside.push(Tag::new(anchor_x, y, columns, inside_dot));
+        y += inside_height + inside_dot;
+    }
+
+    let covered = |tag: &Tag| -> i64 { placed.iter().map(|other| tag.overlap(other, gap)).sum() };
+    let corner: Vec<Tag> = [above(0), left(0), left(1)]
+        .into_iter()
+        .filter(|tag| fits(tag) && covered(tag) == 0)
+        .collect();
+    if let Some(tag) = corner.iter().min_by_key(|tag| canvas.busy(tag)) {
+        return *tag;
+    }
+
+    let below = Tag::new(region[0], region[3], columns, dot);
+    let mut order: Vec<Tag> = Vec::new();
+    if inside_dot < dot {
+        order.extend(Some(below).filter(fits));
+    }
+    order.extend((2..=NUDGES).map(left).filter(fits));
+    order.extend(&inside);
+    for y in (anchor_y..=region[3] - inside_height).step_by((inside_height + inside_dot) as usize) {
+        for x in (anchor_x..=region[2] - inside_width).step_by((inside_width + inside_dot) as usize)
+        {
+            order.push(Tag::new(x, y, columns, inside_dot));
+        }
+    }
+    order.extend((1..=NUDGES).map(above).filter(fits));
+    order
+        .iter()
+        .find(|tag| covered(tag) == 0)
+        .or_else(|| order.iter().min_by_key(|tag| covered(tag)))
+        .copied()
+        .unwrap_or_else(|| Tag::new(0, 0, columns, dot))
+}
+
+/// `png` with each mark drawn over it: an outline just inside its bounds, a tag with its label
+/// beside its top-left corner, or both. Marks are in image pixels and `scale` sizes the strokes and
+/// glyphs. A tag sits above or to the left of its mark, over its corner only where the image has
+/// no room, and never over another tag where a free slot exists.
 pub fn draw_labels(
     png: &[u8],
     marks: &[(&str, Bounds)],
@@ -376,7 +468,7 @@ pub fn draw_labels(
         pixels,
     };
     let stroke = (scale.round() as i64).max(1);
-    let dot = ((scale * 1.5).round() as i64).max(1);
+    let dot = ((scale * 2.0).round() as i64).max(2);
     let clips: Vec<[i64; 4]> = marks
         .iter()
         .map(|(_, bounds)| {
@@ -399,13 +491,16 @@ pub fn draw_labels(
         }
     }
     if matches!(style, LabelStyle::Tag | LabelStyle::Both) {
+        let image_size = [i64::from(width), i64::from(height)];
+        let whole = [0, 0, image_size[0], image_size[1]];
         let mut placed: Vec<Tag> = Vec::new();
         for ((label, _), clip) in marks.iter().zip(&clips) {
             if clip[2] <= clip[0] || clip[3] <= clip[1] {
                 continue;
             }
-            let (tag, dot) = place_tag(label, *clip, dot, &placed);
-            canvas.fill(tag.left, tag.top, tag.right, tag.bottom, *clip, TAG_FILL);
+            let tag = place_tag(label, *clip, &canvas, dot, &placed);
+            let dot = tag.dot;
+            canvas.fill(tag.left, tag.top, tag.right, tag.bottom, whole, TAG_FILL);
             for (index, ch) in label.chars().enumerate() {
                 let rows = glyph_of(ch);
                 let origin_x = tag.left + (index as i64 * i64::from(ADVANCE) + 1) * dot;
@@ -415,7 +510,7 @@ pub fn draw_labels(
                         if bits >> (GLYPH_W - 1 - column) & 1 == 1 {
                             let x = origin_x + i64::from(column) * dot;
                             let y = origin_y + row as i64 * dot;
-                            canvas.fill(x, y, x + dot, y + dot, *clip, TAG_INK);
+                            canvas.fill(x, y, x + dot, y + dot, whole, TAG_INK);
                         }
                     }
                 }
@@ -463,78 +558,145 @@ mod tests {
         (info.width, pixels)
     }
 
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    fn changed(bytes: &[u8]) -> Vec<(i64, i64)> {
+        let (width, pixels) = decode(bytes);
+        pixels
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| *pixel != WHITE)
+            .map(|(index, _)| {
+                (
+                    (index % width as usize) as i64,
+                    (index / width as usize) as i64,
+                )
+            })
+            .collect()
+    }
+
+    fn extent(points: &[(i64, i64)]) -> [i64; 4] {
+        [
+            points.iter().map(|p| p.0).min().unwrap(),
+            points.iter().map(|p| p.1).min().unwrap(),
+            points.iter().map(|p| p.0).max().unwrap() + 1,
+            points.iter().map(|p| p.1).max().unwrap() + 1,
+        ]
+    }
+
     #[test]
-    fn a_tag_stays_inside_its_bounds() {
+    fn a_tag_sits_beside_its_region_and_leaves_the_region_clear() {
         let bounds = Bounds {
-            x: 20.0,
-            y: 10.0,
-            width: 60.0,
-            height: 30.0,
+            x: 60.0,
+            y: 40.0,
+            width: 80.0,
+            height: 40.0,
         };
-        for style in [LabelStyle::Tag, LabelStyle::Outline, LabelStyle::Both] {
-            let drawn = draw_labels(&blank(100, 60), &[("p12", bounds)], style, 1.0).unwrap();
-            let (width, pixels) = decode(&drawn);
-            let mut changed = 0;
-            for (index, pixel) in pixels.chunks(4).enumerate() {
-                if pixel != [255, 255, 255, 255] {
-                    changed += 1;
-                    let (x, y) = ((index as u32 % width) as f32, (index as u32 / width) as f32);
-                    assert!(bounds.contains(x, y), "{style:?} drew outside at {x},{y}");
-                }
+        for scale in [1.0, 1.5, 2.0] {
+            let drawn =
+                draw_labels(&blank(160, 100), &[("p12", bounds)], LabelStyle::Tag, scale).unwrap();
+            let points = changed(&drawn);
+            assert!(!points.is_empty());
+            for (x, y) in &points {
+                assert!(
+                    !bounds.contains(*x as f32, *y as f32),
+                    "tag over region at {x},{y}"
+                );
             }
-            assert!(changed > 0);
+            let [left, top, right, bottom] = extent(&points);
+            assert!(left >= 0 && top >= 0 && right <= 160 && bottom <= 100);
+            assert!(
+                bottom <= 40 && left == 60,
+                "tag not above the corner: {left},{top},{right},{bottom}"
+            );
         }
     }
 
     #[test]
-    fn a_tag_shrinks_to_a_small_region_and_clips_to_the_image() {
-        let tiny = Bounds {
+    fn a_tag_covers_the_corner_only_where_the_image_has_no_room() {
+        let bounds = Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 40.0,
+        };
+        let drawn = draw_labels(&blank(160, 100), &[("p1", bounds)], LabelStyle::Tag, 1.0).unwrap();
+        let points = changed(&drawn);
+        assert!(!points.is_empty());
+        assert!(
+            points
+                .iter()
+                .all(|(x, y)| bounds.contains(*x as f32, *y as f32))
+        );
+    }
+
+    #[test]
+    fn a_tag_stays_inside_the_image() {
+        let edge = Bounds {
             x: 90.0,
             y: 50.0,
             width: 30.0,
             height: 12.0,
         };
-        let drawn = draw_labels(&blank(100, 60), &[("s7", tiny)], LabelStyle::Both, 2.0).unwrap();
+        let drawn = draw_labels(&blank(100, 60), &[("s7", edge)], LabelStyle::Both, 2.0).unwrap();
         let (width, pixels) = decode(&drawn);
         assert_eq!(width, 100);
+        assert_eq!(pixels.len(), 100 * 60 * 4);
         assert_ne!(pixels, vec![255; pixels.len()]);
     }
 
     #[test]
-    fn tags_that_share_a_corner_do_not_cover_each_other() {
-        let outer = Bounds {
-            x: 0.0,
-            y: 0.0,
+    fn a_tag_grows_with_the_render_scale() {
+        let bounds = Bounds {
+            x: 100.0,
+            y: 100.0,
+            width: 50.0,
+            height: 50.0,
+        };
+        let height = |scale: f32| {
+            let drawn =
+                draw_labels(&blank(300, 300), &[("p1", bounds)], LabelStyle::Tag, scale).unwrap();
+            let [_, top, _, bottom] = extent(&changed(&drawn));
+            bottom - top
+        };
+        let (one, wide, two) = (height(1.0), height(1.5), height(2.0));
+        assert!(one < wide && wide < two, "{one} {wide} {two}");
+        assert!(wide >= 24, "a 1.5x tag is {wide}px tall");
+    }
+
+    #[test]
+    fn tags_that_share_a_corner_do_not_overlap() {
+        let bounds = Bounds {
+            x: 40.0,
+            y: 40.0,
             width: 90.0,
             height: 50.0,
         };
-        let inner = Bounds {
-            x: 0.0,
-            y: 0.0,
-            width: 45.0,
-            height: 25.0,
+        let marks: Vec<(&str, Bounds)> = ["s1", "s2", "s3", "s4"]
+            .into_iter()
+            .map(|label| (label, bounds))
+            .collect();
+        let canvas = Canvas {
+            width: 200,
+            height: 140,
+            pixels: vec![255; 200 * 140 * 4],
         };
-        let drawn = draw_labels(
-            &blank(100, 60),
-            &[("s1", outer), ("s2", inner)],
-            LabelStyle::Tag,
-            1.0,
-        )
-        .unwrap();
-        let alone = draw_labels(&blank(100, 60), &[("s1", outer)], LabelStyle::Tag, 1.0).unwrap();
-        assert_ne!(decode(&drawn).1, decode(&alone).1);
-        let (width, both) = decode(&drawn);
-        let (_, first) = decode(&alone);
-        let kept = first
-            .chunks(4)
-            .zip(both.chunks(4))
-            .filter(|(first, both)| *first != [255, 255, 255, 255] && first == both)
-            .count();
-        let total = first
-            .chunks(4)
-            .filter(|p| *p != [255, 255, 255, 255])
-            .count();
-        assert!(kept * 2 > total, "{kept} of {total} on {width}");
+        let mut placed: Vec<Tag> = Vec::new();
+        for (label, _) in &marks {
+            let tag = place_tag(label, pixel_box(&bounds), &canvas, 3, &placed);
+            assert!(placed.iter().all(|other| tag.overlap(other, 0) == 0));
+            placed.push(tag);
+        }
+        let drawn = draw_labels(&blank(200, 140), &marks, LabelStyle::Tag, 1.5).unwrap();
+        assert!(!changed(&drawn).is_empty());
+    }
+
+    #[test]
+    fn every_character_a_label_can_hold_has_a_glyph() {
+        for ch in ('0'..='9').chain('A'..='Z').chain('a'..='z') {
+            let known = glyph(ch).or_else(|| glyph(ch.to_ascii_uppercase()));
+            assert!(known.is_some(), "no glyph for {ch}");
+        }
     }
 
     #[test]

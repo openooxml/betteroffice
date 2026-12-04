@@ -43,6 +43,90 @@ fn decode(bytes: &[u8]) -> (usize, Vec<u8>) {
     (info.width as usize, pixels)
 }
 
+fn tag_boxes(width: usize, pixels: &[u8]) -> Vec<[usize; 4]> {
+    let height = pixels.len() / (width * 4);
+    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] == TAG_FILL;
+    let mut seen = vec![false; width * height];
+    let mut boxes = Vec::new();
+    for start in 0..width * height {
+        if seen[start] || !is_fill(start) {
+            continue;
+        }
+        seen[start] = true;
+        let mut found = [width, height, 0, 0];
+        let mut pending = vec![start];
+        while let Some(at) = pending.pop() {
+            let (x, y) = (at % width, at / width);
+            found = [
+                found[0].min(x),
+                found[1].min(y),
+                found[2].max(x + 1),
+                found[3].max(y + 1),
+            ];
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < width && ny < height && !seen[ny * width + nx] && is_fill(ny * width + nx) {
+                    seen[ny * width + nx] = true;
+                    pending.push(ny * width + nx);
+                }
+            }
+        }
+        boxes.push(found);
+    }
+    let all = boxes.clone();
+    boxes.retain(|tag| {
+        !all.iter().any(|other| {
+            other != tag
+                && other[0] <= tag[0]
+                && other[1] <= tag[1]
+                && other[2] >= tag[2]
+                && other[3] >= tag[3]
+        })
+    });
+    boxes
+}
+
+fn gap_between(tag: &[usize; 4], region: &Region) -> f32 {
+    let b = region.bounds;
+    let dx = (b.x - tag[2] as f32)
+        .max(tag[0] as f32 - (b.x + b.width))
+        .max(0.0);
+    let dy = (b.y - tag[3] as f32)
+        .max(tag[1] as f32 - (b.y + b.height))
+        .max(0.0);
+    dx.hypot(dy)
+}
+
+fn covers(tag: &[usize; 4], region: &Region) -> bool {
+    let b = region.bounds;
+    (tag[0] as f32) < b.x + b.width - 1.0
+        && (tag[2] as f32) > b.x + 1.0
+        && (tag[1] as f32) < b.y + b.height - 1.0
+        && (tag[3] as f32) > b.y + 1.0
+}
+
+fn assert_tags_sit_beside_their_regions(
+    width: usize,
+    pixels: &[u8],
+    regions: &[Region],
+    scale: f32,
+) {
+    let boxes = tag_boxes(width, pixels);
+    assert_eq!(boxes.len(), regions.len(), "tags overlap or are missing");
+    let reach = 6.0 * 9.0 * (scale * 2.0).round();
+    for region in regions {
+        assert!(
+            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
+            "no tag near {}",
+            region.label
+        );
+    }
+}
+
 fn shape_count(shapes: &[ShapeSnapshot]) -> usize {
     shapes
         .iter()
@@ -52,29 +136,18 @@ fn shape_count(shapes: &[ShapeSnapshot]) -> usize {
         .sum()
 }
 
-fn pixels_in<'a>(
-    width: usize,
-    pixels: &'a [u8],
-    region: &Region,
-) -> impl Iterator<Item = (usize, usize, &'a [u8])> {
-    let bounds = region.bounds;
-    let x0 = bounds.x.floor().max(0.0) as usize;
-    let y0 = bounds.y.floor().max(0.0) as usize;
-    let x1 = ((bounds.x + bounds.width).ceil() as usize).min(width);
-    let y1 = ((bounds.y + bounds.height).ceil() as usize).min(pixels.len() / (width * 4));
-    (y0..y1).flat_map(move |y| {
-        (x0..x1).map(move |x| (x, y, &pixels[(y * width + x) * 4..(y * width + x) * 4 + 4]))
-    })
-}
-
 #[test]
-fn a_labelled_slide_has_one_region_per_shape_with_its_label_inside_the_bounds() {
+fn a_labelled_slide_has_one_region_per_shape_with_its_tag_beside_it() {
     let presentation = deck();
     let snapshot = presentation.snapshot().unwrap();
     for (slide, snap) in snapshot.slides.iter().enumerate() {
-        let options = labelled(LabelLevel::Shape, LabelStyle::Tag, 1.0);
+        let options = labelled(LabelLevel::Shape, LabelStyle::Tag, 1.5);
         let drawn = render(&presentation, slide, &options);
-        let plain = render(&presentation, slide, &RenderOptions::default());
+        let unlabelled = RenderOptions {
+            scale: 1.5,
+            ..RenderOptions::default()
+        };
+        let plain = render(&presentation, slide, &unlabelled);
         assert_eq!(drawn.regions, plain.regions);
         assert_eq!(
             drawn.regions.len(),
@@ -88,26 +161,90 @@ fn a_labelled_slide_has_one_region_per_shape_with_its_label_inside_the_bounds() 
         assert_ne!(drawn.bytes, plain.bytes);
 
         let (width, with) = decode(&drawn.bytes);
+        let boxes = tag_boxes(width, &with);
         let (_, without) = decode(&plain.bytes);
         for (at, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
             if a != b {
-                let (x, y) = ((at % width) as f32, (at / width) as f32);
+                let (x, y) = (at % width, at / width);
                 assert!(
-                    drawn.regions.iter().any(|region| {
-                        let b = region.bounds;
-                        x + 1.0 > b.x && x < b.x + b.width && y + 1.0 > b.y && y < b.y + b.height
-                    }),
-                    "slide {slide} drew outside every region at {x},{y}"
+                    boxes
+                        .iter()
+                        .any(|tag| x >= tag[0] && x < tag[2] && y >= tag[1] && y < tag[3]),
+                    "slide {slide} drew outside every tag at {x},{y}"
                 );
             }
         }
-        for region in &drawn.regions {
-            let tag = pixels_in(width, &with, region)
-                .filter(|(.., pixel)| *pixel == TAG_FILL)
-                .count();
-            assert!(tag > 0, "slide {slide}: no tag inside {}", region.label);
+        assert_tags_sit_beside_their_regions(width, &with, &drawn.regions, 1.5);
+    }
+}
+
+#[test]
+fn a_tag_leaves_the_content_of_a_region_with_room_uncovered() {
+    let presentation = deck();
+    let drawn = render(
+        &presentation,
+        0,
+        &labelled(LabelLevel::Paragraph, LabelStyle::Tag, 1.5),
+    );
+    let (width, pixels) = decode(&drawn.bytes);
+    let boxes = tag_boxes(width, &pixels);
+    let mut checked = 0;
+    for region in &drawn.regions {
+        let alone = !drawn.regions.iter().any(|other| {
+            other.label != region.label
+                && other.bounds.x < region.bounds.x + region.bounds.width
+                && other.bounds.x + other.bounds.width > region.bounds.x
+                && other.bounds.y < region.bounds.y + region.bounds.height
+                && other.bounds.y + other.bounds.height > region.bounds.y
+        });
+        if alone && region.bounds.y > 40.0 && region.bounds.x > 40.0 {
+            checked += 1;
+            assert!(
+                boxes.iter().all(|tag| !covers(tag, region)),
+                "a tag covers {}",
+                region.label
+            );
         }
     }
+    assert!(checked > 5, "only {checked} regions had room");
+}
+
+#[test]
+fn tags_do_not_overlap_each_other_on_the_demo_slide() {
+    let presentation = deck();
+    for level in [LabelLevel::Shape, LabelLevel::Paragraph] {
+        for scale in [1.0, 1.5, 2.0] {
+            let drawn = render(&presentation, 0, &labelled(level, LabelStyle::Tag, scale));
+            let (width, pixels) = decode(&drawn.bytes);
+            let boxes = tag_boxes(width, &pixels);
+            assert_eq!(
+                boxes.len(),
+                drawn.regions.len(),
+                "{level:?} at scale {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tag_grows_with_the_render_scale() {
+    let presentation = deck();
+    let tallest = |scale: f32| {
+        let drawn = render(
+            &presentation,
+            0,
+            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        tag_boxes(width, &pixels)
+            .iter()
+            .map(|tag| tag[3] - tag[1])
+            .max()
+            .unwrap()
+    };
+    let (one, wide, two) = (tallest(1.0), tallest(1.5), tallest(2.0));
+    assert!(one < wide && wide < two, "{one} {wide} {two}");
+    assert!(wide >= 24, "a 1.5x tag is {wide}px tall");
 }
 
 #[test]

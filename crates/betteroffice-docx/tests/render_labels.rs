@@ -127,27 +127,88 @@ fn decode(bytes: &[u8]) -> (usize, Vec<u8>) {
     (info.width as usize, pixels)
 }
 
-fn count_in(width: usize, pixels: &[u8], region: &Region, wanted: Option<[u8; 4]>) -> usize {
-    let bounds = region.bounds;
+fn tag_boxes(width: usize, pixels: &[u8]) -> Vec<[usize; 4]> {
     let height = pixels.len() / (width * 4);
-    let (x0, x1) = (
-        bounds.x.floor() as usize,
-        ((bounds.x + bounds.width).ceil() as usize).min(width),
-    );
-    let (y0, y1) = (
-        bounds.y.floor() as usize,
-        ((bounds.y + bounds.height).ceil() as usize).min(height),
-    );
-    let mut found = 0;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let at = (y * width + x) * 4;
-            if wanted.is_none_or(|color| pixels[at..at + 4] == color) {
-                found += 1;
+    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] == TAG_FILL;
+    let mut seen = vec![false; width * height];
+    let mut boxes = Vec::new();
+    for start in 0..width * height {
+        if seen[start] || !is_fill(start) {
+            continue;
+        }
+        seen[start] = true;
+        let mut found = [width, height, 0, 0];
+        let mut pending = vec![start];
+        while let Some(at) = pending.pop() {
+            let (x, y) = (at % width, at / width);
+            found = [
+                found[0].min(x),
+                found[1].min(y),
+                found[2].max(x + 1),
+                found[3].max(y + 1),
+            ];
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < width && ny < height && !seen[ny * width + nx] && is_fill(ny * width + nx) {
+                    seen[ny * width + nx] = true;
+                    pending.push(ny * width + nx);
+                }
             }
         }
+        boxes.push(found);
     }
-    found
+    let all = boxes.clone();
+    boxes.retain(|tag| {
+        !all.iter().any(|other| {
+            other != tag
+                && other[0] <= tag[0]
+                && other[1] <= tag[1]
+                && other[2] >= tag[2]
+                && other[3] >= tag[3]
+        })
+    });
+    boxes
+}
+
+fn gap_between(tag: &[usize; 4], region: &Region) -> f32 {
+    let b = region.bounds;
+    let dx = (b.x - tag[2] as f32)
+        .max(tag[0] as f32 - (b.x + b.width))
+        .max(0.0);
+    let dy = (b.y - tag[3] as f32)
+        .max(tag[1] as f32 - (b.y + b.height))
+        .max(0.0);
+    dx.hypot(dy)
+}
+
+fn covers(tag: &[usize; 4], region: &Region) -> bool {
+    let b = region.bounds;
+    (tag[0] as f32) < b.x + b.width - 1.0
+        && (tag[2] as f32) > b.x + 1.0
+        && (tag[1] as f32) < b.y + b.height - 1.0
+        && (tag[3] as f32) > b.y + 1.0
+}
+
+fn assert_tags_sit_beside_their_regions(
+    width: usize,
+    pixels: &[u8],
+    regions: &[Region],
+    scale: f32,
+) {
+    let boxes = tag_boxes(width, pixels);
+    assert_eq!(boxes.len(), regions.len(), "tags overlap or are missing");
+    let reach = 6.0 * 9.0 * (scale * 2.0).round();
+    for region in regions {
+        assert!(
+            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
+            "no tag near {}",
+            region.label
+        );
+    }
 }
 
 fn paragraph_ids(regions: &[Region]) -> Vec<String> {
@@ -161,13 +222,13 @@ fn paragraph_ids(regions: &[Region]) -> Vec<String> {
 }
 
 #[test]
-fn a_labelled_page_has_one_region_per_paragraph_with_its_label_inside_the_bounds() {
+fn a_labelled_page_has_one_region_per_paragraph_with_its_tag_beside_it() {
     let document = open();
     for style in [LabelStyle::Tag, LabelStyle::Both] {
         let first = render(&document, 0, &labelled(LabelLevel::Paragraph, style, 1.0));
         let plain = render(&document, 0, &RenderOptions::default());
         assert_eq!(first.regions, plain.regions);
-        let mut expected: Vec<String> = [0, 1, 2, 3, 100, 101, 102, 103, 4, 5]
+        let expected: Vec<String> = [0, 1, 2, 3, 100, 101, 102, 103, 4, 5]
             .iter()
             .map(|index| id(*index))
             .collect();
@@ -176,29 +237,54 @@ fn a_labelled_page_has_one_region_per_paragraph_with_its_label_inside_the_bounds
             assert_eq!(region.label, format!("p{}", index + 1));
         }
         let (width, with) = decode(&first.bytes);
-        let (_, without) = decode(&plain.bytes);
-        for (at, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
-            if a != b {
-                let (x, y) = ((at % width) as f32, (at / width) as f32);
-                assert!(first.regions.iter().any(|region| {
-                    let b = region.bounds;
-                    x + 1.0 > b.x && x < b.x + b.width && y + 1.0 > b.y && y < b.y + b.height
-                }));
-            }
-        }
-        for region in &first.regions {
-            assert!(
-                count_in(width, &with, region, Some(TAG_FILL)) > 0,
-                "{}",
-                region.label
-            );
-        }
-        expected.clear();
+        assert_tags_sit_beside_their_regions(width, &with, &first.regions, 1.0);
     }
     let second = render(&document, 1, &RenderOptions::default());
     assert_eq!(paragraph_ids(&second.regions), vec![id(5), id(6)]);
     assert_eq!(second.regions[0].label, "p10");
     assert_eq!(second.regions[1].label, "p11");
+}
+
+#[test]
+fn a_tag_leaves_the_paragraphs_at_the_page_margins_uncovered() {
+    let document = open();
+    for scale in [1.0, 2.0] {
+        let drawn = render(
+            &document,
+            0,
+            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        let boxes = tag_boxes(width, &pixels);
+        for region in [&drawn.regions[0], drawn.regions.last().unwrap()] {
+            assert!(
+                boxes.iter().all(|tag| !covers(tag, region)),
+                "a tag covers {} at scale {scale}",
+                region.label
+            );
+        }
+    }
+}
+
+#[test]
+fn tags_do_not_overlap_each_other_and_grow_with_the_scale() {
+    let document = open();
+    let mut heights = Vec::new();
+    for scale in [1.0, 1.5, 2.0] {
+        let drawn = render(
+            &document,
+            0,
+            &labelled(LabelLevel::Paragraph, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        let boxes = tag_boxes(width, &pixels);
+        assert_eq!(boxes.len(), drawn.regions.len(), "scale {scale}");
+        heights.push(boxes.iter().map(|tag| tag[3] - tag[1]).max().unwrap());
+    }
+    assert!(
+        heights[0] < heights[1] && heights[1] < heights[2],
+        "{heights:?}"
+    );
 }
 
 #[test]

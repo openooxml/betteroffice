@@ -93,18 +93,88 @@ fn decode(bytes: &[u8]) -> (usize, Vec<u8>) {
     (info.width as usize, pixels)
 }
 
-fn tag_pixels(width: usize, pixels: &[u8], region: &Region) -> usize {
-    let b = region.bounds;
+fn tag_boxes(width: usize, pixels: &[u8]) -> Vec<[usize; 4]> {
     let height = pixels.len() / (width * 4);
-    let mut found = 0;
-    for y in b.y.floor() as usize..((b.y + b.height).ceil() as usize).min(height) {
-        for x in b.x.floor() as usize..((b.x + b.width).ceil() as usize).min(width) {
-            if pixels[(y * width + x) * 4..(y * width + x) * 4 + 4] == TAG_FILL {
-                found += 1;
+    let is_fill = |at: usize| pixels[at * 4..at * 4 + 4] == TAG_FILL;
+    let mut seen = vec![false; width * height];
+    let mut boxes = Vec::new();
+    for start in 0..width * height {
+        if seen[start] || !is_fill(start) {
+            continue;
+        }
+        seen[start] = true;
+        let mut found = [width, height, 0, 0];
+        let mut pending = vec![start];
+        while let Some(at) = pending.pop() {
+            let (x, y) = (at % width, at / width);
+            found = [
+                found[0].min(x),
+                found[1].min(y),
+                found[2].max(x + 1),
+                found[3].max(y + 1),
+            ];
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < width && ny < height && !seen[ny * width + nx] && is_fill(ny * width + nx) {
+                    seen[ny * width + nx] = true;
+                    pending.push(ny * width + nx);
+                }
             }
         }
+        boxes.push(found);
     }
-    found
+    let all = boxes.clone();
+    boxes.retain(|tag| {
+        !all.iter().any(|other| {
+            other != tag
+                && other[0] <= tag[0]
+                && other[1] <= tag[1]
+                && other[2] >= tag[2]
+                && other[3] >= tag[3]
+        })
+    });
+    boxes
+}
+
+fn gap_between(tag: &[usize; 4], region: &Region) -> f32 {
+    let b = region.bounds;
+    let dx = (b.x - tag[2] as f32)
+        .max(tag[0] as f32 - (b.x + b.width))
+        .max(0.0);
+    let dy = (b.y - tag[3] as f32)
+        .max(tag[1] as f32 - (b.y + b.height))
+        .max(0.0);
+    dx.hypot(dy)
+}
+
+fn covers(tag: &[usize; 4], region: &Region) -> bool {
+    let b = region.bounds;
+    (tag[0] as f32) < b.x + b.width - 1.0
+        && (tag[2] as f32) > b.x + 1.0
+        && (tag[1] as f32) < b.y + b.height - 1.0
+        && (tag[3] as f32) > b.y + 1.0
+}
+
+fn assert_tags_sit_beside_their_regions(
+    width: usize,
+    pixels: &[u8],
+    regions: &[Region],
+    scale: f32,
+) {
+    let boxes = tag_boxes(width, pixels);
+    assert_eq!(boxes.len(), regions.len(), "tags overlap or are missing");
+    let reach = 6.0 * 9.0 * (scale * 2.0).round();
+    for region in regions {
+        assert!(
+            boxes.iter().any(|tag| gap_between(tag, region) <= reach),
+            "no tag near {}",
+            region.label
+        );
+    }
 }
 
 fn label_of<'a>(regions: &'a [Region], label: &str) -> &'a Region {
@@ -115,7 +185,7 @@ fn label_of<'a>(regions: &'a [Region], label: &str) -> &'a Region {
 }
 
 #[test]
-fn cells_are_labelled_by_address_with_the_label_inside_the_bounds() {
+fn cells_are_labelled_by_address_with_the_tag_beside_the_cell() {
     let workbook = open();
     for scale in [1.0, 2.0] {
         let drawn = render(
@@ -136,20 +206,59 @@ fn cells_are_labelled_by_address_with_the_label_inside_the_bounds() {
             }
         );
         let (width, with) = decode(&drawn.bytes);
-        let (_, without) = decode(&plain.bytes);
-        for (at, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
-            if a != b {
-                let (x, y) = ((at % width) as f32, (at / width) as f32);
-                assert!(drawn.regions.iter().any(|region| {
-                    let b = region.bounds;
-                    x + 1.0 > b.x && x < b.x + b.width && y + 1.0 > b.y && y < b.y + b.height
-                }));
-            }
-        }
-        for region in &drawn.regions {
-            assert!(tag_pixels(width, &with, region) > 0, "{}", region.label);
-        }
+        assert_tags_sit_beside_their_regions(width, &with, &drawn.regions, scale);
     }
+}
+
+#[test]
+fn a_tag_leaves_a_cell_with_room_uncovered() {
+    let workbook = open();
+    for scale in [1.0, 2.0] {
+        let drawn = render(
+            &workbook,
+            &options(LabelLevel::Cells, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        let boxes = tag_boxes(width, &pixels);
+        let cell = label_of(&drawn.regions, "C3");
+        assert!(
+            boxes.iter().all(|tag| !covers(tag, cell)),
+            "a tag covers C3 at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn the_column_and_row_header_tags_at_the_corner_do_not_overlap() {
+    let workbook = open();
+    for scale in [1.0, 1.5, 2.0] {
+        let drawn = render(
+            &workbook,
+            &options(LabelLevel::Headers, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        assert_tags_sit_beside_their_regions(width, &pixels, &drawn.regions, scale);
+    }
+}
+
+#[test]
+fn a_tag_grows_with_the_render_scale() {
+    let workbook = open();
+    let tallest = |scale: f32| {
+        let drawn = render(
+            &workbook,
+            &options(LabelLevel::Cells, LabelStyle::Tag, scale),
+        );
+        let (width, pixels) = decode(&drawn.bytes);
+        tag_boxes(width, &pixels)
+            .iter()
+            .map(|tag| tag[3] - tag[1])
+            .max()
+            .unwrap()
+    };
+    let (one, wide, two) = (tallest(1.0), tallest(1.5), tallest(2.0));
+    assert!(one < wide && wide < two, "{one} {wide} {two}");
+    assert!(wide >= 24, "a 1.5x tag is {wide}px tall");
 }
 
 #[test]
