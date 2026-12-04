@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use betteroffice_docx::{
-    BlockContent, Document, Error, ParseLimits, PngTarget, RenderOptions, RenderedPage,
+    BlockContent, Document, Error, ParseLimits, PngTarget, RenderOptions, RenderedPng,
     get_paragraph_text,
 };
 
@@ -80,7 +80,7 @@ fn assert_render_path(before: usize, from_model: bool, label: &str) {
 }
 
 /// Every page as the saved document renders it.
-fn saved_pages(document: &Document) -> Vec<RenderedPage> {
+fn saved_pages(document: &Document) -> Vec<RenderedPng> {
     let mut pages = Vec::new();
     while pages.len() < PAGE_CAP {
         let page = pages.len();
@@ -521,7 +521,10 @@ fn an_invalid_scale_fails_as_the_saved_render_does() {
     let document = open(&one_page_per_paragraph_docx(3, ""));
     let target = PngTarget { page: 0 };
     for scale in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let options = RenderOptions { scale };
+        let options = RenderOptions {
+            scale,
+            ..RenderOptions::default()
+        };
         let saved = document.render_png_saved(target, &options).unwrap_err();
         assert!(
             matches!(saved, Error::Render(_)),

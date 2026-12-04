@@ -14,6 +14,8 @@ mod error;
 #[cfg(any(feature = "fonts", feature = "raster"))]
 mod font;
 #[cfg(feature = "raster")]
+mod labels;
+#[cfg(feature = "raster")]
 mod render;
 mod types;
 
@@ -21,10 +23,16 @@ mod types;
 pub use around::{Margin, PageRect, Rect, RenderAround, RenderedArea};
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
+pub use docx_edit::structured::Anchor;
+#[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
 pub use error::Error;
 #[cfg(feature = "raster")]
-pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
+pub use labels::{Bounds, LabelLevel, LabelOptions, Region};
+#[cfg(feature = "raster")]
+pub use ooxml_raster::LabelStyle;
+#[cfg(feature = "raster")]
+pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions, RenderedPng};
 pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };

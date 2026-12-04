@@ -13,7 +13,8 @@ use docx_raster::{
 };
 use serde_json::{Number, Value, json};
 
-use crate::{Document, DocumentModel, Error, ParseLimits, Result};
+use crate::labels::{Hit, LabelOptions, PageData, page_data};
+use crate::{Anchor, Bounds, Document, DocumentModel, Error, ParseLimits, Region, Result};
 
 #[cfg(feature = "render-path-counter")]
 std::thread_local! {
@@ -33,12 +34,97 @@ pub struct PngTarget {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderOptions {
     pub scale: f32,
+    /// Draws a label on each region. Off by default; `regions` is returned either way.
+    pub labels: Option<LabelOptions>,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0 }
+        Self {
+            scale: 1.0,
+            labels: None,
+        }
     }
+}
+
+/// A rendered page: PNG bytes, what could not be drawn, and the elements on it.
+#[derive(Debug, Clone)]
+pub struct RenderedPng {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub skipped_images: usize,
+    pub skipped_pictures: Vec<docx_raster::SkippedPicture>,
+    pub skipped_effects: BTreeMap<String, usize>,
+    /// Every element at the labelled level on the page, in image pixels; set whether or not
+    /// labels are drawn.
+    pub regions: Vec<Region>,
+    hit: Hit,
+}
+
+impl PartialEq for RenderedPng {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+            && self.width == other.width
+            && self.height == other.height
+            && self.scale == other.scale
+            && self.skipped_images == other.skipped_images
+            && self.skipped_pictures == other.skipped_pictures
+            && self.skipped_effects == other.skipped_effects
+            && self.regions == other.regions
+    }
+}
+
+impl RenderedPng {
+    /// The smallest element under the image pixel (`x`, `y`). At [`LabelLevel::Paragraph`] a
+    /// text hit is the word there as a range of its paragraph; otherwise the region's anchor.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<Anchor> {
+        self.hit.at(&self.regions, self.scale, x, y)
+    }
+}
+
+/// What `render_png` builds a result from.
+struct Painted {
+    page: RenderedPage,
+    list: DisplayList,
+    data: PageData,
+}
+
+fn finish(painted: Painted, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
+    let Painted { page, list, data } = painted;
+    let level = options
+        .labels
+        .map(|labels| labels.level)
+        .unwrap_or_default();
+    let RenderedPage {
+        mut bytes,
+        skipped_images,
+        skipped_pictures,
+        skipped_effects,
+    } = page;
+    let (width, height) = ooxml_raster::png_size(&bytes)
+        .ok_or_else(|| Error::Render("the page did not encode as a PNG".into()))?;
+    let (hit, regions) = Hit::new(level, target.page, list, data);
+    if let Some(labels) = options.labels {
+        let marks: Vec<(&str, Bounds)> = regions
+            .iter()
+            .map(|region| (region.label.as_str(), region.bounds))
+            .collect();
+        bytes = ooxml_raster::draw_labels(&bytes, &marks, labels.style, options.scale)
+            .map_err(Error::Render)?;
+    }
+    Ok(RenderedPng {
+        bytes,
+        width,
+        height,
+        scale: options.scale,
+        skipped_images,
+        skipped_pictures,
+        skipped_effects,
+        regions,
+        hit,
+    })
 }
 
 /// Caller-supplied bytes for relationship ids the display list did not already
@@ -164,7 +250,7 @@ pub(crate) fn layout_package(model: &DocumentModel) -> Result<Value> {
 }
 
 impl Document {
-    pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
+    pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if !self.renders_from_model() {
                 return self.render_png_saved(target, options);
@@ -184,7 +270,7 @@ impl Document {
         &self,
         target: PngTarget,
         options: &RenderOptions,
-    ) -> Result<Option<RenderedPage>> {
+    ) -> Result<Option<RenderedPng>> {
         let package = layout_package(self.model())?;
         let engine = docx_edit::EngineSession::new(1);
         docx_edit::seed_from_parsed_docx(
@@ -195,20 +281,29 @@ impl Document {
             self.source_depth,
         )
         .map_err(render_error)?;
+        let level = options
+            .labels
+            .map(|labels| labels.level)
+            .unwrap_or_default();
         let converted = self.seeded_display_list(&engine, &package, |request, chains| {
             engine
                 .layout_document_with_regions_retained(request)
                 .map_err(render_error)?;
-            Ok(engine.retained_page_display_list(chains, target.page).ok())
+            let Ok((list, unreadable)) = engine.retained_page_display_list(chains, target.page)
+            else {
+                return Ok(None);
+            };
+            if !unreadable.is_empty() {
+                return Ok(None);
+            }
+            let data = page_data(&engine, request, target.page, level, options.scale)?;
+            Ok(Some((list, data)))
         })?;
-        let Some((display_list, unreadable)) = converted else {
+        let Some((list, data)) = converted else {
             return Ok(None);
         };
-        if !unreadable.is_empty() {
-            return Ok(None);
-        }
-        self.render_display_list_scaled(&display_list, target.page, options.scale)
-            .map(Some)
+        let page = self.render_display_list_scaled(&list, target.page, options.scale)?;
+        finish(Painted { page, list, data }, target, options).map(Some)
     }
 
     /// [`Document::render_png`] through a save and a parse of the saved bytes, in every state.
@@ -218,8 +313,12 @@ impl Document {
         &self,
         target: PngTarget,
         options: &RenderOptions,
-    ) -> Result<RenderedPage> {
+    ) -> Result<RenderedPng> {
         validate_scale(options)?;
+        let level = options
+            .labels
+            .map(|labels| labels.level)
+            .unwrap_or_default();
         let bytes = self.save()?;
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
@@ -247,7 +346,23 @@ impl Document {
                 output["fontChains"] = json!(chains);
                 docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
             })?;
-            self.render_display_list_scaled(&display_list, target.page, options.scale)
+            let data = self.seeded_display_list(&engine, &package, |request, _| {
+                engine
+                    .layout_document_with_regions_retained(request)
+                    .map_err(render_error)?;
+                page_data(&engine, request, target.page, level, options.scale)
+            })?;
+            let page =
+                self.render_display_list_scaled(&display_list, target.page, options.scale)?;
+            finish(
+                Painted {
+                    page,
+                    list: display_list,
+                    data,
+                },
+                target,
+                options,
+            )
         })
     }
 

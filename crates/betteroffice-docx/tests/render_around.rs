@@ -134,7 +134,10 @@ fn locate_agrees_with_the_pages_render_png_paints() {
                     PngTarget {
                         page: hit.page as usize,
                     },
-                    &RenderOptions { scale: 1.0 },
+                    &RenderOptions {
+                        scale: 1.0,
+                        ..RenderOptions::default()
+                    },
                 )
                 .unwrap();
             assert!(
@@ -186,7 +189,13 @@ fn a_mid_page_crop_is_the_cut_of_the_full_page() {
     assert!(area.bounds.height > located[index][0].bounds.height + 20.0);
 
     let full = document
-        .render_png(PngTarget { page: 0 }, &RenderOptions { scale })
+        .render_png(
+            PngTarget { page: 0 },
+            &RenderOptions {
+                scale,
+                ..RenderOptions::default()
+            },
+        )
         .unwrap();
     let expected = cut(&full.bytes, &area.bounds, scale);
     assert_eq!(decode(&area.png), expected);
@@ -209,7 +218,13 @@ fn a_size_limit_lowers_the_scale_and_still_cuts_the_page() {
     assert!(width <= 300 && height <= 200);
     assert!(area.scale < 4.0);
     let full = document
-        .render_png(PngTarget { page: 0 }, &RenderOptions { scale: area.scale })
+        .render_png(
+            PngTarget { page: 0 },
+            &RenderOptions {
+                scale: area.scale,
+                ..RenderOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(
         decode(&area.png),

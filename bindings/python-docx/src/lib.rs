@@ -1642,7 +1642,10 @@ impl PyDocument {
         let target = betteroffice_docx::PngTarget {
             page: png_target_index(target)?,
         };
-        let options = betteroffice_docx::RenderOptions { scale };
+        let options = betteroffice_docx::RenderOptions {
+            scale,
+            ..Default::default()
+        };
         let rendered = py
             .detach(|| self.inner.render_png(target, &options))
             .map_err(map_error)?;

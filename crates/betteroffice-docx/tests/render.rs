@@ -731,7 +731,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
         .render_png(target, &betteroffice_docx::RenderOptions::default())
         .unwrap();
     let second = document
-        .render_png(target, &betteroffice_docx::RenderOptions { scale: 2.0 })
+        .render_png(
+            target,
+            &betteroffice_docx::RenderOptions {
+                scale: 2.0,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let (width, height, _) = decode(&first.bytes);
     let (scaled_width, scaled_height, _) = decode(&second.bytes);
@@ -747,7 +753,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(
             document
-                .render_png(target, &betteroffice_docx::RenderOptions { scale })
+                .render_png(
+                    target,
+                    &betteroffice_docx::RenderOptions {
+                        scale,
+                        ..betteroffice_docx::RenderOptions::default()
+                    }
+                )
                 .is_err()
         );
     }
