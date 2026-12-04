@@ -58,8 +58,10 @@ fn strip_object_ids(value: &mut Value) {
     }
 }
 
-fn primitives(slide: &RenderedSlide) -> Boxes {
+/// Each shape's primitives, and the shape ids in the order the slide paints them.
+fn primitives(slide: &RenderedSlide) -> (Boxes, Vec<String>) {
     let mut by_shape = Boxes::new();
+    let mut order = Vec::new();
     for primitive in &slide.display_list.primitives {
         let Ok(mut value) = serde_json::to_value(primitive) else {
             continue;
@@ -75,13 +77,16 @@ fn primitives(slide: &RenderedSlide) -> Boxes {
             }),
             _ => None,
         };
+        if let Some(id) = shape.as_ref().filter(|_| !by_shape.contains_key(&shape)) {
+            order.push(id.clone());
+        }
         strip_object_ids(&mut value);
         by_shape
             .entry(shape)
             .or_default()
             .push((value.to_string(), frame));
     }
-    by_shape
+    (by_shape, order)
 }
 
 fn covering(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
@@ -89,8 +94,49 @@ fn covering(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
     (!rects.is_empty()).then(|| union(&rects))
 }
 
-/// The slide areas whose painting differs: one per shape whose primitives differ, one per
-/// unattached primitive with no equal counterpart, and the whole slide for a new background.
+/// Shapes present in both states whose place in the paint order moved: those outside a
+/// longest run that keeps its relative order.
+fn reordered(before: &[String], after: &[String]) -> Vec<String> {
+    let position: BTreeMap<&str, usize> = after
+        .iter()
+        .enumerate()
+        .map(|(at, id)| (id.as_str(), at))
+        .collect();
+    let common: Vec<(&String, usize)> = before
+        .iter()
+        .filter_map(|id| position.get(id.as_str()).map(|at| (id, *at)))
+        .collect();
+    let mut tails: Vec<usize> = Vec::new();
+    let mut parent = vec![None; common.len()];
+    for (index, (_, at)) in common.iter().enumerate() {
+        let slot = tails.partition_point(|&tail| common[tail].1 < *at);
+        parent[index] = slot.checked_sub(1).map(|prev| tails[prev]);
+        if slot == tails.len() {
+            tails.push(index);
+        } else {
+            tails[slot] = index;
+        }
+    }
+    let mut kept = vec![false; common.len()];
+    let mut cursor = tails.last().copied();
+    while let Some(index) = cursor {
+        kept[index] = true;
+        cursor = parent[index];
+    }
+    common
+        .iter()
+        .zip(kept)
+        .filter(|(_, kept)| !kept)
+        .map(|((id, _), _)| (*id).clone())
+        .collect()
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/// The slide areas whose painting differs: changed shapes, shapes moved over another in paint
+/// order, unmatched unattached primitives, and the whole slide for a new background.
 fn changed_areas(before: &RenderedSlide, after: &RenderedSlide) -> Vec<Rect> {
     let (width, height) = (after.display_list.width, after.display_list.height);
     if before.display_list.background != after.display_list.background {
@@ -101,7 +147,7 @@ fn changed_areas(before: &RenderedSlide, after: &RenderedSlide) -> Vec<Rect> {
             height: f64::from(height),
         }];
     }
-    let (old, new) = (primitives(before), primitives(after));
+    let ((old, old_order), (new, order)) = (primitives(before), primitives(after));
     let mut areas = Vec::new();
     for shape in old
         .keys()
@@ -146,6 +192,30 @@ fn changed_areas(before: &RenderedSlide, after: &RenderedSlide) -> Vec<Rect> {
                 };
                 areas.extend(unmatched(left, right));
                 areas.extend(unmatched(right, left));
+            }
+        }
+    }
+    let frame = |id: &str| {
+        covering(
+            [before.shape_bounds(id), after.shape_bounds(id)]
+                .into_iter()
+                .flatten()
+                .map(rect),
+        )
+    };
+    let moved = reordered(&old_order, &order);
+    if !moved.is_empty() {
+        let frames: Vec<(&String, Rect)> = order
+            .iter()
+            .filter_map(|id| frame(id).map(|area| (id, area)))
+            .collect();
+        for id in &moved {
+            let Some(area) = frame(id) else { continue };
+            if frames
+                .iter()
+                .any(|(other, at)| *other != id && overlaps(&area, at))
+            {
+                areas.push(area);
             }
         }
     }

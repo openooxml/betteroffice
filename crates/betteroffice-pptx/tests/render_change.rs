@@ -2,9 +2,9 @@
 
 use betteroffice_pptx::{
     Anchor, ChangeRef, CompareOptions, CompareView, Compared, EditHistory, EditRequest, EditSource,
-    EditStep, Error, Margin, PictureDraft, PixelRect, Presentation, ProposalEdit, ProposalRequest,
-    RenderAround, ShapeRect, ShapeTarget, TargetEdge, TextParagraphDraft, TextRange, TextRunDraft,
-    TextStyle, TextTarget,
+    EditStep, Error, Margin, PictureDraft, PixelRect, Presentation, PresetShapeDraft, ProposalEdit,
+    ProposalRequest, ProposalShapeOrder, RenderAround, ShapeRect, ShapeTarget, TargetEdge,
+    TextParagraphDraft, TextRange, TextRunDraft, TextStyle, TextTarget,
 };
 use ooxml_raster::{CAPTION, FRAME, GUTTER, OUTLINE, OUTLINE_WIDTH};
 
@@ -561,4 +561,82 @@ fn a_proposed_picture_renders_from_the_proposal() {
     };
     assert_eq!(red(compared.before.unwrap()), 0);
     assert!(red(compared.after) > 0);
+}
+
+#[test]
+fn bringing_a_shape_over_another_is_outlined() {
+    let presentation = deck();
+    let target = target(&presentation);
+    let square = |name: &str, x: i64, fill: &str| ProposalEdit::AddShape {
+        reference: None,
+        slide_id: target.slide_id.clone(),
+        draft: PresetShapeDraft {
+            name: name.into(),
+            geometry: "rect".into(),
+            rect: ShapeRect {
+                x,
+                y: 0,
+                width: 1_000_000,
+                height: 1_000_000,
+            },
+            fill: Some(fill.into()),
+        },
+    };
+    let setup = presentation
+        .propose(agent(vec![
+            square("Under", 0, "#0000FF"),
+            square("Over", 500_000, "#00FF00"),
+        ]))
+        .unwrap()
+        .id;
+    presentation.accept_proposal(&setup, false).unwrap();
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = snapshot
+        .slides
+        .iter()
+        .find(|slide| slide.id == target.slide_id)
+        .unwrap();
+    let under = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Under")
+        .unwrap()
+        .id
+        .clone();
+    let request = RenderAround {
+        anchor: Anchor::Shape(ShapeTarget {
+            slide_id: target.slide_id.clone(),
+            shape_id: under.clone(),
+        }),
+        ..around(&target, 8.0)
+    };
+    let reorder = presentation
+        .propose(agent(vec![ProposalEdit::ReorderShape {
+            slide_id: target.slide_id.clone(),
+            shape_id: under,
+            to: ProposalShapeOrder::Front,
+        }]))
+        .unwrap()
+        .id;
+    let area = presentation
+        .render_change_with(
+            ChangeRef::Proposal(reorder.clone()),
+            &request,
+            CompareView::Highlight,
+            &CompareOptions::PLAIN,
+        )
+        .unwrap();
+    presentation.accept_proposal(&reorder, false).unwrap();
+    let plain = decode(&presentation.render_around(&request).unwrap().png);
+    let highlighted = decode(&area.png);
+    assert_ne!(highlighted.2, plain.2);
+    assert!(
+        highlighted
+            .2
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(plain.2.as_chunks::<4>().0)
+            .all(|(marked, original)| marked == original || *marked == OUTLINE)
+    );
 }
