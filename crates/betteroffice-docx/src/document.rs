@@ -53,8 +53,11 @@ use crate::{
 
 mod model_save;
 mod proposals;
+mod reading;
 mod session;
 mod text_box_edit;
+
+pub use reading::{DocxOutline, DocxOutlineSummary};
 
 /// The product worker's save seed caps (`residentEngineWorker.ts`).
 const SAVE_SEED_MAX_PARAGRAPHS: u32 = 4096;

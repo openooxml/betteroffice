@@ -15,7 +15,7 @@ mod font;
 mod render;
 mod types;
 
-pub use document::{Document, render_docx_markdown};
+pub use document::{Document, DocxOutline, DocxOutlineSummary, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
 pub use error::Error;
@@ -58,6 +58,10 @@ pub use docx_parse::{
     BlockContent, DirectionKind, DirectionScope, DocumentBody, DroppedParagraph, DroppedStructure,
     HeaderFooter, InlineNode, KeptParagraph, Paragraph, ParagraphContent, Run, RunContent, Section,
     SectionProperties, Table, TableCell, TableRow, get_paragraph_text,
+};
+pub use ooxml_edit::{
+    Budget, FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind,
+    OutlineOptions, ReadAnchor, ReadFormat, ReadRange, ReadResult,
 };
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -222,7 +222,7 @@ impl Document {
         }
     }
 
-    fn read_session<T>(&self, read: impl FnOnce(&EditingDoc) -> Result<T>) -> Result<T> {
+    pub(super) fn read_session<T>(&self, read: impl FnOnce(&EditingDoc) -> Result<T>) -> Result<T> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || read(&self.replica()?.doc))
     }
 
