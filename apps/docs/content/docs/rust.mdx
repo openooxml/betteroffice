@@ -294,6 +294,11 @@ skipped and counted in `skipped_images`.
 returns a PNG crop of the anchor plus a margin, one per page for DOCX. A crop equals the same rectangle cut
 from the full render at the same scale.
 
+Every PNG render of the three crates returns `regions`, the elements at a `LabelLevel` with their anchors and
+bounds in image pixels. `RenderOptions.labels` also draws their short ids (`p12`, `s7`, `B7`) on the image, and
+`RenderedPng::hit_test(x, y)` returns the smallest element under a pixel. At the paragraph level of DOCX and PPTX a text
+hit is the word there, so the anchor can go into an edit batch as it is; for XLSX, `Workbook::range_target` converts it.
+
 PPTX saves preserve untouched parts and patch edited slides to retain unsupported
 XML. The ZIP container is rebuilt, so the complete file may differ byte for byte.
 
