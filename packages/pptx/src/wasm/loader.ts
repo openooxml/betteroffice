@@ -1516,7 +1516,8 @@ function isByteBuffer(value: unknown): value is ArrayBufferLike {
   });
 }
 
-function fontFaceBytes(face: PptxFontFace): Uint8Array {
+/** A face's decoded bytes; the export path registers through this too, so both name a face that carries none. */
+export function fontFaceBytes(face: PptxFontFace): Uint8Array {
   const bytes = (face as { bytes?: unknown } | null | undefined)?.bytes;
   if (ArrayBuffer.isView(bytes)) {
     const tag = typedArrayTag.call(bytes);

@@ -96,6 +96,16 @@ describe('PresentationHandle.renderPng', () => {
     } finally { handle.dispose(); }
   });
 
+  test('a face handed to an export without bytes is refused by name', async () => {
+    stubBrowser();
+    const handle = openPresentation(fixture, { clientId: 7109 });
+    try {
+      const face = { family: 'Liberation Sans' } as unknown as { family: string; bytes: Uint8Array };
+      await expect(handle.renderPng({ slide: 0 }, { fonts: [face] }))
+        .rejects.toThrow('font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file');
+    } finally { handle.dispose(); }
+  });
+
   test('refuses targets the native renderer refuses, with the same messages', async () => {
     stubBrowser();
     const handle = openPresentation(fixture, { clientId: 7102 });

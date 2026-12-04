@@ -8,7 +8,7 @@ import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import { PptxRenderer } from './engine';
-import { decodeFontFace } from './loader';
+import { decodeFontFace, fontFaceBytes } from './loader';
 
 type ExportFace = PngFontFace & { id: number; fallback?: boolean };
 type Fonts = typeof import('@betteroffice/fonts');
@@ -48,9 +48,10 @@ const isItalic = (face: BundledFontFace) => face.style === 'italic';
 function register(exporter: Exporter, face: PngFontFace, fallback: boolean): void {
   const bold = face.bold ?? false;
   const italic = face.italic ?? false;
+  const bytes = fontFaceBytes(face);
   const id = fallback
-    ? exporter.renderer.registerFallbackFont(face.family, bold, italic, face.bytes)
-    : exporter.renderer.registerFont(face.family, bold, italic, face.bytes);
+    ? exporter.renderer.registerFallbackFont(face.family, bold, italic, bytes)
+    : exporter.renderer.registerFont(face.family, bold, italic, bytes);
   exporter.faces.push({ ...face, id, bold, italic, fallback });
   (fallback ? exporter.fallback : exporter.primary).add(faceKey(face.family, bold, italic));
 }
