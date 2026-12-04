@@ -1,5 +1,6 @@
 //! Shared tiny-skia raster helpers.
 
+mod caption;
 mod compare;
 mod crop;
 mod dash;
@@ -14,7 +15,8 @@ pub mod downscale;
 compile_error!("the reduced raster decoder is native only");
 
 pub use compare::{
-    CompareView, GUTTER, OUTLINE, OUTLINE_WIDTH, blank_png, changed_areas, compose_png, outline_png,
+    CAPTION, CompareOptions, CompareView, Compared, FRAME, GUTTER, OUTLINE, OUTLINE_WIDTH,
+    PixelRect, blank_png, changed_areas, compose_png, compose_view, outline_png,
 };
 pub use crop::{CropPlan, plan_crop};
 #[doc(hidden)]
