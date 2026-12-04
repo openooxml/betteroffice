@@ -4413,7 +4413,8 @@ fn measure_table_cells(
             } else {
                 cell_width - left - right
             };
-            let mut measures = measurement.measure_cell(&mut cell.blocks, measure_width.max(1.0))?;
+            let mut measures =
+                measurement.measure_cell(&mut cell.blocks, measure_width.max(1.0))?;
             if rotated
                 && (config.font_chains.values().all(Vec::is_empty)
                     || config
@@ -4701,9 +4702,9 @@ impl TableCellMeasurement<'_> {
     fn for_cell(self, blocks: &[LayoutBlock]) -> Self {
         Self {
             suppress_contextual_spacing: self.suppress_contextual_spacing
-                && !blocks.iter().any(|block| {
-                    matches!(block, LayoutBlock::Table(table) if table.floating.is_some())
-                }),
+                && !blocks.iter().any(
+                    |block| matches!(block, LayoutBlock::Table(table) if table.floating.is_some()),
+                ),
             ..self
         }
     }
@@ -8269,7 +8270,11 @@ mod tests {
             panic!("expected a cell paragraph");
         };
         empty.runs.clear();
-        empty.attrs.as_mut().unwrap().suppress_empty_paragraph_height = Some(true);
+        empty
+            .attrs
+            .as_mut()
+            .unwrap()
+            .suppress_empty_paragraph_height = Some(true);
 
         let measure = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
         let row = &measure.rows[0];
@@ -8426,7 +8431,14 @@ mod tests {
         let LayoutBlock::Paragraph(first) = &mut blocks[0] else {
             panic!("expected a cell paragraph");
         };
-        first.attrs.as_mut().unwrap().spacing.as_mut().unwrap().after = Some(16.0);
+        first
+            .attrs
+            .as_mut()
+            .unwrap()
+            .spacing
+            .as_mut()
+            .unwrap()
+            .after = Some(16.0);
         let floating: LayoutBlock = serde_json::from_value(json!({
             "kind": "table", "id": "float", "columnWidths": [200], "layoutMode": "fixed",
             "floating": {"horzAnchor": "text", "vertAnchor": "text", "tblpX": 0, "tblpY": 20},
