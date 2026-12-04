@@ -717,8 +717,8 @@ test('the large set shows sorted, distinct Office reference versions from the fr
   const formats = ['docx', 'pptx', 'xlsx'] as const;
   const hash = 'e'.repeat(64);
   const planSamples = [
-    ['docx', '16.112.3'], ['docx', '16.111.1'], ['docx', '16.112.3'], ['docx', undefined],
-    ['pptx', '16.109.2'], ['xlsx', '16'],
+    ['docx', '16.112.3'], ['docx', '16.111.1'], ['docx', '16.112.3'], ['docx', undefined], ['docx', '12345'],
+    ['pptx', '16.109.2'], ['xlsx', '26.2'],
   ].map(([format, version], index) => ({
     id: `synthetic-${index}`, format,
     metadata: {
@@ -744,7 +744,7 @@ test('the large set shows sorted, distinct Office reference versions from the fr
   expect(aggregate.formats.docx.reference_versions).toEqual(['16.111.1', '16.112.3']);
   const section = renderLargeSection({ ...aggregate, run_date: DATE });
   expect(section).toBe(renderSection(combined, { privateCorpus: true, date: DATE }));
-  for (const reference of ['Word 16.111.1, 16.112.3', 'PowerPoint 16.109.2', 'Excel 16'])
+  for (const reference of ['Word 16.111.1, 16.112.3', 'PowerPoint 16.109.2', 'Excel 26.2'])
     expect(section).toContain(`Reference: ${reference}`);
   expect(JSON.stringify(aggregate)).not.toContain('synthetic-');
   for (const format of formats) delete aggregate.formats[format].reference_versions;
@@ -769,6 +769,7 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
     { failures: [{ area: 'render', count: 1, file: 'synthetic.docx' }] },
     { failures: [{ area: 'render', count: 1, stage: 'synthetic-1' }] },
     { reference_versions: ['references/synthetic.docx'] },
+    { reference_versions: ['12345'] },
     { timing: { channels: { commit: { details: [{ id: 'synthetic-1' }] } } } },
   ];
   for (const fields of cases) {
@@ -801,6 +802,24 @@ test('the large set writer saves a reproducible summary', async () => {
     }
     const block = span(readme, LARGE_BEGIN, LARGE_END);
     expect(block).toContain(runUrl);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the large set summary writer rejects timing and missing reference overrides', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
+  try {
+    const path = join(dir, 'README.md');
+    const readme = shell(renderSection(report()));
+    await writeFile(path, readme);
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
+    for (const flag of ['--timing-sample-size=200', '--missing-reference=1']) {
+      refused(cli(['--as', 'large', 'aggregate.json', '--date', DATE, flag, 'README.md'], dir, true, {
+        QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+      }), `${flag.split('=')[0]} cannot be used with QUALITY_LARGE_SET_SUMMARY`);
+    }
+    expect(await readFile(path, 'utf8')).toBe(readme);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

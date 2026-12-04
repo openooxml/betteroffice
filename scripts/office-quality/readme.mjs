@@ -23,7 +23,7 @@ const FONT_CJK = new RegExp(`^@betteroffice/fonts-cjk@${RELEASE}$`);
 const FONT_COPIES = ['local release copy', 'workspace'];
 const FONT_SOURCE = new RegExp(`^@betteroffice/fonts@${RELEASE}(?: and @betteroffice/fonts-cjk@${RELEASE})? \\((?:${FONT_COPIES.join('|')})\\)$`);
 
-export const isOfficeReferenceVersion = (value) => typeof value === 'string' && /^\d+(\.\d+){0,3}$/.test(value);
+export const isOfficeReferenceVersion = (value) => typeof value === 'string' && /^\d{1,2}\.\d{1,5}(\.\d{1,5}){0,2}$/.test(value);
 
 const CHECKS = {
   count: [(value) => Number.isSafeInteger(value) && value >= 0, 'a non-negative integer'],
@@ -869,6 +869,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     throw new Error(USAGE);
   if (!sectionRun && values.as === undefined) throw new Error('the positional command requires --as large');
   if (sectionRun && privateMode()) throw new Error('a private run writes the large set block only from aggregate.json');
+  const { QUALITY_LARGE_SET_SUMMARY } = process.env;
+  if (!sectionRun && QUALITY_LARGE_SET_SUMMARY && counts.length)
+    throw new Error(`--${counts.join(' and --')} cannot be used with QUALITY_LARGE_SET_SUMMARY. The summary must render without these flags.`);
   const argument = (name) => {
     if (values[name] === undefined) return undefined;
     if (!/^\d+$/.test(values[name]) || !Number.isSafeInteger(Number(values[name])))
@@ -879,7 +882,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const missingReference = argument('missing-reference');
   const readmePath = (sectionRun ? positionals[0] : positionals[1]) ?? 'README.md';
   const readme = await readText(readmePath);
-  const { QUALITY_LARGE_SET_SUMMARY } = process.env;
   let section;
   let summary;
   if (sectionRun) {
