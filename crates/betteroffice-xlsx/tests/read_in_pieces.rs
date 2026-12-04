@@ -471,3 +471,43 @@ fn a_long_sheet_is_read_from_the_middle_without_scanning_from_the_top() {
     assert_eq!(page.next, Some(a1("sheet:0", "A60009:B60009")));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn following_next_scans_each_sheet_once_per_version() {
+    use xlsx_model::workbook::{reset_used_range_scans, used_range_scans};
+    let mut book = workbook();
+    let read_from = |book: &Workbook, from: Option<RangeTarget>| {
+        book.read(&ReadRange {
+            from,
+            budget: Budget::Chars(40),
+            ..ReadRange::default()
+        })
+        .unwrap()
+        .unwrap()
+    };
+    reset_used_range_scans();
+    let mut page = read_from(&book, None);
+    let mut pages = 1;
+    while let Some(next) = page.next.clone() {
+        page = read_from(&book, Some(next));
+        pages += 1;
+    }
+    assert!(pages > 10);
+    assert_eq!(used_range_scans(), 3);
+
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": book.version(),
+        "steps": [{
+            "op": "replaceText",
+            "target": a1(DATA, "A2"),
+            "query": "Item",
+            "replacement": "Thing",
+        }],
+    }))
+    .unwrap();
+    assert!(book.apply_edits(&request).unwrap().unwrap().applied);
+    reset_used_range_scans();
+    let edited = read_from(&book, Some(a1(DATA, "A2")));
+    assert!(edited.content.starts_with("2\tThing 2"));
+    assert_eq!(used_range_scans(), 1);
+}

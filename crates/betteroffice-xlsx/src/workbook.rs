@@ -519,6 +519,8 @@ pub struct Workbook {
     /// `sheet_info` walks the whole model; memoized between edits because the
     /// ops a commit applies almost always prove it unchanged.
     sheet_info_cache: Mutex<Option<SheetInfoCache>>,
+    /// `Sheet::used_range` by sheet, for reads paging through a version.
+    used_ranges: Mutex<Option<reading::UsedRanges>>,
     /// Mutation counter; chart resolutions cache against it.
     model_epoch: u64,
     geometry_cache: Mutex<HashMap<SheetId, geometry::GeometryState>>,
@@ -1151,6 +1153,7 @@ impl Workbook {
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
             opened_anchors,
             sheet_info_cache: Mutex::new(None),
+            used_ranges: Mutex::new(None),
             model_epoch: 0,
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,
@@ -8565,6 +8568,7 @@ impl Workbook {
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
             opened_anchors,
             sheet_info_cache: Mutex::new(None),
+            used_ranges: Mutex::new(None),
             model_epoch: 0,
             geometry_cache: Mutex::new(HashMap::new()),
             version_nonce,

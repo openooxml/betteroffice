@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+use std::sync::PoisonError;
+
 use ooxml_edit::{
-    FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind, OutlineOptions,
-    Piece, ReadFormat, ReadRange, ReadResult, context_around, read_pieces,
+    DocumentVersion, FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind,
+    OutlineOptions, Piece, ReadFormat, ReadRange, ReadResult, context_around, read_pieces,
 };
 use serde::{Deserialize, Serialize};
 use xlsx_model::addr::col_to_letters;
@@ -64,7 +67,7 @@ impl Workbook {
                 break;
             }
             let sheet = &self.model.sheets[index];
-            let used = sheet.used_range();
+            let used = self.used_range_of(index);
             let anchor = RangeTarget {
                 sheet_id: entry.sheet_id.clone(),
                 range: RangeAddress::A1 {
@@ -294,6 +297,33 @@ impl Workbook {
     }
 }
 
+/// Used ranges computed at one version and model epoch.
+pub(crate) struct UsedRanges {
+    key: (DocumentVersion, u64),
+    ranges: HashMap<usize, Option<CellRange>>,
+}
+
+impl Workbook {
+    fn used_range_of(&self, sheet: usize) -> Option<CellRange> {
+        let key = (self.version(), self.model_epoch);
+        let mut slot = self
+            .used_ranges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cache = match &mut *slot {
+            Some(cache) if cache.key == key => cache,
+            stale => stale.insert(UsedRanges {
+                key,
+                ranges: HashMap::new(),
+            }),
+        };
+        *cache
+            .ranges
+            .entry(sheet)
+            .or_insert_with(|| self.model.sheets[sheet].used_range())
+    }
+}
+
 struct SheetRun {
     name: String,
     key: String,
@@ -330,7 +360,7 @@ impl Rows<'_> {
             let id = SheetId(self.sheet as u32);
             let sheet = &self.book.model.sheets[self.sheet];
             if self.book.is_worksheet(id)
-                && let Some(used) = sheet.used_range()
+                && let Some(used) = self.book.used_range_of(self.sheet)
             {
                 self.current = Some(SheetRun {
                     name: sheet.name.clone(),
