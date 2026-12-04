@@ -925,9 +925,6 @@ pub(crate) fn evaluate_cell_formula(
     else {
         return evaluate(expr, ctx);
     };
-    if source.is_none_or(|source| is_grouped_formula(source, ctx)) {
-        return evaluate(expr, ctx);
-    }
 
     const RELATIVE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
     eval_binary(lhs, rhs, ctx, |lv, rv| {
@@ -938,6 +935,7 @@ pub(crate) fn evaluate_cell_formula(
                 && b.is_finite()
                 && value != 0.0
                 && value.abs() <= RELATIVE_TOLERANCE * a.abs().max(b.abs())
+                && source.is_some_and(|s| !is_grouped_formula(s, ctx))
             {
                 return num(0.0);
             }

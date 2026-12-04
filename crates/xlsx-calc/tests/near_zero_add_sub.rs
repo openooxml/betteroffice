@@ -52,12 +52,33 @@ fn adjusts_subtraction_only_without_enclosing_parentheses() {
             ("C1", "=A1-B1"),
             ("C2", "=(A1-B1)"),
             ("C3", "=(0.5-0.4-0.1)"),
+            ("C4", "=(A1)-(B1)"),
+            ("C5", "=((A1-B1))"),
+            ("C6", "=(A1-N(\")\")-B1)"),
         ],
     );
     rebuild_and_recalc_all(&mut book, None);
     assert_number(&book, "C1", 0.0);
     assert_number(&book, "C2", A - B);
     assert_number(&book, "C3", 0.5_f64 - 0.4 - 0.1);
+    assert_number(&book, "C4", 0.0);
+    assert_number(&book, "C5", A - B);
+    assert_number(&book, "C6", A - B);
+}
+
+#[test]
+fn handles_parentheses_in_quoted_sheet_names() {
+    let mut book = workbook(
+        &[("A1", A), ("B1", B)],
+        &[
+            ("C1", "=('Data (1)'!A1-'Data (1)'!B1)"),
+            ("C2", "='Data (1)'!A1-'Data (1)'!B1"),
+        ],
+    );
+    book.sheets[0].name = "Data (1)".into();
+    rebuild_and_recalc_all(&mut book, None);
+    assert_number(&book, "C1", A - B);
+    assert_number(&book, "C2", 0.0);
 }
 
 #[test]
