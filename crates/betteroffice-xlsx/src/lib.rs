@@ -37,6 +37,8 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+#[cfg(feature = "raster")]
+pub use ooxml_raster::CompareView;
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -72,6 +74,8 @@ pub use workbook::batch::{
     MAX_RESPONSE_BYTES, RefusedCell, ReplaceLookIn, ReplaceStats, ReplaceWithin, StepGuard,
     ValidationOutcome, outcome_json,
 };
+#[cfg(feature = "raster")]
+pub use workbook::change::ChangeRef;
 #[doc(hidden)]
 pub use workbook::reads::SheetInfoWire;
 pub use workbook::reads::{

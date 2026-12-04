@@ -1,4 +1,6 @@
 pub(crate) mod batch;
+#[cfg(feature = "raster")]
+pub(crate) mod change;
 #[cfg(test)]
 mod chart_cache_tests;
 pub mod charts;

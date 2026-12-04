@@ -80,6 +80,15 @@ impl Workbook {
         Ok(())
     }
 
+    #[cfg(feature = "fonts")]
+    pub(crate) fn copy_fonts_to(&self, other: &mut Workbook) -> Result<()> {
+        let registry = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        for font in &registry.application {
+            other.register_font(&font.family, font.bold, font.italic, &font.data)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn raster_fonts(
         &self,
         display: &DisplayList,

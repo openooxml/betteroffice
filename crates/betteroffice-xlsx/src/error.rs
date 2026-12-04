@@ -87,6 +87,10 @@ pub enum Error {
         max_pixels: u64,
     },
     Raster(String),
+    /// A change reference this format cannot resolve to a before and after state.
+    UnsupportedChange(String),
+    /// A batch the workbook refuses, so it has no after state to render.
+    ChangeRefused(Box<crate::EditRefusal>),
 }
 
 impl fmt::Display for Error {
@@ -186,7 +190,8 @@ impl fmt::Display for Error {
                 f,
                 "requested render is {width}x{height}px, exceeds the {max_pixels}-pixel allocation cap; narrow the range or lower scale"
             ),
-            Self::Raster(error) => f.write_str(error),
+            Self::Raster(error) | Self::UnsupportedChange(error) => f.write_str(error),
+            Self::ChangeRefused(refusal) => f.write_str(&refusal.failure.message),
         }
     }
 }

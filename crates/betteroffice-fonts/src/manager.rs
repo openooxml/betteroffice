@@ -129,6 +129,7 @@ pub struct OpenOptions {
 }
 
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct FontManager {
     provider: Option<Arc<dyn FontProvider>>,
     packs: Option<Vec<FontPack>>,
