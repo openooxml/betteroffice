@@ -326,6 +326,35 @@ fn tags_do_not_overlap_and_grow_with_the_scale() {
 }
 
 #[test]
+fn a_table_cell_tag_sits_right_of_its_text_without_covering_any_text() {
+    let document = open();
+    let (drawn, boxes) = tags(&document, 0, LabelLevel::Paragraph, 2.0);
+    let cells: Vec<&Region> = drawn
+        .regions
+        .iter()
+        .filter(|region| matches!(&region.anchor, Anchor::Paragraph { story, .. } if story.contains(":t0:")))
+        .collect();
+    assert!(cells.len() >= 2);
+    for region in cells {
+        let b = region.bounds;
+        let tag = boxes
+            .iter()
+            .find(|tag| {
+                tag[0] as f32 >= b.x + b.width
+                    && (tag[1] as f32) < b.y + b.height
+                    && tag[3] as f32 > b.y
+            })
+            .unwrap_or_else(|| panic!("no tag right of {}", region.label));
+        assert!(tag[0] as f32 - (b.x + b.width) < 12.0, "{}", region.label);
+        assert!(
+            drawn.regions.iter().all(|other| !covers(tag, other)),
+            "the tag of {} covers text",
+            region.label
+        );
+    }
+}
+
+#[test]
 fn regions_agree_between_the_model_and_the_saved_render() {
     let document = open();
     for level in [LabelLevel::Paragraph, LabelLevel::Table, LabelLevel::Image] {

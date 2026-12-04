@@ -470,39 +470,50 @@ fn place_corner(mark: &Mark, fit: [i64; 4], canvas: &Canvas, dot: i64, placed: &
         .unwrap_or_else(|| Tag::new(0, 0, columns, dot))
 }
 
-/// Where the tag for a region goes. At its full size it takes the first slot above the region's
-/// top-left corner or left of it that is in the image and covers neither content nor another tag.
-/// With no such slot it shrinks to at most 45% of the region's height, and takes a slot as
-/// `place_capped` describes.
-fn place_tag(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+/// The first slot at glyph scale `dot` that is in the image and covers neither content nor
+/// another tag: above the region's top-left corner, left of it, or right of it, or with `nudged`
+/// two or more tags further left or any number up to a few further along the top.
+fn clean_slot(
+    label: &str,
+    region: [i64; 4],
+    canvas: &Canvas,
+    dot: i64,
+    placed: &[Tag],
+    nudged: bool,
+) -> Option<Tag> {
     let image = [i64::from(canvas.width), i64::from(canvas.height)];
     let columns = label.chars().count() as i64;
-    let mut full = dot.max(1);
-    while full > 1 && (tag_width(columns, full) > image[0] || tag_height(full) > image[1]) {
-        full -= 1;
-    }
-    let gap = full;
-    let (width, height) = (tag_width(columns, full), tag_height(full));
-    let outside = (0..=NUDGES)
-        .map(|k| (region[0] + k * (width + gap), region[1] - height))
-        .chain((0..=NUDGES).map(|k| (region[0] - (k + 1) * width - k * gap, region[1])))
-        .map(|(x, y)| Tag::new(x, y, columns, full));
-    let clean = outside.into_iter().find(|tag| {
-        tag.left >= 0
-            && tag.top >= 0
-            && tag.right <= image[0]
-            && tag.bottom <= image[1]
-            && placed.iter().all(|other| tag.overlap(other, gap) == 0)
-            && canvas.busy(tag) == 0
-    });
-    clean.unwrap_or_else(|| place_capped(label, region, canvas, dot, placed))
+    let gap = dot;
+    let (width, height) = (tag_width(columns, dot), tag_height(dot));
+    let line = (region[3] - region[1]).min(height * 3 / 2);
+    let slots: Vec<(i64, i64)> = if nudged {
+        (1..=NUDGES)
+            .map(|k| (region[0] - (k + 1) * width - k * gap, region[1]))
+            .chain((1..=NUDGES).map(|k| (region[0] + k * (width + gap), region[1] - height)))
+            .collect()
+    } else {
+        vec![
+            (region[0], region[1] - height),
+            (region[0] - width, region[1]),
+            (region[2] + gap, region[1] + (line - height) / 2),
+        ]
+    };
+    slots
+        .into_iter()
+        .map(|(x, y)| Tag::new(x, y, columns, dot))
+        .find(|tag| {
+            tag.left >= 0
+                && tag.top >= 0
+                && tag.right <= image[0]
+                && tag.bottom <= image[1]
+                && placed.iter().all(|other| tag.overlap(other, gap) == 0)
+                && canvas.busy(tag) == 0
+        })
 }
 
-/// The slot for a tag with no clean slot at its full size: shrunk to the region (never below dot 2
-/// when the render is at least 1.5x and that fits inside it), above or left of the corner where
-/// that hides least, nudged left when taken, below for a region too small for it, and over the
-/// region's own corner only where there is no room outside.
-fn place_capped(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+/// The glyph scale for a tag capped by its region: at most 45% of its height and no wider than it,
+/// never below 2 when the render is at least 1.5x and that fits inside it, and within the image.
+fn capped_dot(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64) -> i64 {
     let image = [i64::from(canvas.width), i64::from(canvas.height)];
     let columns = label.chars().count() as i64;
     let (region_width, region_height) = (region[2] - region[0], region[3] - region[1]);
@@ -514,10 +525,39 @@ fn place_capped(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed
     {
         capped = 2;
     }
-    let mut dot = capped;
-    while dot > 1 && (tag_width(columns, dot) > image[0] || tag_height(dot) > image[1]) {
-        dot -= 1;
+    while capped > 1 && (tag_width(columns, capped) > image[0] || tag_height(capped) > image[1]) {
+        capped -= 1;
     }
+    capped
+}
+
+/// Where the tag for a region goes. The slots next to the region come first, at full size and
+/// then capped by the region when that is still readable (dot 2 or more), and the nudged slots
+/// after them in the same order. With no clear
+/// slot it takes one as `place_capped` describes.
+fn place_tag(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+    let image = [i64::from(canvas.width), i64::from(canvas.height)];
+    let columns = label.chars().count() as i64;
+    let mut full = dot.max(1);
+    while full > 1 && (tag_width(columns, full) > image[0] || tag_height(full) > image[1]) {
+        full -= 1;
+    }
+    let capped = capped_dot(label, region, canvas, dot);
+    let readable = capped >= 2.min(full);
+    [(full, false), (capped, false), (full, true), (capped, true)]
+        .into_iter()
+        .enumerate()
+        .filter(|(step, _)| readable || *step != 1)
+        .find_map(|(_, (size, nudged))| clean_slot(label, region, canvas, size, placed, nudged))
+        .unwrap_or_else(|| place_capped(label, region, canvas, capped, placed))
+}
+
+/// The slot for a tag already capped to `dot` with no clear slot: above or left of the corner
+/// where that hides least, right of the region, nudged left when taken, below for a region too
+/// small for it, and over the region's own corner only where there is no room outside.
+fn place_capped(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed: &[Tag]) -> Tag {
+    let image = [i64::from(canvas.width), i64::from(canvas.height)];
+    let columns = label.chars().count() as i64;
     let (width, height) = (tag_width(columns, dot), tag_height(dot));
     let gap = dot;
     let fits = |tag: &Tag| {
@@ -569,6 +609,14 @@ fn place_capped(label: &str, region: [i64; 4], canvas: &Canvas, dot: i64, placed
     if !roomy {
         order.extend(Some(below).filter(fits));
     }
+    let line = (region[3] - region[1]).min(height * 3 / 2);
+    let right = Tag::new(
+        region[2] + gap,
+        region[1] + (line - height) / 2,
+        columns,
+        dot,
+    );
+    order.extend(Some(right).filter(fits));
     order.extend((2..=NUDGES).map(left).filter(fits));
     order.extend(&inside);
     for y in (anchor_y..=region[3] - height).step_by((height + gap) as usize) {
@@ -789,7 +837,7 @@ mod tests {
         let bounds = Bounds {
             x: 0.0,
             y: 0.0,
-            width: 80.0,
+            width: 160.0,
             height: 40.0,
         };
         let drawn = draw_labels(
@@ -910,6 +958,51 @@ mod tests {
         let [_, top, _, bottom] = extent(&changed(&drawn));
         assert_eq!(bottom - top, 36);
         assert!(bottom <= 60);
+    }
+
+    #[test]
+    fn a_tag_goes_right_of_its_region_where_above_and_left_are_taken() {
+        let boxed = |image: &mut Vec<u8>, left: usize, top: usize, right: usize, bottom: usize| {
+            let (width, mut pixels) = decode(image);
+            for y in top..bottom {
+                for x in left..right {
+                    let at = (y * width as usize + x) * 4;
+                    let ink = if (x / 2).is_multiple_of(2) { 0 } else { 255 };
+                    pixels[at..at + 3].copy_from_slice(&[ink, ink, ink]);
+                }
+            }
+            let mut data = Vec::new();
+            let mut encoder = png::Encoder::new(&mut data, width, pixels.len() as u32 / width / 4);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+            drop(writer);
+            *image = data;
+        };
+        let bounds = Bounds {
+            x: 70.0,
+            y: 50.0,
+            width: 40.0,
+            height: 20.0,
+        };
+        let mut image = blank(240, 120);
+        boxed(&mut image, 0, 0, 112, 49);
+        boxed(&mut image, 0, 50, 69, 120);
+        let drawn = draw_labels(&image, &marks(&[("p4", bounds)]), LabelStyle::Tag, 2.0).unwrap();
+        let [left, top, right, bottom] = drawn_extent(&image, &drawn);
+        assert_eq!(bottom - top, 36);
+        assert!(left >= 110 && right <= 240, "{left}..{right}");
+        assert!((top + bottom) / 2 >= 50 - 4 && (top + bottom) / 2 <= 70 + 4);
+        let near = draw_labels(
+            &blank(240, 120),
+            &marks(&[("p4", bounds)]),
+            LabelStyle::Tag,
+            2.0,
+        )
+        .unwrap();
+        let [_, near_top, ..] = extent(&changed(&near));
+        assert!(near_top < 50, "a clear slot above is still preferred");
     }
 
     #[test]
