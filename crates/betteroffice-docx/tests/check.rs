@@ -121,6 +121,10 @@ fn png_bytes() -> Vec<u8> {
 }
 
 fn with_inline_picture(width_emu: u32) -> Vec<u8> {
+    with_picture_at(width_emu, false)
+}
+
+fn with_picture_at(width_emu: u32, in_cell: bool) -> Vec<u8> {
     let package = common::with_part(
         &common::sample_docx(),
         "word/_rels/document.xml.rels",
@@ -142,7 +146,17 @@ fn with_inline_picture(width_emu: u32) -> Vec<u8> {
         let picture = format!(
             "<w:p w14:paraId=\"66666666\"><w:r><w:drawing><wp:inline><wp:extent cx=\"{width_emu}\" cy=\"914400\"/><wp:docPr id=\"7\" name=\"Picture 7\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"7\" name=\"p\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdImage\"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:sectPr>"
         );
-        xml.replace("<w:sectPr>", &picture).replacen(
+        let xml = if in_cell {
+            let cell_picture = picture.replace("<w:sectPr>", "");
+            xml.replace(
+                "<w:p w14:paraId=\"22222222\"><w:r><w:t>Cell text</w:t></w:r></w:p>",
+                &cell_picture,
+            )
+            .replace("w:w=\"2400\"", "w:w=\"12000\"")
+        } else {
+            xml.replace("<w:sectPr>", &picture)
+        };
+        xml.replacen(
             "xmlns:r=",
             "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:r=",
             1,
@@ -181,4 +195,23 @@ fn an_inline_picture_wider_than_the_text_area_is_reported_on_its_paragraph() {
 #[test]
 fn an_inline_picture_inside_the_text_area_is_not_reported() {
     assert!(wide_pictures(&with_inline_picture(914_400)).is_empty());
+}
+
+#[test]
+fn a_picture_inside_a_table_cell_is_anchored_to_the_story_of_its_cell() {
+    let document = open(&with_picture_at(7 * 914_400, true));
+    let found = document.check(CheckScope::All).unwrap();
+    let wide: Vec<_> = found
+        .iter()
+        .filter(|problem| problem.kind == ProblemKind::ImageWiderThanPage)
+        .collect();
+    assert_eq!(wide.len(), 1, "{found:?}");
+    let anchor = Anchor::Paragraph {
+        story: "body:t0:r0c0".to_owned(),
+        para_id: "66666666".to_owned(),
+    };
+    assert_eq!(wide[0].anchor, anchor);
+    let scoped = document.check(CheckScope::Anchors(vec![anchor])).unwrap();
+    assert_eq!(scoped.len(), 1, "{scoped:?}");
+    assert_eq!(scoped[0].kind, ProblemKind::ImageWiderThanPage);
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-use docx_edit::structured::Anchor;
+use docx_edit::structured::{Anchor, Block, BlockKind, ExportOptions, RevisionView};
 use docx_layout::display_list::{DisplayPage, DocAttrs, Primitive};
 use docx_layout::skipped_effects::Region;
 use ooxml_edit::{CheckBaseline, CheckOptions, ProblemKind, Rect, Severity};
@@ -38,10 +38,38 @@ fn bounds_pt(x: f32, y: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-fn paragraph_anchor(attrs: &DocAttrs) -> Anchor {
+type Stories = BTreeMap<String, String>;
+
+fn collect_stories(blocks: &[Block], stories: &mut Stories) {
+    for block in blocks {
+        match &block.content {
+            BlockKind::Paragraph { .. }
+            | BlockKind::Heading { .. }
+            | BlockKind::ListItem { .. } => {
+                if let Anchor::Paragraph { story, para_id } = &block.anchor {
+                    stories
+                        .entry(para_id.clone())
+                        .or_insert_with(|| story.clone());
+                }
+            }
+            BlockKind::Table { table } => {
+                for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                    collect_stories(&cell.blocks, stories);
+                }
+            }
+            BlockKind::ContentControl { blocks, .. } => collect_stories(blocks, stories),
+            _ => {}
+        }
+    }
+}
+
+fn paragraph_anchor(attrs: &DocAttrs, stories: &Stories) -> Anchor {
     match &attrs.para_id {
         Some(para_id) => Anchor::Paragraph {
-            story: BODY.to_owned(),
+            story: stories
+                .get(para_id)
+                .cloned()
+                .unwrap_or_else(|| BODY.to_owned()),
             para_id: para_id.clone(),
         },
         None => Anchor::Unlocated {
@@ -73,6 +101,12 @@ impl Document {
             _ => None,
         };
         let bytes = self.save()?;
+        let mut stories = Stories::new();
+        if let Ok(exported) = self.export_structured(&ExportOptions::new(RevisionView::Accepted)) {
+            for story in &exported.stories {
+                collect_stories(&story.blocks, &mut stories);
+            }
+        }
         let (display_list, layout_pages, depth) = self.display_list_of_bytes(&bytes)?;
         let tolerance = options.bounds_tolerance_pt / PX_TO_PT;
         let mut problems = Vec::new();
@@ -94,6 +128,7 @@ impl Document {
             if let Some(layout_page) = layout_pages.get(index) {
                 image_problems(
                     page,
+                    &stories,
                     content_width_of(layout_page),
                     number_of_page,
                     tolerance,
@@ -109,9 +144,9 @@ impl Document {
                     Region::Body => page
                         .primitives
                         .get(picture.at.index)
-                        .map(|primitive| paragraph_anchor(attrs_of(primitive)))
-                        .unwrap_or_else(|| paragraph_anchor(&DocAttrs::default())),
-                    _ => paragraph_anchor(&DocAttrs::default()),
+                        .map(|primitive| paragraph_anchor(attrs_of(primitive), &stories))
+                        .unwrap_or_else(|| paragraph_anchor(&DocAttrs::default(), &stories)),
+                    _ => paragraph_anchor(&DocAttrs::default(), &stories),
                 };
                 problems.push(
                     Problem::new(
@@ -131,7 +166,7 @@ impl Document {
                 problems.push(
                     Problem::new(
                         ProblemKind::EffectNotDrawn { name: name.clone() },
-                        paragraph_anchor(&DocAttrs::default()),
+                        paragraph_anchor(&DocAttrs::default(), &stories),
                         Severity::Info,
                         format!("{count} {name} effect(s) were not drawn"),
                     )
@@ -193,6 +228,7 @@ fn content_width_of(page: &Value) -> f32 {
 
 fn image_problems(
     page: &DisplayPage,
+    stories: &Stories,
     content_width: f32,
     number_of_page: u32,
     tolerance: f32,
@@ -218,7 +254,7 @@ fn image_problems(
             .entry(para_id.clone())
             .and_modify(|hash| *hash = hash_of((*hash, width_hash)))
             .or_insert(width_hash);
-        let anchor = paragraph_anchor(&image.attrs);
+        let anchor = paragraph_anchor(&image.attrs, stories);
         if width > content_width + tolerance
             && !out.iter().any(|problem| {
                 problem.kind == ProblemKind::ImageWiderThanPage
