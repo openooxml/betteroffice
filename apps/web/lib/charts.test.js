@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseAgentEvals, agentEvalsSection } from "./agent-evals.ts";
@@ -57,6 +58,33 @@ describe("README chart embeds", () => {
 
 describe("chart SVGs", () => {
   const evals = (theme) => evalsChartSvg(BASIC, COMPLEX, theme, MODEL);
+
+  test("the public benchmarks SVG matches its byte snapshot without a caption", () => {
+    const readme = [
+      "<!-- BEGIN GENERATED VISUAL FIDELITY -->",
+      ...[
+        ["DOCX", [["Exact page counts", "63/63", "44/63"], ["Absolute page error", "0", "57"],
+          ["SSIM", "0.8519", "0.7694"], ["Render time (avg)", "430 ms", "773 ms"]]],
+        ["PPTX", [["SSIM", "0.9170", "0.9030"], ["Render time (avg)", "159 ms", "1351 ms"]]],
+        ["XLSX", [["SSIM", "0.7661", "0.6892"], ["Recalc accuracy", "99.60%", "85.87%"],
+          ["Recalc time (avg)", "64 ms", "405 ms"]]],
+      ].flatMap(([format, rows]) => [
+        `### ${format}`,
+        "<table>",
+        '<tr><th>BetterOffice (<a href="https://example.test/commit/3a49caad">3a49caad</a>)</th><th>LibreOffice (26.2.3.2)</th></tr>',
+        ...rows.map(([label, ours, theirs]) => `<tr><td>${label}</td><td>${ours}</td><td>${theirs}</td></tr>`),
+        "</table>",
+      ]),
+      "<!-- END GENERATED VISUAL FIDELITY -->",
+    ].join("\n");
+    const formats = parseFidelity(readme);
+    const hashes = ["light", "dark"].map((theme) =>
+      createHash("sha256").update(benchmarksChartSvg(formats, theme)).digest("hex"));
+    expect(hashes).toEqual([
+      "8dc3afb25cb6e77da5f87b8779c1587a590b0b9d0ba719601258a2af9da6de0f",
+      "62fa7ccb4c48aeefd2abf68104a8aa775c898a6f3d23c10a1050d305b23b2015",
+    ]);
+  });
 
   test("are well-formed, sized, transparent and free of invalid values", () => {
     for (const [, svg] of SVGS()) {

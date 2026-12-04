@@ -1,3 +1,5 @@
+import { parseLargeSet } from "../../../shared/large-set";
+
 // the benchmark summary the Benchmarks action writes into the repository README;
 // values stay the exact strings it published and are only parsed to size chart bars
 export type FidelityRow = { label: string; ours: string; theirs: string };
@@ -38,6 +40,27 @@ export function parseFidelity(readme: string): FidelityFormat[] {
 // markdown the middleware serves on "/" (no file system there) all read the same results
 export function publishedFidelity(): FidelityFormat[] {
   return parseFidelity(process.env.BETTEROFFICE_BENCHMARKS ?? "");
+}
+
+export function largeSetFidelity(value = process.env.BETTEROFFICE_LARGE_SET ?? "") {
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const summary = parseLargeSet(data);
+  if (!summary) return null;
+  const { commit, commitUrl, runDate, runId, runUrl } = summary;
+  const formats: FidelityFormat[] = summary.formats.map(({ format, libreoffice, rows }) => ({
+    format,
+    commit,
+    commitUrl,
+    libreoffice: libreoffice ?? "",
+    rows: rows.filter((row) => row.label !== "Scored/total"),
+  }));
+  const documents = summary.formats.map(({ format, samples }) => ({ format, count: samples }));
+  return { formats, documents, commit, runDate, runId, runUrl };
 }
 
 export type FidelityBar = { who: string; ours: boolean; text: string; share: number };
