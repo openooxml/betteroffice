@@ -3,6 +3,7 @@
 mod crop;
 mod dash;
 mod glyph;
+mod labels;
 #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
 pub mod svg;
 #[cfg(all(feature = "svg", target_arch = "wasm32"))]
@@ -16,6 +17,7 @@ pub use crop::{CropPlan, plan_crop};
 #[doc(hidden)]
 pub use dash::{clip_dashed_polyline, clipped_dash_outline, stroke_path_length};
 pub use glyph::{CachedGlyph, GlyphCache, fill_glyph};
+pub use labels::{Bounds, LabelStyle, Region, draw_labels, smallest_at, word_span};
 
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_text::PathCmd;
