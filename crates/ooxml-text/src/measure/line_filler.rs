@@ -808,11 +808,14 @@ impl Filler<'_> {
                 .last()
                 .is_none_or(|part| part.run_index != run_index)
         {
-            self.cur.max_plain_space_start_size_pt =
-                self.cur.max_plain_space_start_size_pt.max(first.font_size_pt);
+            self.cur.max_plain_space_start_size_pt = self
+                .cur
+                .max_plain_space_start_size_pt
+                .max(first.font_size_pt);
         }
         for cluster in chars {
-            if cluster.content.has_visible_text && cluster.font_size_pt > self.cur.max_visible_size_pt
+            if cluster.content.has_visible_text
+                && cluster.font_size_pt > self.cur.max_visible_size_pt
             {
                 self.cur.max_visible_size_pt = cluster.font_size_pt;
             }
