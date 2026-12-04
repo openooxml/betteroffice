@@ -410,6 +410,7 @@ pub fn measure_paragraph_typed(
         }
         Ok(extent)
     };
+    let marker_ascent = || list_marker::marker_ascent(store, request);
 
     if runs.is_empty() {
         if attrs.is_some_and(|a| a.suppress_empty_paragraph_height) {
@@ -430,12 +431,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -456,12 +457,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -502,6 +503,7 @@ pub fn measure_paragraph_typed(
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
+        marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
         default_tab_twips: if request.authoritative_shaping {

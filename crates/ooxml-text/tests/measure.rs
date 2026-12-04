@@ -24,7 +24,9 @@
 //! `tests/fixtures/line-spacing-baseline.docx` carries the line rules that
 //! sections 6a–6c pin, for opening in Word beside these expectations.
 
-use ooxml_text::{FontStore, measure_paragraph_json};
+use ooxml_text::{
+    FontId, FontStore, ParagraphExtentOut, TypesetRowOut, measure_paragraph, measure_paragraph_json,
+};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fonts/LiberationSans-Regular.ttf");
@@ -1994,6 +1996,315 @@ fn marker_lines(attrs: Value, max_width: f64) -> usize {
 }
 
 const TEXT_00_00: f64 = 4.0 * W0 + SP; // 40.0390625
+
+const SYMBOL_12_ASCENT: f64 = 2059.0 / 2048.0 * 16.0;
+
+fn measure_marker_pair(
+    body: (&str, f64),
+    attrs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let (family, size) = body;
+    let runs = json!([
+        {"kind": "text", "text": "First", "fontFamily": family, "fontSize": size},
+        {"kind": "lineBreak"},
+        {"kind": "text", "text": "Second", "fontFamily": family, "fontSize": size}
+    ]);
+    measure_marker_pair_with_runs(body, attrs, runs)
+}
+
+fn measure_marker_pair_with_runs(
+    (family, size): (&str, f64),
+    attrs: Value,
+    runs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let mut fonts = store();
+    let arial = FontId::from_u32(0);
+    let symbol = fonts.register_named_substitute(arial, "Symbol").unwrap();
+    let consolas = fonts.register_named_substitute(arial, "Consolas").unwrap();
+    let times = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let courier = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let mut input = json!({
+        "block": {
+            "kind": "paragraph",
+            "runs": runs,
+            "attrs": attrs
+        },
+        "maxWidth": 300.0,
+        "fontChains": {
+            "arial|0|0": [arial.to_u32()], "symbol|0|0": [symbol.to_u32()],
+            "consolas|0|0": [consolas.to_u32()],
+            "times new roman|0|0": [times.to_u32()], "courier new|0|0": [courier.to_u32()]
+        },
+        "defaults": {"fontFamily": family, "fontSize": size}
+    });
+    let measure =
+        |input| measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap();
+    let marked = measure(input.clone());
+    input["block"]["attrs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listMarker");
+    let body = measure(input);
+    (body, marked)
+}
+
+fn line_box(line: &TypesetRowOut) -> (f32, f32, f32) {
+    (line.ascent, line.descent, line.line_height)
+}
+
+fn check_symbol_raise(multiplier: f64) {
+    for hanging in [0, 24] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "indent": {"left": 24, "hanging": hanging}, "listMarkerSuffix": "nothing",
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": multiplier}
+            }),
+        );
+        let content_ascent = ASC * 10.0 / 12.0;
+        let body_ascent = content_ascent * multiplier.min(1.0);
+        let raise = SYMBOL_12_ASCENT - content_ascent;
+        assert_eq!(body.lines.len(), 2);
+        approx(f64::from(body.lines[0].ascent), body_ascent, "body ascent");
+        approx(
+            f64::from(marked.lines[0].ascent),
+            body_ascent + raise,
+            "first-line ascent",
+        );
+        approx(
+            f64::from(marked.lines[0].line_height),
+            f64::from(body.lines[0].line_height) + raise,
+            "first-line height",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+        approx(
+            f64::from(marked.total_height - body.total_height),
+            raise,
+            "paragraph height",
+        );
+    }
+}
+
+#[test]
+fn symbol_bullet_raises_only_the_first_line() {
+    check_symbol_raise(1.0);
+}
+
+#[test]
+fn symbol_bullet_raise_is_unscaled_at_auto_multiples() {
+    check_symbol_raise(0.5);
+    check_symbol_raise(1.15);
+    check_symbol_raise(1.5);
+}
+
+#[test]
+fn snapped_grid_line_keeps_the_unraised_line_box() {
+    for runs in [json!([{"kind": "text", "text": "First"}]), json!([])] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "docGridPitchPx": 24
+            }),
+            runs,
+        );
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn taller_inline_image_keeps_the_unraised_line_box() {
+    for spacing in [
+        Value::Null,
+        json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+    ] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": spacing
+            }),
+            json!([
+                {"kind": "text", "text": "First"},
+                {"kind": "image", "width": 8, "height": 40}
+            ]),
+        );
+        assert_eq!(body.lines[0].ascent, 40.0);
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn whitespace_marker_keeps_the_unraised_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": " ", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_ascent_uses_the_first_visible_text_run_as_body_fallback() {
+    let (body, marked) = measure_marker_pair_with_runs(
+        ("Arial", 10.0),
+        json!({"listMarker": "•"}),
+        json!([
+            {
+                "kind": "text", "text": "Hidden", "hidden": true,
+                "fontFamily": "Symbol", "fontSize": 12
+            },
+            {"kind": "text", "text": "First"}
+        ]),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn empty_line_floor_absorbs_part_of_the_marker_raise() {
+    let ascent = ASC * 10.0 / 12.0;
+    let descent = DESC * 10.0 / 12.0;
+    for runs in [json!([]), json!([{"kind": "text", "text": " "}])] {
+        for spacing in [
+            Value::Null,
+            json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+        ] {
+            let (body, marked) = measure_marker_pair_with_runs(
+                ("Arial", 10.0),
+                json!({
+                    "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                    "spacing": spacing
+                }),
+                runs.clone(),
+            );
+            let body_line = &body.lines[0];
+            let marked_line = &marked.lines[0];
+            assert!(f64::from(body_line.line_height) > ascent + descent);
+            approx(
+                f64::from(marked_line.ascent),
+                SYMBOL_12_ASCENT,
+                "marker ascent",
+            );
+            approx(
+                f64::from(marked_line.line_height),
+                SYMBOL_12_ASCENT + descent,
+                "marker line height",
+            );
+            assert_eq!(marked_line.descent, body_line.descent);
+        }
+    }
+}
+
+#[test]
+fn shorter_symbol_bullet_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Times New Roman", 12.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 10}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn courier_bullet_descent_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Courier New", "listMarkerFontSize": 10
+        }),
+    );
+    let scale = (10.0 * 96.0 / 72.0) / 2048.0;
+    let courier_descent = 615.0 * scale;
+    assert!(1705.0 * scale < f64::from(body.lines[0].ascent));
+    assert!(courier_descent > f64::from(body.lines[0].descent));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_line_gap_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Consolas", "listMarkerFontSize": 11}),
+    );
+    let scale = (11.0 * 96.0 / 72.0) / 2048.0;
+    let body_ascent = f64::from(body.lines[0].ascent);
+    assert!(1521.0 * scale < body_ascent && (1521.0 + 350.0) * scale > body_ascent);
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn taller_symbol_bullet_keeps_the_exact_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+            "spacing": {"lineRule": "exact", "lineUnit": "px", "line": 12}
+        }),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn same_font_decimal_marker_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(("Arial", 10.0), json!({"listMarker": "1."}));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn symbol_bullet_grows_at_least_only_beyond_the_floor() {
+    for floor in [12.0_f64, 17.0, 20.0] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": {"lineRule": "atLeast", "lineUnit": "px", "line": floor}
+            }),
+        );
+        let descent = f64::from(body.lines[0].descent);
+        let height = (SYMBOL_12_ASCENT + descent).max(floor);
+        approx(
+            f64::from(marked.lines[0].line_height),
+            height,
+            "at-least height",
+        );
+        approx(
+            f64::from(marked.lines[0].ascent),
+            height - descent,
+            "at-least ascent",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+    }
+}
+
+#[test]
+fn marker_ascent_prefers_level_then_paragraph_mark_over_body() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12}),
+    );
+    approx(
+        f64::from(marked.lines[0].ascent),
+        SYMBOL_12_ASCENT,
+        "paragraph mark ascent",
+    );
+    let (_, explicit) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12,
+            "listMarkerFontFamily": "Arial", "listMarkerFontSize": 10
+        }),
+    );
+    assert_eq!(line_box(&explicit.lines[0]), line_box(&body.lines[0]));
+}
 
 // 19. suffix semantics: nothing = natural width, space = + one space glyph,
 // tab (default) = grow to the next default-grid stop
