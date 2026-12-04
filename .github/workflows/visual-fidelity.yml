@@ -1802,27 +1802,13 @@ jobs:
 
       - name: Replace the generated public README block
         if: ${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' }}
-        env:
-          QUALITY_README_BLOCK: ${{ runner.temp }}/fidelity-report/readme-block.md
         run: node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --date "${{ needs.prepare.outputs.run-date }}" README.md
 
       - name: Replace the generated large set README block
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
-          QUALITY_README_BLOCK: ${{ runner.temp }}/fidelity-report/readme-block.md
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
         run: node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --date "${{ needs.prepare.outputs.run-date }}" README.md
-
-      - name: Upload the generated benchmark block
-        if: ${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' || inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: benchmark-readme-block
-          path: |
-            ${{ runner.temp }}/fidelity-report/readme-block.md
-            ${{ inputs.private_corpus && format('{0}/fidelity-report/large-set.json', runner.temp) || '' }}
-          if-no-files-found: error
-          retention-days: 30
 
       - name: Detect a changed report
         id: changed
@@ -1840,19 +1826,28 @@ jobs:
           fi
 
       - name: Mint the bot token
-        if: steps.changed.outputs.value == 'true'
+        if: steps.changed.outputs.value == 'true' && !inputs.readme_pr
         id: bot
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.OPENOOXML_BOT_APP_ID }}
           private-key: ${{ secrets.OPENOOXML_BOT_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: ${{ inputs.readme_pr && 'write' || '' }}
+
+      - name: Mint the bot token for a pull request
+        if: steps.changed.outputs.value == 'true' && inputs.readme_pr
+        id: botpr
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.OPENOOXML_BOT_APP_ID }}
+          private-key: ${{ secrets.OPENOOXML_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Commit only the generated README
         if: steps.changed.outputs.value == 'true'
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot.outputs.token || steps.botpr.outputs.token }}
           TARGET_BRANCH: ${{ inputs.branch }}
           README_PR: ${{ inputs.readme_pr }}
         run: |
@@ -1863,7 +1858,7 @@ jobs:
           gh auth setup-git
           git commit -m 'docs(ci): refresh benchmarks'
           if [ "$README_PR" = true ]; then
-            head_branch="benchmarks/readme-$GITHUB_RUN_ID"
+            head_branch="benchmarks/readme-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             git push origin "HEAD:refs/heads/$head_branch"
             gh pr create --base "$TARGET_BRANCH" --head "$head_branch" \
               --title 'docs(ci): refresh benchmarks' \

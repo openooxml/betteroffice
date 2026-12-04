@@ -23,6 +23,8 @@ const FONT_CJK = new RegExp(`^@betteroffice/fonts-cjk@${RELEASE}$`);
 const FONT_COPIES = ['local release copy', 'workspace'];
 const FONT_SOURCE = new RegExp(`^@betteroffice/fonts@${RELEASE}(?: and @betteroffice/fonts-cjk@${RELEASE})? \\((?:${FONT_COPIES.join('|')})\\)$`);
 
+export const isOfficeReferenceVersion = (value) => typeof value === 'string' && /^\d+(\.\d+){0,3}$/.test(value);
+
 const CHECKS = {
   count: [(value) => Number.isSafeInteger(value) && value >= 0, 'a non-negative integer'],
   mean: [(value) => value === null || Number.isFinite(value), 'a finite number or null'],
@@ -33,7 +35,7 @@ const CHECKS = {
   runKind: [(value) => RUN_KINDS.includes(value), `one of: ${RUN_KINDS.join(', ')}`],
   commit: [(value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value), 'a full commit SHA'],
   version: [(value) => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value), 'a release version'],
-  officeReference: [(value) => typeof value === 'string' && /^\d+(?:\.\d+){1,3}$/.test(value), 'an Office version'],
+  officeReference: [isOfficeReferenceVersion, 'an Office version'],
   libreoffice: [(value) => value === null || (typeof value === 'string' && /^\d+(?:\.\d+){2,3}$/.test(value)), 'a LibreOffice version or null'],
 };
 
@@ -877,7 +879,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const missingReference = argument('missing-reference');
   const readmePath = (sectionRun ? positionals[0] : positionals[1]) ?? 'README.md';
   const readme = await readText(readmePath);
-  const { QUALITY_LARGE_SET_SUMMARY, QUALITY_README_BLOCK } = process.env;
+  const { QUALITY_LARGE_SET_SUMMARY } = process.env;
   let section;
   let summary;
   if (sectionRun) {
@@ -903,10 +905,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const pretty = JSON.stringify(summary, (_, value) => isRecord(value)
       ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value, 2);
     await writeFile(QUALITY_LARGE_SET_SUMMARY, `${pretty}\n`);
-  }
-  if (QUALITY_README_BLOCK) {
-    const [begin, end] = sectionRun ? PAIRS[0] : PAIRS[1];
-    const [start, stop] = blockRange(updated, begin, end);
-    await writeFile(QUALITY_README_BLOCK, updated.slice(start + begin.length, stop - end.length));
   }
 }

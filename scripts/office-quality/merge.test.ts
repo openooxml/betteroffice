@@ -180,6 +180,25 @@ test('merges original samples in plan order and retains failed channel coverage'
   );
 });
 
+test('keeps only numeric Office reference versions and sorts them by component', () => {
+  const input = plan();
+  const [planned] = input.samples;
+  const [report] = reports();
+  const [measured] = report.samples;
+  const officeVersions = [
+    '16.112.3', '16.95.0', '16', '16.95.0', '16.95.0.2',
+    '16.95.0.2.1', 'references/synthetic.docx', 16,
+  ];
+  input.formats = ['docx'];
+  input.samples = officeVersions.map((version, index) => ({
+    ...planned,
+    id: `synthetic-${index}`,
+    metadata: { ...planned.metadata, reference: { ...planned.metadata.reference, version } },
+  }));
+  report.samples = input.samples.map(({ id }) => ({ ...measured, id }));
+  expect(mergeReports(input, [report]).reference_versions.docx).toEqual(['16', '16.95.0', '16.95.0.2', '16.112.3']);
+});
+
 test('rejects missing, duplicate, mismatched, source-mismatched, and cross-format reports', () => {
   expect(() => mergeReports(plan(), reports().slice(0, 1))).toThrow(
     'missing pptx report'

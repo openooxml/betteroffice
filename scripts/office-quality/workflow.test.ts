@@ -283,8 +283,20 @@ test('private runs upload no per-document artifact and touch no asset cache, ren
     if (cache !== undefined) expect(cache).toStartWith('${{ !inputs.private_corpus && ');
   }
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
+  const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
   const commit = publish.steps.find((step: any) => step.name === 'Commit only the generated README');
-  expect([mint.if, commit.if]).toEqual(["steps.changed.outputs.value == 'true'", "steps.changed.outputs.value == 'true'"]);
+  expect([mint.if, mintPr.if, commit.if]).toEqual([
+    "steps.changed.outputs.value == 'true' && !inputs.readme_pr",
+    "steps.changed.outputs.value == 'true' && inputs.readme_pr",
+    "steps.changed.outputs.value == 'true'",
+  ]);
+  expect([mint.id, mintPr.id]).toEqual(['bot', 'botpr']);
+  expect(mint.uses).toBe('actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc');
+  expect(mintPr.uses).toBe(mint.uses);
+  expect(mint.with['permission-pull-requests']).toBeUndefined();
+  expect(mintPr.with).toEqual({ ...mint.with, 'permission-pull-requests': 'write' });
+  expect(commit.env.GH_TOKEN).toBe('${{ steps.bot.outputs.token || steps.botpr.outputs.token }}');
+  expect(commit.run).toContain('head_branch="benchmarks/readme-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"');
 });
 
 const ENVIRONMENT = { name: "${{ inputs.private_corpus && 'private-corpus' || '' }}", deployment: false };
@@ -436,7 +448,7 @@ test('only a default showcase run commits the README; report-only runs publish n
   const readme = publish.steps.filter((step: any) => [PUBLIC_WRITER, LARGE_WRITER, 'Detect a changed report'].includes(step.name));
   expect(readme.map((step: any) => step.if)).toEqual([PUBLIC_README, LARGE_README, README]);
   for (const step of publish.steps.filter((step: any) => /README|bot token/.test(step.name ?? '') && !readme.includes(step)))
-    expect(step.if).toBe("steps.changed.outputs.value == 'true'");
+    expect(step.if.replace(/ && !?inputs\.readme_pr$/, '')).toBe("steps.changed.outputs.value == 'true'");
 });
 
 test('a public run writes the public block from section.md and a private run the large set block from aggregate.json, both dated by prepare', () => {

@@ -718,7 +718,7 @@ test('the large set shows sorted, distinct Office reference versions from the fr
   const hash = 'e'.repeat(64);
   const planSamples = [
     ['docx', '16.112.3'], ['docx', '16.111.1'], ['docx', '16.112.3'], ['docx', undefined],
-    ['pptx', '16.109.2'], ['xlsx', '16.110.0'],
+    ['pptx', '16.109.2'], ['xlsx', '16'],
   ].map(([format, version], index) => ({
     id: `synthetic-${index}`, format,
     metadata: {
@@ -744,7 +744,7 @@ test('the large set shows sorted, distinct Office reference versions from the fr
   expect(aggregate.formats.docx.reference_versions).toEqual(['16.111.1', '16.112.3']);
   const section = renderLargeSection({ ...aggregate, run_date: DATE });
   expect(section).toBe(renderSection(combined, { privateCorpus: true, date: DATE }));
-  for (const reference of ['Word 16.111.1, 16.112.3', 'PowerPoint 16.109.2', 'Excel 16.110.0'])
+  for (const reference of ['Word 16.111.1, 16.112.3', 'PowerPoint 16.109.2', 'Excel 16'])
     expect(section).toContain(`Reference: ${reference}`);
   expect(JSON.stringify(aggregate)).not.toContain('synthetic-');
   for (const format of formats) delete aggregate.formats[format].reference_versions;
@@ -778,7 +778,7 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
   }
 });
 
-test('the large set writer saves a reproducible summary and the exact block body for upload', async () => {
+test('the large set writer saves a reproducible summary', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
   try {
     const path = join(dir, 'README.md');
@@ -786,7 +786,7 @@ test('the large set writer saves a reproducible summary and the exact block body
     await writeFile(path, shell(renderSection(report())));
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
     ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--date', DATE, 'README.md'], dir, true, {
-      QUALITY_LARGE_SET_SUMMARY: 'large-set.json', QUALITY_README_BLOCK: 'readme-block.md',
+      QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
     }));
     const readme = await readFile(path, 'utf8');
     const stored = await readFile(join(dir, 'large-set.json'), 'utf8');
@@ -801,7 +801,6 @@ test('the large set writer saves a reproducible summary and the exact block body
     }
     const block = span(readme, LARGE_BEGIN, LARGE_END);
     expect(block).toContain(runUrl);
-    expect(await readFile(join(dir, 'readme-block.md'), 'utf8')).toBe(block.slice(LARGE_BEGIN.length, -LARGE_END.length));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
