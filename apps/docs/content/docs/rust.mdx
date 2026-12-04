@@ -294,6 +294,10 @@ skipped and counted in `skipped_images`.
 returns a PNG crop of the anchor plus a margin, one per page for DOCX. A crop equals the same rectangle cut
 from the full render at the same scale.
 
+`render_change` (all three) shows a `ChangeRef` before and after as one image: `SideBySide`, `Stacked`, or
+`Highlight`, the after image with changed areas outlined. A batch is rendered on a copy and never applied.
+`Since` takes only the current version, and DOCX supports batches only.
+
 PPTX saves preserve untouched parts and patch edited slides to retain unsupported
 XML. The ZIP container is rebuilt, so the complete file may differ byte for byte.
 

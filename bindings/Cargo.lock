@@ -324,6 +324,7 @@ dependencies = [
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -559,6 +560,7 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",

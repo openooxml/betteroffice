@@ -665,6 +665,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",
