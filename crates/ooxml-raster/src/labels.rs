@@ -337,13 +337,19 @@ impl Canvas {
         for y in top..bottom {
             for x in left..right {
                 let at = (y as usize * self.width as usize + x as usize) * 4;
+                let below_alpha = u32::from(self.pixels[at + 3]);
+                let weight = below_alpha * (255 - alpha);
+                let total = alpha * 255 + weight;
                 for channel in 0..3 {
                     let below = u32::from(self.pixels[at + channel]);
                     let above = u32::from(color[channel]);
-                    self.pixels[at + channel] =
-                        ((above * alpha + below * (255 - alpha)) / 255) as u8;
+                    self.pixels[at + channel] = if total == 0 {
+                        0
+                    } else {
+                        ((above * alpha * 255 + below * weight + total / 2) / total) as u8
+                    };
                 }
-                self.pixels[at + 3] = 255;
+                self.pixels[at + 3] = ((total + 127) / 255) as u8;
             }
         }
     }
@@ -958,6 +964,37 @@ mod tests {
         let [_, top, _, bottom] = extent(&changed(&drawn));
         assert_eq!(bottom - top, 36);
         assert!(bottom <= 60);
+    }
+
+    #[test]
+    fn a_tag_fill_over_transparent_pixels_stays_translucent() {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 80, 40);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![0; 80 * 40 * 4]).unwrap();
+        drop(writer);
+        let bounds = Bounds {
+            x: 40.0,
+            y: 20.0,
+            width: 30.0,
+            height: 15.0,
+        };
+        let drawn = draw_labels(&data, &marks(&[("p1", bounds)]), LabelStyle::Tag, 1.0).unwrap();
+        let (_, pixels) = decode(&drawn);
+        let tagged: Vec<&[u8]> = pixels.chunks(4).filter(|pixel| pixel[3] != 0).collect();
+        assert!(!tagged.is_empty());
+        assert!(
+            tagged
+                .iter()
+                .any(|pixel| pixel[3] == 204 && pixel[..3] == TAG_FILL[..3])
+        );
+        assert!(
+            tagged
+                .iter()
+                .all(|pixel| pixel[3] == 204 || pixel[3] == 255)
+        );
     }
 
     #[test]
