@@ -640,8 +640,8 @@ function openPresentationInternal(
     throw peer ? new PresentationPeerError('clientId', message) : new Error(message);
   }
   const faces = peer ? [
-    ...(options.fonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: false })),
-    ...(options.fallbackFonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: true })),
+    ...(options.fonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(fontFaceBytes(face)), fallback: false })),
+    ...(options.fallbackFonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(fontFaceBytes(face)), fallback: true })),
   ] : [];
   const peerUpdate = peer && options.initialUpdate !== undefined
     ? options.initialUpdate : undefined;
@@ -667,8 +667,8 @@ function openPresentationInternal(
   }
   const exportFaces = new Map<number, PngFontFace & { id: number; fallback?: boolean }>();
   const keepFace = (id: number, font: PngFontFace, fallback = false) => {
-    const { family, bold = false, italic = false, bytes, face } = font;
-    exportFaces.set(id, { id, family, bold, italic, bytes: bytes.slice(), fallback, ...(face && { face }) });
+    const { family, bold = false, italic = false, face } = font;
+    exportFaces.set(id, { id, family, bold, italic, bytes: fontFaceBytes(font).slice(), fallback, ...(face && { face }) });
     return id;
   };
   if (!peer) {
@@ -1494,10 +1494,20 @@ function requestJson(request: unknown): string {
   });
 }
 
+/** A face's decoded bytes. A face that carries none is named here, not inside the wasm binding. */
+function fontFaceBytes(face: PptxFontFace): Uint8Array {
+  const bytes = (face as { bytes?: unknown } | null | undefined)?.bytes;
+  if (bytes instanceof Uint8Array) return bytes;
+  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+  const family = typeof face?.family === 'string' && face.family ? face.family : 'unnamed';
+  throw new TypeError(`font face ${JSON.stringify(family)} has no \`bytes\`: pass a Uint8Array of the decoded font file`);
+}
+
 function registerFont(renderer: PptxRenderer, face: PptxFontFace, fallback = false): number {
+  const bytes = fontFaceBytes(face);
   try {
     const register = fallback ? renderer.registerFallbackFont : renderer.registerFont;
-    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, face.bytes);
+    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, bytes);
   } catch (error) {
     throw toError(error);
   }

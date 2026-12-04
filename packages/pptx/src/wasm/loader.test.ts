@@ -1113,6 +1113,20 @@ test('zero registered fonts render every slide with text and shapes', () => {
   } finally { source.dispose(); }
 });
 
+test('a font face without bytes is refused by name, not inside the wasm binding', () => {
+  const face = { family: 'Liberation Sans' } as unknown as { family: string; bytes: Uint8Array };
+  const message = 'font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file';
+  expect(() => openPresentation(fixture, { fonts: [face] })).toThrow(message);
+  expect(() => openPresentation(fixture, { fallbackFonts: [face] })).toThrow(message);
+  expect(() => handle.registerFont(face)).toThrow(message);
+});
+
+test('a font face carrying a non-byte payload is named instead of reaching the wasm binding', () => {
+  const face = { family: 'Liberation Sans', bytes: { length: 4 } } as unknown as { family: string; bytes: Uint8Array };
+  expect(() => openPresentation(fixture, { fonts: [face] }))
+    .toThrow('font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file');
+});
+
 test('Selawik mixed scripts draw through coverage and CJK fallbacks without missing glyphs', async () => {
   const provider = createFontProvider();
   const selawik = new Uint8Array(await provider.resolve('Segoe UI', false, false)!());
