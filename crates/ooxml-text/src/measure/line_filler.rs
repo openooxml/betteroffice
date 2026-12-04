@@ -896,8 +896,9 @@ impl Filler<'_> {
                         }
                     }
                 }
-                PreparedRun::LineBreak | PreparedRun::Hidden { .. } => {}
-                PreparedRun::Field(_)
+                PreparedRun::Hidden { .. } => {}
+                PreparedRun::LineBreak
+                | PreparedRun::Field(_)
                 | PreparedRun::Tab(_)
                 | PreparedRun::InlineImage(_)
                 | PreparedRun::OwnLineImage(_)

@@ -741,6 +741,20 @@ fn field_on_line_keeps_tall_plain_space_metrics() {
 }
 
 #[test]
+fn soft_break_keeps_tall_plain_space_metrics_on_the_line_it_ends() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "text", "text": " ", "fontSize": 20.0 },
+        { "kind": "lineBreak" },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 0), (3, 0, 3, 1)]);
+    assert_tall_line_metrics(&result["lines"][0]);
+    assert_visible_line_metrics(&result["lines"][1]);
+}
+
+#[test]
 fn whitespace_only_line_keeps_its_tall_plain_space_metrics() {
     let runs = json!([
         { "kind": "text", "text": " " },
