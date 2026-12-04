@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { FORMATS, aggregateReport, corpusSummary, isOfficeReferenceVersion, renderSection } from './readme.mjs';
+import { FORMATS, aggregateReport, corpusSummary, isOfficeReferenceVersion, renderSection, workflowRun } from './readme.mjs';
 import { privateMode } from './private-step.mjs';
 import { validatePlan as validateFidelityPlan } from './plan.mjs';
 import { validateComparison } from './results.mjs';
@@ -269,6 +269,7 @@ export async function mergeFromPaths({
   requireTiming = false,
   coveragePath = null,
   requireCoverage = false,
+  run,
 }) {
   const planBytes = await readFile(planPath);
   const plan = normalizePlan(JSON.parse(planBytes));
@@ -327,7 +328,7 @@ export async function mergeFromPaths({
   const rows = coverage(report);
   if (coveragePath) await writeFile(coveragePath, coverageMarkdown(rows));
   if (requireCoverage) assertCoverage(rows);
-  const section = renderSection(report, { privateCorpus: privateRun });
+  const section = renderSection(report, { privateCorpus: privateRun, ...run });
   const aggregate = { ...aggregateReport(report), run_kind: report.run_kind };
   const failures = { schema_version: 1, commit: report.commit, clusters: failureClusters(report) };
   await emptyOutput(output);
@@ -365,5 +366,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     requireTiming: process.env.QUALITY_REQUIRE_TIMING === 'true',
     coveragePath: process.env.QUALITY_COVERAGE ? resolve(process.env.QUALITY_COVERAGE) : null,
     requireCoverage: process.env.QUALITY_REQUIRE_COVERAGE === 'true',
+    run: privateMode() && process.env.QUALITY_RUN_DATE
+      ? { ...workflowRun(process.env), date: process.env.QUALITY_RUN_DATE } : undefined,
   });
 }

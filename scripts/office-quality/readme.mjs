@@ -33,7 +33,7 @@ const CHECKS = {
   fontCopy: [(value) => FONT_COPIES.includes(value), `one of: ${FONT_COPIES.join(', ')}`],
   fontSource: [(value) => typeof value === 'string' && FONT_SOURCE.test(value), 'a font source of @betteroffice/fonts releases'],
   runKind: [(value) => RUN_KINDS.includes(value), `one of: ${RUN_KINDS.join(', ')}`],
-  commit: [(value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value), 'a full commit SHA'],
+  commit: [(value) => typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/.test(value), 'a full commit SHA'],
   version: [(value) => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value), 'a release version'],
   officeReference: [isOfficeReferenceVersion, 'an Office version'],
   libreoffice: [(value) => value === null || (typeof value === 'string' && /^\d+(?:\.\d+){2,3}$/.test(value)), 'a LibreOffice version or null'],
@@ -74,17 +74,17 @@ export const CHART_URL = 'https://betteroffice.dev/api/charts/benchmarks.svg';
 
 const link = (text, href) => `<a href="${href}">${text}</a>`;
 
+export function reportComparison(sample, channel, revision) {
+  const results = sample.comparisons.filter((result) => result.channel === channel &&
+    (channel === 'commit' ? result.renderer_source_commit : result.version) === revision);
+  if (results.length > 1) throw new Error('Duplicate sample/channel comparison');
+  return results[0];
+}
+
 function score(samples, channel, revision) {
   const scores = [];
   for (const sample of samples) {
-    const results = sample.comparisons.filter(
-      (result) =>
-        result.channel === channel &&
-        (channel === 'commit' ? result.renderer_source_commit : result.version) ===
-          revision
-    );
-    if (results.length > 1) throw new Error('Duplicate sample/channel comparison');
-    const result = results[0];
+    const result = reportComparison(sample, channel, revision);
     if (!result) continue;
     if (result.status === 'failed') {
       if (
@@ -314,7 +314,9 @@ export function chart(headline, perf = []) {
   );
 }
 
-export function renderSection(report, { privateCorpus = false, date = new Date().toISOString().slice(0, 10) } = {}) {
+export function renderSection(report, {
+  privateCorpus = false, date = new Date().toISOString().slice(0, 10), runUrl, runAttempt,
+} = {}) {
   if (!/^[a-f0-9]{40}$/.test(report.commit))
     throw new Error('Expected a full commit SHA');
   if (privateCorpus && !isDate(date))
@@ -437,7 +439,7 @@ export function renderSection(report, { privateCorpus = false, date = new Date()
     timing: privateCorpus ? timingNote(sequential, report.versions, short) : '',
   };
   const generated = privateCorpus
-    ? largeGenerated(Object.fromEntries(FORMATS.map((format) => [format, formatSamples(format).length])), commitLink, date)
+    ? largeGenerated(Object.fromEntries(FORMATS.map((format) => [format, formatSamples(format).length])), commitLink, date, runUrl, runAttempt)
     : '; per-document results are on the [benchmarks site](https://benchmarks.betteroffice.dev)';
   const lead = [notes.corpus, privateCorpus ? '' : chart(headline, perf)].filter(Boolean).join('\n\n');
   const reference = (format) => privateCorpus ? referenceNote(format, report.reference_versions?.[format]) : '';
@@ -474,9 +476,14 @@ function referenceNote(format, versions) {
   return versions.length ? note(`Reference: ${OFFICE_APPS[format]} ${versions.join(', ')}`) : '';
 }
 
-function largeGenerated(documents, commitLink, date) {
+function largeGenerated(documents, commitLink, date, runUrl, runAttempt) {
   const counts = FORMATS.map((format) => `${count(documents[format])} ${format.toUpperCase()}`);
-  return ` from ${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} documents at ${commitLink} on ${date}; aggregates only; documents are not public`;
+  const from = ` from ${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} documents`;
+  if (runAttempt !== undefined) {
+    const url = runAttemptUrl(runUrl, runAttempt);
+    return `${from} measured at commit ${commitLink} by [run ${runUrl.split('/').at(-1)}](${url}) on ${date}; documents are not public`;
+  }
+  return `${from} at ${commitLink} on ${date}; aggregates only; documents are not public`;
 }
 
 function layout({ large, generated, lead, docx, pptx, xlsx }) {
@@ -598,6 +605,7 @@ const LARGE_SET = {
   run_kind: CHECKS.runKind[0],
   run_date: isDate,
   run_url: (value) => typeof value === 'string' && isRunUrl(value),
+  run_attempt: isRunAttempt,
   formats: Object.fromEntries(FORMATS.map((format) => [format, FORMAT_SUMMARY])),
 };
 
@@ -620,7 +628,7 @@ function checkSummaryValue(value, shape, field) {
 }
 
 export function renderLargeSection(aggregate, {
-  date = aggregate?.run_date, runUrl = aggregate?.run_url, timingSampleSize, missingReference,
+  date = aggregate?.run_date, runUrl = aggregate?.run_url, runAttempt = aggregate?.run_attempt, timingSampleSize, missingReference,
 } = {}) {
   if (aggregate?.schema_version !== 1 || !FORMATS.every((format) => aggregate.formats?.[format]))
     throw new Error('The large set block is written only from an aggregate.json of schema version 1');
@@ -694,14 +702,14 @@ export function renderLargeSection(aggregate, {
   const xlsx = table('xlsx');
   const section = layout({
     large: true,
-    generated: largeGenerated(Object.fromEntries(FORMATS.map((format) => [format, formats[format].samples])), commitLink, date),
+    generated: largeGenerated(Object.fromEntries(FORMATS.map((format) => [format, formats[format].samples])), commitLink, date, runUrl, runAttempt),
     lead: corpusNote(Object.fromEntries(FORMATS.filter((format) => formats[format].corpus).map((format) => [format, formats[format].corpus]))),
     docx,
     pptx,
     xlsx: `${xlsx}${note(recalcText)}${note(timingNote(sequential, versions, short,
       (format) => (formats[format].timing.sample_size === undefined ? '--timing-sample-size' : `${format} timing.sample_size`)))}`,
   });
-  return runUrl === undefined ? section : withRunBadge(section, runUrl, date);
+  return runUrl === undefined || runAttempt !== undefined ? section : withRunBadge(section, runUrl, date);
 }
 
 export function aggregateReport(report) {
@@ -820,6 +828,21 @@ function isRunUrl(runUrl) {
     !url.username && !url.password && !url.search && !url.hash && RUN_PATH.test(url.pathname);
 }
 
+function isRunAttempt(value) {
+  return typeof value === 'string' && value.length > 0 && !/\D/.test(value);
+}
+
+export function runAttemptUrl(runUrl, runAttempt) {
+  if (typeof runUrl !== 'string' || !isRunUrl(runUrl)) throw new Error('Invalid run URL');
+  if (!isRunAttempt(runAttempt)) throw new Error('Invalid run attempt');
+  return `${runUrl}/attempts/${runAttempt}`;
+}
+
+export function workflowRun(environment) {
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = environment;
+  return { runUrl: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`, runAttempt: GITHUB_RUN_ATTEMPT };
+}
+
 const isBadgeUrl = (text) => {
   try {
     const url = new URL(text.replaceAll('&amp;', '&'), 'https://invalid.');
@@ -843,7 +866,7 @@ export function withRunBadge(section, runUrl, date = new Date().toISOString().sl
   return `${section.slice(0, at)}\n\n${badge}${section.slice(at)}`;
 }
 
-const USAGE = 'usage: readme.mjs --section section.md [README.md] | readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [README.md]; each also takes [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>]';
+const USAGE = 'usage: readme.mjs --section section.md [README.md] | readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [--run-attempt N] [README.md]; each also takes [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>]';
 
 async function readText(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`${path} must be a regular file`);
@@ -859,12 +882,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     options: {
       section: { type: 'string' }, as: { type: 'string' }, date: { type: 'string' },
       'timing-sample-size': { type: 'string' }, 'missing-reference': { type: 'string' }, 'run-url': { type: 'string' },
+      'run-attempt': { type: 'string' },
     },
   });
   const sectionRun = values.section !== undefined;
   const counts = ['timing-sample-size', 'missing-reference'].filter((name) => values[name] !== undefined);
   if (values.as === 'public') throw new Error('the public block is written only by --section');
-  if ((values.as !== undefined && values.as !== 'large') || (sectionRun && (values.as !== undefined || counts.length || positionals.length > 1)) ||
+  if ((values.as !== undefined && values.as !== 'large') || (sectionRun && (values.as !== undefined || values['run-attempt'] !== undefined || counts.length || positionals.length > 1)) ||
       (!sectionRun && (!positionals.length || positionals.length > 2)))
     throw new Error(USAGE);
   if (!sectionRun && values.as === undefined) throw new Error('the positional command requires --as large');
@@ -895,11 +919,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const aggregate = JSON.parse(await readText(positionals[0]));
     const date = values.date ?? aggregate?.run_date;
     const runUrl = values['run-url'] ?? aggregate?.run_url;
+    const runAttempt = values['run-attempt'] ?? aggregate?.run_attempt;
     if (QUALITY_LARGE_SET_SUMMARY) {
       summary = { ...aggregate, run_date: date };
       if (runUrl !== undefined) summary.run_url = runUrl;
+      if (runAttempt !== undefined) summary.run_attempt = runAttempt;
       section = renderLargeSection(summary);
-    } else section = renderLargeSection(aggregate, { date, runUrl, timingSampleSize, missingReference });
+    } else section = renderLargeSection(aggregate, { date, runUrl, runAttempt, timingSampleSize, missingReference });
   }
   const updated = updateReadme(readme, section);
   await writeFile(readmePath, updated);

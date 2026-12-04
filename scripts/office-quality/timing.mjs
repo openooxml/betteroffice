@@ -86,6 +86,8 @@ function validateChannel(result) {
 }
 
 const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+export const completedTiming = (sample) => CHANNELS.every((channel) => sample.timings[channel].status === 'ok');
+export const documentMeanMs = (sample, channel) => mean(sample.timings[channel].elapsed_ms);
 const median = (values) => {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = sorted.length >> 1;
@@ -118,21 +120,21 @@ export function pairedRatio(ours, theirs, seed) {
 }
 
 export function summarizeTiming(format, samples) {
-  const common = samples.filter((sample) => CHANNELS.every((channel) => sample.timings[channel].status === 'ok'));
-  const perDocument = (channel, statistic) => common.map((sample) => statistic(sample.timings[channel].elapsed_ms));
+  const common = samples.filter(completedTiming);
+  const medians = (channel) => common.map((sample) => median(sample.timings[channel].elapsed_ms));
   const channels = Object.fromEntries(CHANNELS.map((channel) => {
     const rounds = Array.from({ length: ROUNDS }, (_, round) =>
       common.length ? mean(common.map((sample) => sample.timings[channel].elapsed_ms[round])) : null);
     const finite = rounds.filter((value) => value !== null);
     return [channel, {
       successful: samples.filter((sample) => sample.timings[channel].status === 'ok').length,
-      mean_ms: common.length ? mean(perDocument(channel, mean)) : null,
-      median_ms: common.length ? median(perDocument(channel, median)) : null,
+      mean_ms: common.length ? mean(common.map((sample) => documentMeanMs(sample, channel))) : null,
+      median_ms: common.length ? median(medians(channel)) : null,
       round_means_ms: rounds,
       round_spread: finite.length ? (Math.max(...finite) - Math.min(...finite)) / mean(finite) : null,
     }];
   }));
-  const ratio = (channel) => pairedRatio(perDocument(channel, median), perDocument('libreoffice', median), `${SEED}\0${format}\0${channel}`);
+  const ratio = (channel) => pairedRatio(medians(channel), medians('libreoffice'), `${SEED}\0${format}\0${channel}`);
   return { format, total: samples.length, common: common.length,
     notes_not_converged: common.filter((sample) => sample.notes_not_converged === true).length, channels,
     ratio_to_libreoffice: { published: ratio('published'), commit: ratio('commit') } };
