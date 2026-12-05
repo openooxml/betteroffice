@@ -16055,6 +16055,104 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         );
     }
 
+    fn has_kept_range_rect_pages(engine: &EngineSession) -> bool {
+        let display = engine.display.borrow();
+        let cache = display.range_rect_pages.borrow();
+        format!("{cache:?}").contains("KeptRangePage {")
+    }
+
+    fn prime_range_rect_pages(engine: &EngineSession) {
+        let rects = engine
+            .display_range_rects_batch("body", "", &[(0, 100)])
+            .unwrap();
+        assert!(!rects[0].is_empty());
+        assert!(has_kept_range_rect_pages(engine));
+    }
+
+    #[test]
+    fn range_rect_pages_clear_when_display_pages_are_released() {
+        let (engine, extras) = paged_filler_engine(9790, 0);
+        engine.build_display_list_frame(&extras, 0).unwrap();
+        prime_range_rect_pages(&engine);
+        let page_count = engine.with_display_list(|list| list.pages.len()).unwrap();
+        let pages: Vec<_> = (0..page_count).collect();
+        let epoch = engine.display.borrow().binary_frame_epoch;
+
+        let released = engine.release_display_pages_frame(&pages, epoch).unwrap();
+        assert!(!released.is_empty());
+        assert_eq!(
+            engine.with_display_list(|list| list.pages.iter().all(|page| page.unbuilt)),
+            Some(true)
+        );
+        assert!(!has_kept_range_rect_pages(&engine));
+    }
+
+    #[test]
+    fn range_rect_pages_clear_when_json_replaces_the_display_list() {
+        let (engine, extras) = paged_filler_engine(9791, 0);
+        engine.build_display_list_frame(&extras, 0).unwrap();
+        prime_range_rect_pages(&engine);
+
+        engine
+            .build_display_list_json(r#"{"layout":{"pages":[]}}"#)
+            .unwrap();
+        assert_eq!(engine.with_display_list(|list| list.pages.len()), Some(0));
+        assert!(!has_kept_range_rect_pages(&engine));
+    }
+
+    #[test]
+    fn range_rect_pages_clear_after_full_display_frame_rebuild() {
+        let (engine, extras) = paged_filler_engine(9792, 0);
+        engine.build_display_list_frame(&extras, 0).unwrap();
+        prime_range_rect_pages(&engine);
+        let epoch = engine.display.borrow().binary_frame_epoch;
+        let mut extras: serde_json::Value = serde_json::from_str(&extras).unwrap();
+        extras["contractVersion"] = 1.into();
+
+        engine
+            .build_display_list_frame(&extras.to_string(), epoch)
+            .unwrap();
+        assert_eq!(
+            engine.with_display_list(|list| list.contract_version),
+            Some(Some(1))
+        );
+        assert!(!has_kept_range_rect_pages(&engine));
+    }
+
+    #[test]
+    fn range_rect_pages_clear_after_incremental_display_falls_back_to_rebuild() {
+        let (engine, extras) = paged_filler_engine(9793, 0);
+        engine.build_display_list_frame(&extras, 0).unwrap();
+        engine.pagination.borrow_mut().last_incremental = true;
+        engine.display.borrow_mut().resident_input = None;
+        prime_range_rect_pages(&engine);
+        let epoch = engine.display.borrow().binary_frame_epoch;
+
+        engine.build_display_list_frame(&extras, epoch).unwrap();
+        assert!(engine.display.borrow().resident_input.is_some());
+        assert!(!has_kept_range_rect_pages(&engine));
+    }
+
+    #[test]
+    fn range_rect_pages_clear_when_opening_another_docx() {
+        use crate::session::{EditSessionCore, Host};
+
+        let session = EditSessionCore::new(9794, Host::deterministic());
+        let first = docx_bytes("", "<w:p><w:r><w:t>First document</w:t></w:r></w:p>");
+        session.open_docx(&first, true, None, None).unwrap();
+        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
+        let engine = &session.engine;
+        engine
+            .layout_document_with_regions_json(&small_page_request(font))
+            .unwrap();
+        engine.build_display_list_frame("{}", 0).unwrap();
+        prime_range_rect_pages(engine);
+
+        let second = docx_bytes("", "<w:p><w:r><w:t>Second document</w:t></w:r></w:p>");
+        session.open_docx(&second, false, None, None).unwrap();
+        assert!(!has_kept_range_rect_pages(engine));
+    }
+
     #[test]
     fn resident_region_fast_path_restores_moved_extents_when_it_falls_back() {
         docx_layout::clear_measure_fonts();

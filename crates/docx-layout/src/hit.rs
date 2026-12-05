@@ -3890,6 +3890,113 @@ mod tests {
         );
     }
 
+    fn range_rect_bits(rects: &[RangeRect]) -> Vec<(usize, [u64; 4])> {
+        rects
+            .iter()
+            .map(|rect| {
+                (
+                    rect.page_index,
+                    [rect.x, rect.y, rect.width, rect.height].map(f64::to_bits),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn range_rect_pages_preserve_atom_signed_zero() {
+        let mut kept = RangeRectPages::default();
+        let before = page(serde_json::Value::Null, vec![image(-0.0, 100.0, Some(1))]);
+        let after = page(serde_json::Value::Null, vec![image(0.0, 100.0, Some(1))]);
+        let primed = kept.rects(&before.pages, &[(1, 2)]);
+        assert_eq!(primed[0][0].x.to_bits(), (-0.0_f64).to_bits());
+
+        let expected = fresh_page_rects(&after, 1, 2);
+        let actual = kept.rects(&after.pages, &[(1, 2)]);
+        assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+    }
+
+    #[test]
+    fn range_rect_pages_select_blank_shifted_down_from_i64_max() {
+        let mut blank = run(100.0, 100.0, 0.0, 1);
+        blank["text"] = "".into();
+        blank["docStart"] = i64::MAX.into();
+        blank["docEnd"] = i64::MAX.into();
+        let mut frame = page(serde_json::Value::Null, vec![blank]);
+        let mut kept = RangeRectPages::default();
+        let ranges = [(i64::MAX - 1, i64::MAX)];
+        assert!(kept.rects(&frame.pages, &ranges)[0].is_empty());
+        page_positions(&mut frame.pages[0], -1);
+
+        let expected = fresh_page_rects(&frame, ranges[0].0, ranges[0].1);
+        let actual = kept.rects(&frame.pages, &ranges);
+        assert_eq!(expected.len(), 1);
+        assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+    }
+
+    #[test]
+    fn range_rect_pages_build_stops_for_shifted_text_near_i64_max() {
+        let mut frame = page(
+            serde_json::Value::Null,
+            vec![run(100.0, 100.0, 60.0, i64::MAX - 5)],
+        );
+        let mut kept = RangeRectPages::default();
+        let primed = kept.rects(&frame.pages, &[(i64::MAX - 3, i64::MAX)]);
+        assert!(!primed[0].is_empty());
+        page_positions(&mut frame.pages[0], -10);
+        let Primitive::Text(text) = &mut frame.pages[0].primitives[0] else {
+            unreachable!()
+        };
+        text.text = "abcd😀e".into();
+
+        let (from, to) = (i64::MAX - 13, i64::MAX - 10);
+        let expected = fresh_page_rects(&frame, from, to);
+        let actual = kept.rects(&frame.pages, &[(from, to)]);
+        assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn range_rect_pages_refresh_end_when_both_span_lengths_overflow() {
+        let mut text = run(100.0, 100.0, 40.0, -2);
+        text["text"] = "a".into();
+        text["docEnd"] = (i64::MAX - 1).into();
+        let mut frame = page(serde_json::Value::Null, vec![text]);
+        let mut kept = RangeRectPages::default();
+        let ranges = [(-2, 0)];
+        assert!(!kept.rects(&frame.pages, &ranges)[0].is_empty());
+        let Primitive::Text(text) = &mut frame.pages[0].primitives[0] else {
+            unreachable!()
+        };
+        text.attrs.doc_end = Some(i64::MAX);
+
+        let expected = fresh_page_rects(&frame, ranges[0].0, ranges[0].1);
+        let actual = kept.rects(&frame.pages, &ranges);
+        assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+    }
+
+    #[test]
+    fn range_rect_pages_build_text_stops_once_for_overlapping_ranges() {
+        let mut frame = page(serde_json::Value::Null, vec![run(100.0, 100.0, 40.0, 1)]);
+        let mut kept = RangeRectPages::default();
+        assert!(!kept.rects(&frame.pages, &[(1, 6)])[0].is_empty());
+        page_positions(&mut frame.pages[0], 3);
+        let ranges = [(4, 7), (5, 8), (6, 9)];
+
+        CARET_STOPS_BUILD_COUNT.with(|count| count.set(0));
+        let fresh = RangeRectIndex::new(&frame.pages[0].primitives, 0);
+        let expected: Vec<_> = ranges
+            .iter()
+            .map(|&(from, to)| range_rect_bits(&fresh.rects(from, to)))
+            .collect();
+        assert_eq!(CARET_STOPS_BUILD_COUNT.with(std::cell::Cell::get), 1);
+
+        CARET_STOPS_BUILD_COUNT.with(|count| count.set(0));
+        let actual = kept.rects(&frame.pages, &ranges);
+        let actual: Vec<_> = actual.iter().map(|rects| range_rect_bits(rects)).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(CARET_STOPS_BUILD_COUNT.with(std::cell::Cell::get), 1);
+    }
+
     #[test]
     fn indexed_range_rects_answer_every_range_like_a_single_query() {
         let owned = |x: f64, baseline: f64, doc_start: i64, line_index: u64| {
