@@ -180,8 +180,8 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
         const ours = quantity(row.ours);
         const theirs = quantity(row.theirs);
         const better = lowerIsBetter(row.label) ? "lower" : "higher";
-        const fixed = better === "higher" && ours !== null && theirs !== null && ours <= 1 && theirs <= 1;
-        const full = fixed ? 1 : Math.max(ours ?? 0, theirs ?? 0);
+        const largest = Math.max(ours ?? 0, theirs ?? 0);
+        const full = better === "higher" && largest <= 1 ? 1 : largest;
         const share = (value: number | null) => (value === null ? null : full > 0 ? value / full : 0);
         return {
           format: f.format,
@@ -196,8 +196,10 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
 
 const shown = (row: TableRow) => row.label.replace(/ \(avg\)$/, "");
 
+type ChartCaption = { text: string; link?: { label: string; href: string } };
+
 // slim bar pairs; a down arrow after the label marks lower-is-better rows, explained once in the legend
-export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme): string | null {
+export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme, caption?: ChartCaption): string | null {
   const rows = tableRows(formats);
   if (rows.length === 0) return null;
   const c = PALETTE[theme];
@@ -234,6 +236,13 @@ export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme): str
     y += pitch;
   }
   body += `<text x="0" y="${y + 6}" font-size="11" fill="${c.dim}">Same scorer and Office references for both engines.</text>`;
+  if (caption) {
+    y += 16;
+    const link = caption.link
+      ? ` · <a href="${esc(caption.link.href)}" text-decoration="underline">${esc(caption.link.label)}</a>`
+      : "";
+    body += `<text x="0" y="${y + 6}" font-size="10" fill="${c.dim}">${esc(caption.text)}${link}</text>`;
+  }
   return frame(width, y + 12, benchmarksHeadline(formats), body);
 }
 

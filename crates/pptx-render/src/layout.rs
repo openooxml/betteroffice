@@ -2792,6 +2792,7 @@ impl<'a> LayoutBuilder<'a> {
                     paint: None,
                     width: ((stroke.width * crop.2 * f64::from(rect.w)) as f32).max(1.0),
                     dashed: false,
+                    dash_style: None,
                     head_end: None,
                     tail_end: None,
                 }),
@@ -7335,18 +7336,37 @@ impl BentConnectorHit {
         else {
             return None;
         };
-        if !matches!(
+        let bent = matches!(
             geometry.as_str(),
             "bentConnector2" | "bentConnector3" | "bentConnector4" | "bentConnector5"
-        ) {
-            return None;
-        }
+        );
         let Some(stroke) = stroke
             .as_ref()
             .filter(|stroke| stroke.width.is_finite() && stroke.width > 0.0)
         else {
-            return Some(Self::default());
+            return bent.then(Self::default);
         };
+        let radius = f64::from(stroke.width) / 2.0;
+        if !bent {
+            if !matches!(
+                geometry.as_str(),
+                "line"
+                    | "straightConnector1"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+                    | "curvedConnector4"
+                    | "curvedConnector5"
+            ) || !((*w > 0.0 && *h == 0.0) || (*h > 0.0 && *w == 0.0))
+            {
+                return None;
+            }
+            let (x, y) = (f64::from(*x), f64::from(*y));
+            return Some(Self {
+                points: vec![(x, y), (x + f64::from(*w), y + f64::from(*h))],
+                tolerance: radius.max(3.0),
+                miter_radius: 0.0,
+            });
+        }
         let points = path
             .iter()
             .map(|command| match *command {
@@ -7358,7 +7378,6 @@ impl BentConnectorHit {
                 _ => unreachable!("bent connector paths contain only straight segments"),
             })
             .collect();
-        let radius = f64::from(stroke.width) / 2.0;
         Some(Self {
             points,
             tolerance: radius.max(3.0),
@@ -7734,7 +7753,23 @@ fn resolved_transform_value(
         flip_v: shape.flip_v,
         ..ShapeTransform::default()
     };
-    if shape.width > 0 && shape.height > 0 {
+    let zero_axis = (own.width > 0 && own.height == 0) || (own.width == 0 && own.height > 0);
+    if (own.width > 0 && own.height > 0)
+        || (zero_axis
+            && matches!(
+                shape.geometry.as_str(),
+                "line"
+                    | "straightConnector1"
+                    | "bentConnector2"
+                    | "bentConnector3"
+                    | "bentConnector4"
+                    | "bentConnector5"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+                    | "curvedConnector4"
+                    | "curvedConnector5"
+            ))
+    {
         return own;
     }
     let Some(inherited) = [original, layout, master]
@@ -7970,14 +8005,17 @@ fn stroke(outline: &ShapeOutline, theme: &Theme) -> Option<Stroke> {
         .filter(|width| width.is_finite() && *width >= 0.0)
         .map(|width| width as f32 / EMU_PER_CSS_PIXEL)
         .unwrap_or(1.0);
+    let dash_style = outline
+        .style
+        .as_deref()
+        .filter(|style| *style != "solid")
+        .map(str::to_owned);
     Some(Stroke {
         join: outline.join.clone(),
         color,
         width,
-        dashed: outline
-            .style
-            .as_deref()
-            .is_some_and(|style| style != "solid"),
+        dashed: dash_style.is_some(),
+        dash_style,
         paint,
         head_end: line_end(outline.head_end.as_ref(), width),
         tail_end: line_end(outline.tail_end.as_ref(), width),
@@ -12319,6 +12357,48 @@ mod tests {
     }
 
     #[test]
+    fn resized_connector_renders_with_its_zero_height() {
+        let session = DeckSession::open(
+            include_bytes!("../../pptx-edit/tests/fixtures/deck-schema-v2-connectors.pptx"),
+            8_015,
+        )
+        .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide = &snapshot.slides[0];
+        let connector = slide
+            .shapes
+            .iter()
+            .find(|shape| shape.source_id == 3)
+            .unwrap();
+        session
+            .resize_shape(
+                &EditCtx::local("test"),
+                &slide.id,
+                &connector.id,
+                762_000,
+                0,
+            )
+            .unwrap();
+        let rendered = renderer()
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap();
+        let size = rendered
+            .display_list
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                Primitive::Shape {
+                    shape_id: Some(id),
+                    w,
+                    h,
+                    ..
+                } if id == &connector.id => Some((*w, *h)),
+                _ => None,
+            });
+        assert_eq!(size, Some((80.0, 0.0)));
+    }
+
+    #[test]
     fn hit_testing_a_rotated_bent_connector_follows_its_painted_detour() {
         let session = DeckSession::open(FIXTURE, 8_015).unwrap();
         let slide_id = session.slide_ids().unwrap().remove(0);
@@ -12431,6 +12511,55 @@ mod tests {
             .layout_slide(&PptxPackage::default(), &snapshot, 0)
             .unwrap();
         assert_eq!(beveled.hit_test(117.0, 158.0), None);
+    }
+
+    #[test]
+    fn hit_testing_zero_axis_lines_uses_stroke_tolerance() {
+        let session = DeckSession::open(FIXTURE, 8_015).unwrap();
+        let slide_id = session.slide_ids().unwrap().remove(0);
+        let add_line = |x, y| {
+            session
+                .add_line(
+                    &EditCtx::local("test"),
+                    &slide_id,
+                    &pptx_edit::LineDraft {
+                        name: "Line".to_owned(),
+                        from: pptx_edit::ShapePoint {
+                            x: 952_500,
+                            y: 952_500,
+                        },
+                        to: pptx_edit::ShapePoint { x, y },
+                        geometry: Some("line".to_owned()),
+                        stroke: Some(pptx_edit::ShapeStroke {
+                            width_pt: Some(1.5),
+                            ..Default::default()
+                        }),
+                    },
+                )
+                .unwrap()
+                .shape_id
+        };
+        let horizontal = add_line(1_905_000, 952_500);
+        let vertical = add_line(952_500, 1_905_000);
+        let mut snapshot = session.snapshot().unwrap();
+        snapshot.slides[0]
+            .shapes
+            .retain(|shape| shape.id == horizontal || shape.id == vertical);
+
+        let rendered = SlideRenderer::new()
+            .layout_slide(&PptxPackage::default(), &snapshot, 0)
+            .unwrap();
+        assert_eq!(
+            rendered.hit_test(150.0, 102.0),
+            Some(HitTestResult::Shape {
+                shape_id: horizontal,
+            })
+        );
+        assert_eq!(rendered.hit_test(150.0, 104.0), None);
+        assert_eq!(
+            rendered.hit_test(102.0, 150.0),
+            Some(HitTestResult::Shape { shape_id: vertical })
+        );
     }
 
     #[test]

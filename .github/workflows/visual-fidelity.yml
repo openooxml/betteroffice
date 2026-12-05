@@ -29,7 +29,7 @@ on:
         required: false
         type: string
       private_corpus:
-        description: Private corpus run; logs, artifacts and caches carry no per-document data
+        description: Private corpus run with aggregate and numbered results
         default: false
         required: false
         type: boolean
@@ -40,6 +40,11 @@ on:
         type: boolean
       publish_readme:
         description: "Private corpus run: commit this run's aggregate-only section to the README"
+        default: false
+        required: false
+        type: boolean
+      large_chart:
+        description: Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.
         default: false
         required: false
         type: boolean
@@ -147,7 +152,7 @@ jobs:
           echo "::error::publish_readme is for private corpus runs that are not report-only"
           exit 1
 
-      - name: Keep private runs aggregate-only
+      - name: Refuse private sample lists, custom origins and render publishing
         if: inputs.private_corpus
         env:
           SAMPLES_GIVEN: ${{ inputs.samples != '' }}
@@ -172,13 +177,13 @@ jobs:
         env:
           MAX_PARALLEL: ${{ inputs.max_parallel }}
           QUALITY_SAMPLES: ${{ inputs.samples }}
-          QUALITY_COLLECTION: ${{ inputs.collection }}
           QUALITY_OUTPUT: ${{ runner.temp }}/fidelity-plan
           PRIVATE_R2_ENDPOINT: ${{ secrets.PRIVATE_R2_ENDPOINT }}
           PRIVATE_R2_READ_KEY_ID: ${{ secrets.PRIVATE_R2_READ_KEY_ID }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
         run: |
-          node scripts/office-quality/private-step.mjs plan -- node scripts/office-quality/plan.mjs
+          collection=$(jq -r '.inputs | .collection // "office-quality"' "$GITHUB_EVENT_PATH")
+          QUALITY_COLLECTION="$collection" node scripts/office-quality/private-step.mjs plan -- node scripts/office-quality/plan.mjs
           node --input-type=module - <<'JS'
           import { appendFile, readFile } from 'node:fs/promises';
           import { docxShards } from './scripts/office-quality/docx-benchmark.mjs';
@@ -245,12 +250,12 @@ jobs:
           PRIVATE_R2_WRITE_SECRET: ${{ secrets.PRIVATE_R2_WRITE_SECRET }}
         run: |
           cd "$RUNNER_TEMP/fidelity-plan"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity-plan plan.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity-plan plan.json
 
       - name: Keep the private logs
         if: always() && inputs.private_corpus
         env: *private-write
-        run: cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-prepare private-logs
+        run: cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-prepare private-logs
 
   libreoffice-archive:
     if: github.ref == 'refs/heads/main'
@@ -343,7 +348,7 @@ jobs:
           PRIVATE_R2_ENDPOINT: ${{ secrets.PRIVATE_R2_ENDPOINT }}
           PRIVATE_R2_READ_KEY_ID: ${{ secrets.PRIVATE_R2_READ_KEY_ID }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
 
       - name: Restore fidelity asset cache
         id: fidelity-cache
@@ -483,12 +488,12 @@ jobs:
         env: *private-write
         run: |
           cd "$GITHUB_WORKSPACE/.source/office-quality/ci"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity-report-${{ matrix.format }}-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity-report-${{ matrix.format }}-${{ matrix.shard }} report.json
 
       - name: Keep the private logs
         if: always() && inputs.private_corpus
         env: *private-write
-        run: cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-measure-${{ matrix.format }}-${{ matrix.shard }} private-logs
+        run: cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-measure-${{ matrix.format }}-${{ matrix.shard }} private-logs
 
   native-build:
     needs: prepare
@@ -680,7 +685,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -866,7 +871,7 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/docx-benchmark"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put docx-benchmark-report-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put docx-benchmark-report-${{ matrix.shard }} report.json
 
       - name: Keep the diagnostics and logs in the private bucket
         if: always() && inputs.private_corpus
@@ -874,9 +879,9 @@ jobs:
         run: |
           shopt -s nullglob
           if cd "$RUNNER_TEMP/docx-benchmark" 2>/dev/null; then
-            node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional docx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing/* ./*/libreoffice/* ./*/lo-comparison/score.json
+            node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-diagnostics -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional docx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing/* ./*/libreoffice/* ./*/lo-comparison/score.json
           fi
-          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-docx-benchmark-${{ matrix.shard }} private-logs
+          cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-docx-benchmark-${{ matrix.shard }} private-logs
 
       - name: Compare the wall time with the planned work
         if: always()
@@ -976,7 +981,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: xlsx-native-published
@@ -1036,7 +1041,7 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/xlsx-benchmark"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put xlsx-benchmark-report-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put xlsx-benchmark-report-${{ matrix.shard }} report.json
 
       - name: Keep the diagnostics and logs in the private bucket
         if: always() && inputs.private_corpus
@@ -1044,9 +1049,9 @@ jobs:
         run: |
           shopt -s nullglob
           if cd "$RUNNER_TEMP/xlsx-benchmark" 2>/dev/null; then
-            node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional xlsx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing
+            node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-diagnostics -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional xlsx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing
           fi
-          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-xlsx-benchmark-${{ matrix.shard }} private-logs
+          cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-xlsx-benchmark-${{ matrix.shard }} private-logs
 
       - name: Compare the wall time with the planned work
         if: always()
@@ -1146,7 +1151,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: pptx-native-published
@@ -1214,7 +1219,7 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/pptx-benchmark"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put pptx-benchmark-report-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put pptx-benchmark-report-${{ matrix.shard }} report.json
 
       - name: Keep the diagnostics and logs in the private bucket
         if: always() && inputs.private_corpus
@@ -1222,9 +1227,9 @@ jobs:
         run: |
           shopt -s nullglob
           if cd "$RUNNER_TEMP/pptx-benchmark" 2>/dev/null; then
-            node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional pptx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing/* ./*/libreoffice/* ./*/lo-comparison/score.json
+            node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-diagnostics -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional pptx-benchmark-diagnostics-${{ matrix.shard }} report.json ./*/timing/* ./*/libreoffice/* ./*/lo-comparison/score.json
           fi
-          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-pptx-benchmark-${{ matrix.shard }} private-logs
+          cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-pptx-benchmark-${{ matrix.shard }} private-logs
 
       - name: Compare the wall time with the planned work
         if: always()
@@ -1271,7 +1276,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "24"
@@ -1328,7 +1333,7 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/xlsx-fidelity"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put xlsx-fidelity-report-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put xlsx-fidelity-report-${{ matrix.shard }} report.json
 
       - name: Keep the diagnostics and logs in the private bucket
         if: always() && inputs.private_corpus
@@ -1336,9 +1341,9 @@ jobs:
         run: |
           shopt -s nullglob
           if cd "$RUNNER_TEMP/xlsx-fidelity" 2>/dev/null; then
-            node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional xlsx-fidelity-diagnostics-${{ matrix.shard }} report.json ./*/libreoffice ./*/lo-comparison/score.json
+            node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-diagnostics -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional xlsx-fidelity-diagnostics-${{ matrix.shard }} report.json ./*/libreoffice ./*/lo-comparison/score.json
           fi
-          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-xlsx-fidelity-${{ matrix.shard }} private-logs
+          cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-xlsx-fidelity-${{ matrix.shard }} private-logs
 
       - name: Compare the wall time with the planned work
         if: always()
@@ -1434,7 +1439,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: roundtrip-native-${{ matrix.format }}-published
@@ -1501,7 +1506,7 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/roundtrip"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put roundtrip-report-${{ matrix.format }}-${{ matrix.shard }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put roundtrip-report-${{ matrix.format }}-${{ matrix.shard }} report.json
 
       - name: Keep the diagnostics and logs in the private bucket
         if: always() && inputs.private_corpus
@@ -1509,9 +1514,9 @@ jobs:
         run: |
           shopt -s nullglob
           if cd "$RUNNER_TEMP/roundtrip" 2>/dev/null; then
-            node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional roundtrip-diagnostics-${{ matrix.format }}-${{ matrix.shard }} report.json ./*/probe.json ./*/published/* ./*/commit/* ./*/libreoffice/source.* ./*/libreoffice/*.json ./*/libreoffice/*.log
+            node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-diagnostics -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional roundtrip-diagnostics-${{ matrix.format }}-${{ matrix.shard }} report.json ./*/probe.json ./*/published/* ./*/commit/* ./*/libreoffice/source.* ./*/libreoffice/*.json ./*/libreoffice/*.log
           fi
-          cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-roundtrip-${{ matrix.format }}-${{ matrix.shard }} private-logs
+          cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-roundtrip-${{ matrix.format }}-${{ matrix.shard }} private-logs
 
   roundtrip-b:
     needs: [prepare, roundtrip-build, libreoffice-archive]
@@ -1560,7 +1565,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1619,12 +1624,12 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/timing"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put timing-report-${{ matrix.format }} report.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put timing-report-${{ matrix.format }} report.json
 
       - name: Keep the private logs
         if: always() && inputs.private_corpus
         env: *private-write
-        run: cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-timing-${{ matrix.format }} private-logs
+        run: cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-timing-${{ matrix.format }} private-logs
 
   publish:
     needs: [prepare, measure, docx-benchmark, xlsx-benchmark, pptx-benchmark, xlsx-fidelity, roundtrip-a, roundtrip-b, timing]
@@ -1664,7 +1669,7 @@ jobs:
       - name: Fetch the plan from the private bucket
         if: inputs.private_corpus
         env: *private-read
-        run: node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
+        run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.private_corpus }}
@@ -1714,13 +1719,13 @@ jobs:
         run: |
           store=scripts/office-quality/private-store.mjs
           parts="$RUNNER_TEMP/fidelity-parts"
-          node "$store" get 'visual-fidelity-report-*' "$parts"
-          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'docx') }}; then node "$store" get 'docx-benchmark-report-*' "$parts"; fi
-          if ${{ needs.prepare.outputs.xlsx-shards != '[]' }}; then node "$store" get 'xlsx-benchmark-report-*' "$parts"; fi
-          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'pptx') }}; then node "$store" get 'pptx-benchmark-report-*' "$parts"; fi
-          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'xlsx') }}; then node "$store" get 'xlsx-fidelity-report-*' "$parts"; fi
-          node "$store" get 'roundtrip-report-*' "$parts"
-          if ${{ needs.prepare.outputs.timing-formats != '[]' }}; then node "$store" get 'timing-report-*' "$parts"; fi
+          node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'visual-fidelity-report-*' "$parts"
+          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'docx') }}; then node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'docx-benchmark-report-*' "$parts"; fi
+          if ${{ needs.prepare.outputs.xlsx-shards != '[]' }}; then node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'xlsx-benchmark-report-*' "$parts"; fi
+          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'pptx') }}; then node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'pptx-benchmark-report-*' "$parts"; fi
+          if ${{ contains(fromJSON(needs.prepare.outputs.formats), 'xlsx') }}; then node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'xlsx-fidelity-report-*' "$parts"; fi
+          node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'roundtrip-report-*' "$parts"
+          if ${{ needs.prepare.outputs.timing-formats != '[]' }}; then node scripts/office-quality/private-step.mjs fetch-reports -- node "$store" get 'timing-report-*' "$parts"; fi
 
       - name: Reconcile the format reports
         env:
@@ -1734,6 +1739,7 @@ jobs:
           QUALITY_REQUIRE_XLSX_FIDELITY: 'true'
           QUALITY_REQUIRE_ROUNDTRIP: 'true'
           QUALITY_REQUIRE_TIMING: ${{ inputs.private_corpus }}
+          QUALITY_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
           QUALITY_COVERAGE: ${{ runner.temp }}/coverage.md
           QUALITY_REQUIRE_COVERAGE: 'true'
         run: node scripts/office-quality/private-step.mjs merge -- node scripts/office-quality/merge.mjs
@@ -1771,12 +1777,44 @@ jobs:
         env: *private-write
         run: |
           cd "$RUNNER_TEMP/fidelity-report"
-          node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity report.json section.md aggregate.json failures.json
+          node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-report -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put visual-fidelity report.json section.md aggregate.json failures.json
+
+      - name: Number per-document results
+        id: numbered
+        if: inputs.private_corpus
+        continue-on-error: true
+        env:
+          BENCHMARK_NUMBERING_KEY: ${{ secrets.BENCHMARK_NUMBERING_KEY }}
+          PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
+          QUALITY_REPORT: ${{ runner.temp }}/fidelity-report/report.json
+          QUALITY_AGGREGATE: ${{ runner.temp }}/fidelity-report/aggregate.json
+          QUALITY_OUTPUT: ${{ runner.temp }}/fidelity-numbered
+        run: node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs
+
+      - name: Summarise numbered DOCX results
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
+        run: if [ -f "$RUNNER_TEMP/fidelity-numbered/docx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/docx.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Summarise numbered PPTX results
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
+        run: if [ -f "$RUNNER_TEMP/fidelity-numbered/pptx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/pptx.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Summarise numbered XLSX results
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
+        run: if [ -f "$RUNNER_TEMP/fidelity-numbered/xlsx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/xlsx.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - if: inputs.private_corpus && steps.numbered.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: visual-fidelity-numbered
+          path: ${{ runner.temp }}/fidelity-numbered/numbered.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Keep the private logs
         if: always() && inputs.private_corpus
         env: *private-write
-        run: cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-publish private-logs
+        run: cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-publish private-logs
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: inputs.publish_renders && inputs.corpus_origin == '' && !inputs.private_corpus && github.repository == 'openooxml/betteroffice'
@@ -1808,7 +1846,14 @@ jobs:
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
-        run: node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --date "${{ needs.prepare.outputs.run-date }}" README.md
+          QUALITY_LARGE_CHART: ${{ inputs.large_chart }}
+          BENCHMARK_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
+        run: |
+          chart=()
+          if [[ "$QUALITY_LARGE_CHART" == true ]]; then
+            chart+=(--large-chart)
+          fi
+          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "${chart[@]}" README.md
 
       - name: Detect a changed report
         id: changed
@@ -1866,3 +1911,9 @@ jobs:
           else
             git push origin "HEAD:refs/heads/$TARGET_BRANCH"
           fi
+
+      - name: Report a numbering failure
+        if: always() && inputs.private_corpus && steps.numbered.outcome == 'failure'
+        run: |
+          echo 'numbered rows failed'
+          exit 1

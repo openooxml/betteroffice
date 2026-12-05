@@ -64,6 +64,12 @@ class Stroke:
     def color(self) -> str | None: ...
     @property
     def width_pt(self) -> float | None: ...
+    @property
+    def dash(self) -> str | None: ...
+    @property
+    def head_end(self) -> dict[str, str] | None: ...
+    @property
+    def tail_end(self) -> dict[str, str] | None: ...
 
 @final
 class TextRun:
@@ -505,6 +511,22 @@ class Presentation:
         fill: str | None = ...,
         name: str | None = ...,
     ) -> ShapeEdit: ...
+    def add_line(
+        self,
+        slide: int | str,
+        *,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        geometry: str | None = ...,
+        name: str | None = ...,
+        color: str | None = ...,
+        width_pt: float | None = ...,
+        dash: str | None = ...,
+        head_end: dict[str, Any] | None = ...,
+        tail_end: dict[str, Any] | None = ...,
+    ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None
     ) -> FillEdit: ...
@@ -515,6 +537,9 @@ class Presentation:
         *,
         color: str | None = ...,
         width_pt: float | None = ...,
+        dash: str | None = ...,
+        head_end: dict[str, Any] | None = ...,
+        tail_end: dict[str, Any] | None = ...,
     ) -> StrokeEdit: ...
     def set_shape_adjust(
         self, slide: int | str, shape_id: str, adjustments: dict[str, float]

@@ -34,13 +34,38 @@ defaults:
     shell: bash
 
 jobs:
+  # Self-hosted Mac runners build for trusted events; fork pull requests stay GitHub-hosted, and setting
+  # BO_CI_RUNNER (the switch that moves CI and End-to-end) moves this job back to GitHub-hosted as well.
   build:
     name: Build
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.BO_CI_RUNNER) && 'macos-15' || 'kyora-macos' }}
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - name: Check the Swift toolchain and macOS SDK
+        run: |
+          sw_vers
+          xcode-select -p || true
+          xcodebuild -version || echo "xcodebuild unavailable: Command Line Tools only"
+          missing=
+          for tool in swift swiftc lipo; do
+            xcrun --find "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+          done
+          for tool in plutil sips hdiutil ditto jq curl; do
+            command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::this runner lacks:$missing (the build needs Xcode or the Command Line Tools)" >&2
+            exit 1
+          fi
+          sdk=$(xcrun --sdk macosx --show-sdk-path 2>/dev/null) && [ -d "$sdk/System/Library/Frameworks/WebKit.framework" ] || {
+            echo "::error::no macOS SDK with WebKit on this runner" >&2
+            exit 1
+          }
+          xcrun --sdk macosx --show-sdk-version
+          xcrun swiftc --version
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-toolchain

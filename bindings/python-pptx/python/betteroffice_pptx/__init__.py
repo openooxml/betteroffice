@@ -488,6 +488,38 @@ class Presentation:
             slide, geometry, x=x, y=y, width=width, height=height, fill=fill, name=name
         )
 
+    def add_line(
+        self,
+        slide: SlideKey,
+        *,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        geometry: "str | None" = None,
+        name: "str | None" = None,
+        color: "str | None" = None,
+        width_pt: "float | None" = None,
+        dash: "str | None" = None,
+        head_end: "Mapping[str, object] | None" = None,
+        tail_end: "Mapping[str, object] | None" = None,
+    ) -> ShapeEdit:
+        """Add a straight, bent, or curved connector line between two EMU points."""
+        return self._inner.add_line(
+            slide,
+            from_x=from_x,
+            from_y=from_y,
+            to_x=to_x,
+            to_y=to_y,
+            geometry=geometry,
+            name=name,
+            color=color,
+            width_pt=width_pt,
+            dash=dash,
+            head_end=None if head_end is None else dict(head_end),
+            tail_end=None if tail_end is None else dict(tail_end),
+        )
+
     def set_shape_fill(
         self, slide: SlideKey, shape_id: str, color: "str | None"
     ) -> FillEdit:
@@ -501,10 +533,19 @@ class Presentation:
         *,
         color: "str | None" = None,
         width_pt: "float | None" = None,
+        dash: "str | None" = None,
+        head_end: "Mapping[str, object] | None" = None,
+        tail_end: "Mapping[str, object] | None" = None,
     ) -> StrokeEdit:
-        """Set the outline. Omitting both arguments clears it."""
+        """Set the outline. Omitting all stroke arguments clears it."""
         return self._inner.set_shape_stroke(
-            slide, shape_id, color=color, width_pt=width_pt
+            slide,
+            shape_id,
+            color=color,
+            width_pt=width_pt,
+            dash=dash,
+            head_end=None if head_end is None else dict(head_end),
+            tail_end=None if tail_end is None else dict(tail_end),
         )
 
     def set_shape_adjust(
