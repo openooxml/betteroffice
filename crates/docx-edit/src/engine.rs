@@ -3106,9 +3106,15 @@ struct FlowedTail {
 
 impl PaginationState {
     fn invalidate_measured_reuse(&mut self) {
+        self.note_passes = None;
         self.measured_with = None;
         self.measured_table_wrap_frames.clear();
         self.settled_picture_frames.clear();
+    }
+
+    fn invalidate_checkpoints(&mut self) {
+        self.checkpoints.clear();
+        self.note_passes = None;
     }
 
     /// Takes the flowed endnote blocks out of the retained arena, so the next edit walks and
@@ -3127,7 +3133,7 @@ impl PaginationState {
             remove_flowed(&mut input.measured, flow.inserted());
             remove_flowed(&mut self.block_fingerprints, flow.inserted());
             remove_flowed(&mut self.measured_spacing, flow.inserted());
-            self.checkpoints.clear();
+            self.invalidate_checkpoints();
             self.region_placements.clear();
             return;
         }
@@ -3152,7 +3158,7 @@ impl PaginationState {
         match self.flowed_tail.as_mut() {
             Some(tail) => tail.fragments = fragments,
             None if !fragments.is_empty() => {
-                self.checkpoints.clear();
+                self.invalidate_checkpoints();
                 self.region_placements.clear();
             }
             None => {}
@@ -3178,7 +3184,7 @@ impl PaginationState {
             })
         });
         if !restorable {
-            self.checkpoints.clear();
+            self.invalidate_checkpoints();
             self.region_placements.clear();
             return;
         }
@@ -6023,9 +6029,23 @@ struct RetainedNotePasses {
 
 #[derive(Debug)]
 struct RetainedNotePass {
-    options: u64,
+    options: Vec<u8>,
     layout: Layout,
     checkpoints: Vec<LayoutCheckpoint>,
+}
+
+fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usize) -> bool {
+    previous
+        .measured
+        .get(..end)
+        .zip(next.measured.get(..end))
+        .is_some_and(|(previous, next)| {
+            previous.iter().zip(next).all(|(previous, next)| {
+                serde_json::to_vec(&previous.block).is_ok_and(|previous| {
+                    serde_json::to_vec(&next.block).is_ok_and(|next| previous == next)
+                })
+            })
+        })
 }
 
 /// Pages the kept note passes of a relayout may hold together: every pass of a fixpoint that
@@ -6044,7 +6064,7 @@ struct NotePassPlacer {
     /// them; `None` when its passes neither resume nor are kept.
     fingerprints: Option<Vec<Fingerprint>>,
     /// The options and checkpoints of each placed pass whose layout is still in use.
-    placed: VecDeque<(u64, Vec<LayoutCheckpoint>)>,
+    placed: VecDeque<(Vec<u8>, Vec<LayoutCheckpoint>)>,
     kept: Vec<RetainedNotePass>,
     kept_pages: usize,
 }
@@ -6056,8 +6076,9 @@ impl NotePassPlacer {
         input: &mut LayoutInput,
         retained: &PaginationState,
     ) -> Result<(Layout, bool), docx_layout::LayoutError> {
-        let options = options_fingerprint(input).map_err(docx_layout::LayoutError::Invalid)?;
-        let resumed = match self.resume(input, options, retained) {
+        let options = serde_json::to_vec(&input.options)
+            .map_err(|error| docx_layout::LayoutError::Invalid(error.to_string()))?;
+        let resumed = match self.resume(input, &options, retained) {
             Some(Ok(run)) => Some(run.checkpointed),
             Some(Err(docx_layout::LayoutError::Unsupported(_))) | None => None,
             Some(Err(error)) => return Err(error),
@@ -6083,7 +6104,7 @@ impl NotePassPlacer {
     fn resume(
         &mut self,
         input: &mut LayoutInput,
-        options: u64,
+        options: &[u8],
         retained: &PaginationState,
     ) -> Option<Result<docx_layout::place::IncrementalLayout, docx_layout::LayoutError>> {
         let next = self.fingerprints.as_ref()?;
@@ -6091,7 +6112,7 @@ impl NotePassPlacer {
         let index = previous
             .passes
             .iter()
-            .position(|pass| pass.options == options)?;
+            .position(|pass| pass.options.as_slice() == options)?;
         let mut pass = previous.passes.swap_remove(index);
         if pass.checkpoints.is_empty()
             || previous.fingerprints.len() != next.len()
@@ -6110,6 +6131,9 @@ impl NotePassPlacer {
             next,
             dirty,
         );
+        if !note_pass_prefix_matches(retained.input.as_ref()?, input, dirty) {
+            return None;
+        }
         Some(docx_layout::place::layout_document_incremental_ranges(
             input,
             &mut pass.layout,
@@ -6566,7 +6590,7 @@ impl EngineSession {
             pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.block_fingerprints.clear();
             pagination.measured_spacing.clear();
             pagination.float_flow.clear();
@@ -6614,7 +6638,7 @@ impl EngineSession {
         if preserve_patch {
             pagination.input_lowering = None;
             pagination.retain_matches.clear();
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
             return;
         }
@@ -8071,6 +8095,7 @@ impl EngineSession {
             self.consume_relayout_trigger();
             format!("parse: {error}")
         })?;
+        self.pagination.borrow_mut().note_passes = None;
         let mut input = request.input;
         let mut headers_footers = None;
         let mut header_measurement = None;
@@ -9173,6 +9198,9 @@ impl EngineSession {
         trigger: RelayoutTrigger,
     ) -> Result<PreparedRegionLayout, String> {
         self.certified_measurement_epoch.set(None);
+        if trigger != RelayoutTrigger::Interactive {
+            self.pagination.borrow_mut().note_passes = None;
+        }
         if !trigger.uses_region_path() {
             self.clear_region_retention();
         } else {
@@ -9215,7 +9243,7 @@ impl EngineSession {
             }
         }) {
             let mut pagination = self.pagination.borrow_mut();
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
         let request: RegionLayoutInput =
@@ -9731,6 +9759,7 @@ impl EngineSession {
         let _moved = (!self.pagination.borrow().moved_blocks.is_empty())
             .then(|| MovedArenaGuard(&self.pagination));
         let PreparedRegionLayout {
+            trigger,
             input_json,
             request_fingerprint,
             mut input,
@@ -9890,7 +9919,8 @@ impl EngineSession {
         } else {
             let retained = self.pagination.borrow_mut().note_passes.take();
             let pagination = self.pagination.borrow();
-            let fingerprints = (base_input.is_none()
+            let fingerprints = (trigger != RelayoutTrigger::Preview
+                && base_input.is_none()
                 && !provisional
                 && exact_cut.is_none()
                 && revision_preview_key == pagination.revision_preview_key
@@ -10102,7 +10132,23 @@ impl EngineSession {
             } else {
                 block_fingerprints
             };
-            let taken = take_note_areas(&mut self.pagination.borrow_mut());
+            let (taken, checkpoints) = {
+                let mut pagination = self.pagination.borrow_mut();
+                let invalid_prefix = !pagination.checkpoints.is_empty()
+                    && pagination.input.as_ref().is_some_and(|previous| {
+                        pagination
+                            .block_fingerprints
+                            .iter()
+                            .zip(&fingerprints)
+                            .position(|(previous, next)| previous != next)
+                            .is_some_and(|dirty| {
+                                !note_pass_prefix_matches(previous, &final_input, dirty)
+                            })
+                    });
+                let checkpoints =
+                    invalid_prefix.then(|| std::mem::take(&mut pagination.checkpoints));
+                (take_note_areas(&mut pagination), checkpoints)
+            };
             let placed = self.layout_document_value_with_fingerprints(
                 final_input,
                 fingerprints,
@@ -10112,7 +10158,11 @@ impl EngineSession {
                 RelayoutTrigger::Interactive,
             );
             if let Err(error) = placed {
-                if let Some(layout) = self.pagination.borrow_mut().layout.as_mut() {
+                let mut pagination = self.pagination.borrow_mut();
+                if let Some(checkpoints) = checkpoints {
+                    pagination.checkpoints = checkpoints;
+                }
+                if let Some(layout) = pagination.layout.as_mut() {
                     for (page, areas) in layout.pages.iter_mut().zip(taken.pages) {
                         page.note_areas = areas;
                     }
@@ -10317,7 +10367,7 @@ impl EngineSession {
         pagination.measured_with_floats = has_floats;
         // Checkpoints of a prefix pass describe a cut document.
         if provisional {
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
         }
         drop(pagination);
         if let (true, Some(render_env)) = (resident_body && !provisional, parsed_render_env) {
@@ -10738,7 +10788,9 @@ impl EngineSession {
                 }
             }
         } else {
-            self.pagination.borrow_mut().layout = Some(stabilized.layout);
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.note_passes = None;
+            pagination.layout = Some(stabilized.layout);
         }
         placement_passes.previous.clear();
         let mut pagination = self.pagination.borrow_mut();
@@ -10936,7 +10988,7 @@ impl EngineSession {
         pagination.measured_with_floats = has_floats;
         // Checkpoints of a prefix pass describe a cut document.
         if provisional {
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
         drop(pagination);

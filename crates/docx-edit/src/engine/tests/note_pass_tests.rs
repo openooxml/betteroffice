@@ -328,6 +328,33 @@ fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
         "resumed page count differs from cold placement"
     );
     assert_eq!(page_notes(&engine), cold_notes);
+    assert_eq!(
+        engine.retained_layout_json().unwrap(),
+        cold.retained_layout_json().unwrap()
+    );
+}
+
+#[test]
+fn plain_json_layout_drops_resumed_note_passes() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let (engine, request) = open_engine(&settling_docx(), None);
+    let at = paragraph_start(&engine, PARAGRAPHS / 2) + 3;
+    let (_, resumed) = keystroke(
+        &engine,
+        &request,
+        "body",
+        at..at,
+        Some("x"),
+        "a key beside the notes",
+    );
+    assert!(resumed > 0);
+    assert!(engine.pagination.borrow().note_passes.is_some());
+
+    engine
+        .layout_document_json(&super::note_area_layout_request().to_string())
+        .unwrap();
+    assert!(engine.pagination.borrow().note_passes.is_none());
 }
 
 #[test]

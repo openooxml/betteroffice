@@ -1020,6 +1020,7 @@ where
 
 /// [`stabilize_note_layout`], handing each layout a later pass replaces to `retire`: the
 /// initial layout first, then the passes in the order they ran.
+#[doc(hidden)]
 pub fn stabilize_note_layout_retiring<F, R>(
     mut layout_with_reserved: F,
     mut retire: R,
