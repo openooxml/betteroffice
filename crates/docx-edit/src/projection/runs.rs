@@ -1326,4 +1326,53 @@ mod tests {
             .collect();
         assert_eq!(ranges, [(0..1, 0..1), (200_001..200_002, 200_001..200_002)]);
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod allocation {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        use super::edit_midpoint;
+
+        struct CountScratch;
+
+        thread_local! {
+            static SCRATCH_BYTES: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        unsafe impl GlobalAlloc for CountScratch {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                let _ = SCRATCH_BYTES.try_with(|bytes| {
+                    if let Some(total) = bytes.get() {
+                        bytes.set(Some(total.saturating_add(layout.size())));
+                    }
+                });
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        #[global_allocator]
+        static ALLOCATOR: CountScratch = CountScratch;
+
+        #[test]
+        fn repro_m5_edit_midpoint_bounds_scratch_by_budget() {
+            let original = vec!['a'; 262_144];
+            let current = vec!['b'; original.len()];
+            let mut budget = 32;
+
+            SCRATCH_BYTES.set(Some(0));
+            let result = edit_midpoint(&original, &current, &mut budget);
+            let allocated = SCRATCH_BYTES.replace(None).unwrap();
+
+            assert_eq!(result, None);
+            assert!(
+                allocated <= 4096,
+                "matcher allocated {allocated} bytes with a budget of 32 steps"
+            );
+        }
+    }
 }

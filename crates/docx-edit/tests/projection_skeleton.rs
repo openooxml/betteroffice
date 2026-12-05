@@ -1,8 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use docx_edit::projection::{ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput};
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, seed_from_docx};
+use docx_edit::projection::{
+    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
+};
+use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx};
 use docx_parse::BlockContent;
 use docx_parse::inline::{InlineNode, Run, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
@@ -188,6 +190,116 @@ fn projects_source_and_session_revisions_as_tracked_wrappers() {
     );
 }
 
+const REVISION_41_1_PLACEHOLDER: u64 = 7_265_403_427_571_727;
+
+fn suggested_insertion(body: &str) -> EditingDoc {
+    let doc = seeded(body);
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z").suggesting();
+    let receipt = doc
+        .insert_text(&ctx, Position::new("body", 0), "New ", FormatPolicy::Inherit)
+        .unwrap();
+    assert_eq!(receipt.revision_ids, ["41:1"]);
+    doc
+}
+
+fn mapped_insertion(id: f64) -> ProjectionInput {
+    ProjectionInput {
+        revision_ids: [(
+            "41:1".to_owned(),
+            ProjectionRevisionIds {
+                insertion: Some(id),
+                deletion: None,
+            },
+        )]
+        .into(),
+        ..ProjectionInput::default()
+    }
+}
+
+fn saved_document_xml(doc: &EditingDoc) -> String {
+    let saved = doc.save_docx().unwrap();
+    let (_, xml) = ooxml_opc::unzip_parts(&saved.bytes)
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
+#[test]
+fn repro_m1_projection_switches_revision_id_mappings_in_both_orders() {
+    let default = ProjectionInput::default();
+    let mapped = mapped_insertion(777.0);
+    let project = |doc: &EditingDoc, input: &ProjectionInput| {
+        let output = doc.project_document(input).unwrap();
+        let ParagraphContent::Tracked(change) = &paragraph(&body(&output)[0]).content[0] else {
+            panic!("expected suggested insertion")
+        };
+        (change.info.id, output.session_revision_placeholders)
+    };
+    let source = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
+    let default_first = suggested_insertion(source);
+    let mapped_first = suggested_insertion(source);
+    let actual = [
+        project(&default_first, &default),
+        project(&default_first, &mapped),
+        project(&mapped_first, &mapped),
+        project(&mapped_first, &default),
+    ];
+    let placeholder = (
+        REVISION_41_1_PLACEHOLDER as f64,
+        BTreeSet::from([REVISION_41_1_PLACEHOLDER]),
+    );
+    let explicit = (777.0, BTreeSet::new());
+    assert_eq!(
+        actual,
+        [placeholder.clone(), explicit.clone(), explicit, placeholder]
+    );
+}
+
+#[test]
+fn repro_m1_cached_projection_revision_ids_leak_into_save() {
+    let plain = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
+    let tracked = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#;
+    let [plain_xml, tracked_xml] = [(plain, 777.0), (tracked, 11.0)].map(|(source, mapped)| {
+        let doc = suggested_insertion(source);
+        doc.project_document(&mapped_insertion(mapped)).unwrap();
+        saved_document_xml(&doc)
+    });
+
+    assert_eq!(
+        [
+            plain_xml.contains(r#"<w:ins w:id="1" w:author="Ada""#),
+            tracked_xml.contains(r#"<w:ins w:id="12" w:author="Ada""#),
+            tracked_xml.contains(r#"<w:ins w:id="11" w:author="Source""#)
+                && tracked_xml.matches(r#"<w:ins w:id="11""#).count() == 1,
+        ],
+        [true, true, true],
+        "plain source: {plain_xml}\ntracked source: {tracked_xml}"
+    );
+}
+
+#[test]
+fn repro_m6_source_revision_id_survives_placeholder_collision() {
+    let doc = suggested_insertion(&format!(
+        r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#
+    ));
+    let xml = saved_document_xml(&doc);
+    assert!(
+        xml.contains(&format!(
+            r#"<w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source""#
+        )),
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<w:ins ").count(), 2, "{xml}");
+    assert_eq!(
+        xml.matches(&format!(r#"<w:ins w:id="{REVISION_41_1_PLACEHOLDER}""#))
+            .count(),
+        1,
+        "{xml}"
+    );
+}
+
 #[test]
 fn restores_authored_run_properties_and_boundaries() {
     let doc = seeded(concat!(
@@ -209,6 +321,33 @@ fn restores_authored_run_properties_and_boundaries() {
     assert_eq!(language.latin.as_deref(), Some("en-US"));
     assert_eq!(language.east_asia.as_deref(), Some("ja-JP"));
     assert_eq!(run(second).formatting.as_ref().unwrap().bold, Some(true));
+}
+
+#[test]
+fn repro_m4_surviving_run_keeps_its_font_hint() {
+    let doc = seeded(concat!(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>a</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:rFonts w:hint="cs"/></w:rPr><w:t>b</w:t></w:r></w:p>"#,
+    ));
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z");
+    doc.delete_range(&ctx, StoryRange::new("body", 0, 1))
+        .unwrap();
+    doc.insert_text(
+        &ctx,
+        Position::new("body", 1),
+        "ba",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let output = doc.project_document(&ProjectionInput::default()).unwrap();
+    let projected = paragraph(&body(&output)[0]);
+    assert_eq!(text(projected), "bba");
+    let fonts = run(&projected.content[0])
+        .formatting
+        .as_ref()
+        .and_then(|format| format.font_family.as_ref())
+        .unwrap();
+    assert_eq!(fonts.hint.as_deref(), Some("cs"));
 }
 
 #[test]
@@ -317,6 +456,21 @@ fn removes_cleared_source_paragraph_markers() {
     assert!(projected.p_pr_del.is_none());
     assert!(projected.property_changes.is_none());
     assert_eq!(text(projected), "Text");
+}
+
+#[test]
+fn repro_m8_defers_malformed_paragraph_insertion_mark() {
+    let doc = seeded("<w:p><w:r><w:t>Text</w:t></w:r></w:p>");
+    let id = &doc.paragraphs("body").unwrap()[0].para_id;
+    doc.set_paragraph_attr(id, "pPrIns", Any::Bool(true))
+        .unwrap();
+    let output = doc.project_document(&ProjectionInput::default()).unwrap();
+    assert!(output.deferred.iter().any(|entry| {
+        entry.family == ProjectionFamily::Markers
+            && entry.kind == "pPrIns"
+            && entry.story_id == "body"
+            && entry.paragraph == Some(0)
+    }));
 }
 
 #[test]

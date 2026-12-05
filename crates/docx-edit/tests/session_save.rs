@@ -22,6 +22,10 @@ const ALTERNATE: &str = r#"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><
 const UNTOUCHED: &str = r#"<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>"#;
 const SECTION: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
 const TRACKED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#;
+const SPANNING_IF: &str = concat!(
+    r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Nested </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r></w:p>"#,
+    r#"<w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+);
 const REVIEWER: &str = "Reviewer";
 const DATE: &str = "2026-01-01T00:00:00Z";
 const HEADER: &str = r#"<w:p w14:paraId="1A000009"><w:r><w:t>Header text</w:t></w:r></w:p>"#;
@@ -732,8 +736,7 @@ fn accepts_and_rejects_source_revisions() {
 
 #[test]
 fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
-    let field = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Nested </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r></w:p><w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
-    let session = open(&package(&format!("{}{field}", body())));
+    let session = open(&package(&format!("{}{SPANNING_IF}", body())));
     let nested = key(&session, "body", "Nested");
     session
         .insert_text("body", &nested, 3, "Q9Z", None, None)
@@ -741,5 +744,192 @@ fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
     assert!(matches!(
         refusal(&session),
         Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
+    ));
+}
+
+#[test]
+fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
+    let continuation = SPANNING_IF.replace(
+        r#"<w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        concat!(
+            r#"<w:p w14:paraId="1A000042"><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>more</w:t></w:r></w:p><w:p w14:paraId="1A000041">"#,
+        ),
+    );
+    let mut saved = Vec::new();
+    for (field, prefix) in [(SPANNING_IF, "yes"), (continuation.as_str(), "more")] {
+        let source = package(&format!("{}{field}", body()));
+        for deletion in [false, true] {
+            let session = open(&source);
+            let id = key(&session, "body", prefix);
+            let (author, date) = suggesting();
+            if deletion {
+                session
+                    .delete_range("body", &id, 0, &id, prefix.len() as u32, author, date)
+                    .unwrap();
+            } else {
+                session
+                    .insert_text("body", &id, 1, "Q9Z", author, date)
+                    .unwrap();
+            }
+            match session.save_docx(&SessionSaveOptions::default()) {
+                Err(SessionSaveError::Unsupported(_)) => {}
+                Err(other) => panic!("unexpected save failure for {prefix}: {other:?}"),
+                Ok(_) => saved.push((prefix, deletion)),
+            }
+        }
+    }
+    assert!(saved.is_empty(), "unexpectedly saved {saved:?}");
+}
+
+#[test]
+fn repro_m3_preserves_source_insertion_date_utc_when_typing_beside_it() {
+    let source = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
+    let (session, zeta) = tracked_session(&package(source));
+    session
+        .insert_text("body", &zeta, 0, "New ", None, None)
+        .unwrap();
+
+    match session.save_docx(&SessionSaveOptions::default()) {
+        Ok(saved) => {
+            let xml = document_xml(&saved.bytes);
+            assert!(xml.contains("New Zeta "), "{xml}");
+            let insertion = xml.split_once("<w:ins ").unwrap().1;
+            let (attributes, _) = insertion.split_once('>').unwrap();
+            assert!(
+                attributes.contains(r#"w16du:dateUtc="2026-01-01T00:00:00Z""#),
+                "{xml}"
+            );
+        }
+        Err(SessionSaveError::Unsupported(_)) => {}
+        Err(other) => panic!("unexpected save failure: {other:?}"),
+    }
+}
+
+#[test]
+fn repro_m7_reserves_bookmark_id_in_untouched_tracked_paragraph() {
+    let marked = r#"<w:p w14:paraId="1A000031"><w:bookmarkStart w:id="1"/><w:r><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r><w:ins w:id="0" w:author="S"><w:r><w:t>C</w:t></w:r></w:ins><w:bookmarkEnd w:id="1"/></w:p>"#;
+    let plain = r#"<w:p w14:paraId="1A000032"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let session = open(&package(&format!("{marked}{plain}")));
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 0, "New ", author, date)
+        .unwrap();
+    let saved = save(&session);
+    let xml = document_xml(&saved.bytes);
+
+    assert!(xml.contains(marked), "{xml}");
+    let ids = revision_ids(&saved.bytes);
+    let [("<w:ins ", 0), ("<w:ins ", new)] = ids[..] else {
+        panic!("expected the source and suggested insertions: {ids:?}")
+    };
+    assert!(new > 1, "{xml}");
+}
+
+#[test]
+fn repro_m12_native_save_assigns_split_and_merge_paragraph_mark_ids() {
+    let source = package(&format!(
+        concat!(
+            r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="1A000032"><w:r><w:t>Second</w:t></w:r></w:p>{}"#,
+        ),
+        TRACKED
+    ));
+    for (split, tag) in [(true, "w:ins"), (false, "w:del")] {
+        let session = open(&source);
+        let first = key(&session, "body", "First");
+        let (author, date) = suggesting();
+        if split {
+            session
+                .split_paragraph("body", &first, 2, author, date)
+                .unwrap();
+        } else {
+            session
+                .merge_paragraphs("body", &first, author, date)
+                .unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        let limits = docx_parse::ParseLimits::default();
+        let saved = docx_parse::xml::parse_xml(
+            xml.as_bytes(),
+            "word/document.xml",
+            &mut docx_parse::xml::ParseBudget::new(&limits),
+        )
+        .unwrap();
+        let paragraph_mark = saved
+            .root()
+            .and_then(|root| root.child_by_full_name("w:body"))
+            .and_then(|body| body.child_by_full_name("w:p"))
+            .and_then(|paragraph| paragraph.child_by_full_name("w:pPr"))
+            .and_then(|properties| properties.child_by_full_name("w:rPr"))
+            .and_then(|run| run.child_by_full_name(tag))
+            .unwrap_or_else(|| panic!("missing {tag} paragraph mark: {xml}"));
+        assert_eq!(paragraph_mark.attribute(Some("w"), "id"), Some("13"));
+        assert_eq!(
+            paragraph_mark.attribute(Some("w"), "author"),
+            Some(REVIEWER)
+        );
+    }
+}
+
+#[test]
+fn repro_m12_native_save_refuses_deleting_another_authors_insertion() {
+    let (session, zeta) = tracked_session(&package(TRACKED));
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &zeta, 5, &zeta, 10, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "del"
+    ));
+}
+
+#[test]
+fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>A</w:t></w:r>"#,
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+        r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+        r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+    ));
+    let mut image_parts = parts(&source);
+    for (path, closing, entry) in [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Default Extension="png" ContentType="image/png"/>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            "</Relationships>",
+            r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#,
+        ),
+    ] {
+        let xml = String::from_utf8(image_parts.remove(path).unwrap()).unwrap();
+        image_parts.insert(
+            path.to_owned(),
+            xml.replace(closing, &format!("{entry}{closing}"))
+                .into_bytes(),
+        );
+    }
+    image_parts.insert(
+        "word/media/image.png".to_owned(),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
+    );
+    let source = ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "A");
+    let spans: Value = serde_json::from_str(&session.paragraph_spans("body").unwrap()).unwrap();
+    assert_eq!(spans[0]["length"], 2);
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &id, 1, &id, 2, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
     ));
 }

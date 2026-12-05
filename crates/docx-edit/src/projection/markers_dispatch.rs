@@ -220,4 +220,21 @@ mod tests {
             assert_eq!(parse_js_number(text), number, "{text}");
         }
     }
+
+    #[test]
+    fn repro_m9_nel_prefixed_revision_id_is_a_session_id() {
+        let revision_id = "\u{0085}7";
+        let stamp = Any::from(std::collections::HashMap::from([(
+            "revisionId".to_owned(),
+            Any::from(revision_id),
+        )]));
+        let mut placeholders = BTreeSet::new();
+        let info = tracked_info(Some(&stamp), None, &mut placeholders).unwrap();
+        let expected = fnv53(revision_id);
+
+        assert_eq!(
+            (info.id, placeholders),
+            (expected as f64, BTreeSet::from([expected]))
+        );
+    }
 }
