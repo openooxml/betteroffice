@@ -19,8 +19,8 @@ use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
 use self::options::UnsupportedPolicy;
 use self::package::InspectionBudget;
-use self::xml::{Namespaces, SourceParagraph};
 pub(crate) use self::xml::visit_word_ids;
+use self::xml::{Namespaces, SourceParagraph};
 use crate::batch::{
     BatchStep, EditGuard, EditHistory, EditSource, EditSuggestion, RichReplacement,
 };

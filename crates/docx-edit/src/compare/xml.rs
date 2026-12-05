@@ -270,11 +270,7 @@ pub(crate) fn visit_word_ids(element: &XmlElement, mut visit: impl FnMut(&str, u
     visit_ids(element, &mut Namespaces::default(), &mut visit);
 }
 
-fn visit_ids(
-    element: &XmlElement,
-    ns: &mut Namespaces,
-    visit: &mut impl FnMut(&str, u32),
-) {
+fn visit_ids(element: &XmlElement, ns: &mut Namespaces, visit: &mut impl FnMut(&str, u32)) {
     let mark = ns.enter(element);
     for id in element
         .attributes
