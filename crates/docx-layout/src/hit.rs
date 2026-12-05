@@ -116,8 +116,8 @@ struct TextHit<'a> {
 /// Where a text hit keeps its lazily built caret stops: in the hit, or in a
 /// [`RangeRectPages`] page that outlives the query.
 enum StopsCell<'a> {
-    Own(std::cell::OnceCell<Vec<CaretStop>>),
-    Kept(&'a std::cell::OnceCell<Vec<CaretStop>>),
+    Own(std::cell::OnceCell<RunCaretStops>),
+    Kept(&'a std::cell::OnceCell<RunCaretStops>),
 }
 
 enum StopsSource<'a> {
@@ -130,7 +130,7 @@ enum StopsSource<'a> {
 }
 
 impl TextHit<'_> {
-    fn stops(&self) -> &[CaretStop] {
+    fn stops(&self) -> &RunCaretStops {
         let cell = match &self.caret_stops {
             StopsCell::Own(cell) => cell,
             StopsCell::Kept(cell) => *cell,
@@ -138,7 +138,7 @@ impl TextHit<'_> {
         cell.get_or_init(|| {
             #[cfg(test)]
             CARET_STOPS_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-            match self.stops_source {
+            let stops = match self.stops_source {
                 StopsSource::Text(run) => canvas_caret_stops(run, self.doc_start, self.doc_end)
                     .unwrap_or_else(|| {
                         text_caret_stops(
@@ -165,9 +165,19 @@ impl TextHit<'_> {
                         stops
                     }
                 }
+            };
+            RunCaretStops {
+                doc_start: self.doc_start,
+                stops,
             }
         })
     }
+}
+
+#[derive(Debug)]
+struct RunCaretStops {
+    doc_start: i64,
+    stops: Vec<CaretStop>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -490,7 +500,7 @@ fn text_hits(prims: &[Primitive]) -> Vec<TextHit<'_>> {
 }
 
 fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
-    let stops = hit.stops();
+    let stops = &hit.stops().stops;
     let mut best = stops.first().copied().unwrap_or(CaretStop {
         x: hit.x,
         position: hit.doc_start,
@@ -509,7 +519,10 @@ fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
 }
 
 fn x_at_position(hit: &TextHit<'_>, position: i64) -> f64 {
-    hit.stops()
+    let stops = hit.stops();
+    let position = position - (hit.doc_start - stops.doc_start);
+    stops
+        .stops
         .iter()
         .min_by(|left, right| {
             (left.position - position)
@@ -1813,11 +1826,9 @@ impl<'a> RangeRectIndex<'a> {
 /// A page reuses what it kept while every input of the index is unchanged: each text hit's
 /// box, span and glyph run caret-stop inputs (text, glyph x, advance and cluster,
 /// direction), each atom's box and span, and which primitives they come from. Positions
-/// may all move by one delta, as they do on the pages after an edit; a query is then
-/// answered at the kept positions, which gives the same rects because neither the index
-/// nor a rect depends on where positions start. Any other difference builds the page's
-/// index again. Line identity and the text of a primitive's stops are read from the
-/// queried primitives, never from what was kept.
+/// may all move by one delta, as they do on the pages after an edit. Any other difference
+/// builds the page's index again. Line identity and text primitive caret stops use the
+/// queried primitives.
 #[derive(Debug, Default)]
 pub struct RangeRectPages {
     pages: Vec<Option<KeptRangePage>>,
@@ -1837,7 +1848,7 @@ struct KeptRangePage {
     /// `atoms` by start position, ties in primitive order.
     atoms_by_start: Vec<u32>,
     widest_atom: i64,
-    /// No range outside `[low, high)` meets a hit or an atom.
+    /// Earliest start and latest end.
     reach: (i64, i64),
     /// The glyph run texts and glyphs the kept caret stops were built from.
     texts: String,
@@ -1854,10 +1865,9 @@ struct KeptHit {
     bottom: f64,
     doc_start: i64,
     doc_end: i64,
-    /// A glyph run's stop inputs, as ranges of the page's `texts` and `glyphs`; a text
-    /// primitive's stops are built per query.
+    /// A glyph run's stop inputs, as ranges of the page's `texts` and `glyphs`.
     glyph_input: Option<(Range<usize>, Range<usize>, bool)>,
-    stops: std::cell::OnceCell<Vec<CaretStop>>,
+    stops: std::cell::OnceCell<RunCaretStops>,
 }
 
 #[derive(Debug)]
@@ -1873,8 +1883,6 @@ fn glyph_key(glyph: &crate::display_list::PlacedGlyph) -> (u64, u64, u32) {
 }
 
 impl KeptHit {
-    /// The hit as a query reads it: geometry and positions kept, line identity and stop
-    /// sources from `primitive`.
     fn view<'a>(&'a self, primitive: &'a Primitive) -> Option<TextHit<'a>> {
         let (attrs, stops_source) = match primitive {
             Primitive::Text(run) => (&run.attrs, StopsSource::Text(run)),
@@ -1895,14 +1903,10 @@ impl KeptHit {
             baseline: self.baseline,
             top: self.top,
             bottom: self.bottom,
-            doc_start: self.doc_start,
-            doc_end: self.doc_end,
+            doc_start: attrs.doc_start?,
+            doc_end: attrs.doc_end?,
             stops_source,
-            caret_stops: if self.glyph_input.is_some() {
-                StopsCell::Kept(&self.stops)
-            } else {
-                StopsCell::Own(std::cell::OnceCell::new())
-            },
+            caret_stops: StopsCell::Kept(&self.stops),
         })
     }
 }
@@ -1974,17 +1978,9 @@ impl KeptRangePage {
             .chain(atoms.iter().map(|atom| atom.start))
             .min()
             .unwrap_or(0);
-        // a blank-line marker meets ranges that hold its start; anything else needs a
-        // range that starts before its end
         let high = hits
             .iter()
-            .map(|hit| {
-                if hit.doc_start == hit.doc_end {
-                    hit.doc_start.saturating_add(1)
-                } else {
-                    hit.doc_end
-                }
-            })
+            .map(|hit| hit.doc_end)
             .chain(atoms.iter().map(|atom| atom.end))
             .max()
             .unwrap_or(0);
@@ -2002,15 +1998,14 @@ impl KeptRangePage {
         }
     }
 
-    /// How far `prims` moved every position from the kept ones, or `None` when any input
-    /// of the index differs.
-    fn shift_to(&self, prims: &[Primitive]) -> Option<i64> {
+    /// Reuse the index for a uniform position shift, resetting text stops for this batch.
+    fn refresh(&mut self, prims: &[Primitive]) -> Option<()> {
         let mut delta = None;
         let mut moved = |kept: i64, now: i64| {
             let shift = now.checked_sub(kept)?;
             (*delta.get_or_insert(shift) == shift).then_some(())
         };
-        let mut hits = self.hits.iter();
+        let mut hits = self.hits.iter_mut();
         let mut atoms = self.atoms.iter();
         for (primitive, prim) in prims.iter().enumerate() {
             if let Some(hit) = text_hit(prim) {
@@ -2021,18 +2016,26 @@ impl KeptRangePage {
                     .all(|(now, kept)| now.to_bits() == kept.to_bits());
                 if kept.primitive != primitive
                     || !same_box
-                    || hit.doc_end.checked_sub(hit.doc_start)
-                        != kept.doc_end.checked_sub(kept.doc_start)
+                    || hit.doc_end.checked_sub(hit.doc_start)?
+                        != kept.doc_end.checked_sub(kept.doc_start)?
                 {
                     return None;
                 }
                 moved(kept.doc_start, hit.doc_start)?;
                 match (&kept.glyph_input, hit.stops_source) {
-                    (None, StopsSource::Text(_)) => {}
+                    (None, StopsSource::Text(_)) => kept.stops = std::cell::OnceCell::new(),
                     (
                         Some((text_range, glyph_range, kept_rtl)),
                         StopsSource::Glyphs { text, glyphs, rtl },
                     ) => {
+                        if let Some(stops) = kept.stops.get()
+                            && hit.doc_start != stops.doc_start
+                        {
+                            hit.doc_start.checked_sub(stops.doc_start)?;
+                            let len = i64::try_from(text.len()).ok()?;
+                            stops.doc_start.checked_add(len)?;
+                            hit.doc_start.checked_add(len)?;
+                        }
                         if *kept_rtl != rtl
                             || self.texts[text_range.clone()] != *text
                             || glyph_range.len() != glyphs.len()
@@ -2049,48 +2052,49 @@ impl KeptRangePage {
             } else if let Some((start, end, rect)) = atom_rect(prim) {
                 let kept = atoms.next()?;
                 if kept.primitive != primitive
-                    || kept.rect != rect
-                    || end.checked_sub(start) != kept.end.checked_sub(kept.start)
+                    || [kept.rect.x, kept.rect.y, kept.rect.width, kept.rect.height]
+                        .map(f64::to_bits)
+                        != [rect.x, rect.y, rect.width, rect.height].map(f64::to_bits)
+                    || end.checked_sub(start)? != kept.end.checked_sub(kept.start)?
                 {
                     return None;
                 }
                 moved(kept.start, start)?;
             }
         }
-        (hits.next().is_none() && atoms.next().is_none()).then_some(delta.unwrap_or(0))
+        if hits.next().is_some() || atoms.next().is_some() {
+            return None;
+        }
+        self.shift = delta.unwrap_or(0);
+        Some(())
     }
 
     /// The merged per-line rects covering `[from, to)` of the queried positions, `prims`
     /// being the page's primitives the index was checked against.
     fn rects(&self, prims: &[Primitive], page_index: usize, from: i64, to: i64) -> Vec<RangeRect> {
         let mut out = Vec::new();
-        // saturating only past every position, where it compares the same
-        let (from, to) = (
-            from.saturating_sub(self.shift),
-            to.saturating_sub(self.shift),
-        );
-        if from >= to || to <= self.reach.0 || from >= self.reach.1 {
+        if from >= to || to <= self.reach.0 + self.shift || from > self.reach.1 + self.shift {
             return out;
         }
         let first = self.hits_by_start.partition_point(|&hit| {
-            self.hits[hit as usize].doc_start < from.saturating_sub(self.widest)
+            self.hits[hit as usize].doc_start + self.shift < from.saturating_sub(self.widest)
         });
         let pending: Vec<_> = self.hits_by_start[first..]
             .iter()
             .map(|&hit| &self.hits[hit as usize])
-            .take_while(|hit| hit.doc_start < to)
+            .take_while(|hit| hit.doc_start + self.shift < to)
             .filter_map(|hit| hit_rect(&hit.view(prims.get(hit.primitive)?)?, page_index, from, to))
             .collect();
         merge_line_rects(pending, &mut out);
         let first = self.atoms_by_start.partition_point(|&atom| {
-            self.atoms[atom as usize].start < from.saturating_sub(self.widest_atom)
+            self.atoms[atom as usize].start + self.shift < from.saturating_sub(self.widest_atom)
         });
         out.extend(
             self.atoms_by_start[first..]
                 .iter()
                 .map(|&atom| &self.atoms[atom as usize])
-                .take_while(|atom| atom.start < to)
-                .filter(|atom| atom.end > from)
+                .take_while(|atom| atom.start + self.shift < to)
+                .filter(|atom| atom.end + self.shift > from)
                 .map(|atom| RangeRect {
                     page_index,
                     ..atom.rect.clone()
@@ -2105,22 +2109,17 @@ impl RangeRectPages {
     /// primitives, as [`RangeRectIndex`] answers them page by page in page order.
     pub fn rects(&mut self, pages: &[DisplayPage], ranges: &[(i64, i64)]) -> Vec<Vec<RangeRect>> {
         self.pages.truncate(pages.len());
+        self.pages.shrink_to(pages.len().saturating_mul(2));
         self.pages.resize_with(pages.len(), || None);
         for (kept, page) in self.pages.iter_mut().zip(pages) {
             if page.primitives.is_empty() {
                 *kept = None;
-                continue;
-            }
-            match kept
-                .as_ref()
-                .and_then(|kept| kept.shift_to(&page.primitives))
+            } else if kept
+                .as_mut()
+                .and_then(|kept| kept.refresh(&page.primitives))
+                .is_none()
             {
-                Some(shift) => {
-                    if let Some(kept) = kept {
-                        kept.shift = shift;
-                    }
-                }
-                None => *kept = Some(KeptRangePage::new(&page.primitives)),
+                *kept = Some(KeptRangePage::new(&page.primitives));
             }
         }
         ranges

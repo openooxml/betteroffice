@@ -2459,6 +2459,13 @@ struct DisplayState {
     range_rect_pages: RefCell<docx_layout::hit::RangeRectPages>,
 }
 
+impl DisplayState {
+    fn replace_list(&mut self, list: DisplayList) {
+        self.list = Some(list);
+        *self.range_rect_pages.get_mut() = Default::default();
+    }
+}
+
 /// Engine observability snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EngineStats {
@@ -5222,6 +5229,7 @@ impl EngineSession {
             RelayoutTrigger::Open => {
                 self.interactive_pending.set(false);
                 self.region_retention_valid.set(false);
+                *self.display.borrow().range_rect_pages.borrow_mut() = Default::default();
             }
             RelayoutTrigger::Interactive => {
                 self.interactive_pending.set(true);
@@ -11868,7 +11876,7 @@ impl EngineSession {
         let display_json =
             serde_json::to_string(&list).map_err(|error| format!("serialize: {error}"))?;
         let mut display = self.display.borrow_mut();
-        display.list = Some(list);
+        display.replace_list(list);
         display.resident_input = None;
         display.frame_epoch = display.frame_epoch.wrapping_add(1);
         display.display_builds = display.display_builds.wrapping_add(1);
@@ -12014,9 +12022,18 @@ impl EngineSession {
                 let shifts = if let DisplayState {
                     list: Some(previous),
                     resident_input: Some(resident_input),
+                    range_rect_pages,
                     ..
                 } = &mut *display
                 {
+                    if build.as_ref().is_some_and(|build| {
+                        rebuilt_pages.iter().any(|&index| {
+                            !build.contains(&index)
+                                && previous.pages.get(index).is_some_and(|page| !page.unbuilt)
+                        })
+                    }) {
+                        *range_rect_pages.get_mut() = Default::default();
+                    }
                     resident_input.defer_stale_block_pruning(
                         self.certified_measurement_epoch.get() != Some(self.doc_epoch()),
                     );
@@ -12056,7 +12073,7 @@ impl EngineSession {
                     resident_input
                         .remember_measurement_fingerprints(input, &pagination.block_fingerprints);
                     display.resident_input = Some(resident_input);
-                    display.list = Some(list);
+                    display.replace_list(list);
                 }
                 let rebuilt_display_pages = if incremental {
                     rebuilt_pages
@@ -12091,7 +12108,7 @@ impl EngineSession {
                 resident_input
                     .remember_measurement_fingerprints(input, &pagination.block_fingerprints);
                 display.resident_input = Some(resident_input);
-                display.list = Some(list);
+                display.replace_list(list);
                 (
                     false,
                     layout.pages.len(),
@@ -12370,7 +12387,17 @@ impl EngineSession {
             else {
                 return Err("resident display list is not built".to_owned());
             };
-            docx_layout::release_resident_display_pages(input, layout, resident_input, list, pages)?
+            let released = docx_layout::release_resident_display_pages(
+                input,
+                layout,
+                resident_input,
+                list,
+                pages,
+            )?;
+            if !released.is_empty() {
+                *display.range_rect_pages.get_mut() = Default::default();
+            }
+            released
         };
         self.encode_display_pages_frame(&released, expected_frame_epoch)
     }
