@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use ooxml_drawingml::{
-    ColorMap, ColorValue, ShapeFill, ShapeOutline, ShapeStyle, Theme,
+    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, Theme,
     preset_geometry_default_adjustments, preset_geometry_to_path, resolve_color_value_to_hex,
     resolve_color_value_to_hex_with_theme,
 };
@@ -30,11 +30,11 @@ use crate::inherit::{
 };
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
-    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, META, MIGRATE_ORIGIN, PendingMedia,
-    PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES, ShapeAdjustReceipt,
-    ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
-    ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope,
-    SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
+    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
+    PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
+    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
+    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
+    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -941,6 +941,93 @@ impl DeckSession {
         })
     }
 
+    /// Adds a straight, bent, or curved connector line between two slide coordinates in EMU.
+    pub fn add_line(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &LineDraft,
+    ) -> EditResult<ShapeReceipt> {
+        crate::model::validate_xml_text(&draft.name)?;
+        let geometry = draft.geometry.as_deref().unwrap_or("line");
+        if !is_connector_geometry(geometry) {
+            return Err(EditError::InvalidGeometry(format!(
+                "unsupported connector geometry {geometry}"
+            )));
+        }
+        validate_coordinate(draft.from.x)?;
+        validate_coordinate(draft.from.y)?;
+        validate_coordinate(draft.to.x)?;
+        validate_coordinate(draft.to.y)?;
+        if draft.from == draft.to {
+            return Err(EditError::InvalidGeometry(
+                "line endpoints must differ".to_owned(),
+            ));
+        }
+        let x = draft.from.x.min(draft.to.x);
+        let y = draft.from.y.min(draft.to.y);
+        let width_u = draft.from.x.abs_diff(draft.to.x);
+        let height_u = draft.from.y.abs_diff(draft.to.y);
+        if width_u > MAX_GEOMETRY as u64 || height_u > MAX_GEOMETRY as u64 {
+            return Err(EditError::InvalidGeometry(
+                "line span exceeds the safe range".to_owned(),
+            ));
+        }
+        let width = width_u as i64;
+        let height = height_u as i64;
+        let flip_h = draft.to.x < draft.from.x;
+        let flip_v = draft.to.y < draft.from.y;
+        let default_stroke = ShapeStroke {
+            color: Some("#000000".to_owned()),
+            width_pt: Some(1.0),
+            ..ShapeStroke::default()
+        };
+        let stroke = match &draft.stroke {
+            Some(stroke) if !is_empty_stroke(stroke) => stroke,
+            _ => &default_stroke,
+        };
+        let outline = stroked_outline(None, stroke)?;
+        let outline_json =
+            serde_json::to_string(&outline).map_err(|error| EditError::Json(error.to_string()))?;
+        let adjust_values = preset_geometry_default_adjustments(geometry)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let adjust_values_json = serde_json::to_string(&adjust_values)
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        let (order, index, shapes) = {
+            let txn = self.doc.transact();
+            let slide = slide_ref(&txn, slide_id)?;
+            let order = slide_shape_order(&slide, &txn)?;
+            let index = order.len(&txn);
+            (order, index, required_map(&txn, SHAPES)?)
+        };
+        let shape_id = self.next_id("shape");
+        let mut txn = self.transact_for(context);
+        let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
+        shape.insert(&mut txn, "id", shape_id.as_str());
+        shape.insert(&mut txn, "sourceId", 0_f64);
+        shape.insert(&mut txn, "kind", "shape");
+        shape.insert(&mut txn, "name", draft.name.as_str());
+        shape.insert(&mut txn, "x", x as f64);
+        shape.insert(&mut txn, "y", y as f64);
+        shape.insert(&mut txn, "width", width as f64);
+        shape.insert(&mut txn, "height", height as f64);
+        shape.insert(&mut txn, "rotationDeg", 0_f64);
+        shape.insert(&mut txn, "flipH", flip_h);
+        shape.insert(&mut txn, "flipV", flip_v);
+        shape.insert(&mut txn, "geometry", geometry);
+        shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
+        shape.insert(&mut txn, "outlineJson", outline_json);
+        shape.insert(&mut txn, "textStories", string_array(&[]));
+        shape.insert(&mut txn, "children", string_array(&[]));
+        order.push_back(&mut txn, shape_id.as_str());
+        Ok(ShapeReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id,
+            index,
+        })
+    }
+
     /// Resolves a display-list image from the source package or shared edits.
     pub fn media_bytes(&self, asset_id: &str) -> EditResult<Vec<u8>> {
         if let Some(shape_id) = asset_id.strip_prefix("pending-media:") {
@@ -1271,7 +1358,14 @@ impl DeckSession {
             height,
             ..ShapeRect::default()
         };
-        validate_rect(rect)?;
+        validate_shape_rect(rect, true)?;
+        {
+            let txn = self.doc.transact();
+            require_shape_membership(&txn, slide_id, shape_id)?;
+            let shape = shape_ref(&txn, shape_id)?;
+            let geometry = required_string(&shape, &txn, "geometry")?;
+            validate_shape_rect(rect, is_connector_geometry(&geometry))?;
+        }
         let mut txn = self.transact_for(context);
         require_shape_membership(&txn, slide_id, shape_id)?;
         let shape = shape_ref(&txn, shape_id)?;
@@ -1298,7 +1392,14 @@ impl DeckSession {
         shape_id: &str,
         rect: ShapeRect,
     ) -> EditResult<TransformReceipt> {
-        validate_rect(rect)?;
+        validate_shape_rect(rect, true)?;
+        {
+            let txn = self.doc.transact();
+            require_shape_membership(&txn, slide_id, shape_id)?;
+            let shape = shape_ref(&txn, shape_id)?;
+            let geometry = required_string(&shape, &txn, "geometry")?;
+            validate_shape_rect(rect, is_connector_geometry(&geometry))?;
+        }
         let mut txn = self.transact_for(context);
         require_shape_membership(&txn, slide_id, shape_id)?;
         let shape = shape_ref(&txn, shape_id)?;
@@ -3573,10 +3674,37 @@ fn required_u32<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> EditResult<u32>
     })
 }
 
+pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
+    matches!(
+        geometry,
+        "line"
+            | "straightConnector1"
+            | "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+            | "curvedConnector3"
+            | "curvedConnector4"
+            | "curvedConnector5"
+    )
+}
+
 pub(crate) fn validate_rect(rect: ShapeRect) -> EditResult<()> {
+    validate_shape_rect(rect, false)
+}
+
+pub(crate) fn validate_shape_rect(rect: ShapeRect, allow_zero_axis: bool) -> EditResult<()> {
     validate_coordinate(rect.x)?;
     validate_coordinate(rect.y)?;
-    if rect.width <= 0 || rect.height <= 0 {
+    if allow_zero_axis {
+        if rect.width < 0 || rect.height < 0 || (rect.width == 0 && rect.height == 0) {
+            return Err(EditError::InvalidGeometry(
+                "connector width and height must be non-negative with at least one positive"
+                    .to_owned(),
+            ));
+        }
+    } else if rect.width <= 0 || rect.height <= 0 {
         return Err(EditError::InvalidGeometry(
             "shape width and height must be positive".to_owned(),
         ));
@@ -3640,6 +3768,75 @@ pub(crate) fn shape_fill(color: Option<&str>) -> EditResult<ShapeFill> {
     })
 }
 
+const PRESET_LINE_DASHES: [&str; 11] = [
+    "solid",
+    "dot",
+    "dash",
+    "lgDash",
+    "dashDot",
+    "lgDashDot",
+    "lgDashDotDot",
+    "sysDash",
+    "sysDot",
+    "sysDashDot",
+    "sysDashDotDot",
+];
+
+const LINE_END_TYPES: [&str; 6] = ["none", "triangle", "stealth", "diamond", "oval", "arrow"];
+const LINE_END_SIZES: [&str; 3] = ["sm", "med", "lg"];
+
+fn is_empty_stroke(stroke: &ShapeStroke) -> bool {
+    stroke.color.is_none()
+        && stroke.width_pt.is_none()
+        && stroke.dash.is_none()
+        && stroke.head_end.is_none()
+        && stroke.tail_end.is_none()
+}
+
+fn validate_line_dash(value: &str) -> EditResult<()> {
+    if !PRESET_LINE_DASHES.contains(&value) {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line dash style {value:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_line_end(end: &LineEnd) -> EditResult<LineEnd> {
+    if !LINE_END_TYPES.contains(&end.end_type.as_str()) {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end type {:?}",
+            end.end_type
+        )));
+    }
+    if let Some(width) = &end.width
+        && !LINE_END_SIZES.contains(&width.as_str())
+    {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end width {width:?}"
+        )));
+    }
+    if let Some(length) = &end.length
+        && !LINE_END_SIZES.contains(&length.as_str())
+    {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end length {length:?}"
+        )));
+    }
+    if end.end_type == "none" {
+        return Ok(LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        });
+    }
+    Ok(LineEnd {
+        end_type: end.end_type.clone(),
+        width: end.width.clone(),
+        length: end.length.clone(),
+    })
+}
+
 /// The outline a stroke leaves on a shape outlined by `existing`, after checking the stroke.
 pub(crate) fn stroked_outline(
     existing: Option<ShapeOutline>,
@@ -3653,7 +3850,20 @@ pub(crate) fn stroked_outline(
             "stroke width {width}pt is outside the safe range"
         )));
     }
-    if stroke.color.is_none() && stroke.width_pt.is_none() {
+    if let Some(dash) = &stroke.dash {
+        validate_line_dash(dash)?;
+    }
+    let head_end = stroke
+        .head_end
+        .as_ref()
+        .map(validate_line_end)
+        .transpose()?;
+    let tail_end = stroke
+        .tail_end
+        .as_ref()
+        .map(validate_line_end)
+        .transpose()?;
+    if is_empty_stroke(stroke) {
         return Ok(ShapeOutline::default());
     }
     let mut outline = existing.unwrap_or_default();
@@ -3665,9 +3875,21 @@ pub(crate) fn stroked_outline(
         outline.gradient = None;
     } else if outline.color.is_none() && outline.gradient.is_none() {
         outline.color = Some(color_value("#000000")?);
+        if outline.width.is_none() {
+            outline.width = Some(EMU_PER_POINT);
+        }
     }
     if let Some(width) = stroke.width_pt {
         outline.width = Some(width * EMU_PER_POINT);
+    }
+    if let Some(dash) = &stroke.dash {
+        outline.style = Some(dash.clone());
+    }
+    if let Some(head_end) = head_end {
+        outline.head_end = Some(head_end);
+    }
+    if let Some(tail_end) = tail_end {
+        outline.tail_end = Some(tail_end);
     }
     Ok(outline)
 }
@@ -3682,6 +3904,17 @@ fn outline_stroke(outline: &ShapeOutline) -> Option<ShapeStroke> {
     Some(ShapeStroke {
         color: Some(resolve_color_value_to_hex(outline.color.as_ref())?),
         width_pt: outline.width.map(|width| width / EMU_PER_POINT),
+        dash: outline.style.clone(),
+        head_end: outline
+            .head_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
+        tail_end: outline
+            .tail_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
     })
 }
 

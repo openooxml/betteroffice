@@ -149,9 +149,9 @@ const PeerlessPages = memo(function PeerlessPages({ pages, visiblePages, canvasF
       const range = unbuiltMirrors.snapshot.ranges.find(({ from }) => from === index + 1);
       const section = sections.get(index);
       if (page.displayPage?.unbuilt && !visible.has(page.page.pageId)) return <Fragment key={page.page.pageId}>
-        {range && <section data-docx-unbuilt-range={`${range.from}-${range.to}`}
+        {range && <section data-docx-unbuilt-range={`${range.from}-${range.to}`} data-docx-unbuilt-pending={range.pending ? '' : undefined}
           style={{ position: 'absolute', left: page.bounds.x, top: page.bounds.y, width: page.bounds.width, height: page.bounds.height, opacity: 0, pointerEvents: 'none' }}>
-          {t('a11y.unbuiltPagesNotMirrored', range)}<button type="button" tabIndex={-1}
+          {t('a11y.unbuiltPagesNotMirrored', { from: range.from, to: range.to })}<button type="button" tabIndex={-1}
             onClick={() => unbuiltMirrors.navigate(range.from)}>{t('a11y.goToPage', { number: range.from })}</button>
         </section>}
         {section && <UnbuiltMirrorSection page={page} value={section} remember={unbuiltMirrors.remember} />}

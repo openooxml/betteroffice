@@ -289,6 +289,22 @@ pub fn apply_list_auto_spacing_blocks(blocks: &mut [LayoutBlock]) {
     }
 }
 
+pub(crate) fn contextual_spacing_suppression(
+    previous: &ParagraphBlock,
+    next: &ParagraphBlock,
+) -> (bool, bool) {
+    if effective_style_id(previous) != effective_style_id(next) {
+        return (false, false);
+    }
+    let contextual = |paragraph: &ParagraphBlock| {
+        paragraph
+            .attrs
+            .as_ref()
+            .is_some_and(|attrs| attrs.contextual_spacing == Some(true))
+    };
+    (contextual(previous), contextual(next))
+}
+
 pub(crate) fn contextual_spacing_pair(curr: &mut LayoutBlock, next: &mut LayoutBlock) {
     let LayoutBlock::Paragraph(c) = curr else {
         return;
@@ -309,20 +325,15 @@ pub(crate) fn contextual_spacing_pair(curr: &mut LayoutBlock, next: &mut LayoutB
         }
         _ => return,
     };
-    let same_style = effective_style_id(c) == effective_style_id(n);
-    if !same_style {
-        return;
-    }
-    if let Some(ca) = &mut c.attrs
-        && ca.contextual_spacing.unwrap_or(false)
-        && let Some(spacing) = &mut ca.spacing
+    let (suppress_after, suppress_before) = contextual_spacing_suppression(c, n);
+    if suppress_after
+        && let Some(spacing) = c.attrs.as_mut().and_then(|attrs| attrs.spacing.as_mut())
     {
         spacing.after = Some(0.0);
     }
     if !next_is_table
-        && let Some(na) = &mut n.attrs
-        && na.contextual_spacing.unwrap_or(false)
-        && let Some(spacing) = &mut na.spacing
+        && suppress_before
+        && let Some(spacing) = n.attrs.as_mut().and_then(|attrs| attrs.spacing.as_mut())
     {
         spacing.before = Some(0.0);
     }

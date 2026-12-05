@@ -226,6 +226,32 @@ test('covered fences re-enable echo with unacked text', async () => {
   h.admission.dispose();
 });
 
+test('text sent without echo keeps later text from echoing until a context covers it', async () => {
+  const h = lane();
+  const preview = h.echoPainter.preview;
+  // the painter cannot draw 'x' (it would wrap, say)
+  h.echoPainter.preview = (intent) =>
+    'text' in intent.payload && intent.payload.text === 'x' ? undefined : preview(intent);
+  const insert = (text: string) => admitIntent(h.admission, { kind: 'insertText', payload: { text } });
+  expect(insert('a')).toMatchObject({ echoEnabled: true });
+  expect(insert('x')).toMatchObject({ echoEnabled: false });
+  // a frame through 'a' brings a context that lacks the pending 'x'; 'b' is then sent without echo too
+  h.present(1);
+  expect(insert('b')).toMatchObject({ echoEnabled: false });
+  h.present(2);
+  expect(insert('c')).toMatchObject({ echoEnabled: false });
+  // echo comes back once a context holds everything sent without it
+  h.present(4);
+  expect(insert('d')).toMatchObject({ echoEnabled: true });
+  // text that does not apply leaves nothing for a context to cover
+  expect(insert('x')).toMatchObject({ echoEnabled: false });
+  const refused = h.submitted.at(-1)!;
+  refused.settle({ status: 'refused', seq: refused.ticket.seq, reason: 'invalid-selection' });
+  await refused.ticket.ack;
+  expect(insert('e')).toMatchObject({ echoEnabled: true });
+  h.admission.dispose();
+});
+
 test('a throwing post-fence submission preserves echo for acknowledged text', async () => {
   const h = lane();
   admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } });
@@ -1118,6 +1144,33 @@ test('composition_steps_type_into_the_document_and_a_matching_commit_sends_nothi
   expect(admission.getSnapshot()).toMatchObject({ compositionSlot: null, heldIntents: 0 });
   expect(() => admission.composeText(reservation.slot, 'late')).toThrow('Composition slot is not active');
   admission.dispose();
+});
+
+test('typing after a Hangul commit and ArrowLeft waits for a context covering the commit', async () => {
+  const { admission, submitted, present } = lane();
+  try {
+    const reservation = admission.reserveComposition();
+    admission.composeText(reservation.slot, 'ㅎ');
+    submitted[0]!.settle({ status: 'applied', seq: 1 });
+    await submitted[0]!.ticket.ack;
+    present(1);
+
+    admission.settleComposition(reservation.slot, { text: '하', target: reservation.target });
+    admitIntent(admission, { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } });
+    submitted[1]!.settle({ status: 'applied', seq: 2 });
+    submitted[2]!.settle({ status: 'noop', seq: 3 });
+    await submitted[2]!.ticket.ack;
+
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'a' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: false });
+    expect(submitted[3]!.options.echo).toBeUndefined();
+
+    submitted[3]!.settle({ status: 'applied', seq: 4 });
+    await submitted[3]!.ticket.ack;
+    present(4);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'b' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally { admission.dispose(); }
 });
 
 test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () => {

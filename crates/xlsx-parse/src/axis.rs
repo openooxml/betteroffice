@@ -5,10 +5,11 @@ use std::ops::Range;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 
 /// A monotone partial map from source index to current index on one axis.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct AxisMap {
     segments: Vec<Segment>,
     limit: u32,
+    evicted: Vec<Range<u32>>,
 }
 
 /// `len` consecutive source indices from `source` that now start at `current`.
@@ -17,6 +18,13 @@ struct Segment {
     source: u32,
     len: u32,
     current: u32,
+}
+
+impl PartialEq for AxisMap {
+    /// Compares the coordinate projection stored in recovery checkpoints.
+    fn eq(&self, other: &Self) -> bool {
+        self.limit == other.limit && self.segments == other.segments
+    }
 }
 
 impl AxisMap {
@@ -28,6 +36,7 @@ impl AxisMap {
                 current: 0,
             }],
             limit,
+            evicted: Vec::new(),
         }
     }
 
@@ -38,6 +47,23 @@ impl AxisMap {
                 len: self.limit,
                 current: 0,
             }]
+    }
+
+    /// Whether source order survives: only inserts and deletes, no track move.
+    pub(crate) fn is_monotone(&self) -> bool {
+        self.segments
+            .windows(2)
+            .all(|pair| pair[0].current + pair[0].len <= pair[1].current)
+    }
+
+    /// Whether an insert pushed any of these source tracks off the sheet.
+    pub(crate) fn has_evicted(&self, source: Range<u32>) -> bool {
+        let first = self
+            .evicted
+            .partition_point(|range| range.end <= source.start);
+        self.evicted
+            .get(first)
+            .is_some_and(|range| range.start < source.end)
     }
 
     /// Current index of a source index; `None` when deleted or past the limit.
@@ -108,37 +134,50 @@ impl AxisMap {
     /// Records `count` indices inserted at current index `at`.
     pub fn insert(&mut self, at: u32, count: u32) {
         let mut segments = Vec::with_capacity(self.segments.len() + 1);
+        let mut evicted = std::mem::take(&mut self.evicted);
+        let mut push = |segment: Segment| {
+            let kept = segment.len.min(self.limit.saturating_sub(segment.current));
+            if kept < segment.len {
+                Self::record_eviction(
+                    &mut evicted,
+                    segment.source + kept..segment.source + segment.len,
+                );
+            }
+            self.push(&mut segments, segment);
+        };
         for segment in &self.segments {
             if segment.current + segment.len <= at {
-                self.push(&mut segments, *segment);
+                push(*segment);
             } else if segment.current >= at {
-                self.push(
-                    &mut segments,
-                    Segment {
-                        current: segment.current.saturating_add(count),
-                        ..*segment
-                    },
-                );
+                push(Segment {
+                    current: segment.current.saturating_add(count),
+                    ..*segment
+                });
             } else {
                 let head = at - segment.current;
-                self.push(
-                    &mut segments,
-                    Segment {
-                        len: head,
-                        ..*segment
-                    },
-                );
-                self.push(
-                    &mut segments,
-                    Segment {
-                        source: segment.source + head,
-                        len: segment.len - head,
-                        current: at.saturating_add(count),
-                    },
-                );
+                push(Segment {
+                    len: head,
+                    ..*segment
+                });
+                push(Segment {
+                    source: segment.source + head,
+                    len: segment.len - head,
+                    current: at.saturating_add(count),
+                });
             }
         }
         self.segments = segments;
+        self.evicted = evicted;
+    }
+
+    fn record_eviction(evicted: &mut Vec<Range<u32>>, mut source: Range<u32>) {
+        let first = evicted.partition_point(|range| range.end < source.start);
+        let count = evicted[first..].partition_point(|range| range.start <= source.end);
+        if count > 0 {
+            source.start = source.start.min(evicted[first].start);
+            source.end = source.end.max(evicted[first + count - 1].end);
+        }
+        evicted.splice(first..first + count, [source]);
     }
 
     /// Records `count` indices deleted from current index `at`.
@@ -307,6 +346,7 @@ mod tests {
         assert_eq!(map.source(4), None);
         assert_eq!(map.source(5), Some(3));
         assert!(!map.is_identity());
+        assert!(map.is_monotone());
     }
 
     #[test]
@@ -323,6 +363,7 @@ mod tests {
         assert_eq!(map.source(3), Some(1));
         assert_eq!(map.source(1), Some(3));
         assert!(!map.is_identity());
+        assert!(!map.is_monotone());
     }
 
     #[test]

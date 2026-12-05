@@ -238,6 +238,18 @@ impl MeasureRequest<'_> {
         bold: bool,
         italic: bool,
     ) -> Result<Vec<FontId>, MeasureError> {
+        self.font_chains.chain_for(family, bold, italic)
+    }
+}
+
+impl FontChains<'_> {
+    /// The fallback chain for a `(family, bold, italic)` combination.
+    pub(super) fn chain_for(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Result<Vec<FontId>, MeasureError> {
         let key = format!(
             "{}|{}|{}",
             family.to_lowercase(),
@@ -245,7 +257,6 @@ impl MeasureRequest<'_> {
             u8::from(italic)
         );
         let ids = self
-            .font_chains
             .get(&key)
             .ok_or_else(|| MeasureError::Unsupported(format!("no font chain for key {key:?}")))?;
         if ids.is_empty() {
@@ -498,9 +509,8 @@ pub struct AttrsIn {
     /// §17.9.25 `w:suff`: `"tab"` (default) / `"space"` / `"nothing"`.
     #[serde(default)]
     pub list_marker_suffix: Option<String>,
-    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Only the list
-    /// marker's width consumes it; tab-run widths always use the 720-twip
-    /// grid.
+    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Consumed by both
+    /// list-marker tab advance and paragraph tab-run measurement.
     #[serde(default)]
     pub default_tab_stop_twips: Option<f32>,
     /// Section grid pitch in px (`w:docGrid w:linePitch`), host-gated to an

@@ -39,7 +39,7 @@ function frame(index: number): PresentationFrame {
     displayList: { contractVersion: 1, width: 960 + index, height: 540, primitives: [] } };
 }
 
-function session(count = 4) {
+function session(count = 4, notesFor = (index: number) => `Notes ${index}`) {
   const slides = Array.from({ length: count }, (_, index) => ({
     id: `s${index}`, index, name: null, layoutPartPath: null,
   }));
@@ -49,7 +49,7 @@ function session(count = 4) {
     readContent: mock(async (request?: pptx.PptxReadRequest): Promise<pptx.PptxReadResult> => ({
       ok: true, version: 'v1', stories: [], slides: slides
         .filter((slide) => !request?.slideIds || request.slideIds.includes(slide.id))
-        .map((slide) => ({ ...slide, sourcePartPath: null, shapes: [], notes: `Notes ${slide.index}` })),
+        .map((slide) => ({ ...slide, sourcePartPath: null, shapes: [], notes: notesFor(slide.index) })),
     })),
     findText: mock(async (): Promise<pptx.PptxFindResult> => ({ ok: true, version: 'v1', matches: [], truncated: false })),
     validateEdits: mock(async (): Promise<pptx.PptxValidationResult> => { throw new Error('Unexpected mutation'); }),
@@ -112,6 +112,25 @@ afterAll(async () => {
 });
 
 describe('session viewer', () => {
+  it('only shows the speaker notes box on slides with notes', async () => {
+    const { viewer } = session(2, (index) => index === 0 ? '' : 'Notes 1');
+    open(viewer);
+    const ready = mock(() => {});
+    const view = render(<PptxEditor legacySyncApi file={file} fonts={[]} readOnly experimentalWorkerOpen onReady={ready} />);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const notes = () => view.queryByTestId('pptx-notes-textarea') as HTMLTextAreaElement | null;
+    expect(notes()).toBeNull();
+    expect(view.queryByPlaceholderText('Add speaker notes…')).toBeNull();
+
+    const slides = within(view.getByRole('complementary')).getAllByRole('button');
+    fireEvent.click(slides[1]!);
+    await waitFor(() => expect(notes()?.value).toBe('Notes 1'));
+    expect(notes()?.disabled).toBe(true);
+
+    fireEvent.click(slides[0]!);
+    await waitFor(() => expect(notes()).toBeNull());
+  });
+
   it('opens through the seam, paints active first and requests only visible thumbnails', async () => {
     const { viewer, call } = session();
     const opener = open(viewer);

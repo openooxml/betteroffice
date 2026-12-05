@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
-    CommentFlavor, DeckSession, EditCtx, EditRequest, PictureDraft, PresetShapeDraft, ProposalEdit,
-    ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
+    CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -83,6 +83,7 @@ enum Op {
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
+    AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
     RemoveShape(String, String),
     MoveShape(String, String, i64, i64),
@@ -234,6 +235,18 @@ fn fields(value: &Value, allowed: &[&str]) -> Result<(), PeerError> {
     Ok(())
 }
 
+fn validate_stroke_fields(value: &Value) -> Result<(), PeerError> {
+    fields(value, &["color", "widthPt", "dash", "headEnd", "tailEnd"])?;
+    for key in ["headEnd", "tailEnd"] {
+        if let Some(end) = value.get(key)
+            && !end.is_null()
+        {
+            fields(end, &["type", "width", "length"])?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_nested(value: &Value) -> Result<(), PeerError> {
     match value {
         Value::Array(values) => {
@@ -275,7 +288,8 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                             ],
                         )?,
                         "rect" => fields(value, &["x", "y", "width", "height"])?,
-                        "stroke" => fields(value, &["color", "widthPt"])?,
+                        "from" | "to" if value.is_object() => fields(value, &["x", "y"])?,
+                        "stroke" => validate_stroke_fields(value)?,
                         "textInsets" => fields(value, &["left", "top", "right", "bottom"])?,
                         _ => {}
                     }
@@ -329,12 +343,24 @@ impl WireOp {
             "addShape" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
             }
+            "addLine" if self.args.len() >= 2 => {
+                fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
+                if let Some(from) = self.args[1].get("from") {
+                    fields(from, &["x", "y"])?;
+                }
+                if let Some(to) = self.args[1].get("to") {
+                    fields(to, &["x", "y"])?;
+                }
+                if let Some(stroke) = self.args[1].get("stroke")
+                    && !stroke.is_null()
+                {
+                    validate_stroke_fields(stroke)?;
+                }
+            }
             "setShapeRect" if self.args.len() >= 3 => {
                 fields(&self.args[2], &["x", "y", "width", "height"])?
             }
-            "setShapeStroke" if self.args.len() >= 3 => {
-                fields(&self.args[2], &["color", "widthPt"])?
-            }
+            "setShapeStroke" if self.args.len() >= 3 => validate_stroke_fields(&self.args[2])?,
             "insertSlide" if self.args.get(2).is_some_and(|value| !value.is_null()) => {
                 fields(&self.args[2], &["instantiatePlaceholders"])?
             }
@@ -456,6 +482,10 @@ impl WireOp {
             "addShape" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddShape(id, draft)
+            }
+            "addLine" => {
+                let (id, draft) = tuple(a, 2, 2)?;
+                Op::AddLine(id, Box::new(draft))
             }
             "addPicture" => {
                 let (id, draft): (String, PictureJson) = tuple(a, 2, 2)?;
@@ -637,6 +667,7 @@ impl Op {
             }
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
+            Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),
             Self::MoveShape(slide, shape, x, y) => {

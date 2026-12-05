@@ -715,6 +715,10 @@ pub(crate) struct WorkbookStructure {
 }
 
 impl WorkbookStructure {
+    pub(crate) fn generation(&self) -> i64 {
+        self.generation
+    }
+
     /// Whether a collaborating replica may move from this structure to `next`.
     /// Sheet-local layout is free, sheets may join or leave the appended tail,
     /// and every other structural identity stays pinned.
@@ -728,12 +732,8 @@ impl WorkbookStructure {
         self.allows_change(next)
     }
 
-    pub(super) fn same_generation(&self, other: &Self) -> bool {
-        self.generation == other.generation
-    }
-
     fn allows_change(&self, next: &Self) -> bool {
-        self.same_generation(next)
+        self.generation == next.generation
             && !next.foreign_auto_filter
             && appended_tail_changed_alone(&self.sheet_keys, &next.sheet_keys)
             && next.sheet_keys.iter().enumerate().all(|(at, key)| {
