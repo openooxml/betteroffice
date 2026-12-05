@@ -38,8 +38,8 @@ pub use docx_edit::structured::{
     StorySelection,
 };
 pub use docx_edit::{
-    EditCtx, EditError, EditOrigin, EditingDoc, FormatPolicy, Loc, LocRange, OpError, Receipt,
-    StoryRange, TextSearchError, TextSearchMatch, TextView,
+    EditCtx, EditError, EditOrigin, EditingDoc, FormatPolicy, Loc, LocRange, OpError, OpenEntropy,
+    Receipt, StoryRange, TextSearchError, TextSearchMatch, TextView,
 };
 pub use docx_layout::display_list::{DisplayList, DisplayPage, HfParts, Primitive};
 pub use docx_layout::types::{Input as LayoutInput, Layout, LayoutOptions, MeasuredBlock, Page};
