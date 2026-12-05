@@ -328,8 +328,23 @@ struct SourceStructure {
     #[serde(skip)]
     seeded_content: HashMap<String, (u32, u32)>,
     #[serde(skip)]
+    body_inline_slots: HashMap<String, BTreeMap<u32, BodyInlineSlot>>,
+    #[serde(skip)]
+    body_paragraph_properties: HashMap<String, BTreeMap<String, Any>>,
+    #[serde(skip)]
+    raw_marks: HashMap<String, Any>,
+    #[serde(skip)]
     patch_table_styles: PatchTableStyles,
 }
+
+struct BodyInlineSlot {
+    node: usize,
+    run_item: Option<usize>,
+    field_payload: Option<BTreeMap<String, Any>>,
+    attributes: BTreeMap<String, Any>,
+}
+
+const RETAINED_PARAGRAPH_PROPERTIES: [&str; 3] = ["tabs", "borders", "shading"];
 
 /// Package context retained after lowering, for planning host edits and exporting in Rust.
 #[derive(Serialize, Deserialize)]
@@ -521,6 +536,49 @@ impl SourceMetadata {
 
     pub(crate) fn seed_identity(&self, story: &str) -> Option<(u32, u32)> {
         self.structure.seeded_content.get(story).copied()
+    }
+
+    pub(crate) fn body_inline_slot(
+        &self,
+        paragraph: &str,
+        offset: u32,
+        field_payload: Option<&BTreeMap<String, Any>>,
+        attributes: &BTreeMap<String, Any>,
+    ) -> Option<(usize, Option<usize>)> {
+        let slot = self
+            .structure
+            .body_inline_slots
+            .get(paragraph)?
+            .get(&offset)?;
+        (slot.field_payload.as_ref() == field_payload && slot.attributes == *attributes)
+            .then_some((slot.node, slot.run_item))
+    }
+
+    pub(crate) fn changed_body_paragraph_property(
+        &self,
+        paragraph: &str,
+        attributes: &BTreeMap<String, Any>,
+    ) -> Option<&'static str> {
+        let seeded = self.structure.body_paragraph_properties.get(paragraph);
+        RETAINED_PARAGRAPH_PROPERTIES.into_iter().find(|key| {
+            let live = attributes
+                .get(*key)
+                .filter(|value| !matches!(value, Any::Null | Any::Undefined));
+            live != seeded.and_then(|seeded| seeded.get(*key))
+        })
+    }
+
+    pub(crate) fn raw_marks_match(&self, txn: &impl ReadTxn) -> bool {
+        let seeded = &self.structure.raw_marks;
+        txn.get_map(crate::RAW_INLINES).map_or_else(
+            || seeded.is_empty(),
+            |marks| {
+                marks.len(txn) as usize == seeded.len()
+                    && marks.iter(txn).all(|(id, value)| {
+                        matches!(value, Out::Any(value) if seeded.get(id) == Some(&value))
+                    })
+            },
+        )
     }
 
     pub(crate) fn has_seed_identities(&self) -> bool {
@@ -4992,6 +5050,7 @@ fn unmodelled_nodes(content: &Value, output: &mut Vec<String>) {
 /// A paragraph's units and pilcrow properties, with the content seeding leaves out of them.
 struct ParagraphUnits {
     units: Vec<InlineUnit>,
+    unit_counts: Vec<usize>,
     comment_marks: Vec<CommentMark>,
     raw_marks: Vec<RawMark>,
     ppr: JsonObject,
@@ -5226,6 +5285,7 @@ fn paragraph_units(
     ParagraphUnits {
         ppr: para_attrs_to_ppr(attrs),
         units,
+        unit_counts,
         comment_marks,
         raw_marks,
         omitted,
@@ -6974,6 +7034,7 @@ fn visit_story(
                 }
                 let ParagraphUnits {
                     mut units,
+                    unit_counts,
                     comment_marks,
                     raw_marks,
                     mut ppr,
@@ -7069,6 +7130,30 @@ fn visit_story(
                     cursor,
                     context.package_depth,
                 );
+                if story_id == "body" && source {
+                    let retained = RETAINED_PARAGRAPH_PROPERTIES
+                        .into_iter()
+                        .filter_map(|key| {
+                            let value = ppr.get(key).filter(|value| !value.is_null())?;
+                            Some((key.to_owned(), any_from_value(value.clone()).ok()?))
+                        })
+                        .collect::<BTreeMap<_, _>>();
+                    if !retained.is_empty() {
+                        context
+                            .source
+                            .body_paragraph_properties
+                            .insert(block_id.clone(), retained);
+                    }
+                    record_body_inline_slots(
+                        &mut context.source,
+                        &block_id,
+                        block,
+                        base,
+                        &offsets,
+                        &unit_counts,
+                        &units,
+                    );
+                }
                 let unit_base = context.plans[plan_index].units.len();
                 context.plans[plan_index]
                     .comment_marks
@@ -7307,6 +7392,80 @@ fn visit_story(
     }
     if options.seed_comments {
         add_comment_coverage(&mut context.plans[plan_index]);
+    }
+}
+
+fn record_body_inline_slots(
+    source: &mut SourceStructure,
+    paragraph: &str,
+    block: &Value,
+    base: u32,
+    offsets: &[u32],
+    counts: &[usize],
+    units: &[InlineUnit],
+) {
+    let mut slots = BTreeMap::new();
+    let mut start = 0;
+    for (node, (content, &count)) in array(field(Some(block), "content"))
+        .iter()
+        .zip(counts)
+        .enumerate()
+    {
+        match string(field(Some(content), "type")) {
+            Some("run") => {
+                let mut offset = base + offsets[start];
+                let mut unit = start;
+                for (child, item) in array(field(Some(content), "content")).iter().enumerate() {
+                    let width = run_content_width(item);
+                    if width == 1
+                        && matches!(
+                            string(field(Some(item), "type")),
+                            Some("tab" | "break" | "footnoteRef" | "endnoteRef")
+                        )
+                        && let Some(unit) = units.get(unit)
+                        && let Ok(attributes) = payload(unit.attrs.clone())
+                    {
+                        slots.insert(
+                            offset,
+                            BodyInlineSlot {
+                                node,
+                                run_item: Some(child),
+                                field_payload: None,
+                                attributes: attributes.into_iter().collect(),
+                            },
+                        );
+                    }
+                    offset += width;
+                    unit += run_content_unit_count(item);
+                }
+            }
+            Some("simpleField" | "complexField") if count > 0 => {
+                let owner = start + count - 1;
+                if let UnitContent::Embed {
+                    kind,
+                    payload: values,
+                } = &units[owner].content
+                    && kind == "field"
+                    && let Ok(values) = payload(values.clone())
+                    && let Ok(attributes) = payload(units[owner].attrs.clone())
+                {
+                    slots.insert(
+                        base + offsets[owner],
+                        BodyInlineSlot {
+                            node,
+                            run_item: None,
+                            field_payload: Some(values.into_iter().collect()),
+                            attributes: attributes.into_iter().collect(),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        start += count;
+    }
+    if !slots.is_empty() {
+        source.body_inline_slots.insert(paragraph.to_owned(), slots);
     }
 }
 
@@ -7961,6 +8120,15 @@ fn seed_lowered(
                 }
             })
             .collect();
+        if let Some(marks) = txn.get_map(crate::RAW_INLINES) {
+            structure.raw_marks = marks
+                .iter(&txn)
+                .filter_map(|(id, value)| match value {
+                    Out::Any(value) => Some((id.to_owned(), value)),
+                    _ => None,
+                })
+                .collect();
+        }
     }
     read.comment_writes = CommentWrites::watch(document);
     if let Some(index) = index {

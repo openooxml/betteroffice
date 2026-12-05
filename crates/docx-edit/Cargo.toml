@@ -60,5 +60,6 @@ js-sys = { version = "0.3", optional = true }
 
 [dev-dependencies]
 docx-parse = { workspace = true, features = ["test-support"] }
+ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fidelity" }
 ooxml-font-preflight = { package = "betteroffice-ooxml-font-preflight", path = "../ooxml-font-preflight" }
 docx-layout = { workspace = true, features = ["test-support"] }
