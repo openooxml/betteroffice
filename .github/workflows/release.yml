@@ -646,7 +646,11 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          running=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
+          running=0
+          for status in queued in_progress waiting pending requested; do
+            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
+            running=$((running + count))
+          done
           if [ "$running" != 0 ]; then
             echo "::notice::A release run is in progress, so no canary is built now."
             echo "idle=false" >> "$GITHUB_OUTPUT"
@@ -737,7 +741,11 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          running=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
+          running=0
+          for status in queued in_progress waiting pending requested; do
+            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
+            running=$((running + count))
+          done
           if [ "$running" != 0 ]; then
             echo "::notice::A release run started meanwhile, so this canary is not published."
             echo "idle=false" >> "$GITHUB_OUTPUT"
@@ -782,7 +790,11 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           head=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          running=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
+          running=0
+          for status in queued in_progress waiting pending requested; do
+            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
+            running=$((running + count))
+          done
           later=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=100" --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length")
           if [ "$head" != "$SHA" ]; then
             echo "::notice::main has moved on from $SHA to $head, so this canary is not published."

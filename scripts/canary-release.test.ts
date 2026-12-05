@@ -55,8 +55,9 @@ describe('canary workflow', () => {
       candidate.run?.includes('actions/workflows/release.yml/runs?'));
     expect(checks.map((candidate: any) => candidate.id)).toEqual(['idle', 'still-idle', 'gate']);
     for (const check of checks) {
-      expect(check.run).toContain(String.raw`runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length"`);
-      expect(check.run).not.toContain('status=in_progress');
+      expect(check.run).toContain('for status in queued in_progress waiting pending requested; do');
+      expect(check.run).toContain(String.raw`runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length"`);
+      expect(check.run).toContain('running=$((running + count))');
     }
   });
 
