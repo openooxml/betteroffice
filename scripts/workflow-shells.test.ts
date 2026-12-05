@@ -71,12 +71,13 @@ function needsRust(job: string, step: { uses?: string; run?: string }): boolean 
 const isMbx = (step: any) => /^jdx\/mr-boxington-action@/i.test(step.uses ?? '');
 const isMbxShim = (step: any) => step?.name === 'Route Cargo through mbx';
 const mainOnly = "${{ github.ref == 'refs/heads/main' }}";
+const isolateObjectsCache = "${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}";
 
 function migratedCacheProblems({ name, job, env }: (typeof jobs)[number]): string[] {
   const problems: string[] = [];
   const options = job.steps.find(isMbx)?.with;
   if ((job.env?.MBX_TARGET_VIEWS ?? env?.MBX_TARGET_VIEWS) !== '0') problems.push('MBX_TARGET_VIEWS');
-  if (options?.['isolate-objects-cache'] !== "${{ runner.environment == 'github-hosted' }}") problems.push('isolate-objects-cache');
+  if (options?.['isolate-objects-cache'] !== isolateObjectsCache) problems.push('isolate-objects-cache');
   const shim = job.steps.findIndex(isMbxShim);
   const firstRust = job.steps.findIndex((step: any) => needsRust(name, step));
   if (shim < 0 || (firstRust >= 0 && shim >= firstRust)) problems.push('Cargo shim before first Rust step');
@@ -115,6 +116,16 @@ describe('workflow caches', () => {
     expect(steps.length).toBeGreaterThan(0);
     for (const { name, step } of steps) {
       expect(step.with?.['save-if'], `${name}: ${step.uses}`).toBe("${{ github.ref == 'refs/heads/main' }}");
+    }
+  });
+
+  test('every mbx step outside the benchmark isolates the objects cache for fork pull requests', () => {
+    const steps = workflowSteps.filter(({ name, step }) =>
+      !name.startsWith('rust-cache-benchmark.yml ') && isMbx(step)
+    );
+    expect(steps.length).toBeGreaterThan(0);
+    for (const { name, step } of steps) {
+      expect(step.with?.['isolate-objects-cache'], name).toBe(isolateObjectsCache);
     }
   });
 

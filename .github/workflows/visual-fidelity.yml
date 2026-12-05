@@ -388,7 +388,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: wasm-${{ matrix.format }}-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -560,7 +560,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: docx-native-${{ matrix.channel }}-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -639,7 +639,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: docx-large-synthetic-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -824,7 +824,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: wasm-docx-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -992,7 +992,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: xlsx-native-${{ matrix.channel }}-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1176,7 +1176,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: pptx-native-${{ matrix.channel }}-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1481,7 +1481,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: roundtrip-${{ matrix.format }}-${{ matrix.channel }}-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 

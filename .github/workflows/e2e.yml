@@ -101,7 +101,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: e2e-corpus-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
@@ -190,7 +190,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' }}
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: e2e-browser-v1
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 

@@ -20,6 +20,7 @@ const publishWorkflow = fileURLToPath(
   new URL('../.github/workflows/publish-native.yml', import.meta.url)
 );
 const distWorkflow = fileURLToPath(new URL('../.github/workflows/native-dist.yml', import.meta.url));
+const isolateObjectsCache = "${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}";
 
 describe('native package registry', () => {
   const roots = NATIVE_PACKAGES.map((path) =>
@@ -838,7 +839,7 @@ describe('native package release wiring', () => {
         version: '1.31.0',
         'github-cache-mode': 'objects',
         'cache-links': false,
-        'isolate-objects-cache': "${{ runner.environment == 'github-hosted' }}",
+        'isolate-objects-cache': isolateObjectsCache,
         'cache-generation': generation
       });
     }
@@ -1243,7 +1244,7 @@ describe('native package public names', () => {
         version: '1.31.0',
         'github-cache-mode': 'objects',
         'cache-links': false,
-        'isolate-objects-cache': "${{ runner.environment == 'github-hosted' }}",
+        'isolate-objects-cache': isolateObjectsCache,
         'cache-generation': 'native-hooks-v1'
       });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
