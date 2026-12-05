@@ -1464,3 +1464,102 @@ test.each(['front', 'back', 'forward', 'backward'] as const)('reorderShape %s pr
     expect(() => source.acceptProposal(stale.id)).toThrow(StaleProposalError);
   } finally { source.dispose(); }
 });
+
+test('adds native lines and dashed/arrowed strokes with zero-axis resize, proposals, and round-trip parity', async () => {
+  const source = openPresentation(fixture, {
+    clientId: 9410,
+    fonts: [{ family: 'Liberation Sans', bytes: fontBytes }],
+  });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+
+    const line = source.addLine(slideId, {
+      name: 'Connector',
+      from: { x: 4_000_000, y: 1_500_000 },
+      to: { x: 1_000_000, y: 1_500_000 },
+      stroke: {
+        color: '#2563EB',
+        widthPt: 2,
+        dash: 'dashDot',
+        headEnd: { type: 'oval', width: 'sm', length: 'sm' },
+        tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
+      },
+    });
+    const lineSnap = shapeSnapshotFrom(source, line.shapeId);
+    expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
+      .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);
+    expect(lineSnap.outline?.style).toBe('dashDot');
+    expect(lineSnap.outline?.headEnd?.type).toBe('oval');
+    expect(lineSnap.outline?.tailEnd?.type).toBe('triangle');
+
+    // Zero-axis connector resize keeps zero height instead of rejecting it.
+    source.resizeShape(slideId, line.shapeId, 3_500_000, 0);
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_500_000, height: 0 });
+    source.setShapeRect(slideId, line.shapeId, { x: 1_000_000, y: 1_500_000, width: 3_000_000, height: 0 });
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_000_000, height: 0 });
+
+    const box = source.addShape(slideId, {
+      name: 'Styled Box',
+      geometry: 'roundRect',
+      rect: { x: 500_000, y: 500_000, width: 2_200_000, height: 900_000 },
+      fill: '#EEF2FF',
+    });
+    source.setShapeStroke(slideId, box.shapeId, {
+      color: '#4F46E5',
+      widthPt: 1.5,
+      dash: 'lgDash',
+      tailEnd: { type: 'diamond', width: 'med', length: 'med' },
+    });
+    const boxSnap = shapeSnapshotFrom(source, box.shapeId);
+    expect(boxSnap.outline?.style).toBe('lgDash');
+    expect(boxSnap.outline?.tailEnd?.type).toBe('diamond');
+
+    const frame = source.layoutSlide(0);
+    const renderedLine = frame.primitives.find(
+      (primitive): primitive is ShapePrimitive => primitive.kind === 'shape' && primitive.shapeId === line.shapeId
+    );
+    expect(renderedLine?.stroke?.dashed).toBe(true);
+    expect(renderedLine?.stroke?.dashStyle).toBe('dashDot');
+    expect(renderedLine?.stroke?.headEnd?.kind).toBe('oval');
+    expect(renderedLine?.stroke?.tailEnd?.kind).toBe('triangle');
+
+    const proposal = source.propose('diagram-agent', 'Add flow edge', [
+      {
+        type: 'addLine',
+        ref: 'edge',
+        slideId,
+        draft: {
+          name: 'Proposed Edge',
+          from: { x: 1_000_000, y: 2_000_000 },
+          to: { x: 3_000_000, y: 3_000_000 },
+          geometry: 'bentConnector3',
+          stroke: { color: '#059669', widthPt: 1.5, dash: 'dot', tailEnd: { type: 'stealth' } },
+        },
+      },
+    ]);
+    const accepted = source.acceptProposal(proposal.id);
+    expect(accepted.applied).toBe(true);
+
+    const saved = source.save();
+    const slideXml = await (await JSZip.loadAsync(saved)).file('ppt/slides/slide1.xml')!.async('string');
+    expect(slideXml).toContain('<p:cxnSp>');
+
+    const reopened = openPresentation(saved, { clientId: 9411 });
+    try {
+      const reopenedSlide = reopened.snapshot().slides[0]!;
+      const savedLine = reopenedSlide.shapes.find((shape) => shape.name === 'Connector')!;
+      expect([savedLine.flipH, savedLine.flipV, savedLine.width, savedLine.height]).toEqual([true, false, 3_000_000, 0]);
+      expect(savedLine.outline?.style).toBe('dashDot');
+      expect(savedLine.outline?.headEnd?.type).toBe('oval');
+      expect(savedLine.outline?.tailEnd?.type).toBe('triangle');
+      const savedBox = reopenedSlide.shapes.find((shape) => shape.name === 'Styled Box')!;
+      expect(savedBox.outline?.style).toBe('lgDash');
+      expect(savedBox.outline?.tailEnd?.type).toBe('diamond');
+      const savedEdge = reopenedSlide.shapes.find((shape) => shape.name === 'Proposed Edge')!;
+      expect(savedEdge.geometry).toBe('bentConnector3');
+      expect(savedEdge.outline?.style).toBe('dot');
+      expect(savedEdge.outline?.tailEnd?.type).toBe('stealth');
+    } finally { reopened.dispose(); }
+  } finally { source.dispose(); }
+});

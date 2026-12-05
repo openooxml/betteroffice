@@ -13,12 +13,13 @@ use pptx_edit::structured::{
 use pptx_edit::{
     CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
     DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
-    FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft, ReadOutcome,
-    ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeReceipt,
-    ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
+    ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
+    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
+    ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -622,6 +623,16 @@ impl Presentation {
         draft: &PresetShapeDraft,
     ) -> Result<ShapeReceipt> {
         Ok(self.session.add_shape(context, slide_id, draft)?)
+    }
+
+    /// Adds a straight, bent, or curved connector line between two slide coordinates in EMU.
+    pub fn add_line(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &LineDraft,
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.add_line(context, slide_id, draft)?)
     }
 
     /// Adds a picture from image bytes.

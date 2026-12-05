@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { mergeReports } from './merge.mjs';
-import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
+import { aggregateReport, chart, LARGE_CHART_URL, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
 const row = (label: string, published: string, current: string) =>
   `<tr><td>${label}</td><td align="right">${published}</td><td align="right">${current}</td></tr>`;
@@ -523,7 +523,8 @@ function assertFreshLargeSet(readme: string, stored?: string) {
     if (readme.includes(LARGE_BEGIN) || readme.includes(LARGE_END)) throw new Error(STALE_LARGE_SET);
     return;
   }
-  const section = renderLargeSection(JSON.parse(stored));
+  const largeChart = span(readme, LARGE_BEGIN, LARGE_END).includes(LARGE_CHART_URL);
+  const section = renderLargeSection(JSON.parse(stored), { largeChart });
   let updated;
   try {
     updated = updateReadme(readme, section);
@@ -540,6 +541,12 @@ test('the repository README large set block matches its committed aggregate', as
     return undefined;
   });
   assertFreshLargeSet(readme, stored);
+});
+
+test('the large chart instructions explain when to redeploy', async () => {
+  const readme = await readFile(new URL('README.md', import.meta.url), 'utf8');
+  const instructions = readme.split('\n').find((line) => line.includes('to embed it in the README'));
+  expect(instructions).toMatch(/last \*\*Deploy\*\*.*redeploy.*\*\*Benchmarks\*\*.*`large-set\.json`.*`large_chart` is on/);
 });
 
 function later() {
@@ -763,6 +770,50 @@ test('the large set staleness check catches a one-character edit or markers with
   expect(() => assertFreshLargeSet(shell(renderSection(report())), stored)).toThrow(STALE_LARGE_SET);
 });
 
+test('--large-chart adds one themed chart line with aggregate alt text and keeps both README variants fresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-large-chart-'));
+  try {
+    const path = join(dir, 'README.md');
+    const summaryPath = join(dir, 'large-set.json');
+    const input = fullReport();
+    const aggregate = merged(input);
+    const visual = renderSection(input);
+    const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/123';
+    const args = ['--as', 'large', 'aggregate.json', '--date', DATE, '--run-url', runUrl, '--run-attempt', '2', 'README.md'];
+    const run = (flags: string[]) => cli([...args, ...flags], dir, true, { QUALITY_LARGE_SET_SUMMARY: 'large-set.json' });
+    await writeFile(path, shell(visual));
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+
+    ok(run([]));
+    const plain = await readFile(path, 'utf8');
+    const stored = await readFile(summaryPath, 'utf8');
+    expect(plain).toBe(shell(`${visual}\n\n${renderSection(input, { privateCorpus: true, date: DATE, runUrl, runAttempt: '2' })}`));
+    expect(plain).not.toContain(LARGE_CHART_URL);
+    assertFreshLargeSet(plain, stored);
+
+    ok(run(['--large-chart']));
+    const embedded = await readFile(path, 'utf8');
+    const url = 'https://betteroffice.dev/api/charts/benchmarks-large.svg';
+    const { docx, pptx, xlsx } = aggregate.formats;
+    const accuracy = ({ correct, total }: { correct: number; total: number }) => `${(100 * correct / total).toFixed(2)}%`;
+    const expected = chart([
+      `XLSX SSIM ${xlsx.fidelity.commit.ssim.toFixed(4)} vs ${xlsx.fidelity.libreoffice.ssim.toFixed(4)}`,
+      `XLSX Recalc accuracy ${accuracy(xlsx.recalc.commit)} vs ${accuracy(xlsx.recalc.libreoffice)}`,
+    ], [
+      ['docx', 'Render time (avg)', `${docx.timing.channels.commit.mean_ms} ms`, `${docx.timing.channels.libreoffice.mean_ms} ms`],
+      ['xlsx', 'Recalc time (avg)', `${xlsx.timing.channels.commit.mean_ms} ms`, `${xlsx.timing.channels.libreoffice.mean_ms} ms`],
+    ], { url, lead: `Large set: ${docx.samples} DOCX, ${pptx.samples} PPTX and ${xlsx.samples} XLSX documents. ` });
+    const chartLine = expected.replaceAll('\n', '');
+    expect(embedded.split('\n').filter((line) => line.includes(url))).toEqual([chartLine]);
+    expect(embedded.replace(`${chartLine}\n`, '')).toBe(plain);
+    expect(await readFile(summaryPath, 'utf8')).toBe(stored);
+    assertFreshLargeSet(embedded, stored);
+    expect(() => assertFreshLargeSet(embedded.replace('Large set: ', 'Large set. '), stored)).toThrow(STALE_LARGE_SET);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('the large set summary rejects document rows, file names, sample IDs and paths', () => {
   const cases = [
     { samples: [{ id: 'synthetic-1' }] },
@@ -779,14 +830,14 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
   }
 });
 
-test('the large set writer saves a reproducible summary', async () => {
+test('the large set writer saves the commit and run attempt in a reproducible summary', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
   try {
     const path = join(dir, 'README.md');
     const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/123';
     await writeFile(path, shell(renderSection(report())));
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
-    ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--date', DATE, 'README.md'], dir, true, {
+    ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--run-attempt', '2', '--date', DATE, 'README.md'], dir, true, {
       QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
     }));
     const readme = await readFile(path, 'utf8');
@@ -795,16 +846,34 @@ test('the large set writer saves a reproducible summary', async () => {
     const aggregate = JSON.parse(stored);
     expect(aggregate.run_date).toBe(DATE);
     expect(aggregate.run_url).toBe(runUrl);
+    expect(aggregate.run_attempt).toBe('2');
+    expect(aggregate.commit).toBe(commit);
     expect(stored).toBe(`${JSON.stringify(aggregate, null, 2)}\n`);
     for (const object of [aggregate, aggregate.formats.docx, aggregate.formats.docx.timing.channels]) {
       const keys = Object.keys(object);
       expect(keys).toEqual([...keys].sort());
     }
     const block = span(readme, LARGE_BEGIN, LARGE_END);
-    expect(block).toContain(runUrl);
+    expect(block).toContain(`measured at commit <a href="https://github.com/openooxml/betteroffice/commit/${commit}">${commit.slice(0, 8)}</a> by [run 123](${runUrl}/attempts/2) on ${DATE}; documents are not public`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('old large set summaries still render with or without their original run badge', () => {
+  const aggregate = { ...merged(fullReport()), run_date: DATE };
+  const section = renderLargeSection(aggregate);
+  expect(section).toContain(`on ${DATE}; aggregates only`);
+  expect(section).not.toContain('by [run ');
+  expect(renderLargeSection({ ...aggregate, run_url: RUN })).toContain(`<a href="${RUN}">`);
+});
+
+test('the stored large set run attempt and commit accept only digits and a full SHA', () => {
+  const aggregate = { ...merged(fullReport()), run_date: DATE, run_url: RUN };
+  for (const run_attempt of [2, '', '2 or 3', '2\n', '2/3'])
+    expect(() => renderLargeSection({ ...aggregate, run_attempt })).toThrow('Invalid large-set.json.run_attempt');
+  for (const commit of ['a'.repeat(39), 'g'.repeat(40), 'a'.repeat(40) + '\n'])
+    expect(() => renderLargeSection({ ...aggregate, commit })).toThrow('Invalid large-set.json.commit');
 });
 
 test('the large set summary writer rejects timing and missing reference overrides', async () => {

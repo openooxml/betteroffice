@@ -236,6 +236,55 @@ def test_set_shape_fill_and_stroke(deck):
     assert stroke.after.width_pt == pytest.approx(3.0)
     assert deck[0].shapes[edit.index].outline_color == "#000000"
 
+    dashed = deck.set_shape_stroke(
+        0,
+        edit.shape_id,
+        dash="dashDot",
+        head_end={"type": "oval", "width": "sm", "length": "sm"},
+        tail_end={"type": "triangle", "width": "med", "length": "lg"},
+    )
+    assert dashed.after.dash == "dashDot"
+    assert dashed.after.head_end == {"type": "oval", "width": "sm", "length": "sm"}
+    assert dashed.after.tail_end == {"type": "triangle", "width": "med", "length": "lg"}
+
+    cleared_head = deck.set_shape_stroke(0, edit.shape_id, head_end={"type": "none"})
+    assert cleared_head.after.head_end is None
+    assert cleared_head.after.tail_end == {"type": "triangle", "width": "med", "length": "lg"}
+
+
+def test_add_line_round_trips_direction_dash_and_ends(deck):
+    edit = deck.add_line(
+        0,
+        from_x=600_000,
+        from_y=500_000,
+        to_x=100_000,
+        to_y=200_000,
+        geometry="bentConnector3",
+        name="Flow Arrow",
+        color="#2563EB",
+        width_pt=2.0,
+        dash="dash",
+        tail_end={"type": "stealth", "width": "med", "length": "lg"},
+    )
+    added = deck[0].shapes[edit.index]
+    assert added.name == "Flow Arrow"
+    assert added.geometry == "bentConnector3"
+    assert (added.x, added.y, added.width, added.height) == (100_000, 200_000, 500_000, 300_000)
+    assert (added.flip_h, added.flip_v) == (True, True)
+    assert added.outline_color == "#2563EB"
+
+    reopened = bo.Presentation.open(deck.save())
+    reloaded = reopened[0].shapes[edit.index]
+    assert reloaded.geometry == "bentConnector3"
+    assert (reloaded.flip_h, reloaded.flip_v) == (True, True)
+
+    with pytest.raises(ValueError, match="dash"):
+        deck.set_shape_stroke(0, edit.shape_id, dash="zigzag")
+    with pytest.raises(ValueError, match="tail_end"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=100, to_y=0, tail_end={"bad": "x"})
+    with pytest.raises(ValueError, match="endpoints"):
+        deck.add_line(0, from_x=100, from_y=100, to_x=100, to_y=100)
+
 
 def test_adjustments_are_clamped_not_rejected(deck):
     edit = deck.add_shape(0, "roundRect", x=0, y=0, width=1000, height=1000)

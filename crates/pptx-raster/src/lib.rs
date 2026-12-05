@@ -50,11 +50,12 @@ use ooxml_raster::{clip_dashed_polyline, clipped_dash_outline, encode_png, strok
 use ooxml_text::{FontId, FontStore};
 use pptx_render::{
     GradientType, ImageCrop, ImageDestination, ImageTile, Paint as SlidePaint, Primitive,
-    Shadow as SlideShadow, Stroke as SlideStroke, SurfaceDisplayList, Transform as SlideTransform,
+    Shadow as SlideShadow, Stroke as SlideStroke, StrokeEnd, SurfaceDisplayList,
+    Transform as SlideTransform,
 };
 use tiny_skia::{
     Color, ColorU8, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LinearGradient, Mask,
-    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect,
+    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
@@ -282,6 +283,7 @@ pub fn render_slide_shared(
 
 struct ShadowGeometry<'a> {
     path: Path,
+    commands: &'a [GeometryPathCommand],
     fill: bool,
     stroke: Option<&'a SlideStroke>,
 }
@@ -289,12 +291,14 @@ struct ShadowGeometry<'a> {
 fn shadow_geometry<'a>(
     shadow: &'a SlideShadow,
     path: &Path,
+    commands: &'a [GeometryPathCommand],
     stroke: Option<&'a SlideStroke>,
     [x, y, w, h]: [f32; 4],
 ) -> Vec<ShadowGeometry<'a>> {
     if shadow.paths.is_empty() {
         return vec![ShadowGeometry {
             path: path.clone(),
+            commands,
             fill: true,
             stroke,
         }];
@@ -305,6 +309,7 @@ fn shadow_geometry<'a>(
         .filter_map(|part| {
             Some(ShadowGeometry {
                 path: geometry_path(&part.path, x, y, w, h)?,
+                commands: &part.path,
                 fill: part.fill,
                 stroke: part.stroke.as_ref(),
             })
@@ -332,11 +337,26 @@ fn shadow_bounds(paths: &[ShadowGeometry<'_>], placed: Transform) -> Option<Rect
     bounds
 }
 
+fn stroke_end_reach(end: Option<&StrokeEnd>) -> f32 {
+    end.filter(|end| {
+        matches!(
+            end.kind.as_str(),
+            "triangle" | "stealth" | "arrow" | "diamond" | "oval"
+        )
+    })
+    .map_or(0.0, |end| end.width.max(end.length))
+}
+
 fn shadow_reach(paths: &[ShadowGeometry<'_>], shadow: &SlideShadow, scale: f32) -> f32 {
     paths
         .iter()
         .filter_map(|part| part.stroke)
-        .map(|stroke| stroke.width)
+        .map(|stroke| {
+            stroke
+                .width
+                .max(stroke_end_reach(stroke.head_end.as_ref()))
+                .max(stroke_end_reach(stroke.tail_end.as_ref()))
+        })
         .fold(0.0, f32::max)
         * scale
         * shadow.scale_x.abs().max(shadow.scale_y.abs())
@@ -387,6 +407,7 @@ impl Painter<'_, '_> {
                 y,
                 w,
                 h,
+                geometry,
                 path,
                 fill,
                 stroke,
@@ -399,6 +420,7 @@ impl Painter<'_, '_> {
                 *y,
                 *w,
                 *h,
+                geometry,
                 path,
                 fill.as_ref(),
                 stroke.as_ref(),
@@ -554,6 +576,7 @@ impl Painter<'_, '_> {
         y: f32,
         w: f32,
         h: f32,
+        geometry: &str,
         commands: &[GeometryPathCommand],
         fill: Option<&SlidePaint>,
         stroke: Option<&SlideStroke>,
@@ -602,8 +625,34 @@ impl Painter<'_, '_> {
         } else {
             FillRule::Winding
         };
+        let is_connector = matches!(
+            geometry,
+            "line"
+                | "straightConnector1"
+                | "bentConnector2"
+                | "bentConnector3"
+                | "bentConnector4"
+                | "bentConnector5"
+                | "curvedConnector2"
+                | "curvedConnector3"
+                | "curvedConnector4"
+                | "curvedConnector5"
+        );
         if let Some(shadow) = shadow {
-            self.paint_shadow(x, y, w, h, &path, fill, stroke, shadow, transform, clip)?;
+            self.paint_shadow(
+                x,
+                y,
+                w,
+                h,
+                &path,
+                commands,
+                fill,
+                stroke,
+                shadow,
+                is_connector,
+                transform,
+                clip,
+            )?;
         }
         if let Some(fill) = fill {
             let paint = shader_paint(fill, x, y, w, h)?;
@@ -611,6 +660,15 @@ impl Painter<'_, '_> {
         }
         if let Some(stroke) = stroke {
             self.stroke_path(&path, stroke, [x, y, w, h], transform, clip)?;
+            paint_line_ends(
+                self.pixmap,
+                commands,
+                stroke,
+                [x, y, w, h],
+                is_connector,
+                transform,
+                clip,
+            )?;
         }
         Ok(())
     }
@@ -746,7 +804,7 @@ impl Painter<'_, '_> {
         clip: Option<&Mask>,
     ) -> Result<(), String> {
         let color = parse_color(&shadow.color)?;
-        let paths = shadow_geometry(shadow, outline, stroke, bounds);
+        let paths = shadow_geometry(shadow, outline, &[], stroke, bounds);
         if color.alpha() == 0.0
             || !paths
                 .iter()
@@ -791,10 +849,28 @@ impl Painter<'_, '_> {
                             mask.as_ref(),
                         );
                     }
-                    if let Some(stroke) = part.stroke
-                        && let Some((paint, stroke)) = stroke_paint(stroke, bounds)?
-                    {
-                        stroke_visible_path(scratch, &part.path, &paint, &stroke, local, None)?;
+                    if let Some(stroke) = part.stroke {
+                        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
+                        if let Some((paint, skia_stroke)) = stroke_paint(stroke, bounds)? {
+                            stroke_visible_path(
+                                scratch,
+                                &part.path,
+                                &paint,
+                                &skia_stroke,
+                                &pattern,
+                                local,
+                                None,
+                            )?;
+                            paint_line_ends(
+                                scratch,
+                                part.commands,
+                                stroke,
+                                bounds,
+                                false,
+                                local,
+                                None,
+                            )?;
+                        }
                     }
                 }
                 Ok(())
@@ -857,14 +933,16 @@ impl Painter<'_, '_> {
         w: f32,
         h: f32,
         path: &Path,
+        commands: &[GeometryPathCommand],
         fill: Option<&SlidePaint>,
         stroke: Option<&SlideStroke>,
         shadow: &SlideShadow,
+        is_connector: bool,
         transform: Transform,
         clip: Option<&Mask>,
     ) -> Result<(), String> {
         let color = parse_color(&shadow.color)?;
-        let paths = shadow_geometry(shadow, path, stroke, [x, y, w, h]);
+        let paths = shadow_geometry(shadow, path, commands, stroke, [x, y, w, h]);
         if color.alpha() == 0.0
             || !paths
                 .iter()
@@ -893,9 +971,27 @@ impl Painter<'_, '_> {
                         scratch.fill_path(&part.path, &paint, FillRule::Winding, local, None);
                     }
                     if let Some(stroke) = part.stroke
-                        && let Some((paint, stroke)) = stroke_paint(stroke, [x, y, w, h])?
+                        && let Some((paint, skia_stroke)) = stroke_paint(stroke, [x, y, w, h])?
                     {
-                        stroke_visible_path(scratch, &part.path, &paint, &stroke, local, None)?;
+                        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
+                        stroke_visible_path(
+                            scratch,
+                            &part.path,
+                            &paint,
+                            &skia_stroke,
+                            &pattern,
+                            local,
+                            None,
+                        )?;
+                        paint_line_ends(
+                            scratch,
+                            part.commands,
+                            stroke,
+                            [x, y, w, h],
+                            is_connector,
+                            local,
+                            None,
+                        )?;
                     }
                 }
                 Ok(())
@@ -974,11 +1070,20 @@ impl Painter<'_, '_> {
         transform: Transform,
         clip: Option<&Mask>,
     ) -> Result<(), String> {
+        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
         let Some(paint) = stroke_paint(stroke, bounds)? else {
             return Ok(());
         };
         let (paint, stroke) = paint;
-        stroke_visible_path(self.pixmap, path, &paint, &stroke, transform, clip)
+        stroke_visible_path(
+            self.pixmap,
+            path,
+            &paint,
+            &stroke,
+            &pattern,
+            transform,
+            clip,
+        )
     }
 
     fn decode(
@@ -1265,21 +1370,17 @@ fn gradient_paint(
     })
 }
 
-fn dash_pattern(width: f32) -> [f32; 2] {
-    [3.0_f32.max(width * 2.0), 2.0_f32.max(width)]
-}
-
 fn stroke_visible_path(
     target: &mut Pixmap,
     path: &Path,
     paint: &Paint<'_>,
     stroke: &Stroke,
+    pattern: &[f32],
     transform: Transform,
     clip: Option<&Mask>,
 ) -> Result<(), String> {
-    if stroke.dash.is_some() {
+    if stroke.dash.is_some() && !pattern.is_empty() {
         const MAX_DASH_SEGMENTS: f64 = 1_000_000.0;
-        let pattern = dash_pattern(stroke.width);
         let period = f64::from(pattern.iter().sum::<f32>());
         let cost = |path: &Path| (f64::from(stroke_path_length(path)) / period).ceil();
         let fragments = clip_dashed_polyline(
@@ -1297,7 +1398,7 @@ fn stroke_visible_path(
             return Err("dashed stroke exceeds raster path budget".to_owned());
         }
         if let Some(fragments) = fragments {
-            if let Some(outline) = clipped_dash_outline(fragments, &pattern, stroke, transform) {
+            if let Some(outline) = clipped_dash_outline(fragments, pattern, stroke, transform) {
                 target.fill_path(&outline, paint, FillRule::Winding, transform, clip);
             }
             return Ok(());
@@ -1307,31 +1408,58 @@ fn stroke_visible_path(
     Ok(())
 }
 
-/// The dash pattern mirrors `strokeCurrentPath` in the canvas backend, so a
-/// dashed outline breaks at the same places in both.
-fn stroke_paint(
+/// ECMA-376 preset dash lengths, mirrored in the canvas backend.
+fn stroke_dash_pattern(stroke: &SlideStroke) -> Option<Vec<f32>> {
+    let w = stroke.width;
+    let units: &[f32] = match stroke.dash_style.as_deref() {
+        Some("solid") => return None,
+        Some("sysDot") => &[1.0, 1.0],
+        Some("dot") => &[1.0, 3.0],
+        Some("sysDash") => &[3.0, 1.0],
+        Some("dash") => &[4.0, 3.0],
+        Some("lgDash") => &[8.0, 3.0],
+        Some("sysDashDot") => &[3.0, 1.0, 1.0, 1.0],
+        Some("dashDot") => &[4.0, 3.0, 1.0, 3.0],
+        Some("lgDashDot") => &[8.0, 3.0, 1.0, 3.0],
+        Some("dashDotDot" | "sysDashDotDot") => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        Some("lgDashDotDot") => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+        _ if stroke.dashed => return Some(vec![3.0_f32.max(w * 2.0), 2.0_f32.max(w)]),
+        _ => return None,
+    };
+    Some(units.iter().map(|unit| (unit * w).max(1.0)).collect())
+}
+
+fn stroke_dash(stroke: &SlideStroke) -> Option<StrokeDash> {
+    stroke_dash_pattern(stroke).and_then(|pattern| StrokeDash::new(pattern, 0.0))
+}
+
+fn stroke_paint_shader(
     stroke: &SlideStroke,
     [x, y, w, h]: [f32; 4],
-) -> Result<Option<(Paint<'static>, Stroke)>, String> {
-    if !stroke.width.is_finite() || stroke.width <= 0.0 {
-        return Ok(None);
-    }
-    let paint = if let Some(paint) = &stroke.paint {
-        shader_paint(paint, x, y, w, h)?
+) -> Result<Paint<'static>, String> {
+    if let Some(paint) = &stroke.paint {
+        shader_paint(paint, x, y, w, h)
     } else {
         let mut paint = Paint::default();
         paint.set_color(parse_color(&stroke.color)?);
         paint.anti_alias = true;
-        paint
-    };
-    let dash = stroke
-        .dashed
-        .then(|| StrokeDash::new(dash_pattern(stroke.width).to_vec(), 0.0));
+        Ok(paint)
+    }
+}
+
+fn stroke_paint(
+    stroke: &SlideStroke,
+    bounds: [f32; 4],
+) -> Result<Option<(Paint<'static>, Stroke)>, String> {
+    if !stroke.width.is_finite() || stroke.width <= 0.0 {
+        return Ok(None);
+    }
+    let paint = stroke_paint_shader(stroke, bounds)?;
     Ok(Some((
         paint,
         Stroke {
             width: stroke.width,
-            dash: dash.flatten(),
+            dash: stroke_dash(stroke),
             line_join: match stroke.join.as_deref() {
                 Some("round") => tiny_skia::LineJoin::Round,
                 Some("bevel") => tiny_skia::LineJoin::Bevel,
@@ -1340,6 +1468,196 @@ fn stroke_paint(
             ..Stroke::default()
         },
     )))
+}
+
+fn path_points(commands: &[GeometryPathCommand], [x, y, w, h]: [f32; 4]) -> Vec<(f32, f32)> {
+    let mut points: Vec<(f32, f32)> = Vec::new();
+    let mut push = |px: f32, py: f32| {
+        if points.last().is_none_or(|&(lx, ly)| lx != px || ly != py) {
+            points.push((px, py));
+        }
+    };
+    for command in commands {
+        match *command {
+            GeometryPathCommand::Close => continue,
+            GeometryPathCommand::Move { x: cx, y: cy }
+            | GeometryPathCommand::Line { x: cx, y: cy } => {
+                push(x + cx as f32 * w, y + cy as f32 * h);
+            }
+            GeometryPathCommand::Quad {
+                cpx,
+                cpy,
+                x: cx,
+                y: cy,
+            } => {
+                push(x + cpx as f32 * w, y + cpy as f32 * h);
+                push(x + cx as f32 * w, y + cy as f32 * h);
+            }
+            GeometryPathCommand::Cubic {
+                cp1x,
+                cp1y,
+                cp2x,
+                cp2y,
+                x: cx,
+                y: cy,
+            } => {
+                push(x + cp1x as f32 * w, y + cp1y as f32 * h);
+                push(x + cp2x as f32 * w, y + cp2y as f32 * h);
+                push(x + cx as f32 * w, y + cy as f32 * h);
+            }
+        }
+    }
+    points
+}
+
+/// Mirrors `paintLineEnds` in the canvas backend.
+fn paint_line_ends(
+    pixmap: &mut Pixmap,
+    commands: &[GeometryPathCommand],
+    stroke: &SlideStroke,
+    bounds: [f32; 4],
+    is_connector: bool,
+    transform: Transform,
+    clip: Option<&Mask>,
+) -> Result<(), String> {
+    if (stroke.head_end.is_none() && stroke.tail_end.is_none())
+        || !stroke.width.is_finite()
+        || stroke.width <= 0.0
+    {
+        return Ok(());
+    }
+    let points = path_points(commands, bounds);
+    if points.len() < 2 {
+        return Ok(());
+    }
+    let paint = stroke_paint_shader(stroke, bounds)?;
+    let shape_space_oval = is_connector && !matches!(paint.shader, Shader::SolidColor(_));
+    let ends = [
+        (stroke.head_end.as_ref(), points[1], points[0]),
+        (
+            stroke.tail_end.as_ref(),
+            points[points.len() - 2],
+            points[points.len() - 1],
+        ),
+    ];
+    for (end, from, tip) in ends {
+        let Some(end) = end else { continue };
+        if !end.width.is_finite()
+            || !end.length.is_finite()
+            || end.width <= 0.0
+            || end.length <= 0.0
+        {
+            continue;
+        }
+        let dx = tip.0 - from.0;
+        let dy = tip.1 - from.1;
+        let distance = dx.hypot(dy);
+        if !distance.is_finite() || distance < 1e-6 {
+            continue;
+        }
+        paint_line_end(
+            pixmap,
+            end,
+            tip,
+            dx / distance,
+            dy / distance,
+            stroke.width,
+            &paint,
+            shape_space_oval,
+            transform,
+            clip,
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_line_end(
+    pixmap: &mut Pixmap,
+    end: &StrokeEnd,
+    (tx, ty): (f32, f32),
+    ux: f32,
+    uy: f32,
+    stroke_width: f32,
+    paint: &Paint<'static>,
+    shape_space_oval: bool,
+    transform: Transform,
+    clip: Option<&Mask>,
+) {
+    let half = end.width / 2.0;
+    let (nx, ny) = (-uy * half, ux * half);
+    let (bx, by) = (tx - ux * end.length, ty - uy * end.length);
+    match end.kind.as_str() {
+        "triangle" => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(tx, ty);
+            builder.line_to(bx + nx, by + ny);
+            builder.line_to(bx - nx, by - ny);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+            }
+        }
+        "stealth" => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(tx, ty);
+            builder.line_to(bx + nx, by + ny);
+            builder.line_to(tx - ux * end.length * 0.6, ty - uy * end.length * 0.6);
+            builder.line_to(bx - nx, by - ny);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+            }
+        }
+        "arrow" => {
+            let mut builder = PathBuilder::new();
+            builder.move_to(bx + nx, by + ny);
+            builder.line_to(tx, ty);
+            builder.line_to(bx - nx, by - ny);
+            if let Some(path) = builder.finish() {
+                let open = Stroke {
+                    width: stroke_width,
+                    line_join: tiny_skia::LineJoin::Miter,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&path, paint, &open, transform, clip);
+            }
+        }
+        "diamond" => {
+            let (ax, ay) = (ux * end.length / 2.0, uy * end.length / 2.0);
+            let mut builder = PathBuilder::new();
+            builder.move_to(tx + ax, ty + ay);
+            builder.line_to(tx + nx, ty + ny);
+            builder.line_to(tx - ax, ty - ay);
+            builder.line_to(tx - nx, ty - ny);
+            builder.close();
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+            }
+        }
+        "oval" => {
+            let rx = end.length / 2.0;
+            if let Some(circle) = PathBuilder::from_circle(0.0, 0.0, 1.0) {
+                let ellipse_base = if shape_space_oval {
+                    Transform::identity()
+                } else {
+                    transform
+                };
+                let ellipse_transform = ellipse_base
+                    .pre_concat(Transform::from_translate(tx, ty))
+                    .pre_concat(Transform::from_rotate(uy.atan2(ux).to_degrees()))
+                    .pre_concat(Transform::from_scale(rx, half));
+                if shape_space_oval {
+                    if let Some(ellipse) = circle.transform(ellipse_transform) {
+                        pixmap.fill_path(&ellipse, paint, FillRule::Winding, transform, clip);
+                    }
+                } else {
+                    pixmap.fill_path(&circle, paint, FillRule::Winding, ellipse_transform, clip);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Decoded assets shared across the slides of one render job, keyed by asset
@@ -1724,25 +2042,26 @@ mod tests {
         let path = builder.finish().unwrap();
         let mut target = Pixmap::new(32, 16).unwrap();
         target.fill(Color::WHITE);
-        let (paint, stroke) = stroke_paint(
-            &SlideStroke {
-                join: None,
-                color: "#ff000080".to_owned(),
-                width: 4.0,
-                dashed: true,
-                head_end: None,
-                tail_end: None,
-                paint: None,
-            },
-            [0.0, 0.0, 32.0, 16.0],
-        )
-        .unwrap()
-        .unwrap();
+        let slide_stroke = SlideStroke {
+            join: None,
+            color: "#ff000080".to_owned(),
+            width: 4.0,
+            dashed: true,
+            dash_style: None,
+            head_end: None,
+            tail_end: None,
+            paint: None,
+        };
+        let (paint, stroke) = stroke_paint(&slide_stroke, [0.0, 0.0, 32.0, 16.0])
+            .unwrap()
+            .unwrap();
+        let pattern = stroke_dash_pattern(&slide_stroke).unwrap_or_default();
         stroke_visible_path(
             &mut target,
             &path,
             &paint,
             &stroke,
+            &pattern,
             Transform::identity(),
             None,
         )
@@ -1785,6 +2104,7 @@ mod tests {
                     color: "#ff0000".to_owned(),
                     width: 4.0,
                     dashed: true,
+                    dash_style: None,
                     head_end: None,
                     tail_end: None,
                     paint: None,
@@ -1810,6 +2130,7 @@ mod tests {
                 color: "#00FF00".into(),
                 width: 8.0,
                 dashed: false,
+                dash_style: None,
                 head_end: None,
                 tail_end: None,
                 paint: Some(SlidePaint::Gradient {
@@ -1879,6 +2200,65 @@ mod tests {
             assert!(left.red() > 225 && left.blue() < 30, "{kind}: {left:?}");
             assert!(right.blue() > 225 && right.red() < 30, "{kind}: {right:?}");
         }
+    }
+
+    #[test]
+    fn gradient_oval_tail_samples_the_outline_at_its_position() {
+        let fonts = FontStore::new();
+        let images = AssetMap::new();
+        let resources = RenderResources::new(&fonts, &images);
+        let mut list = empty_list(240.0, 80.0);
+        list.primitives.push(Primitive::Shape {
+            clip: None,
+            even_odd: false,
+            shadow: None,
+            object_id: 1,
+            shape_id: None,
+            name: "Connector".into(),
+            x: 20.0,
+            y: 40.0,
+            w: 200.0,
+            h: 0.0,
+            geometry: "line".into(),
+            adjust_values: Default::default(),
+            path: vec![
+                GeometryPathCommand::Move { x: 0.0, y: 0.0 },
+                GeometryPathCommand::Line { x: 1.0, y: 1.0 },
+            ],
+            geometry_fallback: false,
+            fill: None,
+            stroke: Some(SlideStroke {
+                join: None,
+                color: "#FF0000".into(),
+                width: 2.0,
+                dashed: false,
+                dash_style: None,
+                head_end: None,
+                tail_end: Some(StrokeEnd {
+                    kind: "oval".into(),
+                    width: 18.0,
+                    length: 18.0,
+                }),
+                paint: Some(SlidePaint::Gradient {
+                    gradient_type: GradientType::Linear,
+                    angle_deg: Some(0.0),
+                    stops: vec![
+                        pptx_render::GradientStop {
+                            position: 0.0,
+                            color: "#FF0000".into(),
+                        },
+                        pptx_render::GradientStop {
+                            position: 1.0,
+                            color: "#0000FF".into(),
+                        },
+                    ],
+                }),
+            }),
+            transform: SlideTransform::default(),
+        });
+        let pixmap = Pixmap::decode_png(&render_png(&list, &resources).unwrap()).unwrap();
+        let tail = pixmap.pixel(214, 44).unwrap().demultiply();
+        assert!(tail.blue() > 225 && tail.red() < 30, "{tail:?}");
     }
 
     fn empty_list(width: f32, height: f32) -> SurfaceDisplayList {
@@ -2490,6 +2870,7 @@ mod tests {
             color: "#C00000".into(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             head_end: None,
             tail_end: None,
@@ -2742,6 +3123,7 @@ mod tests {
             color: "#C00000".into(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             head_end: None,
             tail_end: None,
         };
@@ -2788,6 +3170,7 @@ mod tests {
                 width: 8.0,
                 paint: None,
                 dashed: false,
+                dash_style: None,
                 head_end: None,
                 tail_end: None,
             }),
@@ -2917,6 +3300,7 @@ mod tests {
                     color: "#ff00ff".into(),
                     width: 2.0,
                     dashed: false,
+                    dash_style: None,
                     paint: None,
                     head_end: None,
                     tail_end: None,
@@ -2991,6 +3375,7 @@ mod tests {
                         color: "#ff00ff".into(),
                         width: 2.0,
                         dashed: false,
+                        dash_style: None,
                         paint: None,
                         head_end: None,
                         tail_end: None,
@@ -3831,6 +4216,314 @@ mod tests {
             ImageBudget::default()
                 .decode_raster(b"not an image")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn line_ends_paint_all_ooxml_kinds_across_directions_and_flips() {
+        let fonts = FontStore::new();
+        let images = AssetMap::new();
+        let render = |head: Option<&str>,
+                      tail: Option<&str>,
+                      flip_h: bool,
+                      geometry: &str,
+                      h: f32| {
+            let mut list = empty_list(220.0, 120.0);
+            let make_end = |kind: &str| StrokeEnd {
+                kind: kind.to_owned(),
+                width: 18.0,
+                length: 18.0,
+            };
+            list.primitives.push(Primitive::Shape {
+                clip: None,
+                even_odd: false,
+                shadow: None,
+                object_id: 1,
+                shape_id: None,
+                name: "connector".into(),
+                x: 40.0,
+                y: 60.0,
+                w: 140.0,
+                h,
+                geometry: geometry.into(),
+                adjust_values: Default::default(),
+                path: ooxml_drawingml::preset_geometry_to_path(geometry, &Default::default(), 2.0)
+                    .unwrap(),
+                geometry_fallback: false,
+                fill: None,
+                stroke: Some(SlideStroke {
+                    join: None,
+                    color: "#DC2626".into(),
+                    width: 2.0,
+                    dashed: false,
+                    dash_style: None,
+                    head_end: head.map(make_end),
+                    tail_end: tail.map(make_end),
+                    paint: None,
+                }),
+                transform: SlideTransform {
+                    flip_h,
+                    ..SlideTransform::default()
+                },
+            });
+            let resources = RenderResources::new(&fonts, &images);
+            let options = RenderOptions {
+                background: Background::Transparent,
+                ..RenderOptions::default()
+            };
+            let rendered = render_slide(&list, &resources, &options).unwrap();
+            Pixmap::decode_png(&rendered.bytes).unwrap()
+        };
+
+        let plain = render(None, None, false, "line", 0.0);
+        assert_eq!(plain.pixel(170, 54).unwrap().alpha(), 0);
+        for kind in ["triangle", "stealth", "arrow", "diamond", "oval"] {
+            let with_tail = render(None, Some(kind), false, "line", 0.0);
+            let diff_right = (160..200)
+                .flat_map(|x| (45..76).map(move |y| (x, y)))
+                .filter(|&(x, y)| with_tail.pixel(x, y) != plain.pixel(x, y))
+                .count();
+            assert!(diff_right > 10, "{kind} tail end drew no arrowhead pixels");
+
+            let flipped = render(None, Some(kind), true, "line", 0.0);
+            let diff_left = (20..60)
+                .flat_map(|x| (45..76).map(move |y| (x, y)))
+                .filter(|&(x, y)| flipped.pixel(x, y) != plain.pixel(x, y))
+                .count();
+            assert!(
+                diff_left > 10,
+                "{kind} flipped tail end drew no pixels at left tip"
+            );
+
+            let both = render(Some(kind), Some(kind), false, "bentConnector3", 30.0);
+            let plain_bent = render(None, None, false, "bentConnector3", 30.0);
+            assert_ne!(
+                both.data(),
+                plain_bent.data(),
+                "{kind} bent connector ends missing"
+            );
+        }
+    }
+
+    #[test]
+    fn preset_dash_patterns_use_line_width_units() {
+        let presets: &[(&str, &[f32])] = &[
+            ("sysDot", &[1.0, 1.0]),
+            ("dot", &[1.0, 3.0]),
+            ("sysDash", &[3.0, 1.0]),
+            ("dash", &[4.0, 3.0]),
+            ("lgDash", &[8.0, 3.0]),
+            ("sysDashDot", &[3.0, 1.0, 1.0, 1.0]),
+            ("dashDot", &[4.0, 3.0, 1.0, 3.0]),
+            ("lgDashDot", &[8.0, 3.0, 1.0, 3.0]),
+            ("sysDashDotDot", &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+            ("lgDashDotDot", &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0]),
+            ("dashDotDot", &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+        ];
+        let mut stroke = SlideStroke {
+            color: "#000000".into(),
+            width: 1.0,
+            dashed: true,
+            dash_style: None,
+            paint: None,
+            join: None,
+            head_end: None,
+            tail_end: None,
+        };
+        for (width, legacy) in [(1.0, vec![3.0, 2.0]), (3.0, vec![6.0, 3.0])] {
+            stroke.width = width;
+            stroke.dash_style = None;
+            assert_eq!(stroke_dash_pattern(&stroke), Some(legacy));
+            stroke.dash_style = Some("solid".into());
+            assert_eq!(stroke_dash_pattern(&stroke), None);
+            for &(style, units) in presets {
+                stroke.dash_style = Some(style.into());
+                let expected = units.iter().map(|unit| unit * width).collect();
+                assert_eq!(
+                    stroke_dash_pattern(&stroke),
+                    Some(expected),
+                    "{style} at width {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preset_dash_styles_render_distinct_stroke_patterns() {
+        let fonts = FontStore::new();
+        let images = AssetMap::new();
+        let row_alphas = |dash_style: Option<&str>| {
+            let mut list = empty_list(240.0, 40.0);
+            list.primitives.push(Primitive::Shape {
+                clip: None,
+                even_odd: false,
+                shadow: None,
+                object_id: 1,
+                shape_id: None,
+                name: "dashed".into(),
+                x: 20.0,
+                y: 20.0,
+                w: 200.0,
+                h: 0.0,
+                geometry: "line".into(),
+                adjust_values: Default::default(),
+                path: ooxml_drawingml::preset_geometry_to_path("line", &Default::default(), 2.0)
+                    .unwrap(),
+                geometry_fallback: false,
+                fill: None,
+                stroke: Some(SlideStroke {
+                    join: None,
+                    color: "#000000".into(),
+                    width: 4.0,
+                    dashed: dash_style.is_some(),
+                    dash_style: dash_style.map(str::to_owned),
+                    head_end: None,
+                    tail_end: None,
+                    paint: None,
+                }),
+                transform: SlideTransform::default(),
+            });
+            let resources = RenderResources::new(&fonts, &images);
+            let options = RenderOptions {
+                background: Background::Transparent,
+                ..RenderOptions::default()
+            };
+            let rendered = render_slide(&list, &resources, &options).unwrap();
+            let pixmap = Pixmap::decode_png(&rendered.bytes).unwrap();
+            (24..216)
+                .map(|x| pixmap.pixel(x, 20).unwrap().alpha() > 128)
+                .collect::<Vec<_>>()
+        };
+
+        let solid = row_alphas(None);
+        let dot = row_alphas(Some("dot"));
+        let dash = row_alphas(Some("dash"));
+        let lg_dash = row_alphas(Some("lgDash"));
+        let dash_dot = row_alphas(Some("dashDot"));
+
+        assert!(solid.iter().all(|&on| on));
+        for pattern in [&dot, &dash, &lg_dash, &dash_dot] {
+            assert!(pattern.iter().any(|&on| on) && pattern.iter().any(|&on| !on));
+        }
+        assert_ne!(dot, dash);
+        assert_ne!(dash, lg_dash);
+        assert_ne!(dash, dash_dot);
+        assert_ne!(dot, dash_dot);
+    }
+
+    #[test]
+    fn clearing_existing_arrowheads_removes_head_and_tail_pixels_live_and_reopened() {
+        let fixture = include_bytes!("../../pptx-render/tests/fixtures/line-ends.pptx");
+        let font = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let mut fonts = FontStore::new();
+        fonts.register(font.to_vec()).unwrap();
+        let images = AssetMap::new();
+        let resources = RenderResources::new(&fonts, &images);
+
+        let rasterize = |session: &pptx_edit::DeckSession| {
+            let mut renderer = pptx_render::SlideRenderer::new();
+            renderer.register_font("Arial", false, false, font).unwrap();
+            let list = renderer
+                .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+                .unwrap()
+                .display_list;
+            let bounds = list
+                .primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Shape {
+                        name, x, y, w, h, ..
+                    } if name == "default-medium" => Some((*x, *y, *w, *h)),
+                    _ => None,
+                })
+                .unwrap();
+            let png = render_png(&list, &resources).unwrap();
+            let pixmap = Pixmap::decode_png(&png).unwrap();
+            (bounds, png, pixmap)
+        };
+
+        let session = pptx_edit::DeckSession::open(fixture, 910).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide = &snapshot.slides[0];
+        let target = slide
+            .shapes
+            .iter()
+            .find(|shape| shape.name == "default-medium")
+            .unwrap();
+
+        let ((x, y, w, _h), _, before_pixels) = rasterize(&session);
+        let is_blue_ink = |pixmap: &Pixmap, px: u32, py: u32| {
+            let pixel = pixmap.pixel(px, py).unwrap();
+            pixel.blue() > 180 && pixel.red() < 120
+        };
+        let wing_ink = |pixmap: &Pixmap, x_start: u32, x_end: u32| -> usize {
+            let cy = y.round() as u32;
+            let ys = (cy.saturating_sub(7)..=cy.saturating_sub(3)).chain(cy + 3..=cy + 7);
+            ys.flat_map(|py| (x_start..x_end).map(move |px| (px, py)))
+                .filter(|&(px, py)| is_blue_ink(pixmap, px, py))
+                .count()
+        };
+        let head_range = (x.round() as u32, x.round() as u32 + 16);
+        let tail_range = ((x + w).round() as u32 - 16, (x + w).round() as u32);
+        let mid_x = (x + w / 2.0).round() as u32;
+        let mid_y = y.round() as u32;
+
+        assert!(is_blue_ink(&before_pixels, mid_x, mid_y));
+        assert!(
+            wing_ink(&before_pixels, head_range.0, head_range.1) > 10,
+            "expected head arrowhead pixels before clearing"
+        );
+        assert!(
+            wing_ink(&before_pixels, tail_range.0, tail_range.1) > 10,
+            "expected tail arrowhead pixels before clearing"
+        );
+
+        let none_end = pptx_edit::LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        };
+        session
+            .set_shape_stroke(
+                &pptx_edit::EditCtx::local("test"),
+                &slide.id,
+                &target.id,
+                &pptx_edit::ShapeStroke {
+                    head_end: Some(none_end.clone()),
+                    tail_end: Some(none_end),
+                    ..pptx_edit::ShapeStroke::default()
+                },
+            )
+            .unwrap();
+
+        let (_, live_png, live_pixels) = rasterize(&session);
+        assert!(is_blue_ink(&live_pixels, mid_x, mid_y));
+        assert_eq!(
+            wing_ink(&live_pixels, head_range.0, head_range.1),
+            0,
+            "cleared headEnd remained visible in live raster"
+        );
+        assert_eq!(
+            wing_ink(&live_pixels, tail_range.0, tail_range.1),
+            0,
+            "cleared tailEnd remained visible in live raster"
+        );
+
+        let saved = session.save().unwrap();
+        let reopened = pptx_edit::DeckSession::open(&saved, 911).unwrap();
+        let (_, reopened_png, reopened_pixels) = rasterize(&reopened);
+        assert!(is_blue_ink(&reopened_pixels, mid_x, mid_y));
+        assert_eq!(wing_ink(&reopened_pixels, head_range.0, head_range.1), 0);
+        assert_eq!(wing_ink(&reopened_pixels, tail_range.0, tail_range.1), 0);
+        assert_eq!(live_png, reopened_png);
+
+        assert_eq!(
+            stroke_end_reach(Some(&StrokeEnd {
+                kind: "none".to_owned(),
+                width: 20.0,
+                length: 20.0,
+            })),
+            0.0
         );
     }
 }

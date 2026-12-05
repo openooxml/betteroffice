@@ -381,6 +381,8 @@ test('writes a public aggregate beside the section that names no sample', async 
     const { renderLargeSection, renderSection } = (await import('./readme.mjs')) as any;
     const report = JSON.parse(await readFile(join(paths.output, 'report.json'), 'utf8'));
     expect(renderLargeSection(aggregate, { date: '2026-11-17' })).toBe(renderSection(report, { privateCorpus: true, date: '2026-11-17' }));
+    const run = { date: '2026-11-17', runUrl: 'https://github.com/openooxml/betteroffice/actions/runs/123', runAttempt: '2' };
+    expect(renderLargeSection(aggregate, run)).toBe(renderSection(report, { privateCorpus: true, ...run }));
   } finally {
     await rm(root, { recursive: true, force: true });
   }
