@@ -508,7 +508,11 @@ fn lower_items(
                         .collect::<Result<Vec<_>, _>>()?;
                     match content.last_mut() {
                         Some(ParagraphContent::Tracked(previous))
-                            if previous.node_type == node_type && previous.info == info =>
+                            if previous.node_type == node_type
+                                && (previous.info.id == info.id
+                                    || previous.info.id.to_bits() == info.id.to_bits())
+                                && previous.info.author == info.author
+                                && previous.info.date == info.date =>
                         {
                             previous.content.extend(runs);
                         }
@@ -629,7 +633,7 @@ fn lower_items(
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
 /// a deletion inside an insertion is deferred.
 fn tracked_mark(
-    context: &ProjectionContext<'_, '_>,
+    context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
     item: &StorySegment,
 ) -> Option<(&'static str, TrackedChangeInfo)> {
@@ -670,6 +674,7 @@ fn tracked_mark(
         item.attributes.get(key),
         mapped,
         &mut story.result.session_revision_placeholders,
+        context.save_revision_ids.as_deref_mut(),
     )?;
     let node_type = match (kind, value.get("isMovePair")) {
         ("insertion", Some(Any::Bool(true))) => "moveTo",

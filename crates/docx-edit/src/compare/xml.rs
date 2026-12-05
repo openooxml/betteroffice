@@ -260,21 +260,34 @@ pub(crate) fn w_text_units(local: &str, element: &XmlElement) -> Option<usize> {
 }
 
 /// The largest numeric WordprocessingML `id` attribute below and on `element`.
-pub(crate) fn highest_id(element: &XmlElement, ns: &mut Namespaces) -> u32 {
+pub(crate) fn highest_id(element: &XmlElement) -> u32 {
+    let mut highest = 0;
+    visit_word_ids(element, |_, id| highest = highest.max(id));
+    highest
+}
+
+pub(crate) fn visit_word_ids(element: &XmlElement, mut visit: impl FnMut(&str, u32)) {
+    visit_ids(element, &mut Namespaces::default(), &mut visit);
+}
+
+fn visit_ids(
+    element: &XmlElement,
+    ns: &mut Namespaces,
+    visit: &mut impl FnMut(&str, u32),
+) {
     let mark = ns.enter(element);
-    let own = element
+    for id in element
         .attributes
         .iter()
         .filter(|(key, _)| matches!(ns.resolve(key, true), (Some(W | W_STRICT), "id")))
         .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    let highest = element
-        .child_elements()
-        .map(|child| highest_id(child, ns))
-        .fold(own, u32::max);
+    {
+        visit(element.local_name(), id);
+    }
+    for child in element.child_elements() {
+        visit_ids(child, ns, visit);
+    }
     ns.leave(mark);
-    highest
 }
 
 /// One UTF-16 unit of a paragraph's text with the canonical run properties it carries.

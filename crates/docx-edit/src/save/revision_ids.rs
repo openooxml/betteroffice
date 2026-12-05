@@ -20,6 +20,7 @@ use collect::collect;
 
 const MAX_ID: u32 = 1 << 31;
 const PLACEHOLDER_LIMIT: f64 = (1u64 << 53) as f64;
+const SAVE_PLACEHOLDER_TAG: u64 = 0x7ff8_0000_0000_0000;
 const NO_SITE: usize = usize::MAX;
 const HYPERLINK_FIELDS: [&str; 2] = ["children", "structuredChildren"];
 const STRUCTURED_FIELDS: [&str; 2] = ["inline", "blocks"];
@@ -83,7 +84,15 @@ pub fn assign_session_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
-    assign(request, session, None, &NO_VIEWS, || {})
+    assign(request, session, None, &NO_VIEWS, None, || {})
+}
+
+pub(super) fn assign_projected_revision_ids(
+    request: &mut S13SaveRequest,
+    session: &BTreeSet<u64>,
+    original_parts: &[(String, Vec<u8>)],
+) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
+    assign(request, session, None, &NO_VIEWS, Some(original_parts), || {})
 }
 
 #[doc(hidden)]
@@ -103,7 +112,7 @@ pub fn assign_session_revision_ids_with_paths_skipping_views(
     skipped_views: &BTreeSet<String>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     paths.clear();
-    assign(request, session, Some(paths), skipped_views, || {})
+    assign(request, session, Some(paths), skipped_views, None, || {})
 }
 
 #[doc(hidden)]
@@ -115,7 +124,7 @@ pub fn assign_session_revision_ids_with_timings(
     let mut passes = [Duration::ZERO; 3];
     let mut timings = passes.iter_mut();
     let mut started = Instant::now();
-    let ids = assign(request, session, None, &NO_VIEWS, || {
+    let ids = assign(request, session, None, &NO_VIEWS, None, || {
         let finished = Instant::now();
         *timings.next().unwrap() = finished.duration_since(started);
         started = finished;
@@ -128,16 +137,21 @@ fn assign(
     session: &BTreeSet<u64>,
     paths: Option<&mut Vec<(String, u64)>>,
     skipped_views: &BTreeSet<String>,
+    original_parts: Option<&[(String, Vec<u8>)]>,
     mut pass_complete: impl FnMut(),
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     if session.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let session_ids = SessionIds::new(session);
+    let mut session_ids = SessionIds::new(session);
+    session_ids.projected = original_parts.is_some();
     let mut found = collect::<false>(request, &session_ids, skipped_views);
     pass_complete();
     if found.sites.is_empty() {
         return Ok(BTreeMap::new());
+    }
+    if let Some(parts) = original_parts {
+        found.reserve_source_ids(parts);
     }
     let mut walker = SiteWalker::new(
         &session_ids,
@@ -191,9 +205,22 @@ fn assign(
     Ok(ids)
 }
 
+#[derive(Default)]
+pub(crate) struct SaveRevisionIds(BTreeMap<String, u64>);
+
+impl SaveRevisionIds {
+    pub(crate) fn placeholder(&mut self, revision_id: &str) -> (u64, f64) {
+        let next = self.0.len() as u64 + 1;
+        let id = *self.0.entry(revision_id.to_owned()).or_insert(next);
+        // A NaN payload keeps the handle outside the space of numeric source IDs.
+        (id, f64::from_bits(SAVE_PLACEHOLDER_TAG | id))
+    }
+}
+
 struct SessionIds {
     first: f64,
     ids: FastSet<u64>,
+    projected: bool,
 }
 
 impl SessionIds {
@@ -201,10 +228,15 @@ impl SessionIds {
         Self {
             first: session.first().map_or(f64::INFINITY, |&id| id as f64),
             ids: session.iter().copied().collect(),
+            projected: false,
         }
     }
 
     fn placeholder(&self, number: f64) -> Option<u64> {
+        if self.projected {
+            let id = number.to_bits() ^ SAVE_PLACEHOLDER_TAG;
+            return self.ids.contains(&id).then_some(id);
+        }
         if number < self.first {
             return None;
         }
@@ -265,6 +297,22 @@ fn next_id(next: &mut u32, max: u32, used: &FastSet<u32>) -> Result<u32, Revisio
 
 fn placeholder(id: f64) -> Option<u64> {
     ((0.0..PLACEHOLDER_LIMIT).contains(&id) && id.fract() == 0.0).then_some(id as u64)
+}
+
+pub(crate) fn js_space(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0009}'..='\u{000D}'
+            | ' '
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
 }
 
 #[derive(Default)]

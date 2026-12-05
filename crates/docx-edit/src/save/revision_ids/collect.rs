@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 
 use docx_parse::inline::PropertyChangeInfo;
 use docx_parse::paragraph::{CommentRange, RangeEnd, RangeStart, TrackedChangeInfo};
+use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::{
     BlockContent, Collected, MAX_ID, ModelKind, ParagraphContent, RunContent, SessionIds, Value,
-    Write, block_key, field_if_not_skipped, push_pointer,
+    Write, block_key, field_if_not_skipped, js_space, push_pointer,
 };
 
 #[cfg(test)]
@@ -314,20 +315,37 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
     }
 }
 
-fn js_space(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0009}'..='\u{000D}'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
+impl Collected {
+    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) {
+        let limits = ParseLimits::default();
+        for (path, bytes) in parts {
+            if memchr::memmem::find(bytes, b":id").is_none() {
+                continue;
+            }
+            let Ok(xml) = parse_xml(bytes, path, &mut ParseBudget::new(&limits)) else {
+                continue;
+            };
+            if let Some(root) = xml.root() {
+                crate::compare::visit_word_ids(root, |kind, id| {
+                    if id >= MAX_ID
+                        || matches!(
+                            kind,
+                            "footnote" | "endnote" | "footnoteReference" | "endnoteReference"
+                        )
+                    {
+                        return;
+                    }
+                    self.used.insert(id);
+                    if !matches!(
+                        kind,
+                        "comment" | "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                    ) {
+                        self.max = self.max.max(id);
+                    }
+                });
+            }
+        }
+    }
 }
 
 impl Visit for String {

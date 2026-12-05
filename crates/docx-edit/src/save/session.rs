@@ -14,12 +14,12 @@ use docx_parse::serializer::{
 use docx_parse::{BlockContent, S9DocumentWire};
 use sha2::{Digest, Sha256};
 
-use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
+use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
 use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
     SplicedPart,
 };
-use crate::projection::{ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput};
+use crate::projection::{ProjectionError, ProjectionFamily, ProjectionOutput};
 use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
@@ -250,7 +250,7 @@ impl EditingDoc {
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document(&ProjectionInput::default())?;
+        let output = self.project_for_save()?;
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written)?;
         refuse_spanning_fields(&output, &keys, &written)?;
@@ -300,9 +300,9 @@ impl EditingDoc {
             },
             plan.into(),
         )?;
-        assign_session_revision_ids(&mut request, &session_revision_placeholders)
-            .map_err(SessionSaveError::RevisionIds)?;
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        assign_projected_revision_ids(&mut request, &session_revision_placeholders, &original_parts)
+            .map_err(SessionSaveError::RevisionIds)?;
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
