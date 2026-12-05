@@ -887,9 +887,8 @@ impl EditingDoc {
 
     pub(crate) fn project_document_for_native_save(
         &self,
-    ) -> Result<ProjectionOutput, ProjectionError> {
+    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
         self.project_package(&ProjectionInput::default(), true)
-            .map(|(output, _)| output)
     }
 
     fn project_package(

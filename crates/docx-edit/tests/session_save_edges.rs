@@ -132,7 +132,6 @@ fn stamp_options() -> SessionSaveOptions {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn split_final_table_cell() {
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="10000002"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let body = format!("{}{table}", paragraph("10000001", &run("Before table")));
@@ -165,7 +164,6 @@ fn split_final_table_cell() {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn delete_equation_keeps_entity() {
     let equation = paragraph("10000001", "<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>");
     let untouched = paragraph("10000002", &run("&#x41;"));
@@ -182,8 +180,23 @@ fn delete_equation_keeps_entity() {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn delete_bookmark_start_keeps_collapsed() {
+    delete_bookmark_start_keeps_untouched(
+        "<w:pPr><w15:collapsed/></w:pPr><w:r><w:t>Untouched</w:t></w:r>",
+    );
+}
+
+#[test]
+fn delete_bookmark_start_keeps_alternate_content() {
+    delete_bookmark_start_keeps_untouched(concat!(
+        "<w:pPr><mc:AlternateContent>",
+        r#"<mc:Choice Requires="w15"><w:keepNext/></mc:Choice>"#,
+        "<mc:Fallback><w:keepLines/></mc:Fallback>",
+        "</mc:AlternateContent></w:pPr><w:r><w:t>Untouched</w:t></w:r>",
+    ));
+}
+
+fn delete_bookmark_start_keeps_untouched(content: &str) {
     let first = paragraph(
         "10000001",
         r#"<w:bookmarkStart w:id="1" w:name="CrossParagraph"/><w:r><w:t>Removed</w:t></w:r>"#,
@@ -192,10 +205,7 @@ fn delete_bookmark_start_keeps_collapsed() {
         "10000002",
         r#"<w:r><w:t>Bookmark end</w:t></w:r><w:bookmarkEnd w:id="1"/>"#,
     );
-    let untouched = paragraph(
-        "10000003",
-        "<w:pPr><w15:collapsed/></w:pPr><w:r><w:t>Untouched</w:t></w:r>",
-    );
+    let untouched = paragraph("10000003", content);
     let doc = open(&package(&format!("{first}{second}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
@@ -206,8 +216,7 @@ fn delete_bookmark_start_keeps_collapsed() {
     let xml = document_xml(&saved.bytes);
     assert!(!xml.contains("Removed"), "{xml}");
     assert!(xml.contains("Bookmark end"), "{xml}");
-    assert!(xml.contains("Untouched"), "{xml}");
-    assert!(xml.contains("<w15:collapsed/>"), "{xml}");
+    assert!(xml.contains(&untouched), "{xml}");
 }
 
 #[test]
@@ -284,7 +293,6 @@ fn delete_first_adjacent_field() {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn delete_paragraph_keeps_section_break() {
     let first = paragraph(
         "10000001",

@@ -4,9 +4,12 @@ use std::fmt;
 use docx_parse::document::{DocumentBody, Section};
 use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph_identity::{
+    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+};
 use docx_parse::s9::{S9DocumentBodyWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
-use docx_parse::serializer::s13::update_core_properties;
+use docx_parse::serializer::s13::{element_span, update_core_properties};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
@@ -264,20 +267,25 @@ impl EditingDoc {
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document_for_native_save()?;
+        let (output, source_model) = self.project_document_for_native_save()?;
+        let source_body = &source_model.document.package.document;
+        if !written.removed.is_empty()
+            && source_body.content.iter().any(|block| {
+                let BlockContent::Paragraph(paragraph) = block else {
+                    return false;
+                };
+                paragraph.section_properties.is_some()
+                    && paragraph
+                        .source_ordinal
+                        .is_none_or(|ordinal| written.removed.contains(&ordinal))
+            })
+        {
+            return Err(Unsupported::Sections.into());
+        }
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
-        }
-        if written.spliced
-            && written.inserted
-                > keys
-                    .iter()
-                    .filter(|key| !written.seeded.contains(*key))
-                    .count()
-        {
-            return Err(Unsupported::NestedParagraph.into());
         }
         let top_level = |key: &String| keys.iter().any(|body| body == key);
         if !written.changed.iter().all(top_level)
@@ -287,12 +295,6 @@ impl EditingDoc {
             return Err(Unsupported::NestedParagraph.into());
         }
         let synthetic = synthetic_keys(&identities);
-        let ordinals: BTreeMap<String, u32> = plan
-            .spliced_parts
-            .iter()
-            .flat_map(|part| part.paragraphs.iter())
-            .map(|(ordinal, key)| (key.clone(), *ordinal))
-            .collect();
         let ProjectionOutput {
             document,
             session_revision_placeholders,
@@ -302,7 +304,7 @@ impl EditingDoc {
             document,
             &keys,
             &synthetic,
-            &ordinals,
+            &written,
             determinism,
             S13SaveOptions {
                 update_modified_date: options.update_modified_date,
@@ -319,7 +321,21 @@ impl EditingDoc {
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let changed_parts = changed_parts(&original_parts, &bytes)?;
+        let saved_parts: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(&bytes)
+            .map_err(SessionSaveError::Write)?
+            .into_iter()
+            .collect();
+        let preserved = original_parts
+            .iter()
+            .find(|(part, _)| part == &body_part)
+            .zip(saved_parts.get(&body_part))
+            .and_then(|((_, original), saved)| {
+                keeps_body_source(original, saved, &written, &identities, &body_part)
+            });
+        if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
+            return Err(Unsupported::WholePart { part: body_part }.into());
+        }
+        let changed_parts = changed_parts(&original_parts, &saved_parts);
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
@@ -402,15 +418,15 @@ fn save_stamp(source: &[u8], options: &SessionSaveOptions) -> Result<SessionSave
 #[derive(Default)]
 struct WrittenParagraphs {
     spliced: bool,
-    seeded: BTreeSet<String>,
+    seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
-    inserted: usize,
+    inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
 
 impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
-        self.spliced && (self.changed.contains(key) || !self.seeded.contains(key))
+        self.spliced && (self.changed.contains(key) || !self.seeded.contains_key(key))
     }
 }
 
@@ -468,12 +484,12 @@ fn written_body_paragraphs(
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
         for (ordinal, key) in &part.paragraphs {
-            written.seeded.insert(key.clone());
+            written.seeded.insert(key.clone(), *ordinal);
             if changed.contains(ordinal) {
                 written.changed.insert(key.clone());
             }
         }
-        written.inserted += part.inserted.len();
+        written.inserted.extend(&part.inserted);
         written.removed.extend(&part.removed);
     }
     if !planned {
@@ -569,7 +585,7 @@ fn save_request(
     document: S9DocumentWire,
     keys: &[String],
     synthetic: &BTreeSet<String>,
-    ordinals: &BTreeMap<String, u32>,
+    written: &WrittenParagraphs,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
     paragraph_ids: S13ParagraphIds,
@@ -588,6 +604,7 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
+    let mut inserted = 0;
     body.content.retain_mut(|block| {
         let BlockContent::Paragraph(paragraph) = block else {
             return true;
@@ -596,13 +613,18 @@ fn save_request(
         if synthetic.contains(key) && only_breaks(paragraph) {
             return false;
         }
-        if let Some(&ordinal) = ordinals.get(key)
-            && paragraph.source_ordinal != Some(ordinal)
-        {
-            std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+        if let Some(&ordinal) = written.seeded.get(key) {
+            if paragraph.source_ordinal != Some(ordinal) {
+                std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+            }
+        } else {
+            inserted += 1;
         }
         true
     });
+    if written.inserted.len() > inserted {
+        return Err(Unsupported::NestedParagraph.into());
+    }
     Ok(S13SaveRequest {
         determinism,
         document: body,
@@ -647,14 +669,136 @@ fn section_from_wire(section: S9SectionWire, content: &[BlockContent]) -> Sectio
     }
 }
 
+fn keeps_body_source(
+    original: &[u8],
+    saved: &[u8],
+    written: &WrittenParagraphs,
+    identities: &ParagraphIdentities,
+    body_part: &str,
+) -> Option<bool> {
+    let original = std::str::from_utf8(original).ok()?;
+    let saved = std::str::from_utf8(saved).ok()?;
+    let original_paragraphs = paragraph_occurrences(original)?;
+    let saved_paragraphs = paragraph_occurrences(saved)?;
+    let mut anchors = written.inserted.iter().peekable();
+    let mut saved_order = saved_paragraphs.iter();
+    let edited_original: BTreeSet<u32> = written
+        .changed
+        .iter()
+        .map(|key| written.seeded[key])
+        .chain(written.removed.iter().copied())
+        .collect();
+    let mut edited_saved = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    for paragraph in &original_paragraphs {
+        let ordinal = paragraph.ordinal;
+        while anchors
+            .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+        if !written.removed.contains(&ordinal) {
+            let saved = saved_order.next()?;
+            if edited_original.contains(&ordinal) {
+                edited_saved.insert(saved.ordinal);
+            } else if paragraph.para_id != saved.para_id {
+                ids.insert(ordinal, saved.para_id.clone()?);
+            }
+        }
+        while anchors
+            .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+    }
+    if saved_order.next().is_some() || anchors.next().is_some() {
+        return Some(false);
+    }
+    let patched;
+    let (original, original_paragraphs) = if ids.is_empty() {
+        (original, original_paragraphs)
+    } else {
+        let allowed: BTreeMap<_, _> = identities
+            .paragraphs
+            .iter()
+            .filter_map(|identity| {
+                let source = identity.source.as_ref()?;
+                (source.part_uri.trim_start_matches('/') == body_part)
+                    .then_some((source.paragraph_ordinal, identity.ooxml_para_id.as_ref()?))
+            })
+            .collect();
+        if !ids
+            .iter()
+            .all(|(ordinal, id)| allowed.get(ordinal) == Some(&id))
+        {
+            return Some(false);
+        }
+        patched = patch_paragraph_ids(original, &ids, true)?;
+        (patched.as_str(), paragraph_occurrences(&patched)?)
+    };
+    let mut original_slices = unedited_body_slices(original, &original_paragraphs, &edited_original)?;
+    let mut saved_slices = unedited_body_slices(saved, &saved_paragraphs, &edited_saved)?;
+    if original_slices
+        .iter()
+        .copied()
+        .flat_map(str::bytes)
+        .eq(saved_slices.iter().copied().flat_map(str::bytes))
+    {
+        return Some(true);
+    }
+    let Some(saved_id) = edited_saved
+        .iter()
+        .find_map(|&ordinal| saved_paragraphs[ordinal as usize].para_id.as_ref())
+    else {
+        return Some(false);
+    };
+    let original_child = element_span(original, &[0])?;
+    let saved_child = element_span(saved, &[0])?;
+    let root_sample = format!(
+        "{}<w:p/>{}",
+        &original[..original_child.start],
+        &original[original_child.end..],
+    );
+    let root_sample =
+        patch_paragraph_ids(&root_sample, &BTreeMap::from([(0, saved_id.clone())]), true)?;
+    let sample_child = element_span(&root_sample, &[0])?;
+    if root_sample[..sample_child.start] != saved[..saved_child.start] {
+        return Some(false);
+    }
+    original_slices[0] = original_slices[0].get(original_child.start..)?;
+    saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
+    Some(
+        original_slices
+            .into_iter()
+            .flat_map(str::bytes)
+            .eq(saved_slices.into_iter().flat_map(str::bytes)),
+    )
+}
+
+fn unedited_body_slices<'a>(
+    xml: &'a str,
+    paragraphs: &[ParagraphOccurrence],
+    edited: &BTreeSet<u32>,
+) -> Option<Vec<&'a str>> {
+    let mut slices = Vec::new();
+    let mut end = 0;
+    for &ordinal in edited {
+        let start = paragraphs.get(ordinal as usize)?.tag.start;
+        if start >= end {
+            slices.push(&xml[end..start]);
+            end = start + element_span(&xml[start..], &[])?.end;
+        }
+    }
+    slices.push(&xml[end..]);
+    Some(slices)
+}
+
 fn changed_parts(
     original: &[(String, Vec<u8>)],
-    saved: &[u8],
-) -> Result<Vec<String>, SessionSaveError> {
-    let saved: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(saved)
-        .map_err(SessionSaveError::Write)?
-        .into_iter()
-        .collect();
+    saved: &BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
     let original: BTreeMap<&str, &[u8]> = original
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
@@ -664,9 +808,9 @@ fn changed_parts(
         .copied()
         .chain(saved.keys().map(String::as_str))
         .collect();
-    Ok(names
+    names
         .into_iter()
         .filter(|name| original.get(name).copied() != saved.get(*name).map(Vec::as_slice))
         .map(str::to_owned)
-        .collect())
+        .collect()
 }
