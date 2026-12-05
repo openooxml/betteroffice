@@ -123,12 +123,12 @@ describe('settleCanvas', () => {
 
 const a4 = { width_pt: 595.25, height_pt: 842, width_px: 1241, height_px: 1755 };
 
-async function loadCaptureHarness(pages: Pick<CanvasFrame, 'width' | 'height'>[]) {
+async function loadCaptureHarness(pages: Pick<CanvasFrame, 'width' | 'height'>[], search = '') {
   const source = await readFile(new URL('./harness.tsx', import.meta.url), 'utf8');
   const { code } = transformSync(source, { loader: 'tsx', format: 'cjs' });
   let time = 0;
   const noop = () => {};
-  const window = { location: { search: '' } } as {
+  const window = { location: { search } } as {
     location: { search: string };
     oracleInit(input: number[], fonts: boolean, profile: pageBounds.OfficePageBounds): Promise<unknown>;
     oraclePage(index: number): Promise<string>;
@@ -194,5 +194,16 @@ test('shortens the grace only after the first settled mismatch of each document'
       await window.oraclePage(index);
       expect(now() - start).toBe(duration);
     }
+  }
+});
+
+test('keeps main local capture behaviour when a page limit is set', async () => {
+  const blank = { width: 300, height: 150 };
+  const { window, now } = await loadCaptureHarness([portrait(), landscape(), blank], '?maxPages=10');
+  await window.oracleInit([], false, { kind: 'office-page-bounds', pages: [a4, a4, a4] });
+  for (const [index, duration] of [400, 15_400, 15_400].entries()) {
+    const start = now();
+    await window.oraclePage(index);
+    expect(now() - start).toBe(duration);
   }
 });
