@@ -94,6 +94,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -102,6 +104,7 @@ jobs:
           cache-generation: wasm-v1
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -291,6 +294,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -299,6 +304,7 @@ jobs:
           cache-generation: wasm-v1
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -389,7 +395,9 @@ jobs:
           components: clippy, rustfmt
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
         if: steps.ws.outputs.present == 'true'
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -398,7 +406,7 @@ jobs:
           cache-generation: rust-v1
 
       - name: Route Cargo through mbx
-        if: steps.ws.outputs.present == 'true'
+        if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -522,7 +530,9 @@ jobs:
           components: clippy
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
         if: steps.ws.outputs.present == 'true'
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -531,7 +541,7 @@ jobs:
           cache-generation: rust-features-v1
 
       - name: Route Cargo through mbx
-        if: steps.ws.outputs.present == 'true'
+        if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -621,7 +631,9 @@ jobs:
           components: clippy, rustfmt
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
         if: steps.changes.outputs.run == 'true'
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -630,7 +642,7 @@ jobs:
           cache-generation: native-viewer-v1
 
       - name: Route Cargo through mbx
-        if: steps.changes.outputs.run == 'true'
+        if: steps.changes.outputs.run == 'true' && steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -662,6 +674,8 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -670,6 +684,7 @@ jobs:
           cache-generation: python-v1
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -719,6 +734,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -727,6 +744,7 @@ jobs:
           cache-generation: native-v1
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -941,6 +959,8 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -949,6 +969,7 @@ jobs:
           cache-generation: native-hooks-v1
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Times Rust cache benchmark phases and compares CI job and step durations before and after a change.
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from 'node:fs';
 
 export type MbxCounts = { hits: number; misses: number; unconsulted: number; bypasses: number; avoidedSeconds: number };
 export type Phase = { phase: string; tool: string; seconds: number; ok: boolean; mbx?: MbxCounts };
@@ -63,8 +63,16 @@ export function phaseTable(phases: Phase[]): string {
 }
 
 export function joinPhases(cargo: Phase[], mbx: Phase[]): { phase: string; cargo?: Phase; mbx?: Phase }[] {
-  const names = [...new Set([...cargo, ...mbx].map(({ phase }) => phase))];
-  return names.map((phase) => ({ phase, cargo: cargo.find((p) => p.phase === phase), mbx: mbx.find((p) => p.phase === phase) }));
+  const rows = new Map<string, { phase: string; cargo?: Phase; mbx?: Phase }>();
+  for (const [tool, phases] of [['cargo', cargo], ['mbx', mbx]] as const) {
+    for (const entry of phases) {
+      const { phase } = entry;
+      const row = rows.get(phase) ?? { phase, cargo: undefined, mbx: undefined };
+      row[tool] ??= entry;
+      rows.set(phase, row);
+    }
+  }
+  return [...rows.values()];
 }
 
 export function compareTable(cargo: Phase[], mbx: Phase[]): string {
@@ -166,7 +174,7 @@ function gh(path: string): any {
   }
 }
 
-function resolveDate(repo: string, value: string): string {
+function resolveDate(repo: string, workflow: string, branch: string, value: string, includeDispatch: boolean): string {
   if (/^[0-9a-f]{7,40}$/i.test(value)) {
     let sha = value.toLowerCase();
     if (sha.length < 40) {
@@ -178,12 +186,15 @@ function resolveDate(repo: string, value: string): string {
     }
     let earliest = Infinity;
     for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ head_sha: sha, per_page: '100', page: String(page) });
-      const body = gh(`repos/${repo}/actions/runs?${query}`);
+      const query = new URLSearchParams({ branch, head_sha: sha, per_page: '100', page: String(page) });
+      if (!includeDispatch) query.set('event', 'push');
+      const body = gh(`repos/${repo}/actions/workflows/${workflow}/runs?${query}`);
       const batch = body.workflow_runs ?? [];
       for (const run of batch) {
+        if (run.head_sha !== sha || run.head_branch !== branch) continue;
+        if (run.event !== 'push' && !(includeDispatch && run.event === 'workflow_dispatch')) continue;
         const created = Date.parse(run.created_at);
-        if (run.head_sha === sha && created < earliest) earliest = created;
+        if (created < earliest) earliest = created;
       }
       if (batch.length < 100 || page * 100 >= body.total_count) break;
     }
@@ -234,13 +245,33 @@ function flags(args: string[], allowed: string[], usage: string): Record<string,
 }
 
 function readPhases(file: string, next?: Pick<Phase, 'phase' | 'tool'>): Phase[] {
+  let fd: number;
   try {
-    if (statSync(file).size > FILE_LIMIT) throw new Error(`${file}: too large (limit 64 MiB)`);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
     if (next && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const phases: Phase[] = JSON.parse(readFileSync(file, 'utf8'));
+  let phases: Phase[];
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${file}: expected a regular file`);
+    const tooLarge = `${file}: too large (limit 64 MiB)`;
+    if (stat.size > FILE_LIMIT) throw new Error(tooLarge);
+    const chunks: Buffer[] = [];
+    let remaining = FILE_LIMIT + 1;
+    while (remaining > 0) {
+      const chunk = Buffer.allocUnsafe(Math.min(remaining, 64 * 1024));
+      const length = readSync(fd, chunk, 0, chunk.length, null);
+      if (length === 0) break;
+      chunks.push(chunk.subarray(0, length));
+      remaining -= length;
+    }
+    if (remaining === 0) throw new Error(tooLarge);
+    phases = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } finally {
+    closeSync(fd);
+  }
   const pairs = new Set<string>();
   if (next) pairs.add(JSON.stringify([next.phase, next.tool]));
   for (const { phase, tool } of phases) {
@@ -248,6 +279,13 @@ function readPhases(file: string, next?: Pick<Phase, 'phase' | 'tool'>): Phase[]
     if (pairs.has(pair)) throw new Error(`${file}: duplicate phase and tool: ${phase} (${tool})`);
     pairs.add(pair);
   }
+  return phases;
+}
+
+function readToolPhases(file: string, expected: string): Phase[] {
+  const phases = readPhases(file);
+  const stray = phases.find(({ tool }) => tool !== expected);
+  if (stray) throw new Error(`${file}: expected tool ${expected}, found ${stray.tool}`);
   return phases;
 }
 
@@ -272,7 +310,8 @@ async function time(args: string[]): Promise<number> {
     throw new Error(TIME_USAGE);
   }
   readPhases(options.out, { phase: options.phase, tool: options.tool });
-  const before = mbxStats();
+  const useMbxStats = options.tool === 'mbx';
+  const before = useMbxStats ? mbxStats() : undefined;
   const start = performance.now();
   let exitCode: number;
   let elapsed: number;
@@ -281,7 +320,7 @@ async function time(args: string[]): Promise<number> {
     exitCode = await Bun.spawn(command, { stdio: ['inherit', 'inherit', 'inherit'] }).exited;
   } finally {
     elapsed = (performance.now() - start) / 1000;
-    after = mbxStats();
+    after = useMbxStats ? mbxStats() : undefined;
   }
   const phase: Phase = { phase: options.phase, tool: options.tool, seconds: elapsed, ok: exitCode === 0 };
   const mbx = before && after ? mbxDelta(before, after) : undefined;
@@ -347,13 +386,15 @@ function runs(args: string[]): string {
   if (!/^\d+$/.test(limitArg) || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
     throw new Error(`--limit must be an integer between 1 and 1000\n${RUNS_USAGE}`);
   }
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid --repo: ${repo}\n${RUNS_USAGE}`);
+  const [, repoName] = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/([A-Za-z0-9_.-]+)$/.exec(repo) ?? [];
+  if (!repoName || repoName === '.' || repoName === '..') throw new Error(`invalid --repo: ${repo}\n${RUNS_USAGE}`);
   const numericWorkflow = /^\d+$/.test(workflow);
   if (!numericWorkflow && !/^[A-Za-z0-9_.-]+\.ya?ml$/.test(workflow)) throw new Error(`invalid --workflow: ${workflow}\n${RUNS_USAGE}`);
-  const beforeDate = resolveDate(repo, before);
-  const afterDate = before === after ? beforeDate : resolveDate(repo, after);
   const workflowFile = numericWorkflow ? gh(`repos/${repo}/actions/workflows/${workflow}`).path?.split('/').pop() : workflow;
   const includeDispatch = workflowFile === 'visual-fidelity.yml';
+  const beforeDate = resolveDate(repo, workflow, branch, before, includeDispatch);
+  const afterDate = before === after ? beforeDate : resolveDate(repo, workflow, branch, after, includeDispatch);
+  if (Date.parse(beforeDate) > Date.parse(afterDate)) throw new Error('--before must be at or before --after');
   const steps = options.steps ? stepPatterns(options.steps) : RUST_STEP;
   const sides = [`<${beforeDate}`, `>=${afterDate}`].map((created) =>
     listRuns(repo, workflow, branch, created, limit, includeDispatch).map((run) => measureRun(run, listJobs(repo, run.id), steps))
@@ -370,7 +411,7 @@ if (import.meta.main) {
       const flag = args.find((arg) => arg.startsWith('-'));
       if (flag) flagError(flag, USAGE);
       if (mode === 'report' && args.length === 1) console.log(phaseTable(readPhases(args[0])));
-      else if (mode === 'compare' && args.length === 2) console.log(compareTable(readPhases(args[0]), readPhases(args[1])));
+      else if (mode === 'compare' && args.length === 2) console.log(compareTable(readToolPhases(args[0], 'cargo'), readToolPhases(args[1], 'mbx')));
       else throw new Error(USAGE);
     }
   } catch (error) {

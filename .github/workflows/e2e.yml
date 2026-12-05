@@ -96,6 +96,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -105,6 +107,7 @@ jobs:
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes
@@ -182,6 +185,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
           version: 1.31.0
           github-cache-mode: objects
@@ -191,6 +196,7 @@ jobs:
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
         continue-on-error: true
         run: |
           mbx setup --yes

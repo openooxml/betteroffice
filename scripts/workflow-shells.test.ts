@@ -149,7 +149,6 @@ describe('workflow caches', () => {
       }
       const route = job.steps[index + 1];
       expect(isMbxShim(route), name).toBe(true);
-      expect(route.if, name).toBe(step.if);
       expect(route.run, name).toContain('mbx setup --yes');
       expect(route.run, name).toContain('>> "$GITHUB_PATH"');
       expect(
@@ -202,17 +201,64 @@ describe('workflow caches', () => {
   });
 
   test('M4: every Cargo shim step outside the benchmark falls back and publishes the path last', () => {
-    const shims = workflowSteps.filter(({ step }) => isMbxShim(step));
-    expect(shims.length).toBeGreaterThan(0);
-    for (const { name, step } of shims) {
+    const mbxSteps = jobs.flatMap(({ name, job }) =>
+      (job.steps ?? []).flatMap((step: any, index: number) => isMbx(step) ? [{ name, job, action: step, shim: job.steps[index + 1] }] : [])
+    );
+    expect(mbxSteps.length).toBeGreaterThan(1);
+    for (const { name, job, action, shim } of mbxSteps) {
       const benchmark = name.startsWith('rust-cache-benchmark.yml ');
-      expect(step['continue-on-error'], name).toBe(benchmark ? undefined : true);
-      const commands = step.run.trim().split('\n');
+      expect(isMbxShim(shim), name).toBe(true);
+      expect(action['continue-on-error'], name).toBe(benchmark ? undefined : true);
+      expect(shim['continue-on-error'], name).toBe(benchmark ? undefined : true);
+      if (benchmark) {
+        expect(action.id, name).toBeUndefined();
+        expect(shim.id, name).toBeUndefined();
+        expect(shim.if, name).toBe(action.if);
+        expect(shim.if, name).toBe("matrix.tool == 'mbx'");
+      } else {
+        expect(action.id, name).toMatch(/^[a-zA-Z_][\w-]*$/);
+        expect(job.steps.filter((step: any) => step.id === action.id), name).toHaveLength(1);
+        const outcomeCheck = `steps.${action.id}.outcome == 'success'`;
+        expect(shim.if, name).toBe(action.if ? `${action.if} && ${outcomeCheck}` : outcomeCheck);
+      }
+      const commands = shim.run.trim().split('\n');
       expect(commands.slice(0, -1), name).toContain('mbx setup --yes');
       expect(commands.slice(0, -1), name).toContain('test -x "$shims/cargo"');
       expect(commands.filter((command: string) => /GITHUB_PATH|GITHUB_ENV/.test(command)), name).toEqual([commands.at(-1)]);
       expect(commands.at(-1), name).toBe('echo "$shims" >> "$GITHUB_PATH"');
     }
+  });
+
+  test('benchmark checks the Cargo path immediately before every timed phase', () => {
+    const { job } = jobs.find(({ name }) => name === 'rust-cache-benchmark.yml measure')!;
+    expect(job.env.TOOL).toBe('${{ matrix.tool }}');
+    const check = job.env.CHECK_CARGO;
+    expect(check).toContain('cargo_path="$(command -v cargo)"');
+    expect(check).toContain('shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"');
+    expect(check).toMatch(/case "\$cargo_path" in\s+"\$shims\/"\*\) cargo_tool=mbx ;;\s+\*\) cargo_tool=cargo ;;/);
+    expect(check).toMatch(/if \[ "\$cargo_tool" != "\$TOOL" \]; then[^]*?exit 1\s+fi/);
+    const phases: string[] = [];
+    for (const step of job.steps) {
+      const lines = (step.run ?? '').split('\n');
+      for (const [index, line] of lines.entries()) {
+        const phase = /\bbun scripts\/ci-cache-timings\.ts time --phase ([\w-]+)/.exec(line)?.[1];
+        if (!phase) continue;
+        phases.push(phase);
+        expect(lines[index - 1]?.trim(), phase).toBe('bash -e -c "$CHECK_CARGO"');
+      }
+    }
+    expect(phases).toEqual(expect.arrayContaining([
+      'cold', 'clean-rebuild', 'leaf-edit', 'base-edit', 'second-target', 'wasm-cold', 'wasm-clean-rebuild',
+    ]));
+  });
+
+  test('benchmark disables the wasm-pack cache and states which cache is cold', () => {
+    const steps = jobs.find(({ name }) => name === 'rust-cache-benchmark.yml measure')!.job.steps;
+    const wasm = steps.find((step: any) => step.uses === './.github/actions/wasm-toolchain');
+    expect(wasm?.with?.['wasm-pack-cache']).toBe('false');
+    const summary = jobs.find(({ name }) => name === 'rust-cache-benchmark.yml compare')!.job.steps
+      .find((step: any) => step.name === 'Compare cargo with mbx');
+    expect(summary?.run).toContain('no Rust build cache restored');
   });
 
   test('M13: benchmark workflow actions are pinned to full commit SHAs', () => {

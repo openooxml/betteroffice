@@ -1,6 +1,6 @@
 name: Rust cache benchmark
 
-# Times the same Rust builds with plain Cargo and through mbx's shim, in one runner each with no cache restored.
+# Times the same Rust builds with plain Cargo and through mbx's shim, in one runner each with no Rust build cache restored.
 on:
   workflow_dispatch:
     inputs:
@@ -41,6 +41,17 @@ jobs:
         shell: bash
     env:
       TOOL: ${{ matrix.tool }}
+      CHECK_CARGO: |
+        cargo_path="$(command -v cargo)"
+        shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+        case "$cargo_path" in
+          "$shims/"*) cargo_tool=mbx ;;
+          *) cargo_tool=cargo ;;
+        esac
+        if [ "$cargo_tool" != "$TOOL" ]; then
+          echo "::error::Expected $TOOL Cargo, found $cargo_path"
+          exit 1
+        fi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -73,21 +84,26 @@ jobs:
         run: cargo fetch --locked
 
       - name: Cold build
-        run: bun scripts/ci-cache-timings.ts time --phase cold --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+        run: |
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase cold --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
 
       - name: Rebuild after removing target
         run: |
           rm -rf target
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase clean-rebuild --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
 
       - name: Rebuild after editing a facade crate
         run: |
           echo 'const _: () = ();' >> crates/betteroffice-docx/src/lib.rs
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase leaf-edit --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
 
       - name: Rebuild after editing the OPC crate
         run: |
           echo 'const _: () = ();' >> crates/ooxml-opc/src/lib.rs
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase base-edit --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
 
       - name: Build the unedited sources into a second target directory
@@ -95,10 +111,13 @@ jobs:
           CARGO_TARGET_DIR: target/bench-second
         run: |
           git checkout -- crates
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase second-target --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
 
       - uses: ./.github/actions/wasm-toolchain
         if: inputs.wasm
+        with:
+          wasm-pack-cache: 'false'
 
       - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2
         if: inputs.wasm
@@ -117,8 +136,10 @@ jobs:
         if: inputs.wasm
         run: |
           rm -rf target
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase wasm-cold --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bun run build:docx-wasm
           rm -rf target
+          bash -e -c "$CHECK_CARGO"
           bun scripts/ci-cache-timings.ts time --phase wasm-clean-rebuild --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bun run build:docx-wasm
 
       - name: Summarize
@@ -168,7 +189,7 @@ jobs:
           {
             echo "### Rust build timings: Cargo vs mbx"
             echo
-            echo "One ubuntu-latest runner per tool, no cache restored. mbx counts are from \`mbx stats --json\` before and after each phase."
+            echo "One ubuntu-latest runner per tool, no Rust build cache restored. mbx counts are from \`mbx stats --json\` before and after each mbx phase."
             echo
             bun scripts/ci-cache-timings.ts compare "$RUNNER_TEMP/timings/rust-cache-benchmark-cargo/timings.json" "$RUNNER_TEMP/timings/rust-cache-benchmark-mbx/timings.json"
           } >> "$GITHUB_STEP_SUMMARY"

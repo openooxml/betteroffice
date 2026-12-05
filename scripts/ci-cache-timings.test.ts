@@ -76,6 +76,15 @@ describe('tables', () => {
     ]);
   });
 
+  test('phases join without repeated array searches', () => {
+    const indexedOnly = (rows: Phase[]) => Object.assign([...rows], {
+      find: () => { throw new Error('unexpected phase array search'); },
+    });
+    expect(joinPhases(indexedOnly(cargo), indexedOnly(mbx))[1]).toEqual({
+      phase: 'clean-rebuild', cargo: cargo[1], mbx: mbx[1],
+    });
+  });
+
   test('the comparison shows change and mbx counts, and no change for a failed or missing side', () => {
     expect(compareTable(cargo, mbx).split('\n').slice(2)).toEqual([
       '| cold | 5m 00s | 5m 30s | +10.0% | 0 | 400 | 0s |',
@@ -150,8 +159,8 @@ function successful(name: string, duration: number, start = cutoff) {
   return { name, conclusion: 'success', started_at: start, completed_at: later(start, duration) };
 }
 
-function workflowRun(id: number, created: string, wall: number, event = 'push', sha = 'a'.repeat(40)) {
-  return { id, head_sha: sha, created_at: created, run_started_at: created, updated_at: later(created, wall), event };
+function workflowRun(id: number, created: string, wall: number, event = 'push', sha = 'a'.repeat(40), branch = 'main', workflow = 'ci.yml') {
+  return { id, head_sha: sha, head_branch: branch, workflow, created_at: created, run_started_at: created, updated_at: later(created, wall), event };
 }
 
 test('M3: same-name successful jobs and steps add their durations', () => {
@@ -210,12 +219,16 @@ if (jobsRun) {
     type: 'PushEvent', created_at: pushed, payload: { ref: 'refs/heads/main', head: sha },
   }]));
 } else if (/\/actions\/(?:workflows\/[^/]+\/)?runs$/.test(route)) {
+  const workflow = /\/workflows\/([^/]+)\/runs$/.exec(route)?.[1];
+  const branch = query.get('branch');
   const event = query.get('event');
   const head = query.get('head_sha');
   const created = query.get('created');
   const limit = Number(query.get('per_page') ?? 100);
   const offset = (Number(query.get('page') ?? 1) - 1) * limit;
   const runs = (fixture.runs ?? []).filter((run) => {
+    if (workflow && run.workflow !== workflow) return false;
+    if (branch && run.head_branch !== branch) return false;
     if (event && run.event !== event) return false;
     if (head && !run.head_sha.startsWith(head)) return false;
     if (created?.startsWith('<')) return Date.parse(run.created_at) < Date.parse(created.slice(1));
@@ -307,7 +320,14 @@ test('M2: a backdated commit does not put pre-push runs in the after cohort', ()
   const sha = 'b'.repeat(40);
   withCli({
     commit: { sha, committed: '2026-11-23T12:00:00Z', pushed: cutoff },
-    runs: [workflowRun(3, later(cutoff, 60), 20, 'push', sha), workflowRun(2, cutoff, 10, 'push', sha), workflowRun(1, tuesday, 20)],
+    runs: [
+      workflowRun(6, later(cutoff, -60), 20, 'pull_request', sha, 'feature/test'),
+      workflowRun(5, later(cutoff, -60), 20, 'push', sha, 'feature/test'),
+      workflowRun(4, later(cutoff, -60), 20, 'push', sha, 'main', 'release.yml'),
+      workflowRun(3, later(cutoff, 60), 20, 'push', sha),
+      workflowRun(2, cutoff, 10, 'push', sha),
+      workflowRun(1, later(cutoff, -30), 20),
+    ],
     jobs: { 1: [successful('Old workflow', 10)], 2: [successful('New workflow', 5)] },
   }, (cli) => {
     const result = cli.run(...runsArgs({ before: sha, after: sha }));
@@ -315,17 +335,33 @@ test('M2: a backdated commit does not put pre-push runs in the after cohort', ()
     expect(result.stdout).toContain('Before: 1 runs; after: 2 runs.');
     expect(result.stdout).toContain('| Old workflow | 1 | 10s | 10s | 0 |');
     expect(result.stdout).toContain('| New workflow | 0 | - | - | 1 | 5s | 5s |');
+    const [request] = cli.calls('gh');
+    expect(request).toStartWith('repos/openooxml/betteroffice/actions/workflows/ci.yml/runs?');
+    const query = new URLSearchParams(request.split('?')[1]);
+    expect([query.get('branch'), query.get('head_sha'), query.get('event')]).toEqual(['main', sha, 'push']);
   });
 });
 
 test('M2: visual-fidelity runs include manual dispatches', () => {
+  const sha = 'b'.repeat(40);
+  const workflow = 'visual-fidelity.yml';
   withCli({ runs: [
-    workflowRun(1, tuesday, 20, 'workflow_dispatch'),
-    workflowRun(2, cutoff, 10, 'workflow_dispatch'),
+    workflowRun(1, tuesday, 20, 'workflow_dispatch', 'a'.repeat(40), 'main', workflow),
+    workflowRun(2, cutoff, 10, 'workflow_dispatch', sha, 'main', workflow),
+    workflowRun(3, later(tuesday, -60), 30, 'pull_request', sha, 'main', workflow),
   ] }, (cli) => {
-    const result = cli.run(...runsArgs({ workflow: 'visual-fidelity.yml' }));
+    const result = cli.run(...runsArgs({ workflow, before: sha, after: sha }));
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('| Workflow run | 1 | 20s | 20s | 1 | 10s | 10s |');
+  });
+});
+
+test('runs rejects overlapping cutoffs before fetching cohorts or jobs', () => {
+  withCli({}, (cli) => {
+    const result = cli.run(...runsArgs({ before: cutoff, after: tuesday }));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/--before.*--after/);
+    expect(cli.calls('gh')).toEqual([]);
   });
 });
 
@@ -350,6 +386,14 @@ test('M5: report refuses oversized input with a size diagnostic', () => {
     const result = cli.run('report', 'oversized.json');
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/too (?:large|big)|(?:file )?size limit|(?:exceeds|max(?:imum)?).*\b(?:bytes|[MG]i?B)\b/i);
+  });
+});
+
+test.skipIf(!existsSync('/dev/zero'))('M5: report refuses a non-regular input', () => {
+  withCli({}, (cli) => {
+    const result = cli.run('report', '/dev/zero');
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('/dev/zero: expected a regular file');
   });
 });
 
@@ -401,6 +445,8 @@ test.each([
 
 test.each([
   ['repository', [...runsArgs(), '--repo', 'a/b/extra'], /repo/i],
+  ['repository ../..', [...runsArgs(), '--repo', '../..'], /repo/i],
+  ['repository owner/..', [...runsArgs(), '--repo', 'owner/..'], /repo/i],
   ['workflow', runsArgs({ workflow: 'nested/file.yml' }), /workflow/i],
 ] as const)('M8: runs rejects an invalid %s before invoking gh', (_label, args, diagnostic) => {
   withCli({}, (cli) => {
@@ -454,12 +500,16 @@ test('M9: --steps matches comma-separated wildcard patterns and literal punctuat
 });
 
 test('M10: time writes rows for report and compare', () => {
-  withCli({ stats: [stats, stats] }, (cli) => {
-    for (const [tool, file] of [['cargo', 'cargo.json'], ['mbx', 'mbx.json']]) {
-      const timed = cli.run(...timeArgs(tool, file));
-      expect(timed.status, timed.stderr).toBe(0);
-      expect(cli.phases(file)[0]).toMatchObject({ phase: 'cold', tool, ok: true });
-    }
+  const after = JSON.stringify({ savings: { compilations: { hits: 9 } } });
+  withCli({ stats: [stats, after] }, (cli) => {
+    const cargoTiming = cli.run(...timeArgs('cargo', 'cargo.json'));
+    expect(cargoTiming.status, cargoTiming.stderr).toBe(0);
+    expect(cli.phases('cargo.json')).toEqual([{ phase: 'cold', tool: 'cargo', seconds: expect.any(Number), ok: true }]);
+    expect(cli.calls('mbx')).toEqual([]);
+    const mbxTiming = cli.run(...timeArgs('mbx', 'mbx.json'));
+    expect(mbxTiming.status, mbxTiming.stderr).toBe(0);
+    expect(cli.phases('mbx.json')[0]).toMatchObject({ phase: 'cold', tool: 'mbx', ok: true, mbx: { hits: 1 } });
+    expect(cli.calls('mbx')).toEqual(['stats --json', 'stats --json']);
     expect(cli.calls('cargo')).toEqual(['test', 'test']);
     const report = cli.run('report', 'mbx.json');
     expect(report.status, report.stderr).toBe(0);
@@ -472,7 +522,7 @@ test('M10: time writes rows for report and compare', () => {
 
 test('M10: runs normalizes dates and forwards branch, limit and step filters', () => {
   withCli({
-    runs: [workflowRun(1, cutoff, 10)],
+    runs: [workflowRun(1, cutoff, 10, 'push', 'a'.repeat(40), 'feature/test')],
     jobs: { 1: [{ ...successful('Build', 5), steps: [successful('Test', 1), successful('Clippy', 2)] }] },
   }, (cli) => {
     const date = '2026-11-26T14:00:00+02:00';
@@ -531,6 +581,23 @@ test('M12: time refuses to append a duplicate phase and tool', () => {
     expect(second.status, second.stdout).not.toBe(0);
     expect(second.stderr).toMatch(/duplicate|already (?:exists|recorded)/i);
     expect(cli.phases()).toEqual(rows);
+    expect(cli.calls('cargo')).toEqual(['test']);
+  });
+});
+
+test.each([
+  ['reversed files', 'mbx.json', 'cargo.json', 'mbx.json', 'mbx'],
+  ['a mixed Cargo file', 'mixed.json', 'mbx.json', 'mixed.json', 'mbx'],
+  ['a mixed mbx file', 'cargo.json', 'mixed.json', 'mixed.json', 'cargo'],
+] as const)('compare refuses %s and names the file and stray tool', (_label, first, second, file, tool) => {
+  withCli({}, (cli) => {
+    writeFileSync(cli.path('cargo.json'), JSON.stringify(cargo));
+    writeFileSync(cli.path('mbx.json'), JSON.stringify(mbx));
+    writeFileSync(cli.path('mixed.json'), JSON.stringify([...cargo, ...mbx]));
+    const result = cli.run('compare', first, second);
+    expect(result.status, result.stdout).not.toBe(0);
+    expect(result.stderr).toContain(`${file}: expected tool`);
+    expect(result.stderr).toContain(`found ${tool}`);
   });
 });
 
