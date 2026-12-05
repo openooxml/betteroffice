@@ -108,10 +108,10 @@ const SWEEP: Record<string, string[]> = {
   ],
   'notes': [
     'an edit to word/endnotes.xml',
-    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
     'an edit to word/footnotes.xml',
     'an edit to word/footnotes.xml',
-    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
   ],
   'opaque-drawings': [
     'body paragraph # holding unprojected Fields/opaqueDrawing',
@@ -151,7 +151,7 @@ const SWEEP: Record<string, string[]> = {
   'sections-next-column': [
     'saved',
     'a section edit',
-    'saved',
+    'a section edit',
     'a section edit',
     'a section edit',
   ],
@@ -239,16 +239,9 @@ function parts(bytes: Uint8Array): Map<string, string> {
   return new Map(Object.entries(unzipContainer(bytes)).map(([name, data]) => [name, Buffer.from(data).toString('hex')]));
 }
 
-function differences(native: Uint8Array, typescript: Uint8Array, nativeRevisionIdOffset = 0): string[] {
+function differences(native: Uint8Array, typescript: Uint8Array): string[] {
   const left = parts(native);
   const right = parts(typescript);
-  if (nativeRevisionIdOffset) {
-    const path = 'word/document.xml';
-    const xml = Buffer.from(left.get(path)!, 'hex').toString('utf8');
-    const normalized = xml.replace(/(<w:(?:ins|del) w:id=")(\d+)(")/g,
-      (_, start, id, end) => `${start}${Number(id) - nativeRevisionIdOffset}${end}`);
-    left.set(path, Buffer.from(normalized).toString('hex'));
-  }
   const names = [...new Set([...left.keys(), ...right.keys()])].sort();
   return names.flatMap((name) => {
     if (left.get(name) === right.get(name)) return [];
@@ -364,7 +357,7 @@ describe('native session save', () => {
           const { native, typescript } = await bothSaves(raw, session);
           outcomes[fixture].push(refusal(native) ?? SAVED);
           if (typeof native === 'string') continue;
-          const found = differences(native, typescript, fixture === 'notes' ? 3 : 0);
+          const found = differences(native, typescript);
           if (found.length) failures.push(`${fixture}#${trial}\n${found.join('\n')}`);
         } finally {
           session.destroy();

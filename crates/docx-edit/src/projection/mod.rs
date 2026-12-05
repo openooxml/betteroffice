@@ -10,8 +10,7 @@ use yrs::{Any, ReadTxn, Transact, Transaction};
 
 use crate::identity::{SourceIndex, SourcePackage};
 use crate::save::revision_ids::SaveRevisionIds;
-use crate::seed::RunInheritance;
-use crate::structured::source::Provenance;
+use crate::seed::{RunInheritance, SourceMetadata};
 use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
 mod fields_dispatch;
@@ -447,7 +446,7 @@ pub(crate) struct ProjectionCache {
 struct CachedStory {
     revision: u64,
     markers_revision: u64,
-    for_save: bool,
+    native_save: bool,
     projection: StoryProjection,
 }
 
@@ -540,7 +539,8 @@ struct ProjectionContext<'a, 'doc> {
     package_body_has_sections: bool,
     markers: &'a MarkerIndex,
     source_index: Option<&'a SourceIndex>,
-    source_provenance: Option<&'a Provenance>,
+    source_metadata: Option<&'a SourceMetadata>,
+    native_save: bool,
     inheritance: &'a mut RunInheritance,
     theme: &'a docx_parse::theme::Theme,
     visiting: BTreeSet<String>,
@@ -567,7 +567,8 @@ impl ProjectionContext<'_, '_> {
             package_body_has_sections: false,
             markers: self.markers,
             source_index: self.source_index,
-            source_provenance: self.source_provenance,
+            source_metadata: self.source_metadata,
+            native_save: self.native_save,
             inheritance: self.inheritance,
             theme: self.theme,
             visiting: std::mem::take(&mut self.visiting),
@@ -887,15 +888,16 @@ impl EditingDoc {
         self.project_package(input, false).map(|(output, _)| output)
     }
 
-    pub(crate) fn project_for_save(&self) -> Result<ProjectionOutput, ProjectionError> {
+    pub(crate) fn project_document_for_native_save(
+        &self,
+    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
         self.project_package(&ProjectionInput::default(), true)
-            .map(|(output, _)| output)
     }
 
     fn project_package(
         &self,
         input: &ProjectionInput,
-        for_save: bool,
+        native_save: bool,
     ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
@@ -943,7 +945,7 @@ impl EditingDoc {
             }
             for (id, (_, blocks)) in roots {
                 let projection =
-                    self.project_root(&mut cache, &txn, &id, input, blocks, for_save)?;
+                    self.project_root(&mut cache, &txn, &id, input, blocks, native_save)?;
                 projections.insert(id, projection);
             }
         }
@@ -1033,7 +1035,7 @@ impl EditingDoc {
         id: &str,
         input: &ProjectionInput,
         override_blocks: Option<&[BlockContent]>,
-        for_save: bool,
+        native_save: bool,
     ) -> Result<StoryProjection, ProjectionError> {
         if let Some(blocks) = override_blocks {
             return Ok(stories_aux_dispatch::project_root(id, blocks));
@@ -1088,7 +1090,7 @@ impl EditingDoc {
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
-            && (!body || cached.for_save == for_save)
+            && (!body || cached.native_save == native_save)
         {
             return Ok(cached.projection.clone());
         }
@@ -1124,7 +1126,7 @@ impl EditingDoc {
                 .as_ref()
                 .map_or(Some(&package.theme), Option::as_ref)
                 .unwrap_or(&default_theme);
-            let mut save_revision_ids = for_save.then(SaveRevisionIds::default);
+            let mut save_revision_ids = native_save.then(SaveRevisionIds::default);
             let mut context = ProjectionContext {
                 doc: self,
                 txn,
@@ -1133,9 +1135,8 @@ impl EditingDoc {
                 source: &source,
                 package_body_has_sections: has_sections,
                 source_index: cache.body_source_index.as_deref(),
-                source_provenance: source_metadata
-                    .as_ref()
-                    .map(|metadata| &metadata.read().provenance),
+                source_metadata: source_metadata.as_deref(),
+                native_save,
                 inheritance: &mut cache.styles.as_mut().expect("style resolver initialized").1,
                 theme,
                 markers: &markers,
@@ -1151,7 +1152,7 @@ impl EditingDoc {
                 CachedStory {
                     revision,
                     markers_revision,
-                    for_save,
+                    native_save,
                     projection: projection.clone(),
                 },
             );

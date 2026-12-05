@@ -124,6 +124,7 @@ async function preset(page: Page, format: Format, value: string) {
   await page.getByRole('option', { name: value, exact: true }).click();
   if (format === 'docx') await expect(control).toContainText(value);
   else await expect(control).toHaveValue(value);
+  if (format === 'pptx') await expect(control).not.toBeFocused();
 }
 
 async function typedZoom(page: Page, format: 'xlsx' | 'pptx', value: string) {

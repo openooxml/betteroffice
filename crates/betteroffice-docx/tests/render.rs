@@ -266,10 +266,17 @@ fn renders_an_embedded_image_from_its_data_url_without_an_image_map() {
 #[test]
 fn renders_text_only_once_its_family_is_registered() {
     let mut document = document();
+    let strict = betteroffice_docx::RenderOptions {
+        fonts: betteroffice_docx::FontPolicy::Strict,
+        ..Default::default()
+    };
     let error = document
-        .render_display_list_png(&text_page(), 0)
+        .render_display_list_png_with_options(&text_page(), 0, &strict)
         .unwrap_err();
     assert_eq!(error.to_string(), "missing font chain for `carlito|0|0`");
+    let fallback = document.render_display_list_png(&text_page(), 0).unwrap();
+    assert_eq!(fallback.substitutions.len(), 1);
+    assert_eq!(fallback.substitutions[0].requested, "Carlito");
 
     let id = document
         .register_font("Carlito", false, false, CARLITO)
@@ -731,7 +738,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
         .render_png(target, &betteroffice_docx::RenderOptions::default())
         .unwrap();
     let second = document
-        .render_png(target, &betteroffice_docx::RenderOptions { scale: 2.0 })
+        .render_png(
+            target,
+            &betteroffice_docx::RenderOptions {
+                scale: 2.0,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let (width, height, _) = decode(&first.bytes);
     let (scaled_width, scaled_height, _) = decode(&second.bytes);
@@ -747,7 +760,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(
             document
-                .render_png(target, &betteroffice_docx::RenderOptions { scale })
+                .render_png(
+                    target,
+                    &betteroffice_docx::RenderOptions {
+                        scale,
+                        ..Default::default()
+                    }
+                )
                 .is_err()
         );
     }

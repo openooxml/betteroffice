@@ -79,10 +79,12 @@ async function previewThen(mode: typeof fullOpen, fullOpenTimeoutMs = 10_000) {
 
 test('a failed full open reports the error and leaves no preview behind', async () => {
   const { result, errors, unmount } = await previewThen('fail');
-  await waitFor(() => expect(errors.map((error) => error.message)).toEqual(['full open failed']));
-  expect(result.current.session).toBeNull();
-  expect(result.current.previewing).toBe(false);
-  expect(result.current.opening).toBe(false);
+  await waitFor(() => {
+    expect(errors.map((error) => error.message)).toEqual(['full open failed']);
+    expect(result.current.session).toBeNull();
+    expect(result.current.previewing).toBe(false);
+    expect(result.current.opening).toBe(false);
+  });
   unmount();
 });
 
@@ -90,10 +92,12 @@ test('a full open that never finishes fails the load once its wait runs out', as
   const { result, errors, unmount } = await previewThen('stall', 50);
   // Only a full session's render failure fails the load.
   expect(result.current.failOpening(new Error('preview render failed'))).toBe(false);
-  await waitFor(() => expect(errors).toHaveLength(1));
+  await waitFor(() => {
+    expect(errors).toHaveLength(1);
+    expect(result.current.session).toBeNull();
+    expect(result.current.opening).toBe(false);
+  });
   expect(errors[0]!.message).not.toBe('preview render failed');
-  expect(result.current.session).toBeNull();
-  expect(result.current.opening).toBe(false);
   unmount();
 });
 

@@ -565,6 +565,14 @@ fn shape_inner_text(
             (None, background),
         );
     }
+    if let Some(spacing) = blocks
+        .first_mut()
+        .and_then(|first| first.attrs.as_mut())
+        .and_then(|attrs| attrs.spacing.as_mut())
+        .filter(|spacing| spacing.before_auto == Some(true))
+    {
+        spacing.before = Some(0.0);
+    }
     Some(blocks)
 }
 
@@ -1936,6 +1944,35 @@ mod tests {
         assert_eq!(attrs.list_marker_font_size, Some(22.0));
         assert_eq!(attrs.list_marker_color.as_deref(), Some("#FF0000"));
         assert_eq!(paragraph.runs.len(), 1);
+    }
+
+    #[test]
+    fn textbox_suppresses_only_first_paragraph_auto_before_spacing() {
+        let paragraph = json!({
+            "type": "paragraph",
+            "formatting": {"beforeAutospacing": true, "spaceBefore": 180},
+            "content": [{"type": "run", "content": [{"type": "text", "text": "Text"}]}]
+        });
+        let mut shape = json!({
+            "shapeType": "textBox",
+            "size": {"width": 914400, "height": 457200},
+            "textBody": {"content": [paragraph.clone(), paragraph]}
+        });
+        let env = RenderEnv::default();
+        let before = |shape: &Value| {
+            lower_shape_json(shape, 1, &env)
+                .unwrap()
+                .inner_text
+                .unwrap()
+                .into_iter()
+                .map(|paragraph| paragraph.attrs.unwrap().spacing.unwrap().before.unwrap())
+                .collect::<Vec<_>>()
+        };
+        let auto_before = super::super::twips_to_pixels(280.0);
+        assert_eq!(before(&shape), [0.0, auto_before]);
+
+        shape["textBody"]["content"][0]["formatting"] = json!({"spaceBefore": 180});
+        assert_eq!(before(&shape), [12.0, auto_before]);
     }
 
     #[test]
