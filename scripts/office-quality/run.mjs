@@ -183,8 +183,14 @@ async function publishedFontRoots(format) {
   const latin = plan.published_fonts_latin?.[format];
   const intl = plan.published_fonts_intl?.[format];
   const packages = latin ? resolve(output, 'packages', `${format}-fonts`) : undefined;
+  const version = publishedFontsVersion(format);
+  const fonts = await packageRoot('@betteroffice/fonts', version, packages);
+  const { dependencies } = JSON.parse(await readFile(resolve(fonts, 'package.json'), 'utf8'));
+  const declaredLatin = dependencies?.['@betteroffice/fonts-latin'];
+  if (declaredLatin !== latin)
+    throw new Error(`@betteroffice/fonts@${version} declares @betteroffice/fonts-latin ${declaredLatin ?? '(none)'}, but the ${format} plan pins ${latin ?? '(none)'}`);
   const roots = {
-    QUALITY_FONTS_ROOT: await packageRoot('@betteroffice/fonts', publishedFontsVersion(format), packages),
+    QUALITY_FONTS_ROOT: fonts,
     QUALITY_FONTS_CJK_ROOT: await packageRoot('@betteroffice/fonts-cjk', publishedFontsCjkVersion(format), packages),
   };
   if (latin) {

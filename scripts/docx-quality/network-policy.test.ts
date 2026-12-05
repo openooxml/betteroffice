@@ -189,8 +189,8 @@ for (const format of ['docx', 'pptx', 'xlsx']) {
     expect(config.plugins[0].options).toEqual({ publishedFonts: true });
   });
 
-  test(`a split ${format} release serves its local Latin faces and decoder`, async () => {
-    const root = resolve('/tmp/quality-packages');
+  test(`a split ${format} release serves its Latin faces and decoder through encoded URLs`, async () => {
+    const root = resolve('/tmp/quality output');
     const fonts = resolve(root, 'fonts');
     const latin = resolve(root, 'fonts-latin');
     const intl = resolve(root, 'fonts-intl');
@@ -224,11 +224,14 @@ for (const format of ['docx', 'pptx', 'xlsx']) {
       ['BetterOfficeBaseLatin-Regular.ttf.zst', `${fonts}/assets/BetterOfficeBaseLatin-Regular.ttf.zst`],
       ['decoder/fontpack.wasm', `${fonts}/dist/decoder/fontpack.wasm`],
       ['decoder/other.wasm', `${fonts}/assets/decoder/other.wasm`],
+      ['%2e%2e/Carlito-Regular.ttf.zst'],
+      ['%ZZ.ttf.zst'],
     ]) {
-      const request = { url: `${prefix}${file}` };
+      const url = `${encodeURI(prefix)}${file}`;
+      const request = { url };
       let continued = false;
       middleware(request, {}, () => { continued = true; });
-      expect(request.url).toBe(`/@fs${target}`);
+      expect(request.url).toBe(target ? encodeURI(`/@fs${target}`) : url);
       expect(continued).toBe(true);
     }
   });

@@ -26,13 +26,20 @@ function releaseFetch(fontPlan: object, corrupt = '') {
     mkdir: async () => {},
     readFile: async (path: string) => {
       const bytes = files.get(path);
-      if (!bytes) throw new Error(`Missing archive: ${path}`);
+      if (!bytes) throw new Error(`Missing file: ${path}`);
       return bytes;
     },
     console: { log: (message: string) => log.push(message) },
     command: async (program: string, args: string[]) => {
       if (program === 'tar') {
-        extracted.push(files.get(args[1])!.toString());
+        const release = files.get(args[1])!.toString();
+        extracted.push(release);
+        if (release.startsWith('@betteroffice/fonts@')) {
+          const dependencies = release === '@betteroffice/fonts@0.5.0'
+            ? { '@betteroffice/fonts-latin': '0.5.3' }
+            : {};
+          files.set(resolve(args[3], 'package.json'), Buffer.from(JSON.stringify({ dependencies })));
+        }
         return '';
       }
       const release = args[1];
@@ -66,6 +73,18 @@ test('checks and unpacks the pinned Latin release and only planned intl releases
       expect(fetch.log[index]).toBe(`${release} integrity sha512-${integrity} (matches the registry)`);
     }
   }
+});
+
+test('rejects a Latin pin that differs from the release dependency', async () => {
+  const fetch = releaseFetch({ ...plan, published_fonts_latin: { docx: '0.5.4' } });
+  await expect(fetch.fetchRoots).rejects.toThrow(/@betteroffice\/fonts-latin 0\.5\.3.*plan pins 0\.5\.4/);
+  expect(fetch.extracted).toEqual(['@betteroffice/fonts@0.5.0']);
+});
+
+test('rejects a split release when the plan has no Latin pin', async () => {
+  const fetch = releaseFetch({ published_fonts: plan.published_fonts, published_fonts_cjk: plan.published_fonts_cjk });
+  await expect(fetch.fetchRoots).rejects.toThrow(/@betteroffice\/fonts-latin 0\.5\.3.*plan pins \(none\)/);
+  expect(fetch.extracted).toEqual(['@betteroffice/fonts@0.5.0']);
 });
 
 test('fetches only the original font packages for an unsplit release', async () => {

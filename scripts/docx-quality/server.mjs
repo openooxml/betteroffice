@@ -57,12 +57,18 @@ const server = await createServer({
         const prefix = releaseAssets(fontsRoot);
         const roots = [fontsRoot, fontsLatinRoot, fontsIntlRoot].filter(Boolean);
         server.middlewares.use((request, _response, next) => {
-          const file = request.url?.startsWith(prefix) ? request.url.slice(prefix.length) : '';
+          let path;
+          try {
+            path = decodeURI(request.url ?? '');
+          } catch {
+            return next();
+          }
+          const file = path.startsWith(prefix) ? path.slice(prefix.length) : '';
           if (file === 'decoder/fontpack.wasm') {
-            request.url = `/@fs${resolve(fontsRoot, 'dist', file)}`;
+            request.url = encodeURI(`/@fs${resolve(fontsRoot, 'dist', file)}`);
           } else if (/^[A-Za-z0-9-]+\.ttf\.zst$/.test(file)) {
             const root = roots.find((root) => existsSync(resolve(root, 'assets', file)));
-            if (root) request.url = `${releaseAssets(root)}${file}`;
+            if (root) request.url = encodeURI(`${releaseAssets(root)}${file}`);
           }
           next();
         });
