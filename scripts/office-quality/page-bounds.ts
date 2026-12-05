@@ -65,8 +65,7 @@ export function capturePageExtent(
   profile: OfficePageBounds | null,
   index: number,
   width: number,
-  height: number,
-  keepMismatchedPages = false
+  height: number
 ) {
   if (
     !Number.isInteger(index) ||
@@ -76,11 +75,8 @@ export function capturePageExtent(
     throw new Error('Invalid native canvas extent');
   const raw = { width_px: width, height_px: height };
   const target = profile?.pages[index];
-  const mismatched = !extentMatches(profile, index, width, height);
-  if (mismatched && !keepMismatchedPages)
-    throw new Error(`Page ${index + 1}: Office and native canvas extents differ by more than 1 pixel`);
   const output =
-    target && !mismatched
+    target && extentMatches(profile, index, width, height)
       ? { width_px: target.width_px, height_px: target.height_px }
       : { ...raw };
   return {
