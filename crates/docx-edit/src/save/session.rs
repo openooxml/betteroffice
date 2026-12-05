@@ -6,13 +6,13 @@ use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::s9::{S9DocumentBodyWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
+use docx_parse::serializer::s13::update_core_properties;
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
 use docx_parse::{BlockContent, S9DocumentWire};
-use sha2::{Digest, Sha256};
 
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
 use crate::identity::{
@@ -24,6 +24,7 @@ use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
+const CORE_PROPERTIES_PART: &str = "docProps/core.xml";
 const STORY_DEFERRALS_KEPT: [&str; 3] = ["sectionRanges", "rawBlock", "bookmarks"];
 const RETAINED_SOURCE_KINDS: [&str; 4] = ["field", "tab", "break", "noteRef"];
 
@@ -104,7 +105,7 @@ pub enum Unsupported {
         kind: String,
     },
     Comments,
-    /// Header, footer, note or section metadata a host wrote outside the stories.
+    /// Metadata edits outside the stories or a stamp without a core properties part.
     PackageMetadata,
     Sections,
     CreatedLists,
@@ -234,12 +235,25 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
-        let source = source.bytes();
-        if self.unchanged_since_seeded()
-            && !options.update_modified_date
-            && options.modified_by.is_none()
-        {
+        let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let source = index.bytes();
+        let unchanged = self.unchanged_since_seeded();
+        let determinism = SerializerDeterminism {
+            seed: if unchanged {
+                index.package_digest().to_owned()
+            } else {
+                crate::seed::package_digest(&source)
+            },
+            now: options.now.clone(),
+        };
+        determinism
+            .validate()
+            .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let stamping = options.update_modified_date || options.modified_by.is_some();
+        if unchanged {
+            if stamping {
+                return save_stamp(&source, options);
+            }
             return Ok(SessionSave {
                 bytes: source.to_vec(),
                 report: SessionSaveReport::default(),
@@ -289,10 +303,7 @@ impl EditingDoc {
             &keys,
             &synthetic,
             &ordinals,
-            SerializerDeterminism {
-                seed: format!("{:x}", Sha256::digest(&*source)),
-                now: options.now.clone(),
-            },
+            determinism,
             S13SaveOptions {
                 update_modified_date: options.update_modified_date,
                 modified_by: options.modified_by.clone(),
@@ -302,6 +313,9 @@ impl EditingDoc {
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        if stamping {
+            core_properties_index(&original_parts)?;
+        }
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
@@ -354,6 +368,34 @@ impl EditingDoc {
             })
             .collect())
     }
+}
+
+fn core_properties_index(parts: &[(String, Vec<u8>)]) -> Result<usize, Unsupported> {
+    parts
+        .iter()
+        .position(|(name, _)| name == CORE_PROPERTIES_PART)
+        .ok_or(Unsupported::PackageMetadata)
+}
+
+fn save_stamp(source: &[u8], options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
+    let mut parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
+    let core_index = core_properties_index(&parts)?;
+    let core = &mut parts[core_index].1;
+    let updated = update_core_properties(
+        &String::from_utf8_lossy(core),
+        options.update_modified_date,
+        options.modified_by.as_deref(),
+        &options.now,
+    );
+    let mut report = SessionSaveReport::default();
+    let bytes = if updated.as_bytes() == core.as_slice() {
+        source.to_vec()
+    } else {
+        *core = updated.into_bytes();
+        report.changed_parts.push(CORE_PROPERTIES_PART.to_owned());
+        ooxml_opc::rezip_parts_preserving(&parts, source).map_err(SessionSaveError::Write)?
+    };
+    Ok(SessionSave { bytes, report })
 }
 
 /// The body paragraphs a save writes from the projection rather than as source bytes.
