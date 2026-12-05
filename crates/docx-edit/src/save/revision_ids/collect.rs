@@ -316,13 +316,7 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
 
 impl Collected {
     pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) {
-        for (path, bytes) in parts {
-            if !path
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
-            {
-                continue;
-            }
+        for (_, bytes) in parts {
             let decoded;
             let bytes = match bytes.as_slice() {
                 [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
