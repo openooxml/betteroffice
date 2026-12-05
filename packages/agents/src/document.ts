@@ -1,8 +1,8 @@
 import { engines } from '#agents-engines';
-import type { DocxDroppedStructure, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { DocxDroppedStructure, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import { readCommentPart, readSavedCommentIdentities, verifyCommentOutput, type CommentSource } from './comment-output';
-import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
-import { createDocxBatchSchema, type DocxAgentBatch, type DocxAgentEdit, type DocxEditOutcome } from './docx-schema';
+import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, insertTable, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
+import { createDocxBatchSchema, type DocxAgentBatchInput, type DocxAgentEdit, type DocxAgentEditInput, type DocxEditOutcome } from './docx-schema';
 import { compareDocxStructure, docxModelCounts, type DocxModelCounts } from './docx-structure';
 import { editLimit } from './edit-limits';
 import { cleanupGuard } from './cleanup';
@@ -157,6 +157,7 @@ export class DocxAgentDocument {
   private readonly ownWithdrawals = new Set<string>();
   private readonly editorDecisionRevisions = new Map<string, number>();
   private paragraphs: Paragraph[] = [];
+  private paragraphsByRef = new Map<string, Paragraph>();
   private readonly identities = new Map<string, Paragraph>();
   private readonly runRevisions = new Map<string, { fingerprint: string; revision: number }>();
   private readonly proposals = new Map<string, HeldProposal>();
@@ -208,7 +209,7 @@ export class DocxAgentDocument {
       stories: entries,
       nextOffset: offset + entries.length < stories.size ? offset + entries.length : null,
       capabilities: { grep: 'literal', proposals: true, atomicEdits: true, render: !!this.options.renderer, export: !!this.session.materializeDocx()?.originalBuffer },
-      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
+      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, tables, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
     };
   }
 
@@ -374,7 +375,7 @@ export class DocxAgentDocument {
     return { version: this.epoch, paragraphs, formats, nextOffset: next < entries.length ? next : null, total: entries.length };
   }
 
-  async edit(input: DocxAgentBatch) {
+  async edit(input: DocxAgentBatchInput) {
     this.index();
     if (Array.isArray(input?.edits) && input.edits.some(edit => edit?.op === 'delete_comment')
       && input.edits.some(edit => ['add_comment', 'reply_comment', 'resolve_comment', 'replace_comment_text'].includes(edit?.op))) {
@@ -844,6 +845,7 @@ export class DocxAgentDocument {
     this.identities.clear();
     this.runRevisions.clear();
     this.paragraphs = [];
+    this.paragraphsByRef.clear();
     if (this.ownsSession) this.session.destroy();
   }
 
@@ -856,10 +858,15 @@ export class DocxAgentDocument {
       snapshot = this.proposalSnapshot ?? snapshot;
     }
     const paragraphs: Paragraph[] = [];
+    const byRef = new Map<string, Paragraph>();
     const active = new Set<string>();
     const cells = new Map<string, TableCellPosition>();
     const stories = this.session.storyIds();
-    const segmentsByStory = new Map(stories.map(story => [story, this.attached ? this.projectSegments(this.session.storySegments(story), snapshot!) : this.session.storySegments(story)]));
+    const decisions = snapshot && this.previewDecisions(snapshot);
+    const segmentsByStory = new Map(stories.map(story => {
+      const segments = this.session.storySegments(story);
+      return [story, decisions ? this.projectSegments(segments, decisions) : segments] as const;
+    }));
     for (const [story, segments] of segmentsByStory) {
       for (const [cell, position] of tableCells(story, segments)) cells.set(cell, cellPosition(position));
     }
@@ -905,6 +912,7 @@ export class DocxAgentDocument {
           };
           this.identities.set(key, p);
           paragraphs.push(p);
+          if (!byRef.has(p.ref)) byRef.set(p.ref, p);
           text = ''; runs = []; segments = [];
         } else {
           const values = segment.kind === 'text' ? segment.text.split(/([\t\r\n\v\f])/u).filter(Boolean) : ['\ufffc'];
@@ -920,6 +928,7 @@ export class DocxAgentDocument {
     for (const key of this.identities.keys()) if (!active.has(key)) this.identities.delete(key);
     for (const p of paragraphs) p.table = cells.get(p.story);
     this.paragraphs = paragraphs;
+    this.paragraphsByRef = byRef;
     this.indexedEpoch = this.epoch;
   }
 
@@ -929,7 +938,7 @@ export class DocxAgentDocument {
 
   private get(ref: string): Paragraph {
     this.index();
-    const p = this.paragraphs.find(p => p.ref === ref);
+    const p = this.paragraphsByRef.get(ref);
     if (!p) throw new DocumentToolError('UNKNOWN_REF', 'Paragraph missing. Use list or grep to find a current ref.', { ref });
     return p;
   }
@@ -962,7 +971,7 @@ export class DocxAgentDocument {
   private staleRefs(held: HeldProposal): string[] {
     this.index();
     return [...held.targets].filter(([ref, target]) => {
-      const paragraph = this.paragraphs.find(p => p.ref === ref);
+      const paragraph = this.paragraphsByRef.get(ref);
       return !paragraph || paragraph.fingerprint !== target.fingerprint || held.spliceGroups.some(({ insertionContext }) =>
         insertionContext?.ref === ref && !matchesOldText(paragraph.text, insertionContext));
     }).map(([ref]) => ref);
@@ -1039,12 +1048,22 @@ export class DocxAgentDocument {
     }).map(previous => previous.ref));
     if (before.paragraphs.length !== this.paragraphs.length || before.paragraphs.some(previous => {
       if (touched.has(previous.ref)) return false;
-      const current = this.paragraphs.find(p => p.ref === previous.ref);
+      const current = this.paragraphsByRef.get(previous.ref);
       const edits = changes.filter(change => change.ref === previous.ref).sort((a, b) => b.start - a.start);
       let expected = previous.text;
       for (const edit of edits) expected = expected.slice(0, edit.start) + edit.newText + expected.slice(edit.start + edit.oldText.length);
       return !current || current.text !== expected || (!edits.length && current.fingerprint !== previous.fingerprint);
     })) return;
+    const previousByRef = new Map<string, Paragraph>();
+    for (const previous of before.paragraphs) {
+      if (!previousByRef.has(previous.ref)) previousByRef.set(previous.ref, previous);
+    }
+    const matchesByRef = new Map<string, Array<Omit<ExactTextEdit, 'newText'>>>();
+    for (const match of this.matches.values()) {
+      const matches = matchesByRef.get(match.ref) ?? [];
+      if (!matches.length) matchesByRef.set(match.ref, matches);
+      matches.push(match);
+    }
     const shift = (ref: string, offset: number, right = false, afterInsertion = right) => {
       let delta = 0;
       for (const change of changes.filter(change => change.ref === ref).sort((a, b) => a.start - b.start)) {
@@ -1057,11 +1076,11 @@ export class DocxAgentDocument {
     };
     const acceptedSpans = accepted ? changes.map(({ ref, start, oldText }) => ({ ref, start, end: start + oldText.length })) : [];
     for (const p of this.paragraphs) {
-      const previous = before.paragraphs.find(entry => entry.ref === p.ref);
+      const previous = previousByRef.get(p.ref);
       if (!previous || touched.has(p.ref)) continue;
       p.revision = previous.revision;
-      for (const match of this.matches.values()) {
-        if (match.ref !== p.ref || match.revision !== previous.revision || match.start === undefined) continue;
+      for (const match of matchesByRef.get(p.ref) ?? []) {
+        if (match.revision !== previous.revision || match.start === undefined) continue;
         if (previous.text.slice(match.start, match.start + match.oldText.length) !== match.oldText) continue;
         const start = shift(p.ref, match.start, true);
         const end = shift(p.ref, match.start + match.oldText.length, true, false);
@@ -1103,23 +1122,27 @@ export class DocxAgentDocument {
 
   private revisionConflicts(changes: ProposalChange[]) {
     const snapshot = this.proposalSnapshot ?? this.session.getProposals();
+    const decisions = this.previewDecisions(snapshot);
     return this.session.listRevisions().flatMap(revision => {
       const paragraphs = this.paragraphs.filter(p => p.story === revision.story);
       const first = paragraphs.findIndex(p => p.paraId === revision.range.start.paraId);
       const last = paragraphs.findIndex(p => p.paraId === revision.range.end.paraId);
       if (first < 0 || last < 0) return [];
       const project = (paragraph: Paragraph, offset: number) => {
-        let segments: YrsStorySegment[] = [];
-        for (const segment of this.session.storySegments(revision.story)) {
-          if (segment.kind === 'pilcrow') {
-            if (segment.paraId === paragraph.paraId) break;
-            segments = [];
-          } else segments.push(segment);
+        let segments = this.session.paragraphSegments(revision.story, paragraph.paraId);
+        if (!segments) {
+          const story = this.session.storySegments(revision.story);
+          let start = 0;
+          for (const [index, segment] of story.entries()) {
+            if (segment.kind === 'pilcrow') start = index + 1;
+          }
+          segments = story.slice(start);
         }
         let raw = 0, visible = 0;
         for (const segment of segments) {
+          if (segment.kind === 'pilcrow') break;
           const length = segment.kind === 'text' ? segment.text.length : 1;
-          const shown = this.projectSegments([segment], snapshot).length > 0;
+          const shown = this.projectSegments([segment], decisions).length > 0;
           if (offset <= raw + length) return visible + (shown ? Math.max(0, offset - raw) : 0);
           raw += length;
           if (shown) visible += length;
@@ -1383,8 +1406,7 @@ export class DocxAgentDocument {
     return decisions;
   }
 
-  private projectSegments(segments: YrsStorySegment[], snapshot: DocxProposalSnapshot): YrsStorySegment[] {
-    const decisions = this.previewDecisions(snapshot);
+  private projectSegments(segments: YrsStorySegment[], decisions: ReadonlyMap<string, 'accepted' | 'rejected'>): YrsStorySegment[] {
     const projected: YrsStorySegment[] = [];
     for (const segment of segments) {
       const attributes = { ...segment.attributes };
@@ -1406,28 +1428,25 @@ export class DocxAgentDocument {
 
   private acceptedOffset(story: string, paraId: string, offset: number) {
     const decisions = this.previewDecisions(this.proposalSnapshot ?? this.session.getProposals());
-    let paragraph: YrsStorySegment[] = [];
-    for (const segment of this.session.storySegments(story)) {
-      if (segment.kind !== 'pilcrow') { paragraph.push(segment); continue; }
-      if (segment.paraId !== paraId) { paragraph = []; continue; }
-      let visible = 0;
-      let accepted = 0;
-      let leading = true;
-      for (const run of paragraph) {
-        const length = run.kind === 'text' ? run.text.length : 1;
-        const stamp = (run.attributes.ins ?? run.attributes.del) as { revisionId?: string; id?: string } | undefined;
-        const decision = stamp && decisions.get(stamp.revisionId ?? stamp.id ?? '');
-        const shown = decision === undefined || (run.attributes.ins ? decision === 'accepted' : decision === 'rejected');
-        const block = leading && run.kind === 'embed' && BLOCK_EMBEDS.has(run.embedKind);
-        const inAccepted = !block && !run.attributes.del;
-        if (!block) leading = false;
-        if (shown && visible + length >= offset) return accepted + (inAccepted ? offset - visible : 0);
-        if (shown) visible += length;
-        if (inAccepted) accepted += length;
-      }
-      return accepted;
+    const paragraph = this.session.paragraphSegments(story, paraId);
+    if (!paragraph) throw new DocumentToolError('STALE_TARGET', 'Target paragraph changed. Read fresh targets.');
+    let visible = 0;
+    let accepted = 0;
+    let leading = true;
+    for (const run of paragraph) {
+      if (run.kind === 'pilcrow') break;
+      const length = run.kind === 'text' ? run.text.length : 1;
+      const stamp = (run.attributes.ins ?? run.attributes.del) as { revisionId?: string; id?: string } | undefined;
+      const decision = stamp && decisions.get(stamp.revisionId ?? stamp.id ?? '');
+      const shown = decision === undefined || (run.attributes.ins ? decision === 'accepted' : decision === 'rejected');
+      const block = leading && run.kind === 'embed' && BLOCK_EMBEDS.has(run.embedKind);
+      const inAccepted = !block && !run.attributes.del;
+      if (!block) leading = false;
+      if (shown && visible + length >= offset) return accepted + (inAccepted ? offset - visible : 0);
+      if (shown) visible += length;
+      if (inAccepted) accepted += length;
     }
-    throw new DocumentToolError('STALE_TARGET', 'Target paragraph changed. Read fresh targets.');
+    return accepted;
   }
 
   private projectProposals(draft: YrsSession, selected?: HeldProposal) {
@@ -1444,20 +1463,17 @@ export class DocxAgentDocument {
     const ids = new Set(held.engine.map(record => record.id));
     const snapshot = this.attached ? this.proposalSnapshot ?? this.session.getProposals() : undefined;
     const previews = snapshot && { ...snapshot, proposals: snapshot.proposals.filter(record => !ids.has(record.id)) };
+    const decisions = previews && this.previewDecisions(previews);
+    const previewed = new Set(previews?.proposals.map(({ paragraph }) => JSON.stringify([paragraph.story, paragraph.paraId])));
     const groups = held.spliceGroups.map(group => ({ ...group, ...spliceSpan(group.splices) }))
       .sort((a, b) => a.ref.localeCompare(b.ref) || b.start - a.start);
     for (const { ref, start, end, oldText, splices, insertionContext } of groups) {
       const { story, paraId } = held.targets.get(ref)!;
-      const mapped = previews?.proposals.some(record => record.paragraph.story === story && record.paragraph.paraId === paraId) ? previews : undefined;
-      let segments: YrsStorySegment[] = [];
-      let found = false;
-      for (const segment of draft.storySegments(story)) {
-        if (segment.kind !== 'pilcrow') { segments.push(segment); continue; }
-        if (segment.paraId === paraId) { found = true; break; }
-        segments = [];
-      }
+      const mapped = previewed.has(JSON.stringify([story, paraId])) ? decisions : undefined;
+      const paragraph = draft.paragraphSegments(story, paraId);
+      const segments = paragraph?.slice(0, -1) ?? [];
       const text = (mapped ? this.projectSegments(segments, mapped) : segments).map(segment => segment.kind === 'text' ? segment.text : '\ufffc').join('');
-      if (!found || start < 0 || end > text.length || !boundary(text, start) || !boundary(text, end)
+      if (!paragraph || start < 0 || end > text.length || !boundary(text, start) || !boundary(text, end)
         || text.slice(start, end) !== oldText || (insertionContext && !matchesOldText(text, insertionContext))) {
         throw new DocumentToolError('STALE_TARGET', 'Target text changed. Read fresh targets and create a new proposal.');
       }
@@ -1471,25 +1487,22 @@ export class DocxAgentDocument {
     }
   }
 
-  private previewOffset(draft: YrsSession, story: string, paraId: string, offset: number, snapshot: DocxProposalSnapshot, right = false) {
-    let paragraph: YrsStorySegment[] = [];
-    for (const segment of draft.storySegments(story)) {
-      if (segment.kind !== 'pilcrow') { paragraph.push(segment); continue; }
-      if (segment.paraId !== paraId) { paragraph = []; continue; }
-      let raw = 0, visible = 0;
-      for (const run of paragraph) {
-        const length = run.kind === 'text' ? run.text.length : 1;
-        const shown = this.projectSegments([run], snapshot).length > 0;
-        if (shown && (offset < visible + length || !right && offset === visible + length)) return raw + offset - visible;
-        raw += length;
-        if (shown) visible += length;
-      }
-      return raw;
+  private previewOffset(draft: YrsSession, story: string, paraId: string, offset: number, decisions: ReadonlyMap<string, 'accepted' | 'rejected'>, right = false) {
+    const paragraph = draft.paragraphSegments(story, paraId);
+    if (!paragraph) throw new DocumentToolError('STALE_TARGET', 'Target paragraph is missing. Read fresh targets.');
+    let raw = 0, visible = 0;
+    for (const run of paragraph) {
+      if (run.kind === 'pilcrow') break;
+      const length = run.kind === 'text' ? run.text.length : 1;
+      const shown = this.projectSegments([run], decisions).length > 0;
+      if (shown && (offset < visible + length || !right && offset === visible + length)) return raw + offset - visible;
+      raw += length;
+      if (shown) visible += length;
     }
-    throw new DocumentToolError('STALE_TARGET', 'Target paragraph is missing. Read fresh targets.');
+    return raw;
   }
 
-  private async commit(version: number, edits: DocxAgentEdit[]) {
+  private async commit(version: number, edits: DocxAgentEditInput[]) {
     let failed: number | undefined;
     try {
       const steps: EditStep[] = [];
@@ -1581,7 +1594,7 @@ export class DocxAgentDocument {
     }
   }
 
-  private async plan(edit: DocxAgentEdit): Promise<EditStep> {
+  private async plan(edit: DocxAgentEditInput): Promise<EditStep> {
     if (edit.op === 'set_runs') {
       const p = this.get(edit.paragraph);
       if (this.runRevision(p) !== edit.revision) throw new DocumentToolError('STALE_TARGET', 'The paragraph changed. Read its runs again.', { refs: [p.ref] });
@@ -1716,7 +1729,7 @@ export class DocxAgentDocument {
         return { result: { ref: p.ref, start, end, ...(Object.keys(keptUnchanged).length > 0 ? { keptUnchanged } : {}) } };
       };
     }
-    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
+    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'insert_table' ? edit.after : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
     const target = { story: p.story, paraId: p.paraId };
     switch (edit.op) {
       case 'set_paragraph_style': {
@@ -1738,10 +1751,26 @@ export class DocxAgentDocument {
         if (edit.list && edit.paragraphs.some(({ style }) => style)) {
           throw new DocumentToolError('INVALID_ARGUMENT', 'list: continue takes the style of the anchor list item. Omit style.');
         }
-        const paragraphs = edit.paragraphs.map(({ text, style }) => {
-          lineText(text);
-          const resolved = style ? resolveStyle(this.styles(), style) : undefined;
-          return edit.before !== undefined ? (resolved ? { text, styleId: resolved } : { text }) : { text, styleId: resolved ?? fallback };
+        const paragraphs = edit.paragraphs.map((paragraph): DocxParagraphInput => {
+          const resolved = paragraph.style ? resolveStyle(this.styles(), paragraph.style) : undefined;
+          const styleId = edit.before !== undefined ? resolved : resolved ?? fallback;
+          if (paragraph.runs) {
+            paragraph.runs.forEach(run => lineText(run.text));
+            if (paragraph.runs.length === 1 && paragraph.runs[0].text === '') {
+              return styleId ? { text: '', styleId } : { text: '' };
+            }
+            const runs = paragraph.runs.map(({ text, bold, italic, underline }): DocxTextRun => {
+              const marks: DocxTextMarks = {
+                ...(bold !== undefined && { bold }),
+                ...(italic !== undefined && { italic }),
+                ...(underline !== undefined && { underline }),
+              };
+              return Object.keys(marks).length ? { text, marks } : { text };
+            });
+            return styleId ? { runs, styleId } : { runs };
+          }
+          lineText(paragraph.text);
+          return styleId ? { text: paragraph.text, styleId } : { text: paragraph.text };
         });
         if (edit.list) {
           const stories = new Map(this.session.listStories().stories.map(story => [story.story, story]));
@@ -1751,10 +1780,11 @@ export class DocxAgentDocument {
         }
         return draft => {
           requireParagraph(draft, target);
-          if (edit.before !== undefined) return { result: {}, created: insertParagraphsBefore(draft, target, paragraphs, edit.runFormat) };
-          if (edit.list) return { result: {}, created: continueList(draft, target, paragraphs) };
-          if (edit.runFormat === 'anchor') return { result: {}, created: insertParagraphsWithAnchorFormat(draft, target, paragraphs) };
-          return { result: {}, created: hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs };
+          const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
+            : edit.list ? continueList(draft, target, paragraphs)
+              : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)
+                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+          return { result: {}, created };
         };
       }
       case 'delete_paragraph':
@@ -1763,6 +1793,21 @@ export class DocxAgentDocument {
           deleteParagraph(draft, target);
           return { result: { ref: p.ref } };
         };
+      case 'insert_table': {
+        if (p.story !== 'body') throw new DocumentToolError('UNSUPPORTED_TARGET', 'Tables are inserted after a main body paragraph, not inside tables, content controls, headers, footers, notes or text boxes.');
+        edit.rows.forEach(row => row.forEach(text => lineText(text)));
+        const styleId = edit.style ? resolveStyle(this.tableStyles(), edit.style, 'Table') : undefined;
+        const segments = this.session.storySegments(p.story);
+        const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === p.paraId);
+        const next = segments[mark + 1];
+        if (next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak')) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'Cannot insert a table at a page or column break. Choose another anchor paragraph.');
+        }
+        return draft => {
+          requireParagraph(draft, target);
+          return { result: {}, created: insertTable(draft, target, edit.rows, styleId) };
+        };
+      }
       case 'insert_table_row': {
         const table = p.table ?? notInTable();
         if (edit.cells.length !== table.columns) {
@@ -1809,6 +1854,12 @@ export class DocxAgentDocument {
       this.commentPackageBaseline = { version, deletion, bytes: deletion ? this.exportBytes(undefined, false) : this.export() };
     }
     return this.commentPackageBaseline.bytes;
+  }
+
+  private tableStyles(): ParagraphStyle[] {
+    return (this.session.materializeDocx()?.package.styles?.styles ?? [])
+      .filter(style => style.type === 'table')
+      .map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
   }
 
   private languageStyles(): ParagraphStyle[] {

@@ -9,6 +9,7 @@ use yrs::{Map, MapRef, ReadTxn, Transact};
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const GRADIENT_OUTLINE_FIXTURE: &[u8] =
     include_bytes!("../../pptx-parse/tests/fixtures/gradient-outline.pptx");
+const PROPOSAL_SLIDE_PROPS_FIXTURE: &[u8] = include_bytes!("fixtures/proposal-slide-props.pptx");
 const NUMBERED_FIXTURE: &[u8] =
     include_bytes!("../../pptx-parse/tests/fixtures/slide-number-fields.pptx");
 
@@ -282,6 +283,7 @@ fn fill_and_stroke_survive_reopen() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: Some(2.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -327,6 +329,7 @@ fn a_width_only_stroke_edit_keeps_a_gradient_outline() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -376,6 +379,7 @@ fn a_colour_stroke_edit_replaces_a_gradient_outline() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: None,
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -429,6 +433,8 @@ fn added_shapes_survive_reopen() {
                     color: Some("#112233".to_owned()),
                     ..TextStyle::default()
                 },
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -538,6 +544,8 @@ fn slide_insert_delete_and_move_survive_reopen() {
                 },
                 text: "Inserted slide".to_owned(),
                 style: TextStyle::default(),
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -971,6 +979,7 @@ fn width_edits_preserve_authored_gradient_geometry() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -988,4 +997,53 @@ fn width_edits_preserve_authored_gradient_geometry() {
     assert_eq!(xml.matches("scaled=\"0\"").count(), 2);
     assert_eq!(xml.matches("<a:tileRect").count(), 2);
     assert_eq!(xml.matches("rotWithShape=\"0\"").count(), 2);
+}
+
+#[test]
+fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
+    let mut archive_parts = ooxml_opc::unzip_parts(PROPOSAL_SLIDE_PROPS_FIXTURE).unwrap();
+    let (_, layout_xml) = archive_parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slideLayouts/slideLayout1.xml")
+        .unwrap();
+    let patched = String::from_utf8(layout_xml.clone()).unwrap().replace(
+        "<p:spPr/>",
+        "<p:spPr><a:xfrm rot=\"1800000\" flipH=\"1\" flipV=\"1\"><a:off x=\"457200\" y=\"274638\"/><a:ext cx=\"8229600\" cy=\"1143000\"/></a:xfrm></p:spPr>",
+    );
+    assert!(patched.contains("rot=\"1800000\""));
+    *layout_xml = patched.into_bytes();
+    let source = ooxml_opc::rezip_parts(&archive_parts).unwrap();
+
+    let session = DeckSession::open(&source, 32209).unwrap();
+    session
+        .insert_slide_with_placeholders(&context(), 1, Some("ppt/slideLayouts/slideLayout1.xml"))
+        .unwrap();
+    let live = session.snapshot().unwrap().slides[1].shapes[0].clone();
+    assert!((live.rotation_deg - 30.0).abs() < 1e-6);
+    assert!(live.flip_h);
+    assert!(live.flip_v);
+
+    let reopened = reopen(&session);
+    let saved_shape = &reopened.snapshot().unwrap().slides[1].shapes[0];
+    let (rotation, flip_h, flip_v) = saved_shape.inherited.map_or(
+        (
+            saved_shape.rotation_deg,
+            saved_shape.flip_h,
+            saved_shape.flip_v,
+        ),
+        |transform| (transform.rotation_deg, transform.flip_h, transform.flip_v),
+    );
+    assert!(
+        (rotation - 30.0).abs() < 0.01,
+        "expected rotation 30.0 after reopen, got {rotation}"
+    );
+    assert!(flip_h, "expected flip_h preserved after reopen");
+    assert!(flip_v, "expected flip_v preserved after reopen");
+    assert_eq!(
+        saved_shape
+            .placeholder
+            .as_ref()
+            .and_then(|ph| ph.placeholder_type.as_deref()),
+        Some("title")
+    );
 }

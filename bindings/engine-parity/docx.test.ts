@@ -1315,6 +1315,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
   { method: 'EditSession.story_segments', call: ({ session: s }) => s.story_segments('body') },
+  { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
@@ -2531,6 +2532,19 @@ const rows: Row<Docx>[] = [
       return { receipt: s.edit_text_resident('body', id, at, id, at, 'Resident '), after: s.paragraphs('body') };
     },
   }),
+  defineRow({
+    method: 'EditSession.edit_text_resident_marked',
+    mutates: true,
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const id = paraId(s, 'Second body');
+      const at = textAt(s, 'Second body', 0);
+      // a delta that sets nothing changes nothing; a bold one types the text bold as one edit
+      const declined = s.edit_text_resident_marked('body', id, at, id, at, 'Plain ', '{}');
+      const receipt = s.edit_text_resident_marked('body', id, at, id, at, 'Bold ', JSON.stringify({ bold: true }));
+      return { declined, receipt, after: s.paragraphs('body') };
+    },
+  }),
   {
     method: 'EditSession.set_part_metadata',
     mutates: true,
@@ -3273,9 +3287,21 @@ const rows: Row<Docx>[] = [
   }),
   { method: 'EditSession.decode_font', call: ({ session: s }) => s.decode_font(fontBytes) },
   defineRow({
+    method: 'EditSession.echo_faces_json',
+    setup: ({ fresh }: Docx) => ({ bare: fresh(), ...residentRegions(fresh) }),
+    // display positions across the first lines, a few of them on no text run
+    call: (_, { bare, session: s }) => ({
+      before: bare.echo_faces_json(0, 'Ab가', 0, 40),
+      faces: Array.from({ length: 24 }, (_, index) => s.echo_faces_json(index * 3, 'Ab가 ', 0, 60)),
+    }),
+  }),
+  defineRow({
     method: 'EditSession.echo_glyph_set_json',
     setup: ({ session: s }: Docx) => s.register_measure_font(fontBytes),
-    call: ({ session: s }, font) => ({ kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV') }),
+    call: ({ session: s }, font) => ({
+      kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV'),
+      language: s.echo_glyph_set_json(font, 12, true, 'Parity AV', 'ko-KR'), grown: s.echo_glyph_set_json(font, 12, true, 'Parity AV!', null, 9),
+    }),
   }),
   defineRow({
     method: 'EditSession.outline_glyph_json',
@@ -3663,6 +3689,7 @@ const exclusions: Exclusion[] = [
   { method: 'EditSession.apply_input_profiled', reason: 'profiling twin of apply_input; only its timings differ' },
   { method: 'EditSession.apply_delete_profiled', reason: 'profiling twin of apply_delete; only its timings differ' },
   { method: 'EditSession.apply_input_profile_json', reason: 'wall-clock stage timings, different on every run' },
+  { method: 'EditSession.work_counts', reason: 'internal test counters measure work per session' },
   { method: 'EditSession.free', reason: 'releases the object; the harness frees every session itself' },
   { method: 'RetainedLayoutMeta.free', reason: 'releases the object; nothing to compare' },
   { method: 'RunInheritance.free', reason: 'releases the object; nothing to compare' },

@@ -983,6 +983,9 @@ pub struct GlyphRunPrimitive {
     pub small_caps: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Requested bold painted from a regular face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_bold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1010,6 +1013,10 @@ pub struct EchoRunFacts {
     pub primary_font: bool,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub letter_spacing: f64,
+    /// East Asian auto-spacing the paragraph turns off: bit 1 `w:autoSpaceDE` (against Latin
+    /// letters), bit 2 `w:autoSpaceDN` (against digits). Both default to on.
+    #[serde(default, skip_serializing_if = "echo_no_bits")]
+    pub auto_space_off: u8,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub position: f64,
     #[serde(default = "echo_scale", skip_serializing_if = "echo_default_scale")]
@@ -1034,6 +1041,10 @@ fn echo_coordinate<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S
 
 fn echo_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn echo_no_bits(value: &u8) -> bool {
+    *value == 0
 }
 
 fn echo_primary() -> bool {
@@ -1598,7 +1609,7 @@ impl<'de> Deserialize<'de> for BuildInput {
     where
         D: serde::Deserializer<'de>,
     {
-        let wire = BuildInputWire::deserialize(deserializer)?;
+        let mut wire = BuildInputWire::deserialize(deserializer)?;
         let headers_footers = wire
             .headers_footers
             .clone()
@@ -1607,10 +1618,25 @@ impl<'de> Deserialize<'de> for BuildInput {
             .map_err(serde::de::Error::custom)?;
         let headers_footers_content = wire
             .headers_footers
+            .take()
             .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
             .transpose()
             .map_err(serde::de::Error::custom)?;
-        Ok(Self {
+        Ok(Self::from_wire(
+            wire,
+            headers_footers,
+            headers_footers_content,
+        ))
+    }
+}
+
+impl BuildInput {
+    fn from_wire(
+        wire: BuildInputWire,
+        headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
+        headers_footers_content: Option<HeadersFootersContentIn>,
+    ) -> Self {
+        Self {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
             stale_block_pruning_passes: 0,
@@ -1626,7 +1652,7 @@ impl<'de> Deserialize<'de> for BuildInput {
             comment_authors: wire.comment_authors,
             comment_threads: wire.comment_threads,
             unreadable: Vec::new(),
-        })
+        }
     }
 }
 
@@ -2184,6 +2210,10 @@ struct ImageRunIn {
     inline_shape: Option<Value>,
     #[serde(default)]
     inline_chart: Option<Value>,
+    #[serde(default)]
+    inline_math: Option<ooxml_text::math::MathLayout>,
+    #[serde(default)]
+    baseline_depth: Option<f64>,
     #[serde(default)]
     is_insertion: Option<bool>,
     #[serde(default)]
@@ -2973,7 +3003,7 @@ struct ShapeFillIn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ShapeStrokeIn {
+pub(super) struct ShapeStrokeIn {
     #[serde(default)]
     color: Option<String>,
     #[serde(default)]
@@ -2996,6 +3026,16 @@ struct ShapeStrokeIn {
     head_end: Option<Value>,
     #[serde(default)]
     tail_end: Option<Value>,
+}
+
+impl ShapeStrokeIn {
+    fn painted(&self) -> Option<(&str, f64)> {
+        let width = self.width.unwrap_or(1.0);
+        if width <= 0.0 {
+            return None;
+        }
+        Some((self.color.as_deref().unwrap_or("#000000"), width))
+    }
 }
 
 #[derive(Deserialize)]
@@ -3413,8 +3453,17 @@ impl NoteItemIn {
 
     /// Whether the item shows the note's opening, where its label and backlink are.
     fn shows_start(&self) -> bool {
-        self.window()
-            .is_none_or(|window| window.block_start == 0 && window.line_start == 0)
+        crate::types::NoteWindow::shows_start(self.window())
+    }
+
+    /// Whether the region lists the item's backlink metadata.
+    fn has_backlink(&self) -> bool {
+        note_item_has_backlink(
+            self.window(),
+            self.anchor_doc_start,
+            self.anchor_doc_end,
+            self.display_label.as_deref(),
+        )
     }
 }
 
@@ -4431,6 +4480,7 @@ fn emit_text_watermark(
             all_caps: false,
             small_caps: false,
             hidden: false,
+            synthetic_bold: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -5175,25 +5225,28 @@ impl<'a> ShapeFonts<'a> {
     /// don't belong to `store` fail at shape time and route their run back to
     /// the `TextRunPrimitive` fallback.
     fn build(input: &BuildInput, store: &'a ooxml_text::FontStore) -> Option<ShapeFonts<'a>> {
-        if input.font_chains.is_empty() {
+        Self::from_chains(&input.font_chains, store)
+    }
+
+    fn from_chains(
+        font_chains: &HashMap<String, Vec<u32>>,
+        store: &'a ooxml_text::FontStore,
+    ) -> Option<ShapeFonts<'a>> {
+        if font_chains.is_empty() {
             return None;
         }
-        let coverage_only: HashSet<_> = input
-            .font_chains
+        let coverage_only: HashSet<_> = font_chains
             .get("@betteroffice/fonts/coverage")
             .into_iter()
             .flatten()
             .copied()
             .collect();
-        let symbols_shape = input
-            .font_chains
-            .contains_key("@betteroffice/fonts/coverage-symbols");
-        let paragraph_mark = match input.font_chains.get(PARAGRAPH_MARK_FACE) {
+        let symbols_shape = font_chains.contains_key("@betteroffice/fonts/coverage-symbols");
+        let paragraph_mark = match font_chains.get(PARAGRAPH_MARK_FACE) {
             Some(ids) if ids.len() == 1 => Some(ooxml_text::FontId::from_u32(ids[0])),
             _ => None,
         };
-        let chains = input
-            .font_chains
+        let chains = font_chains
             .iter()
             .filter(|(k, _)| k.as_str() != PARAGRAPH_MARK_FACE)
             .map(|(k, ids)| {
@@ -5229,6 +5282,31 @@ impl<'a> ShapeFonts<'a> {
         );
         self.chains.get(&key)
     }
+}
+
+/// The face the display list shapes each character of `text` with in a glyph run of `family`
+/// (the default family when `None`), `bold` and `italic`, from the display input's
+/// `font_chains`: the face [`try_emit_glyph_runs`] resolves it to. `None` where the run has no
+/// usable chain and would paint as a text primitive instead.
+pub fn display_character_faces(
+    store: &ooxml_text::FontStore,
+    font_chains: &HashMap<String, Vec<u32>>,
+    family: Option<&str>,
+    bold: bool,
+    italic: bool,
+    text: &str,
+) -> Option<Vec<Option<ooxml_text::FontId>>> {
+    let fonts = ShapeFonts::from_chains(font_chains, store)?;
+    let family = family.unwrap_or(DEFAULT_FONT_FAMILY);
+    let chain = fonts.chain_for(family, bold, italic)?;
+    if chain.ids.is_empty() || chain.ids.iter().any(|&id| store.metrics(id).is_err()) {
+        return None;
+    }
+    Some(
+        text.chars()
+            .map(|ch| chain.resolve_with_style(store, ch, bold, italic, family))
+            .collect(),
+    )
 }
 
 fn text_paint_override(
@@ -6014,12 +6092,7 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
             notes: area
                 .notes
                 .iter()
-                .filter(|note| {
-                    note.shows_start()
-                        && (note.anchor_doc_start.is_some()
-                            || note.anchor_doc_end.is_some()
-                            || note.display_label.is_some())
-                })
+                .filter(|note| note.has_backlink())
                 .map(|note| NoteRegionNote {
                     id: note.id,
                     anchor_doc_start: note.anchor_doc_start,
@@ -6036,6 +6109,71 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
         });
     }
     regions
+}
+
+/// Only notes whose opening the page shows, carrying anchor or label data, get backlink
+/// metadata in their region.
+fn note_item_has_backlink(
+    window: Option<crate::types::NoteWindow>,
+    anchor_doc_start: Option<i64>,
+    anchor_doc_end: Option<i64>,
+    label: Option<&str>,
+) -> bool {
+    crate::types::NoteWindow::shows_start(window)
+        && (anchor_doc_start.is_some() || anchor_doc_end.is_some() || label.is_some())
+}
+
+/// Rewrites the backlink anchors of `page`'s note regions to those `layout_page`'s note
+/// areas carry, as building the page from `layout_page` would emit them. Nothing else in a
+/// region reads where a note's reference sits, so after an edit that only moved references,
+/// the rewritten page is the page a rebuild would produce.
+///
+/// Returns `None`, leaving the page untouched, when its regions do not list `layout_page`'s
+/// backlinks one for one (by area, order and note id); otherwise whether an anchor changed.
+/// An unbuilt page shows no regions and has nothing to rewrite.
+#[doc(hidden)]
+pub fn refresh_note_region_anchors(
+    page: &mut DisplayPage,
+    layout_page: &crate::types::Page,
+) -> Option<bool> {
+    if page.unbuilt {
+        return Some(false);
+    }
+    let areas = layout_page.note_areas.as_deref().unwrap_or_default();
+    if areas.len() != page.note_areas.len() {
+        return None;
+    }
+    fn backlinks(
+        area: &crate::types::NoteAreaContract,
+    ) -> impl Iterator<Item = &crate::types::NoteLayoutItemContract> {
+        area.notes.iter().flatten().filter(|note| {
+            note_item_has_backlink(
+                crate::types::NoteWindow::of(note),
+                note.anchor_doc_start,
+                note.anchor_doc_end,
+                note.display_label.as_deref(),
+            )
+        })
+    }
+    for (area, region) in areas.iter().zip(&page.note_areas) {
+        if backlinks(area).count() != region.notes.len()
+            || backlinks(area)
+                .zip(&region.notes)
+                .any(|(note, shown)| note.id != shown.id)
+        {
+            return None;
+        }
+    }
+    let mut changed = false;
+    for (area, region) in areas.iter().zip(&mut page.note_areas) {
+        for (note, shown) in backlinks(area).zip(&mut region.notes) {
+            changed |= shown.anchor_doc_start != note.anchor_doc_start
+                || shown.anchor_doc_end != note.anchor_doc_end;
+            shown.anchor_doc_start = note.anchor_doc_start;
+            shown.anchor_doc_end = note.anchor_doc_end;
+        }
+    }
+    Some(changed)
 }
 
 fn measured_block_height(measured: &MeasuredBlockIn) -> f64 {
@@ -8471,10 +8609,19 @@ fn emit_line<'a>(
                 } else {
                     baseline - layout_height
                 };
+                if let Some(math) = imr.inline_math.as_ref() {
+                    let mut math_attrs = block_ref.attrs();
+                    math_attrs.doc_start = *pm_start;
+                    math_attrs.doc_end = *pm_end;
+                    math_attrs.logical_order = *logical_order;
+                    math_attrs.bidi_level = logical_order.map(|_| *level);
+                    emit_math(prims, math, pen_x, baseline, &math_attrs);
+                    pen_x += math.width as f64;
+                    continue;
+                }
                 if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) = serde_json::to_string(&inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ShapeBlockIn>(&s).ok())
+                    && let Some(shape_block) =
+                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
                 {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
@@ -9322,6 +9469,7 @@ fn glyph_run_primitive(
         all_caps: fmt.all_caps == Some(true),
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
+        synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),
@@ -9681,6 +9829,7 @@ fn try_emit_glyph_runs(
             kerning: fmt.kerning_min_pt.unwrap_or(0.0),
             primary_font: echo_font_route && chain.ids.first() == Some(&font),
             letter_spacing: fmt.letter_spacing.unwrap_or(0.0),
+            auto_space_off: u8::from(!auto_space.latin) | (u8::from(!auto_space.numeric) << 1),
             position: fmt.position_px.unwrap_or(0.0),
             scale: fmt.horizontal_scale.unwrap_or(100.0),
             can_empty: false,
@@ -10075,6 +10224,82 @@ fn page_border_primitive(
         bottom: page_border_side(pb.bottom.as_ref()),
         left: page_border_side(pb.left.as_ref()),
     })
+}
+
+/// Paints a laid-out equation as text runs and rule bars around `baseline`.
+fn emit_math(
+    prims: &mut Vec<Primitive>,
+    math: &ooxml_text::math::MathLayout,
+    x: f64,
+    baseline: f64,
+    attrs: &DocAttrs,
+) {
+    use ooxml_text::math::MathItem;
+    for item in &math.items {
+        match item {
+            MathItem::Glyph {
+                text,
+                x: gx,
+                y: gy,
+                size,
+                width,
+                italic,
+                bold,
+            } => {
+                let fmt = RunFormattingIn {
+                    font_family: Some("Cambria Math".to_string()),
+                    font_size: Some(f64::from(*size) * 0.75),
+                    italic: Some(*italic),
+                    bold: Some(*bold),
+                    ..RunFormattingIn::default()
+                };
+                prims.push(Primitive::Text(TextRunPrimitive {
+                    text: text.clone(),
+                    paint_text: None,
+                    x: px(x + f64::from(*gx)),
+                    baseline_y: px(baseline + f64::from(*gy)),
+                    width: px(f64::from(*width)),
+                    paint_clip: None,
+                    font: css_font(&fmt),
+                    scripts: None,
+                    color: "#000000".to_string(),
+                    letter_spacing: None,
+                    word_spacing: None,
+                    rtl: None,
+                    opacity: None,
+                    rotation_deg: None,
+                    horizontal_scale: None,
+                    substitute_scale: None,
+                    all_caps: false,
+                    small_caps: false,
+                    hidden: false,
+                    text_shadow: None,
+                    text_outline: false,
+                    emphasis_mark: None,
+                    text_effect: None,
+                    attrs: attrs.clone(),
+                }));
+            }
+            MathItem::Rule { x: rx, y: ry, w, h } => {
+                let y = baseline + f64::from(*ry) + f64::from(*h) / 2.0;
+                prims.push(Primitive::Line(LinePrimitive {
+                    x1: px(x + f64::from(*rx)),
+                    y1: px(y),
+                    x2: px(x + f64::from(*rx) + f64::from(*w)),
+                    y2: px(y),
+                    stroke_width: px(f64::from(*h)),
+                    color: "#000000".to_string(),
+                    dash: None,
+                    role: None,
+                    border_style: None,
+                    secondary_color: None,
+                    opacity: None,
+                    border_owner: None,
+                    attrs: DocAttrs::default(),
+                }));
+            }
+        }
+    }
 }
 
 fn emit_horizontal_rule(
@@ -10552,6 +10777,23 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
     }
 }
 
+pub(super) fn shape_text_insets(
+    properties: Option<&Value>,
+    stroke: Option<&ShapeStrokeIn>,
+) -> [f64; 4] {
+    let margins = properties.and_then(|properties| properties.get("margins"));
+    let half_line = stroke
+        .and_then(ShapeStrokeIn::painted)
+        .map_or(0.0, |(_, width)| width / 2.0);
+    ["left", "right", "top", "bottom"].map(|side| {
+        margins
+            .and_then(|margins| margins.get(side))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            + half_line
+    })
+}
+
 fn emit_shape_fragment_with_clip(
     prims: &mut Vec<Primitive>,
     frag: &ShapeFragmentIn,
@@ -10599,7 +10841,11 @@ fn emit_shape_fragment_with_clip(
         .and_then(Value::as_str)
         .map(str::to_string);
     attrs.fill_paint = shape_fill_paint(block.fill.as_ref()).map(Box::new);
-    attrs.stroke_paint = shape_stroke_paint(block.stroke.as_ref()).map(Box::new);
+    let stroke = shape_stroke(block.stroke.as_ref());
+    attrs.stroke_paint = stroke
+        .as_ref()
+        .and_then(|_| shape_stroke_paint(block.stroke.as_ref()))
+        .map(Box::new);
     attrs.effects = block.effects.clone();
     attrs.effect_extent = block.effect_extent.clone().map(Box::new);
     attrs.drawing_scene = block.scene.clone().map(Box::new);
@@ -10621,33 +10867,15 @@ fn emit_shape_fragment_with_clip(
         h: px(frag.height),
         geometry_path: scale_shape_path(&block.geometry_path, frag),
         fill: shape_fill_color(block.fill.as_ref()),
-        stroke: shape_stroke(block.stroke.as_ref()),
+        stroke,
         transform: shape_transform(block.transform.as_ref()),
         decorative,
         attrs,
     }));
 
     if !block.inner_text.is_empty() {
-        let body_margins = block
-            .text_body_properties
-            .as_ref()
-            .and_then(|properties| properties.get("margins"));
-        let margin_left = body_margins
-            .and_then(|margins| margins.get("left"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_right = body_margins
-            .and_then(|margins| margins.get("right"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_top = body_margins
-            .and_then(|margins| margins.get("top"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_bottom = body_margins
-            .and_then(|margins| margins.get("bottom"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let [margin_left, margin_right, margin_top, margin_bottom] =
+            shape_text_insets(block.text_body_properties.as_ref(), block.stroke.as_ref());
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -10980,15 +11208,9 @@ fn shape_stroke_paint(stroke: Option<&ShapeStrokeIn>) -> Option<Value> {
 
 fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> {
     let stroke = stroke?;
-    let width = stroke.width.unwrap_or(1.0);
-    if width <= 0.0 {
-        return None;
-    }
+    let (color, width) = stroke.painted()?;
     Some(ShapeStrokePrimitive {
-        color: stroke
-            .color
-            .clone()
-            .unwrap_or_else(|| "#000000".to_string()),
+        color: color.to_owned(),
         width: px(width),
         dash: stroke
             .dash
@@ -11120,6 +11342,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
         },
         fill: None,
         plot_layout: None,
+        user_shapes: &[],
     }
 }
 
@@ -13593,25 +13816,29 @@ fn postprocess_cell_primitives(
     selectable: bool,
     cell_ref: Option<&TableCellRef>,
 ) {
-    let mut k = start;
-    while k < prims.len() {
+    let mut write = start;
+    for read in start..prims.len() {
+        let primitive = &mut prims[read];
         let (top, bottom) = if windowed_lines {
-            primitive_painted_v_extent(&prims[k])
+            primitive_painted_v_extent(primitive)
         } else {
-            primitive_v_extent(&prims[k])
+            primitive_v_extent(primitive)
         };
         if bottom < clip_top_y || top > clip_bottom_y {
-            prims.remove(k);
-        } else {
-            if !selectable {
-                strip_doc_positions(&mut prims[k]);
-            }
-            if let Some(cell_ref) = cell_ref {
-                set_cell_ref(&mut prims[k], cell_ref);
-            }
-            k += 1;
+            continue;
         }
+        if !selectable {
+            strip_doc_positions(primitive);
+        }
+        if let Some(cell_ref) = cell_ref {
+            set_cell_ref(primitive, cell_ref);
+        }
+        if read != write {
+            prims.swap(read, write);
+        }
+        write += 1;
     }
+    prims.truncate(write);
 }
 
 /// Resolves a cell-anchored floating image to a cell-content-relative origin.
@@ -14208,6 +14435,29 @@ pub fn build_display_list_value_with_fonts(
     Ok(build_display_list(&parsed, fonts))
 }
 
+pub(crate) fn build_display_list_from_layout(
+    mut wire: Value,
+    fonts: &ooxml_text::FontStore,
+) -> Result<DisplayList, String> {
+    normalize_integral_json_numbers(&mut wire);
+    let mut wire: BuildInputWire =
+        serde_json::from_value(wire).map_err(|error| format!("parse: {error}"))?;
+    let headers = wire.headers_footers.take();
+    let bands = headers
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    let content = headers
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    Ok(build_display_list(
+        &BuildInput::from_wire(wire, bands, content),
+        fonts,
+    ))
+}
+
 /// Build from the pagination arena already retained by the editing engine.
 /// Only display-specific extras (headers/footers, font chains, comments, and
 /// the contract version) cross the wasm boundary; measured blocks, options,
@@ -14729,6 +14979,8 @@ fn refresh_paragraph_positions(
                 if let crate::types::Run::Image(source) = source {
                     run.inline_shape = transcoder.convert(&source.inline_shape)?;
                     run.inline_chart = transcoder.convert(&source.inline_chart)?;
+                    run.inline_math = source.inline_math.as_deref().cloned();
+                    run.baseline_depth = source.baseline_depth;
                 }
             }
             RunIn::LineBreak(run) => (run.pm_start, run.pm_end) = (start, end),
@@ -18905,6 +19157,87 @@ mod tests {
     }
 
     #[test]
+    fn textbox_outline_insets_match_measurement_and_paint() {
+        use crate::measure_blocks::{MeasurementConfig, measure_block};
+        use crate::types::LayoutBlock;
+
+        let render = |stroke: Value| {
+            let mut block: LayoutBlock = serde_json::from_value(json!({
+                "kind": "shape", "id": "box", "shapeType": "textBox",
+                "width": 41, "height": 64, "geometryPath": [], "children": [],
+                "stroke": stroke,
+                "textBodyProperties": {"margins": {"left": 3, "right": 5, "top": 7, "bottom": 9}},
+                "innerText": [{"id": "box-text", "runs": [{"kind": "text", "text": "AB", "fontSize": 12}]}]
+            }))
+            .unwrap();
+            let measure = measure_block(&mut block, 300.0, &MeasurementConfig::default()).unwrap();
+            let measure = serde_json::to_value(measure).unwrap();
+            let lines = measure["innerMeasures"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .len();
+            let input = json!({
+                "measured": [{"block": block, "measure": measure}],
+                "options": {},
+                "layout": {"pages": [{
+                    "number": 1, "size": {"w": 300, "h": 400},
+                    "margins": {"left": 20, "right": 20, "top": 20, "bottom": 20},
+                    "fragments": [{"kind": "shape", "blockId": "box", "x": 20, "y": 30, "width": 41, "height": 64}]
+                }]}
+            });
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
+            let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+            let shape = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "shape")
+                .unwrap();
+            let text = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "text")
+                .unwrap();
+            (
+                lines,
+                text["x"].as_f64().unwrap(),
+                text["baselineY"].as_f64().unwrap(),
+                shape["stroke"]["width"].as_f64(),
+                shape["stroke"]["color"].as_str().map(str::to_owned),
+                !shape["strokePaint"].is_null(),
+            )
+        };
+
+        let baseline = render(Value::Null);
+        let (_, text_x, baseline_y, ..) = baseline;
+        assert_eq!(baseline, (1, 23.0, baseline_y, None, None, false));
+        assert_eq!(render(json!({"color": "#000000", "width": 0})), baseline);
+        for stroke in [json!({"width": 4}), json!({"color": "#000000", "width": 4})] {
+            assert_eq!(
+                render(stroke),
+                (
+                    2,
+                    text_x + 2.0,
+                    num_f64(&px(baseline_y + 2.0)),
+                    Some(4.0),
+                    Some("#000000".to_owned()),
+                    true,
+                )
+            );
+        }
+        assert_eq!(
+            render(json!({"color": "#000000"})),
+            (
+                1,
+                text_x + 0.5,
+                num_f64(&px(baseline_y + 0.5)),
+                Some(1.0),
+                Some("#000000".to_owned()),
+                true,
+            )
+        );
+    }
+
+    #[test]
     fn inline_shape_paints_native_geometry_children_and_paint() {
         let inline_shape = json!({
             "id": "shape:inline-test",
@@ -19694,6 +20027,132 @@ mod tests {
             (child["x"].as_i64(), child["y"].as_i64()),
             (Some(145), Some(125))
         );
+    }
+
+    fn postprocess_cell_primitives_reference(
+        prims: &mut Vec<Primitive>,
+        start: usize,
+        clip_top_y: f64,
+        clip_bottom_y: f64,
+        windowed_lines: bool,
+        selectable: bool,
+        cell_ref: Option<&TableCellRef>,
+    ) {
+        let mut k = start;
+        while k < prims.len() {
+            let (top, bottom) = if windowed_lines {
+                primitive_painted_v_extent(&prims[k])
+            } else {
+                primitive_v_extent(&prims[k])
+            };
+            if bottom < clip_top_y || top > clip_bottom_y {
+                prims.remove(k);
+            } else {
+                if !selectable {
+                    strip_doc_positions(&mut prims[k]);
+                }
+                if let Some(cell_ref) = cell_ref {
+                    set_cell_ref(&mut prims[k], cell_ref);
+                }
+                k += 1;
+            }
+        }
+    }
+
+    fn cell_test_rect(y: f64, doc_start: i64) -> Primitive {
+        Primitive::Rect(RectPrimitive {
+            x: px(0.0),
+            y: px(y),
+            w: px(10.0),
+            h: px(4.0),
+            fill: "#000000".to_owned(),
+            attrs: DocAttrs {
+                doc_start: Some(doc_start),
+                doc_end: Some(doc_start + 1),
+                para_id: Some(doc_start.to_string()),
+                ..DocAttrs::default()
+            },
+        })
+    }
+
+    fn assert_cell_postprocess_matches_reference(prims: &[Primitive], start: usize) {
+        let cell: TableCellRef = serde_json::from_value(serde_json::json!({
+            "row": 2, "col": 3, "rowSpan": 1, "colSpan": 1,
+        }))
+        .unwrap();
+        for windowed_lines in [false, true] {
+            for selectable in [false, true] {
+                for cell_ref in [None, Some(&cell)] {
+                    let mut actual = prims.to_vec();
+                    let mut expected = prims.to_vec();
+                    postprocess_cell_primitives(
+                        &mut actual,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    postprocess_cell_primitives_reference(
+                        &mut expected,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "windowed_lines={windowed_lines}, selectable={selectable}, cell_ref={cell_ref:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_primitives_clipped_on_both_sides() {
+        let line = Primitive::Line(LinePrimitive {
+            x1: px(0.0),
+            y1: px(8.0),
+            x2: px(10.0),
+            y2: px(8.0),
+            stroke_width: px(4.0),
+            ..LinePrimitive::contract_defaults()
+        });
+        let prims = [
+            cell_test_rect(0.0, 0),
+            cell_test_rect(20.0, 1),
+            cell_test_rect(2.0, 2),
+            cell_test_rect(13.0, 3),
+            cell_test_rect(35.0, 4),
+            line,
+            cell_test_rect(6.0, 5),
+            cell_test_rect(30.0, 6),
+            cell_test_rect(40.0, 7),
+        ];
+        assert_cell_postprocess_matches_reference(&prims, 2);
+    }
+
+    #[test]
+    fn cell_primitives_unclipped() {
+        let prims = [cell_test_rect(15.0, 0), cell_test_rect(20.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_all_clipped() {
+        let prims = [cell_test_rect(0.0, 0), cell_test_rect(35.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_single_kept_or_clipped() {
+        for y in [15.0, 35.0] {
+            assert_cell_postprocess_matches_reference(&[cell_test_rect(y, 0)], 0);
+        }
     }
 
     #[test]

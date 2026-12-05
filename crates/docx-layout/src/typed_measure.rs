@@ -163,7 +163,7 @@ fn finite(value: f64) -> Option<f32> {
     value.is_finite().then_some(value as f32)
 }
 
-fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
+pub(crate) fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
     DefaultsIn::deserialize(defaults).ok()
 }
 
@@ -273,6 +273,11 @@ fn run_in(run: &Run) -> Option<RunIn> {
     }
 }
 
+/// A text run of formatting `fmt` as measurement reads it.
+pub(crate) fn measured_text_run(fmt: &RunFormatting) -> RunIn {
+    formatted_run("text", fmt)
+}
+
 fn formatted_run(kind: &str, fmt: &RunFormatting) -> RunIn {
     let mut out = bare_run(kind);
     out.bold = fmt.bold.unwrap_or(false);
@@ -344,6 +349,7 @@ fn bare_run(kind: &str) -> RunIn {
         wrap_type: None,
         display_mode: None,
         position: None,
+        baseline_depth: None,
     }
 }
 
@@ -357,6 +363,7 @@ fn image_run(image: &ImageRun) -> Option<RunIn> {
     out.wrap_type = image.wrap_type.clone();
     out.display_mode = image.display_mode.clone();
     out.position = image.position.as_ref().map(|_| serde::de::IgnoredAny);
+    out.baseline_depth = image.baseline_depth.and_then(finite);
     Some(out)
 }
 

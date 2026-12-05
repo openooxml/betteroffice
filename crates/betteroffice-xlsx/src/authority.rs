@@ -715,6 +715,10 @@ pub(crate) struct WorkbookStructure {
 }
 
 impl WorkbookStructure {
+    pub(crate) fn generation(&self) -> i64 {
+        self.generation
+    }
+
     /// Whether a collaborating replica may move from this structure to `next`.
     /// Sheet-local layout is free, sheets may join or leave the appended tail,
     /// and every other structural identity stays pinned.
@@ -2796,6 +2800,21 @@ impl WorkbookAuthority {
             undo_stack: self.undo_stack.clone(),
             redo_stack: self.redo_stack.clone(),
         }
+    }
+
+    pub(crate) fn fork_history(&self) -> Result<Self, AuthorityError> {
+        let mut options = Options::with_guid_and_client_id(self.doc.guid(), self.doc.client_id());
+        options.skip_gc = true;
+        let doc = Doc::with_options(options);
+        hydrate_local_doc(&doc, &self.encode_state_as_update_v1())
+            .map_err(AuthorityError::InvalidState)?;
+        let mut fork = self.hydrated_alike(doc);
+        fork.snapshot_revision
+            .store(self.snapshot_revision(), Ordering::Relaxed);
+        fork.history = self.history.clone();
+        fork.undo_stack = self.undo_stack.clone();
+        fork.redo_stack = self.redo_stack.clone();
+        Ok(fork)
     }
 
     pub(crate) fn restore(

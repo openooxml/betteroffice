@@ -10,7 +10,7 @@ import { peerlessGestureActive } from './peerlessViewStore';
 
 export function peerlessPluginClients(invocation: PluginInvocation<PptxPluginSnapshot>, run: PeerlessPresentation,
   api: () => PptxAsyncEditorApi | null, grant: () => PptxPluginGrant, store: PptxCommandStore,
-  commit: (intent: PresentationCommandIntent) => Promise<PresentationCommandAck>): PptxPluginClients {
+  commit: (intent: PresentationCommandIntent) => Promise<PresentationCommandAck>, allowsSelection: () => boolean): PptxPluginClients {
   const denial = () => {
     const reason = invocation.refusal();
     return reason ? pluginRefusal(reason) : !run.current ? pluginRefusal('document-replaced')
@@ -72,14 +72,15 @@ export function peerlessPluginClients(invocation: PluginInvocation<PptxPluginSna
       slide: run.client.state.slides.findIndex((slide) => slide.id === target.slideId) + 1, start: target.anchor, end: target.focus })),
     selectShape: (target, options) => navigate(options, async () => {
       const index = run.client.state.slides.findIndex((slide) => slide.id === target.slideId);
-      if (index < 0 || !await editor().goToSlide(index + 1)) return false;
-      if (denial()) return false;
+      if (!allowsSelection() || index < 0 || !await editor().goToSlide(index + 1)) return false;
+      if (denial() || !allowsSelection()) return false;
       const frame = run.store.getSnapshot().confirmed;
       if (!frame) return false;
       const ack = await run.store.dispatch({ kind: 'selectObject', payload: { frame: frame.frame,
         shapeId: target.shapeId,
         inputTime: performance.now(), undoGroup: 'plugin-selection' } });
-      return !ack.outcomes.some((outcome) => outcome.status === 'refused') && run.store.getSnapshot().selection?.shapeId === target.shapeId;
+      return allowsSelection() && !ack.outcomes.some((outcome) => outcome.status === 'refused') &&
+        run.store.getSnapshot().selection?.shapeId === target.shapeId;
     }),
   };
   return { read, edits, commands, navigation };

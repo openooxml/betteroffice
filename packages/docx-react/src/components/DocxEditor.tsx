@@ -39,7 +39,7 @@ import type {
   YrsSession,
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
-import type { BundledFontProvider } from '@betteroffice/docx/layout';
+import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -132,6 +132,7 @@ import {
 import { useFloatingCommentBtn } from './DocxEditor/hooks/useFloatingCommentBtn';
 import { useActiveEditor } from './DocxEditor/hooks/useActiveEditor';
 import { useScrollPageInfo } from './DocxEditor/hooks/useScrollPageInfo';
+import { useInitialPageFit } from './DocxEditor/hooks/useInitialPageFit';
 import { DocxEditorOverlays } from './DocxEditor/DocxEditorOverlays';
 import { DocxEditorDialogs } from './DocxEditor/DocxEditorDialogs';
 import { DocxEditorToolbar } from './DocxEditor/DocxEditorToolbar';
@@ -156,7 +157,7 @@ import { OUTLINE_BUTTON_RESERVED_SPACE, OUTLINE_RESERVED_SPACE } from './Documen
 import { RULER_WIDTH } from './ui/VerticalRuler';
 import { minLayoutWidth } from './DocxEditor/minLayoutWidth';
 import { useCommentSidebarItems, type CommentCallbacks } from '../hooks/useCommentSidebarItems';
-import { decideReviewChange, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
+import { reviewRevisionIds, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
 import { TrackedChangesReview } from './sidebar/TrackedChangesReview';
 import { useCanvasReviewGeometry } from './sidebar/canvasReviewGeometry';
 import type { ReactSidebarItem } from '../plugin-api/types';
@@ -196,6 +197,8 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from './DocxEditor/revisionGroups';
+import type { DocxRevision } from './DocxEditor/revisionGroups';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -320,7 +323,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   showRuler?: boolean;
   /** Unit for ruler display (default: 'inch') */
   rulerUnit?: 'inch' | 'cm';
-  /** Initial zoom level, clamped to 0.1 (10%) through 5 (500%) (default: 1.0) */
+  /** Initial zoom, clamped to 0.1–5. Defaults to 100% or fits wide pages to the container. */
   initialZoom?: number;
   /** Whether to show hidden (vanished) text in the layout (default: false) */
   showHiddenText?: boolean;
@@ -346,6 +349,14 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * with collaboration. Default false.
    */
   previewFirstPage?: boolean;
+  /**
+   * Scripts whose bundled fallback face loads whole in the background once the document is open, so text typed in
+   * them later draws without waiting for its outlines, e.g. `['cjk-kr']`. The face is registered even when the
+   * document has no such text yet, so opening it also waits for the face's first slices (about 440 KB for Korean);
+   * layout is unchanged. Only sliced faces load this way (the CJK faces of `@betteroffice/fonts-cjk`), at the cost
+   * of their whole download (about 3.6 MB for Korean); other scripts are skipped. Worker-only editor only.
+   */
+  preloadFontScripts?: readonly FontScript[];
   /**
    * Accessible page DOM in the worker-only editor. `'full'` (default) places each line where
    * it is painted; `'text'` keeps only readable text, links and tables, which costs less but
@@ -582,6 +593,11 @@ export interface DocxEditorRef {
    * edit targets and `expectVersion` from this result.
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
+  /**
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
+   * Revisions owned by host proposals are left out.
+   */
+  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -797,7 +813,7 @@ export interface DocxEditorRef {
   /** Selects and reveals a comment's anchored range, returning false when it no longer exists. */
   scrollToComment: (commentId: number) => Promise<boolean>;
   /** Selects and reveals a revision's range, returning false when it no longer exists. */
-  scrollToChange: (revisionId: number) => Promise<boolean>;
+  scrollToChange: (revisionId: string | number) => Promise<boolean>;
   /** Inserts an anchored comment after pending input commits. Returns null in viewer sessions. */
   insertComment: (options: DocxCommentInsertion) => Promise<number | null>;
   /** Adds a reply to an existing comment. Returns null in viewer sessions. */
@@ -976,7 +992,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     marginGuideColor: _marginGuideColor,
     showRuler = false,
     rulerUnit = 'inch',
-    initialZoom = 1.0,
+    initialZoom,
     showHiddenText = false,
     readOnly: readOnlyProp = false,
     previewFirstPage = false,
@@ -1050,7 +1066,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const [state, setState] = useState<EditorState>({
     isLoading: !!documentBuffer,
     parseError: null,
-    zoom: clampZoom(initialZoom),
+    zoom: clampZoom(initialZoom ?? 1),
     paragraphIndentLeft: 0,
     paragraphIndentRight: 0,
     paragraphFirstLineIndent: 0,
@@ -2497,8 +2513,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     ? Math.round(Math.max(...sectionPageWidths) / 15)
     : DEFAULT_PAGE_WIDTH;
 
+  const fitted = useInitialPageFit(scrollContainerRef, initialZoom,
+    docBody ? maxPageWidthPx : 0, { showOutlineButton, reserveRuler: showRuler && (showOutlineButton || !readOnlyProp) },
+    state.zoom, handleZoomChange);
+  const pageFitInsets = showOutline ? undefined : fitted;
   const layoutMinWidth = minLayoutWidth({
-    outlineLeftAllowance,
+    outlineLeftAllowance: pageFitInsets?.left ?? outlineLeftAllowance,
+    outlineRightAllowance: pageFitInsets?.right,
     maxPageWidthPx,
     zoom: state.zoom,
     sidebarOpen,
@@ -2736,6 +2757,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         showOutlineButton={showOutlineButton}
         sidebarOpen={sidebarOpen}
         minLayoutWidth={layoutMinWidth}
+        pageFitInsets={pageFitInsets}
         editorScrollLeft={editorScrollLeft}
         expandedSidebarItem={expandedSidebarItem}
         trackedChanges={trackedChanges}
@@ -2802,6 +2824,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
             }}
             sidebarOpen={sidebarOpen}
             zoom={state.zoom}
+            fitToWidth={!!fitted}
             interactive={!readOnly && yrsCore.replicaReady}
             fontFamilies={fontAliases}
           >
@@ -2901,8 +2924,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
                     activeId={reviewItems.some((item) => item.id === expandedSidebarItem) ? expandedSidebarItem : null}
                     setActive={setExpandedSidebarItem} select={(item) => pagedEditorRef.current?.setSelection(item.anchorPos)}
                     readOnly={readOnly}
-                    acceptAll={() => reviewItems.forEach((item) => decideReviewChange(item.review!.change,
-                      stableCallbacks.onAcceptChangeById, stableCallbacks.onAcceptChange))}>
+                    acceptAll={() => void commands.acceptReviewChanges(
+                      reviewItems.flatMap((item) => reviewRevisionIds(item.review!.change))
+                    )}>
                     {node}
                   </TrackedChangesReview>
                 ),

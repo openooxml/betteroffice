@@ -52,7 +52,7 @@
 #[cfg(test)]
 extern crate self as docx_edit;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -61,7 +61,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use yrs::types::text::YChange;
-use yrs::types::{Attrs, Delta};
+use yrs::types::{Attrs, Delta, Event, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -198,7 +198,7 @@ pub use seed::{
 };
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
-pub use seed::seed_from_parsed_docx;
+pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
 pub use stories::{
     AllStories, ListStoriesResponse, ListStoryUse, StoryInfo, StoryInfoKind, StorySelection,
@@ -662,6 +662,39 @@ struct StoryRevisions {
     /// Text inserted without revision marks leaves the story's paragraphs,
     /// their properties and its tracked changes as they were.
     marked: HashMap<Arc<str>, u64>,
+    replacement: Option<(String, StoryTextChange)>,
+    /// Changes with every commit that changes `structure`, except a deletion its caller proved
+    /// removed only text inside one paragraph ([`EditingDoc::keep_table_structure`]): the
+    /// stories' tables, cells and embeds are then as they were. A value is never reused, so two
+    /// equal values always mean the same table structure.
+    table_structure: u64,
+    /// The last value `table_structure` was given.
+    tables_minted: u64,
+    /// What the latest commit that changed `table_structure` did to the stories.
+    table_commit: Option<TableCommit>,
+}
+
+/// Classification of the Yrs text event for an indexed replacement.
+#[derive(Clone, Copy)]
+struct StoryTextChange {
+    inserted_or_removed: bool,
+    removed_units: u32,
+    plain_insertion: bool,
+}
+
+/// One commit's changes to the stories, as far as [`StoryRevisions::keep_table_structure`] needs
+/// them. Several stamps of one commit (one per observed root) add up here.
+struct TableCommit {
+    /// The committed epoch the commit started from: commits run their observers before the epoch
+    /// moves on.
+    epoch: u64,
+    /// `table_structure` before the commit.
+    before: u64,
+    /// The one story whose own text the commit deleted from, and how many units it deleted.
+    deleted: Option<(Arc<str>, u32)>,
+    /// The commit did more than delete from that story's text: it inserted an embed, changed a
+    /// table key or a story entry, or deleted from another story or a nested type.
+    structural: bool,
 }
 
 /// Inserts plain text into a story's own text and nothing else: no deletion,
@@ -691,64 +724,123 @@ impl StoryRevisions {
         }
     }
 
-    fn stamp(&mut self, txn: &yrs::TransactionMut, events: &yrs::types::Events) {
+    fn stamp(
+        &mut self,
+        txn: &yrs::TransactionMut,
+        events: &yrs::types::Events,
+        stories: bool,
+        epoch: u64,
+    ) {
+        let replacement = if stories {
+            self.replacement.take()
+        } else {
+            None
+        };
+        let text_change = |event: &yrs::types::Event| {
+            let (story, change) = replacement.as_ref()?;
+            let path = event.path();
+            (matches!(event, Event::Text(_)) && path.len() == 1
+                && matches!(path.front(), Some(PathSegment::Key(key)) if key.as_ref() == story.as_str()))
+                .then_some(*change)
+        };
         self.current += 1;
         if events.iter().any(|event| matches!(event, yrs::types::Event::Map(event)
             if event.keys(txn).keys().any(|key| matches!(key.as_ref(), "sectPr" | "_sectionProperties" | "sectionBreakType")))) {
             self.sections += 1;
         }
-        if events.iter().any(|event| match event {
-            yrs::types::Event::Text(event) => event
-                .delta(txn)
-                .iter()
-                .any(|delta| !matches!(delta, Delta::Retain(_, _))),
-            yrs::types::Event::Map(event) => {
-                event.path().is_empty()
-                    || event.keys(txn).keys().any(|key| {
-                        matches!(
-                            key.as_ref(),
-                            KIND_KEY
-                                | PARA_ID
-                                | "tblPr"
-                                | "grid"
-                                | "rows"
-                                | "cells"
-                                | "story"
-                                | "tcPr"
-                                | "rowspan"
-                                | "colspan"
-                                | "content"
-                        )
-                    })
+        if events.iter().any(|event| {
+            if let Some(change) = text_change(event) {
+                return change.inserted_or_removed;
             }
-            _ => true,
+            match event {
+                Event::Text(event) => event
+                    .delta(txn)
+                    .iter()
+                    .any(|delta| !matches!(delta, Delta::Retain(_, _))),
+                Event::Map(event) => {
+                    event.path().is_empty()
+                        || event.keys(txn).keys().any(|key| {
+                            matches!(
+                                key.as_ref(),
+                                KIND_KEY
+                                    | PARA_ID
+                                    | "tblPr"
+                                    | "grid"
+                                    | "rows"
+                                    | "cells"
+                                    | "story"
+                                    | "tcPr"
+                                    | "rowspan"
+                                    | "colspan"
+                                    | "content"
+                            )
+                        })
+                }
+                _ => true,
+            }
         }) {
             self.geometry += 1;
         }
-        if events.iter().any(|event| match event {
-            yrs::types::Event::Text(event) => event.delta(txn).iter().any(|delta| match delta {
-                Delta::Inserted(Out::Any(Any::String(_)), _) | Delta::Retain(_, _) => false,
-                Delta::Inserted(_, _) | Delta::Deleted(_) => true,
-            }),
-            yrs::types::Event::Map(event) => {
-                event.path().is_empty()
-                    || event.keys(txn).keys().any(|key| {
-                        matches!(
-                            key.as_ref(),
-                            KIND_KEY | "tblPr" | "grid" | "rows" | "cells" | "story"
-                        )
-                    })
+        // Text deletions are told apart from the rest: a deleted embed (a paragraph mark, a
+        // table) arrives as the same `Deleted` as deleted text.
+        let mut structural = false;
+        let mut deleted: Vec<(Option<Arc<str>>, u32)> = Vec::new();
+        for event in events.iter() {
+            match event {
+                Event::Text(text) => {
+                    let units = if let Some(change) = text_change(event) {
+                        change.removed_units
+                    } else {
+                        let mut units = 0u32;
+                        for delta in text.delta(txn) {
+                            match delta {
+                                Delta::Inserted(Out::Any(Any::String(_)), _)
+                                | Delta::Retain(_, _) => {}
+                                Delta::Deleted(len) => units = units.saturating_add(*len),
+                                Delta::Inserted(_, _) => structural = true,
+                            }
+                        }
+                        units
+                    };
+                    if units > 0 {
+                        let path = text.path();
+                        let story = match path.front() {
+                            Some(PathSegment::Key(story)) if path.len() == 1 => {
+                                Some(Arc::clone(story))
+                            }
+                            _ => None,
+                        };
+                        deleted.push((story, units));
+                    }
+                }
+                Event::Map(event) => {
+                    if event.path().is_empty()
+                        || event.keys(txn).keys().any(|key| {
+                            matches!(
+                                key.as_ref(),
+                                KIND_KEY | "tblPr" | "grid" | "rows" | "cells" | "story"
+                            )
+                        })
+                    {
+                        structural = true;
+                    }
+                }
+                _ => structural = true,
             }
-            _ => true,
-        }) {
+        }
+        if structural || !deleted.is_empty() {
             self.structure += 1;
+            self.note_table_change(epoch, structural, deleted);
         }
         for event in events.iter() {
             match event.path().front() {
                 Some(yrs::types::PathSegment::Key(story)) => {
                     self.stamped.insert(Arc::clone(story), self.current);
                     self.stamp_projection_root(story);
-                    if !inserts_plain_text(txn, event) {
+                    if !text_change(event).map_or_else(
+                        || inserts_plain_text(txn, event),
+                        |change| change.plain_insertion,
+                    ) {
                         self.marked.insert(Arc::clone(story), self.current);
                     }
                 }
@@ -791,7 +883,64 @@ impl StoryRevisions {
     }
 }
 
+impl StoryRevisions {
+    /// Gives `table_structure` a new value for a commit that changed `structure`.
+    fn note_table_change(
+        &mut self,
+        epoch: u64,
+        structural: bool,
+        deleted: Vec<(Option<Arc<str>>, u32)>,
+    ) {
+        let before = self.table_structure;
+        let commit = match &mut self.table_commit {
+            Some(commit) if commit.epoch == epoch => commit,
+            slot => slot.insert(TableCommit {
+                epoch,
+                before,
+                deleted: None,
+                structural: false,
+            }),
+        };
+        commit.structural |= structural;
+        for (story, units) in deleted {
+            match (story, &mut commit.deleted) {
+                (Some(story), None) => commit.deleted = Some((story, units)),
+                (Some(story), Some((seen, total))) if *seen == story => {
+                    *total = total.saturating_add(units);
+                }
+                _ => commit.structural = true,
+            }
+        }
+        self.tables_minted += 1;
+        self.table_structure = self.tables_minted;
+    }
+
+    /// Takes back the new `table_structure` of the commit from `epoch` when that commit only
+    /// deleted `units` units from `story`'s own text, which its caller proved were text inside
+    /// one paragraph. Returns whether it did.
+    fn keep_table_structure(&mut self, epoch: u64, story: &str, units: u32) -> bool {
+        let kept = self.table_commit.as_ref().is_some_and(|commit| {
+            commit.epoch == epoch
+                && !commit.structural
+                && commit
+                    .deleted
+                    .as_ref()
+                    .is_some_and(|(seen, total)| seen.as_ref() == story && *total == units)
+        });
+        if kept {
+            self.table_structure = self.table_commit.take().unwrap().before;
+        }
+        kept
+    }
+}
+
 impl<T> EpochCache<T> {
+    fn advance(&mut self, before: u64, after: u64) {
+        if self.epoch == before {
+            self.epoch = after;
+        }
+    }
+
     fn get(&self, story_id: &str, epoch: u64) -> Option<Arc<T>> {
         if self.epoch != epoch {
             return None;
@@ -857,9 +1006,19 @@ impl Drop for CommitHook {
     }
 }
 
+#[derive(Default)]
+struct WorkCounts {
+    whole_story_reads: AtomicU64,
+    paragraph_reads: AtomicU64,
+    story_index_builds: AtomicU64,
+    provenance_captures: AtomicU64,
+    provenance_story_scans: AtomicU64,
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
+    pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
     direct_batches: AtomicBool,
@@ -879,6 +1038,7 @@ pub struct EditingDoc {
     metadata: Mutex<Option<Arc<seed::SourceMetadata>>>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
+    work_counts: WorkCounts,
     save_story_states: Arc<Mutex<identity::StoryStateCache>>,
     provenance: Arc<Mutex<provenance::Provenance>>,
     /// A save seed state prime in progress; see [`EditingDoc::prime_save_seed_states_slice`].
@@ -946,6 +1106,8 @@ impl EditingDoc {
         doc.get_or_insert_map(identity::SESSION);
         let epoch = Arc::new(AtomicU64::new(0));
         let observed = Arc::clone(&epoch);
+        let story_revisions = Arc::new(Mutex::new(StoryRevisions::default()));
+        let revisions = Arc::clone(&story_revisions);
         let keeps_deleted = Arc::new(AtomicBool::new(keeps_deleted));
         let keeping = Arc::clone(&keeps_deleted);
         let commit_hooks = Rc::new(RefCell::new(CommitHooks::default()));
@@ -955,6 +1117,7 @@ impl EditingDoc {
         // registration order, then collects last, where yrs would.
         let update_sub = doc
             .observe_after_transaction(move |txn| {
+                revisions.lock().unwrap().replacement = None;
                 if !txn.delete_set().is_empty() || txn.after_state() != txn.before_state() {
                     observed.fetch_add(1, Ordering::Relaxed);
                 }
@@ -967,22 +1130,33 @@ impl EditingDoc {
                 }
             })
             .expect("a fresh doc accepts an update observer");
-        let story_revisions = Arc::new(Mutex::new(StoryRevisions::default()));
         let save_story_states = Arc::new(Mutex::new(identity::StoryStateCache::default()));
         let stamped = Arc::clone(&story_revisions);
         let cached = Arc::clone(&save_story_states);
+        // yrs runs deep observers before the after_transaction observer above, so they read the
+        // epoch the commit started from.
+        let committed = Arc::clone(&epoch);
         let story_revision_sub = doc
             .get_or_insert_map(STORIES)
             .observe_deep(move |txn, events| {
-                stamped.lock().unwrap().stamp(txn, events);
+                stamped
+                    .lock()
+                    .unwrap()
+                    .stamp(txn, events, true, committed.load(Ordering::Relaxed));
                 identity::StoryStateCache::evict_root_changes(&cached, txn, events);
             });
         let stamped = Arc::clone(&story_revisions);
         let cached = Arc::clone(&save_story_states);
+        let committed = Arc::clone(&epoch);
         let removed_story_sub =
             doc.get_or_insert_map(REMOVED_STORIES)
                 .observe_deep(move |txn, events| {
-                    stamped.lock().unwrap().stamp(txn, events);
+                    stamped.lock().unwrap().stamp(
+                        txn,
+                        events,
+                        false,
+                        committed.load(Ordering::Relaxed),
+                    );
                     identity::StoryStateCache::evict_root_changes(&cached, txn, events);
                 });
         let (projection_markers, projection_marker_subs) = projection::MarkerIndex::watch(&doc);
@@ -990,6 +1164,7 @@ impl EditingDoc {
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
             doc,
+            package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
             direct_batches: AtomicBool::new(false),
@@ -1003,6 +1178,7 @@ impl EditingDoc {
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
+            work_counts: WorkCounts::default(),
             save_story_states,
             provenance: Arc::default(),
             prime_progress: Mutex::new(None),
@@ -1179,7 +1355,9 @@ impl EditingDoc {
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     pub(crate) fn segment_index(&self, story_id: &str) -> EditResult<Arc<SegmentIndex>> {
         let epoch = self.committed_epoch();
-        if let Some(index) = self.segment_indexes.lock().unwrap().get(story_id, epoch) {
+        if let Some(index) = self.segment_indexes.lock().unwrap().get(story_id, epoch)
+            && !index.geometry_stale
+        {
             return Ok(index);
         }
         self.build_story_indexes(story_id)
@@ -1205,12 +1383,22 @@ impl EditingDoc {
         story_id: &str,
     ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
         let txn = self.doc.transact();
+        self.build_story_indexes_in(story_id, &txn)
+    }
+
+    fn build_story_indexes_in(
+        &self,
+        story_id: &str,
+        txn: &impl ReadTxn,
+    ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
         // Commits bump the epoch while they hold the store's write lock, so this read txn pins it
         // to the snapshot being indexed.
         let epoch = self.committed_epoch();
-        let story = story_ref(&txn, story_id)?;
-        let (segments, paragraphs) = build_indexes(&story, &txn);
-        drop(txn);
+        let story = story_ref(txn, story_id)?;
+        self.work_counts
+            .story_index_builds
+            .fetch_add(1, Ordering::Relaxed);
+        let (segments, paragraphs) = build_indexes(&story, txn);
         let segments = Arc::new(segments);
         let paragraphs = Arc::new(paragraphs);
         self.segment_indexes
@@ -1222,6 +1410,22 @@ impl EditingDoc {
             .unwrap()
             .insert(story_id, epoch, Arc::clone(&paragraphs));
         Ok((segments, paragraphs))
+    }
+
+    fn formatted_story_indexes_in(
+        &self,
+        story_id: &str,
+        txn: &impl ReadTxn,
+    ) -> EditResult<(Arc<SegmentIndex>, Arc<ParagraphIndex>)> {
+        let epoch = self.committed_epoch();
+        let segments = self.segment_indexes.lock().unwrap().get(story_id, epoch);
+        let paragraphs = self.paragraph_indexes.lock().unwrap().get(story_id, epoch);
+        match (segments, paragraphs) {
+            (Some(segments), Some(paragraphs)) if segments.formatted_segment_units().is_some() => {
+                Ok((segments, paragraphs))
+            }
+            _ => self.build_story_indexes_in(story_id, txn),
+        }
     }
 
     pub(crate) fn advance_indexes_after_text_insert(
@@ -1265,9 +1469,17 @@ impl EditingDoc {
             story_id,
             before,
             after,
-            at.as_ref().map(|(id, offset)| (id.as_str(), *offset)),
-            text.encode_utf16().count() as i64,
-            true,
+            at.as_ref()
+                .map(|(id, offset)| {
+                    [(
+                        id.as_str(),
+                        *offset,
+                        text.encode_utf16().count() as i64,
+                        true,
+                    )]
+                })
+                .as_ref()
+                .map(|moves| moves.as_slice()),
         );
         {
             let mut indexes = self.paragraph_indexes.lock().unwrap();
@@ -1280,7 +1492,9 @@ impl EditingDoc {
             }
         }
         let mut indexes = self.segment_indexes.lock().unwrap();
-        if let Some(mut segments) = indexes.take(story_id, before) {
+        if let Some(mut segments) = indexes.take(story_id, before)
+            && !segments.geometry_stale
+        {
             let segments_mut = Arc::make_mut(&mut segments);
             let shifted = match attrs {
                 Some(attrs) => {
@@ -1338,9 +1552,17 @@ impl EditingDoc {
             story_id,
             before,
             after,
-            at.as_ref().map(|(id, offset)| (id.as_str(), *offset)),
-            -i64::from(end.saturating_sub(start)),
-            false,
+            at.as_ref()
+                .map(|(id, offset)| {
+                    [(
+                        id.as_str(),
+                        *offset,
+                        -i64::from(end.saturating_sub(start)),
+                        false,
+                    )]
+                })
+                .as_ref()
+                .map(|moves| moves.as_slice()),
         );
         {
             let mut indexes = self.paragraph_indexes.lock().unwrap();
@@ -1352,11 +1574,114 @@ impl EditingDoc {
         }
         let mut indexes = self.segment_indexes.lock().unwrap();
         if let Some(mut segments) = indexes.take(story_id, before) {
-            if Arc::make_mut(&mut segments).shift_for_text_delete(start, end) {
+            if !segments.geometry_stale
+                && Arc::make_mut(&mut segments).shift_for_text_delete(start, end)
+            {
                 indexes.insert(story_id, after, segments);
             }
         }
+        drop(indexes);
+        self.keep_table_structure(story_id, before, after, end.saturating_sub(start));
         self.advance_table_membership(before, after);
+    }
+
+    /// Keeps the table structure revision through the one commit from `before` to `after`, when
+    /// the caller proved it deleted `units` units of text inside one paragraph of `story_id` (a
+    /// plain deletion, or the deletion half of a plain replacement) and the commit did nothing
+    /// else to the stories' structure.
+    pub(crate) fn keep_table_structure(&self, story_id: &str, before: u64, after: u64, units: u32) {
+        if before.checked_add(1) != Some(after) || units == 0 {
+            return;
+        }
+        self.story_revisions
+            .lock()
+            .unwrap()
+            .keep_table_structure(before, story_id, units);
+    }
+
+    /// Whether `[start, end)` of `story_id` holds only text: no paragraph mark, embed or table.
+    pub(crate) fn holds_only_text(&self, story_id: &str, start: u32, end: u32) -> bool {
+        let txn = self.doc.transact();
+        let Some(story) = story_text(&txn, story_id) else {
+            return false;
+        };
+        if start >= end || end > story.len(&txn) {
+            return false;
+        }
+        self.formatted_story_indexes_in(story_id, &txn)
+            .ok()
+            .and_then(|(segments, paragraphs)| {
+                ops::IndexedStory::new(segments, paragraphs)
+                    .snapshot_window(&txn, start, end, false)
+            })
+            .unwrap_or_else(|| ops::snapshot_range(&story, &txn, start, end))
+            .iter()
+            .all(|chunk| matches!(chunk.kind, ops::ChunkKind::Text(_)))
+    }
+
+    fn advance_indexes_after_replacement(
+        &self,
+        story_id: &str,
+        before: u64,
+        after: u64,
+        replacement: ops::text::IndexedReplacement,
+        resident: bool,
+    ) {
+        if before.checked_add(1) != Some(after) {
+            return;
+        }
+        if resident {
+            let start = replacement.start;
+            let end = start + replacement.removed;
+            let paragraph = self
+                .paragraph_indexes
+                .lock()
+                .unwrap()
+                .get(story_id, before)
+                .and_then(|index| index.para_at(start))
+                .filter(|para| start >= para.node_start && end <= para.pilcrow);
+            let moves = paragraph.as_ref().map(|para| {
+                [
+                    (
+                        para.para_id.as_ref(),
+                        end - para.node_start,
+                        -i64::from(replacement.removed),
+                        false,
+                    ),
+                    (
+                        para.para_id.as_ref(),
+                        start - para.node_start,
+                        i64::from(replacement.inserted),
+                        true,
+                    ),
+                ]
+            });
+            self.advance_resident_geometry(
+                story_id,
+                before,
+                after,
+                moves.as_ref().map(|moves| moves.as_slice()),
+            );
+            self.advance_table_membership(before, after);
+        }
+        let mut paragraph_cache = self.paragraph_indexes.lock().unwrap();
+        let mut segment_cache = self.segment_indexes.lock().unwrap();
+        let (Some(mut paragraphs), Some(mut segments)) = (
+            paragraph_cache.take(story_id, before),
+            segment_cache.take(story_id, before),
+        ) else {
+            return;
+        };
+        if replacement.advance(
+            Arc::make_mut(&mut paragraphs),
+            Arc::make_mut(&mut segments),
+            resident,
+        ) {
+            paragraph_cache.advance(before, after);
+            segment_cache.advance(before, after);
+            paragraph_cache.insert(story_id, after, paragraphs);
+            segment_cache.insert(story_id, after, segments);
+        }
     }
 
     fn advance_table_membership(&self, before: u64, after: u64) {
@@ -1423,7 +1748,7 @@ impl EditingDoc {
     /// Retains the package the stories were, or will be, seeded from.
     pub(crate) fn retain_source(&self, source: identity::SourcePackage) {
         let mut projection = self.projection.lock().unwrap();
-        **projection = projection::ProjectionCache::default();
+        projection.reset_opening();
         self.save_story_states.lock().unwrap().clear();
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch.store(u64::MAX, Ordering::Relaxed);
@@ -2161,9 +2486,47 @@ impl EditingDoc {
         txn: &T,
         story_id: &str,
     ) -> EditResult<Vec<StorySegment>> {
+        self.work_counts
+            .whole_story_reads
+            .fetch_add(1, Ordering::Relaxed);
         self.story_segment_cursor_in(txn, story_id)?
             .next_chunk(txn, usize::MAX)
             .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))
+    }
+
+    pub fn paragraph_segments(
+        &self,
+        story_id: &str,
+        para_id: &str,
+    ) -> EditResult<Option<Vec<StorySegment>>> {
+        self.work_counts
+            .paragraph_reads
+            .fetch_add(1, Ordering::Relaxed);
+        let txn = self.doc.transact();
+        let (segments, paragraphs) = match self.formatted_story_indexes_in(story_id, &txn) {
+            Ok(indexes) => indexes,
+            Err(EditError::CellHasNoStory(_)) => {
+                return empty_cells::EmptyCell::new(story_id)
+                    .doc()
+                    .paragraph_segments(story_id, para_id);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(slot) = paragraphs.para_slot(para_id) else {
+            return Ok(None);
+        };
+        let units = segments
+            .formatted_segment_units()
+            .expect("formatted index built");
+        Ok(Some(
+            units[slot as usize]
+                .iter()
+                .map(|(insert, attrs)| StorySegment {
+                    content: segment_content(insert.clone(), &txn),
+                    attributes: ordered_attrs(attrs.as_deref()),
+                })
+                .collect(),
+        ))
     }
 
     /// [`Self::story_segments_in`], read a chunk at a time from the story's diff.
@@ -2966,6 +3329,118 @@ mod tests {
             stories,
             ["fn:1", "header:rId7"],
             "created and deleted stories"
+        );
+    }
+
+    /// `(structure, table_structure)` of `doc`.
+    fn structure_revisions(doc: &EditingDoc) -> (u64, u64) {
+        let revisions = doc.story_revisions.lock().unwrap();
+        (revisions.structure, revisions.table_structure)
+    }
+
+    #[test]
+    fn table_structure_revision_survives_text_deleted_inside_a_paragraph() {
+        let core = crate::session::EditSessionCore::new(5, crate::session::Host::deterministic());
+        let doc = core.engine.doc();
+        doc.create_story("body", "Before", "Normal", "left")
+            .unwrap();
+        let table = doc
+            .insert_table(&local("A"), Position::new("body", 0), 1, 2)
+            .unwrap();
+        let cell = table.created_story_ids[0].clone();
+        let para = doc.paragraphs(&cell).unwrap()[0].para_id.clone();
+        core.insert_text(&cell, &para, 0, "abcdef", None, None)
+            .unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let (structure, tables) = structure_revisions(doc);
+        seen.insert(tables);
+        let unchanged = |edit: &str, structure: &mut u64| {
+            let (now, now_tables) = structure_revisions(doc);
+            assert!(
+                now > *structure,
+                "{edit} still changes the structure revision"
+            );
+            assert_eq!(
+                now_tables, tables,
+                "{edit} keeps the table structure revision"
+            );
+            *structure = now;
+        };
+        let mut structure = structure;
+        core.delete_range(&cell, &para, 5, &para, 6, None, None)
+            .unwrap();
+        unchanged("a backspace", &mut structure);
+        core.delete_range(&cell, &para, 1, &para, 3, None, None)
+            .unwrap();
+        unchanged("a selection delete", &mut structure);
+        core.replace_range(&cell, &para, 0, &para, 1, "가나", None, None)
+            .unwrap();
+        unchanged("a composition step", &mut structure);
+        core.replace_range(&cell, &para, 0, &para, 2, "한", None, None)
+            .unwrap();
+        unchanged("a composition replacing its own text", &mut structure);
+        core.edit_text_resident(&cell, &para, 0, &para, 1, None)
+            .unwrap();
+        unchanged("a resident delete", &mut structure);
+        assert_eq!(doc.paragraphs(&cell).unwrap()[0].text, "de");
+
+        let mut changed = |edit: &str, apply: &dyn Fn()| {
+            apply();
+            let (_, now) = structure_revisions(doc);
+            assert!(
+                seen.insert(now),
+                "{edit} gives a new table structure revision"
+            );
+        };
+        changed("a delete without proof", &|| {
+            let at = doc
+                .paragraph_index(&cell)
+                .unwrap()
+                .para_span(&para)
+                .unwrap()
+                .0;
+            doc.delete_range(&local(""), StoryRange::new(&cell, at + 1, at + 2))
+                .unwrap();
+        });
+        changed("a paragraph break", &|| {
+            core.split_paragraph(&cell, &para, 0, None, None).unwrap();
+        });
+        changed("a paragraph merge inside the cell", &|| {
+            let paragraphs = doc.paragraphs(&cell).unwrap();
+            let (first, second) = (&paragraphs[0].para_id, &paragraphs[1].para_id);
+            core.delete_range(&cell, first, 0, second, 0, None, None)
+                .unwrap();
+        });
+        changed("an inserted row", &|| {
+            let at = crate::ops::table::CellLoc {
+                story: "body".into(),
+                table_index: 0,
+                row: 0,
+                column: 0,
+            };
+            doc.insert_row(&local(""), &at, false).unwrap();
+        });
+        changed("a deleted table embed", &|| {
+            doc.delete_range(&local(""), StoryRange::new("body", 0, 1))
+                .unwrap();
+        });
+        let (_, tables) = structure_revisions(doc);
+
+        let peer = EditingDoc::new(6);
+        peer.apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        let before = peer.encode_state_vector_v1();
+        let peer_tables = structure_revisions(&peer).1;
+        let para = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        core.delete_range("body", &para, 0, &para, 1, None, None)
+            .unwrap();
+        assert_eq!(structure_revisions(doc).1, tables, "a local backspace");
+        peer.apply_update_v1(&doc.encode_diff_v1(&before).unwrap())
+            .unwrap();
+        assert_ne!(
+            structure_revisions(&peer).1,
+            peer_tables,
+            "a remote delete is not proved to be text"
         );
     }
 

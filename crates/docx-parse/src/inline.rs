@@ -1562,7 +1562,7 @@ fn parse_simple_field_at_depth(
             part: part.to_owned(),
         });
     }
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let instruction = element
         .attribute(Some("w"), "instr")
         .unwrap_or_default()
@@ -2749,7 +2749,7 @@ fn parse_inline_container_at_depth(
     depth: usize,
     in_control: bool,
 ) -> Result<Vec<InlineNode>, ParseError> {
-    budget.check_nesting_depth(depth, part)?;
+    budget.check_inline_depth(depth, part)?;
     let mut output = Vec::new();
     let mut fields: Vec<OpenComplexField> = Vec::new();
     let mut beyond_nesting = 0;
