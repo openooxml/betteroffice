@@ -38,7 +38,7 @@ test('capture and comparison failures preserve later samples and the other chann
           if (channel === 'published' && sample.id === 'compare-fails')
             throw Object.assign(new Error('Command failed'), {
               stderr:
-                'usage: compare.py ...\ncompare.py: error: page 1: (100, 200) vs (110, 200)\n',
+                'usage: compare.py ...\ncompare.py: error: reference has no pages\n',
             });
           return comparison;
         },
