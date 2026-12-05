@@ -179,7 +179,9 @@ write is refused with `Error::SessionSave` and changes nothing; once `model_mut`
 borrowed, these edits return `Error::SessionConflict`.
 
 `compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
-DOCX files into tracked changes, with the same output as the JavaScript `compareDocx`.
+DOCX files into tracked changes. The native writer refuses comparisons that require writing
+unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
+these cases.
 It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
 `CompareResult::Refused` with diagnostics, including a comparison the native save cannot
 write yet. Python does not offer it.
