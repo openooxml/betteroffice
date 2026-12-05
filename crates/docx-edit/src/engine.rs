@@ -16160,7 +16160,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             engine.with_display_list(|list| list.contract_version),
             Some(Some(1))
         );
-        assert_eq!(engine.stats().incremental_display_builds, incremental_builds);
+        assert_eq!(
+            engine.stats().incremental_display_builds,
+            incremental_builds
+        );
         assert_eq!(kept_range_rect_page_count(&engine), kept_pages);
         assert_range_rect_batch_matches_fresh(&engine);
 

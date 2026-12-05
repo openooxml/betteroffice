@@ -3988,7 +3988,12 @@ mod tests {
         };
         let mut kept = RangeRectPages::default();
         assert!(kept.rects(&frame(0).pages, &[]).is_empty());
-        assert!(kept.pages[0].as_ref().unwrap().hits[0].stops.get().is_none());
+        assert!(
+            kept.pages[0].as_ref().unwrap().hits[0]
+                .stops
+                .get()
+                .is_none()
+        );
 
         let check = |kept: &mut RangeRectPages, start| {
             let frame = frame(start);
