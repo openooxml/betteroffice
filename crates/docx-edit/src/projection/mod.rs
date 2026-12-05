@@ -1019,7 +1019,8 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection = self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
+        let mut projection =
+            self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }

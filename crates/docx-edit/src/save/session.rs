@@ -333,7 +333,8 @@ impl EditingDoc {
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
         let (bytes, report) = {
-            let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            let original_parts =
+                ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             if stamping {
                 let core = &original_parts[core_properties_index(&original_parts)?].1;
                 core_stamp_source(core, options)?;
@@ -400,7 +401,10 @@ impl EditingDoc {
             return Err(Unsupported::Comments);
         }
         if !source.as_ref().map_or_else(
-            || txn.get_map(crate::RAW_INLINES).is_none_or(|marks| marks.len(&txn) == 0),
+            || {
+                txn.get_map(crate::RAW_INLINES)
+                    .is_none_or(|marks| marks.len(&txn) == 0)
+            },
             |source| source.raw_marks_match(&txn),
         ) {
             return Err(Unsupported::PackageMetadata);
@@ -516,7 +520,10 @@ fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Un
     Ok(())
 }
 
-fn save_stamp(source: &[u8], options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
+fn save_stamp(
+    source: &[u8],
+    options: &SessionSaveOptions,
+) -> Result<SessionSave, SessionSaveError> {
     let mut parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
     let core_index = core_properties_index(&parts)?;
     let core = &mut parts[core_index].1;
@@ -866,7 +873,8 @@ fn keeps_body_source(
         patched = patch_paragraph_ids(original, &ids, true)?;
         (patched.as_str(), paragraph_occurrences(&patched)?)
     };
-    let mut original_slices = unedited_body_slices(original, &original_paragraphs, &edited_original)?;
+    let mut original_slices =
+        unedited_body_slices(original, &original_paragraphs, &edited_original)?;
     let mut saved_slices = unedited_body_slices(saved, &saved_paragraphs, &edited_saved)?;
     if original_slices
         .iter()

@@ -707,7 +707,10 @@ fn can_replay_field_run(field: &ComplexField) -> bool {
     let field_char = |element: &docx_parse::XmlElement, kind| {
         element.name == "w:fldChar" && element.attribute(Some("w"), "fldCharType") == Some(kind)
     };
-    if !content.next().is_some_and(|child| field_char(child, "begin")) {
+    if !content
+        .next()
+        .is_some_and(|child| field_char(child, "begin"))
+    {
         return false;
     }
     let mut ended = false;
@@ -738,7 +741,11 @@ fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
         return None;
     }
     let serialized = js_number(target);
-    if !serialized.trim_start_matches('-').bytes().all(|byte| byte.is_ascii_digit()) {
+    if !serialized
+        .trim_start_matches('-')
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     *id = target;

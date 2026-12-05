@@ -461,7 +461,9 @@ fn refuses_bold_on_retained_footnote_reference() {
 
 #[test]
 fn refuses_fractional_footnote_id() {
-    let doc = open(&notes_package(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#));
+    let doc = open(&notes_package(
+        r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
+    ));
     retarget_footnote(&doc, 2.5);
 
     assert!(matches!(
@@ -503,7 +505,8 @@ fn refuses_removing_a_source_comment() {
 #[test]
 fn refuses_created_story() {
     let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
-    doc.create_story("hf:new", "Header", "Normal", "left").unwrap();
+    doc.create_story("hf:new", "Header", "Normal", "left")
+        .unwrap();
 
     assert!(matches!(
         doc.save_docx(),
@@ -587,7 +590,10 @@ fn refuses_shading_edit_to_existing_paragraph_properties() {
 
 #[test]
 fn body_edit_with_single_quoted_header_duplicate_override_same_as_base() {
-    let header = format!(r#"<w:hdr {NS}>{}</w:hdr>"#, paragraph("10000002", &run("Header")));
+    let header = format!(
+        r#"<w:hdr {NS}>{}</w:hdr>"#,
+        paragraph("10000002", &run("Header"))
+    );
     let body = format!(
         r#"{}<w:sectPr><w:headerReference xmlns:r="{OFFICE_RELS}" r:id="rId0" w:type="default"/></w:sectPr>"#,
         paragraph("10000001", &run("Body"))
@@ -598,7 +604,10 @@ fn body_edit_with_single_quoted_header_duplicate_override_same_as_base() {
     let source = replace_part(
         &source,
         path,
-        types.replace(r#"PartName="/word/header1.xml""#, "PartName='/word/header1.xml'"),
+        types.replace(
+            r#"PartName="/word/header1.xml""#,
+            "PartName='/word/header1.xml'",
+        ),
     );
     let doc = open(&source);
     doc.insert_text(
@@ -675,13 +684,20 @@ fn refuses_stamp_on_unsupported_core_roots() {
             format!(r#"<coreProperties xmlns="{CORE_NS}"></coreProperties>"#),
             &author,
         ),
-        (format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}"/>"#), &author),
         (
-            format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:xsi="{XSI_NS}"></cp:coreProperties>"#),
+            format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}"/>"#),
+            &author,
+        ),
+        (
+            format!(
+                r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:xsi="{XSI_NS}"></cp:coreProperties>"#
+            ),
             &date,
         ),
         (
-            format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:dcterms="{DCTERMS_NS}"></cp:coreProperties>"#),
+            format!(
+                r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:dcterms="{DCTERMS_NS}"></cp:coreProperties>"#
+            ),
             &date,
         ),
     ] {

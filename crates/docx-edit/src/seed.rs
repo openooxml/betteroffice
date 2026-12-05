@@ -545,7 +545,11 @@ impl SourceMetadata {
         field_payload: Option<&BTreeMap<String, Any>>,
         attributes: &BTreeMap<String, Any>,
     ) -> Option<(usize, Option<usize>)> {
-        let slot = self.structure.body_inline_slots.get(paragraph)?.get(&offset)?;
+        let slot = self
+            .structure
+            .body_inline_slots
+            .get(paragraph)?
+            .get(&offset)?;
         (slot.field_payload.as_ref() == field_payload && slot.attributes == *attributes)
             .then_some((slot.node, slot.run_item))
     }
