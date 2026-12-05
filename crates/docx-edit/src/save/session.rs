@@ -19,7 +19,7 @@ use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
     SplicedPart,
 };
-use crate::projection::{ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput};
+use crate::projection::{ProjectionError, ProjectionFamily, ProjectionOutput};
 use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
@@ -264,7 +264,7 @@ impl EditingDoc {
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document(&ProjectionInput::default())?;
+        let output = self.project_document_for_native_save()?;
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {

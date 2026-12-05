@@ -211,7 +211,6 @@ fn delete_bookmark_start_keeps_collapsed() {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn retarget_footnote_keeps_run_properties() {
     let doc = open(&notes_package(
         r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
@@ -252,7 +251,6 @@ fn retarget_footnote_keeps_run_properties() {
 }
 
 #[test]
-#[ignore = "pending fix"]
 fn delete_first_adjacent_footnote_reference() {
     let doc = open(&notes_package(concat!(
         r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
@@ -264,6 +262,25 @@ fn delete_first_adjacent_footnote_reference() {
     let xml = document_xml(&doc.save_docx().unwrap().bytes);
     assert_eq!(xml.matches("<w:footnoteReference").count(), 1, "{xml}");
     assert!(xml.contains(r#"<w:footnoteReference w:id="2""#), "{xml}");
+}
+
+#[test]
+fn delete_first_adjacent_field() {
+    let fields = concat!(
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        r#"<w:fldSimple w:instr="NUMPAGES"><w:r><w:t>2</w:t></w:r></w:fldSimple>"#,
+    );
+    let doc = open(&package(&paragraph("10000001", fields), false, &[]));
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 1))
+        .unwrap();
+
+    let saved = match doc.save_docx() {
+        Err(SessionSaveError::Unsupported(_)) => return,
+        result => result.unwrap(),
+    };
+    let xml = document_xml(&saved.bytes);
+    assert_eq!(xml.matches("<w:fldSimple").count(), 1, "{xml}");
+    assert!(xml.contains(r#"w:instr="NUMPAGES""#), "{xml}");
 }
 
 #[test]
