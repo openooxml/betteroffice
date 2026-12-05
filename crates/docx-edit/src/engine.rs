@@ -6589,6 +6589,21 @@ impl NotePassPlacer {
         if !note_pass_prefix_matches(retained.input.as_ref()?, input, dirty) {
             return None;
         }
+        let mut ids = HashSet::with_capacity(input.measured.len());
+        if input
+            .measured
+            .iter()
+            .filter_map(|measured| measured.block.block_id())
+            .any(|id| {
+                let key = match id {
+                    BlockId::Str(id) => (Some(id.as_str()), 0),
+                    BlockId::Num(id) => (None, if *id == 0.0 { 0 } else { id.to_bits() }),
+                };
+                !ids.insert(key)
+            })
+        {
+            return None;
+        }
         Some(docx_layout::place::layout_document_incremental_ranges(
             input,
             &mut pass.layout,

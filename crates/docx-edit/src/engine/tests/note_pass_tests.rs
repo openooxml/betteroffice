@@ -326,6 +326,63 @@ fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
 }
 
 #[test]
+fn note_pass_does_not_resume_with_duplicate_block_ids() {
+    let mut initial = super::note_area_layout_request();
+    let template = initial["measured"][0].clone();
+    let paragraph = |id: &str, start: u32, note: Option<u32>| {
+        let mut measured = template.clone();
+        let block = &mut measured["block"];
+        block["id"] = json!(id);
+        block["pmStart"] = json!(start);
+        block["pmEnd"] = json!(start + 2);
+        let run = &mut block["runs"][0];
+        run["pmStart"] = json!(start + 1);
+        run["pmEnd"] = json!(start + 2);
+        run["footnoteRefId"] = json!(note);
+        measured
+    };
+    let page_break = |id: &str| {
+        json!({"block": {"kind": "pageBreak", "id": id}, "measure": {"kind": "pageBreak"}})
+    };
+    initial["measured"] = json!([
+        paragraph("p1", 0, None),
+        page_break("break1"),
+        paragraph("p2", 10, None),
+        page_break("p3"),
+        paragraph("p3", 30, Some(7)),
+    ]);
+    let mut edited = initial.clone();
+    edited["measured"][0]["block"]["runs"][0]["text"] = json!("y");
+    edited["measured"][4] = paragraph("p3", 40, Some(7));
+    let (initial, edited) = (initial.to_string(), edited.to_string());
+
+    let engine = EngineSession::new(95112);
+    engine
+        .layout_document_with_regions_retained(&initial)
+        .unwrap();
+    assert!(engine.pagination.borrow().note_passes.is_some());
+    engine
+        .layout_document_with_regions_after_edit(&edited, None)
+        .unwrap();
+
+    let full_note_passes = EngineSession::new(95113);
+    full_note_passes
+        .layout_document_with_regions_retained(&initial)
+        .unwrap();
+    full_note_passes.pagination.borrow_mut().note_passes = None;
+    full_note_passes
+        .layout_document_with_regions_after_edit(&edited, None)
+        .unwrap();
+    let full_pages = page_reservations(&full_note_passes);
+    assert_eq!(full_pages.len(), 3);
+    assert!(full_pages[2].0.is_some_and(|height| height > 0.0));
+    assert_eq!(
+        engine.retained_layout_json().unwrap(),
+        full_note_passes.retained_layout_json().unwrap()
+    );
+}
+
+#[test]
 fn note_pass_does_not_resume_after_inline_chart_position_shift() {
     let mut initial: serde_json::Value =
         serde_json::from_str(&shifted_note_layout_request(0, None)).unwrap();
