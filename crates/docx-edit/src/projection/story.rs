@@ -3,9 +3,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{InlineNode, Run, RunContent};
+use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::s9::S9DocumentBodyWire;
+use docx_parse::serializer::xml_writer::js_number;
+use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
 
@@ -392,6 +394,17 @@ fn finish_paragraph(
     if let Some(source) = source {
         carry_side_markers(story, &mut content, &source.content);
     }
+    if context.native_save
+        && story.id == "body"
+        && source.is_some()
+        && matches!(attrs.get("_originalFormatting"), Some(Any::Map(_)))
+        && let Some(kind) = context
+            .source_metadata
+            .zip(source_key)
+            .and_then(|(metadata, key)| metadata.changed_body_paragraph_property(key, attrs))
+    {
+        story.defer_here(ProjectionFamily::Fields, kind);
+    }
     let formatting = properties
         .map(|properties| {
             paragraph::formatting(context, story.id, &story.state, properties, source)
@@ -569,7 +582,15 @@ fn lower_items(
                         let family = hook.family();
                         story.defer_here(family, kind);
                         let source = source.zip(source_key).and_then(|(source, key)| {
-                            native_inline(context, story, source, key, kind, payload)
+                            native_inline(
+                                context,
+                                story,
+                                source,
+                                key,
+                                kind,
+                                payload,
+                                &item.attributes,
+                            )
                         });
                         if source.is_none() {
                             story.defer_here(family, &unsourced(kind));
@@ -612,6 +633,7 @@ fn native_inline(
     key: &str,
     kind: &str,
     payload: &Attrs,
+    attributes: &Attrs,
 ) -> Option<ParagraphContent> {
     let metadata = context.source_metadata?;
     let (clock, len) = metadata.seed_identity(story.id)?;
@@ -626,8 +648,12 @@ fn native_inline(
     if id.client != origin.client || origin.clock >= clock || seed_offset >= len {
         return None;
     }
-    let (node, child) =
-        metadata.body_inline_slot(key, seed_offset, (kind == "field").then_some(payload))?;
+    let (node, child) = metadata.body_inline_slot(
+        key,
+        seed_offset,
+        (kind == "field").then_some(payload),
+        attributes,
+    )?;
     let source = source.content.get(node)?;
     match (source, child) {
         (ParagraphContent::Inline(InlineNode::Run(run)), Some(child)) => {
@@ -653,15 +679,45 @@ fn native_inline(
         }
         (ParagraphContent::Inline(InlineNode::ComplexField(field)), None)
             if attr_string(payload, "fieldKind") == Some("complex")
-                && attr_string(payload, "instruction") == Some(field.instruction.as_str()) =>
+                && attr_string(payload, "instruction") == Some(field.instruction.as_str())
+                && can_replay_field_run(field) =>
         {
-            let mut field = field.clone();
-            field.source_run_xml = None;
-            field.source_run_digest = None;
-            Some(ParagraphContent::Inline(InlineNode::ComplexField(field)))
+            Some(source.clone())
         }
         _ => None,
     }
+}
+
+fn can_replay_field_run(field: &ComplexField) -> bool {
+    let Some(xml) = &field.source_run_xml else {
+        return true;
+    };
+    if field.source_run_digest.as_deref() != Some(field_run_digest(field).as_str()) {
+        return false;
+    }
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let Ok(document) = parse_xml(xml.as_bytes(), "word/document.xml", &mut budget) else {
+        return false;
+    };
+    let Some(run) = document.root() else {
+        return false;
+    };
+    let mut content = run.child_elements().filter(|child| child.name != "w:rPr");
+    let field_char = |element: &docx_parse::XmlElement, kind| {
+        element.name == "w:fldChar" && element.attribute(Some("w"), "fldCharType") == Some(kind)
+    };
+    if !content.next().is_some_and(|child| field_char(child, "begin")) {
+        return false;
+    }
+    let mut ended = false;
+    for child in content {
+        if ended || field_char(child, "begin") {
+            return false;
+        }
+        ended = field_char(child, "end");
+    }
+    ended
 }
 
 fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
@@ -678,7 +734,11 @@ fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
         _ => return None,
     };
     let target = crate::bridge::any_number(payload.get(key)?)?;
-    if payload.len() != 1 || !target.is_finite() {
+    if payload.len() != 1 || target.fract() != 0.0 {
+        return None;
+    }
+    let serialized = js_number(target);
+    if !serialized.trim_start_matches('-').bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     *id = target;

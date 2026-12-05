@@ -4319,6 +4319,18 @@ impl EditingDoc {
             })
     }
 
+    pub(crate) fn first_unseeded_story(&self) -> Option<String> {
+        let source = self.source_index()?;
+        let seeded = source.seed_states();
+        let txn = self.doc.transact();
+        let stories = txn.get_map(crate::STORIES)?;
+        crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id)
+            .filter(|id| !seeded.contains_key(*id))
+            .min()
+            .map(str::to_owned)
+    }
+
     #[doc(hidden)]
     pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
         self.paragraph_save_plan_with_local_provenance(true, &mut 0)

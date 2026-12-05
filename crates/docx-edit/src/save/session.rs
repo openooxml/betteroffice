@@ -15,8 +15,10 @@ use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire};
 use ooxml_opc::RetainedPackage;
+use yrs::{Map, ReadTxn, Transact};
 
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
 use crate::identity::{
@@ -29,6 +31,10 @@ use crate::{EditingDoc, SegmentContent};
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
 const CORE_PROPERTIES_PART: &str = "docProps/core.xml";
+const CORE_PROPERTIES_NS: &str =
+    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const STORY_DEFERRALS_KEPT: [&str; 3] = ["sectionRanges", "rawBlock", "bookmarks"];
 const RETAINED_SOURCE_KINDS: [&str; 4] = ["field", "tab", "break", "noteRef"];
 
@@ -268,6 +274,13 @@ impl EditingDoc {
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
+        if let Some(kind) = self.first_unseeded_story() {
+            return Err(Unsupported::Story {
+                family: ProjectionFamily::StoriesAux,
+                kind,
+            }
+            .into());
+        }
         let (output, source_model) = self.project_document_for_native_save()?;
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
@@ -322,7 +335,8 @@ impl EditingDoc {
         let (bytes, report) = {
             let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             if stamping {
-                core_properties_index(&original_parts)?;
+                let core = &original_parts[core_properties_index(&original_parts)?].1;
+                core_stamp_source(core, options)?;
             }
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?
@@ -331,6 +345,12 @@ impl EditingDoc {
             .map_err(SessionSaveError::Write)?
             .into_iter()
             .collect();
+        if stamping {
+            let core = saved_parts
+                .get(CORE_PROPERTIES_PART)
+                .ok_or(Unsupported::PackageMetadata)?;
+            verify_core_stamp(core, options)?;
+        }
         let original =
             RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
         let mut preserved = None;
@@ -368,12 +388,24 @@ impl EditingDoc {
     }
 
     fn refuse_session_state(&self) -> Result<(), Unsupported> {
-        if self
-            .list_comments()
-            .map_or(true, |comments| !comments.is_empty())
+        let source = self.source_metadata();
+        let txn = self.doc.transact();
+        if txn
+            .get_map(crate::COMMENTS)
+            .is_some_and(|comments| comments.len(&txn) != 0)
+            || source
+                .as_ref()
+                .is_some_and(|source| !source.read().seeded_comments.is_empty())
         {
             return Err(Unsupported::Comments);
         }
+        if !source.as_ref().map_or_else(
+            || txn.get_map(crate::RAW_INLINES).is_none_or(|marks| marks.len(&txn) == 0),
+            |source| source.raw_marks_match(&txn),
+        ) {
+            return Err(Unsupported::PackageMetadata);
+        }
+        drop(txn);
         if self.section_margins_json() != "{}" {
             return Err(Unsupported::Sections);
         }
@@ -413,16 +445,88 @@ fn core_properties_index(parts: &[(String, Vec<u8>)]) -> Result<usize, Unsupport
         .ok_or(Unsupported::PackageMetadata)
 }
 
+fn parse_core_properties(core: &[u8]) -> Result<XmlDocument, Unsupported> {
+    let limits = ParseLimits::default();
+    let document = parse_xml(core, CORE_PROPERTIES_PART, &mut ParseBudget::new(&limits))
+        .map_err(|_| Unsupported::PackageMetadata)?;
+    if document.roots.len() != 1 {
+        return Err(Unsupported::PackageMetadata);
+    }
+    Ok(document)
+}
+
+fn core_stamp_source<'a>(
+    core: &'a [u8],
+    options: &SessionSaveOptions,
+) -> Result<&'a str, Unsupported> {
+    let xml = std::str::from_utf8(core).map_err(|_| Unsupported::PackageMetadata)?;
+    let document = parse_core_properties(core)?;
+    let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    let closing = "</cp:coreProperties>";
+    if root.name != "cp:coreProperties"
+        || root.attribute_any(&["xmlns:cp"]) != Some(CORE_PROPERTIES_NS)
+        || !element_span(xml, &[]).is_some_and(|span| xml[span].ends_with(closing))
+        || xml.matches(closing).count() != 1
+        || (options.update_modified_date
+            && (root.attribute_any(&["xmlns:dcterms"]) != Some(DCTERMS_NS)
+                || root.attribute_any(&["xmlns:xsi"]) != Some(XSI_NS)))
+    {
+        return Err(Unsupported::PackageMetadata);
+    }
+    for (name, local, requested) in [
+        ("dcterms:modified", "modified", options.update_modified_date),
+        (
+            "cp:lastModifiedBy",
+            "lastModifiedBy",
+            options.modified_by.is_some(),
+        ),
+    ] {
+        if requested {
+            let direct = root.children_by_local_name(local).count();
+            if direct > 1 || xml.matches(&format!("<{name}")).count() != direct {
+                return Err(Unsupported::PackageMetadata);
+            }
+        }
+    }
+    Ok(xml)
+}
+
+fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Unsupported> {
+    let document = parse_core_properties(core)?;
+    let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    for (name, value) in [
+        (
+            "dcterms:modified",
+            options.update_modified_date.then_some(options.now.as_str()),
+        ),
+        ("cp:lastModifiedBy", options.modified_by.as_deref()),
+    ] {
+        let Some(value) = value else { continue };
+        let mut children = root.child_elements().filter(|child| child.name == name);
+        if !children.next().is_some_and(|child| {
+            child.child_elements().next().is_none()
+                && child.text_content() == value
+                && (name != "dcterms:modified"
+                    || child.attribute_any(&["xsi:type"]) == Some("dcterms:W3CDTF"))
+        }) || children.next().is_some()
+        {
+            return Err(Unsupported::PackageMetadata);
+        }
+    }
+    Ok(())
+}
+
 fn save_stamp(source: &[u8], options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
     let mut parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
     let core_index = core_properties_index(&parts)?;
     let core = &mut parts[core_index].1;
     let updated = update_core_properties(
-        &String::from_utf8_lossy(core),
+        core_stamp_source(core, options)?,
         options.update_modified_date,
         options.modified_by.as_deref(),
         &options.now,
     );
+    verify_core_stamp(updated.as_bytes(), options)?;
     let mut report = SessionSaveReport::default();
     let bytes = if updated.as_bytes() == core.as_slice() {
         source.to_vec()

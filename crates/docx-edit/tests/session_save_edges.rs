@@ -4,10 +4,13 @@ use std::sync::Arc;
 use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx};
+use docx_edit::{
+    EditCtx, EditingDoc, FormatPolicy, ListKind, ParaAttrDelta, ParaSelector, Position, RawOp,
+    SimpleFormat, StoryRange, TabStop, seed_from_docx,
+};
 use serde_json::Value;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Assoc, Map, Out, ReadTxn, Text, TextRef, Transact};
 
 const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
@@ -23,6 +26,9 @@ const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordpr
 const DOCUMENT: &str = "word/document.xml";
 const CORE: &str = "docProps/core.xml";
 const COMMENTS: &str = "word/comments.xml";
+const CORE_NS: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 fn paragraph(id: &str, content: &str) -> String {
     format!(r#"<w:p w14:paraId="{id}">{content}</w:p>"#)
@@ -97,6 +103,12 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
 
 fn document_xml(bytes: &[u8]) -> String {
     String::from_utf8(parts(bytes).remove(DOCUMENT).unwrap()).unwrap()
+}
+
+fn replace_part(source: &[u8], part: &str, xml: String) -> Vec<u8> {
+    let mut parts = parts(source);
+    *parts.get_mut(part).unwrap() = xml.into_bytes();
+    ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
 }
 
 fn remove_first_body_paragraph(doc: &EditingDoc) {
@@ -243,20 +255,10 @@ fn split_final_table_cell() {
     let paragraphs: Value = serde_json::from_str(&session.paragraphs(cell).unwrap()).unwrap();
     assert_eq!(paragraphs.as_array().unwrap().len(), 2);
 
-    let saved = match session.save_docx(&SessionSaveOptions::default()) {
-        Err(SessionSaveError::Unsupported(_)) => return,
-        result => result.unwrap(),
-    };
-    let xml = document_xml(&saved.bytes);
-    let (cell, _) = xml.split_once("</w:tc>").expect("missing table cell");
-    let (_, cell) = cell.split_once("<w:tc").expect("missing table cell");
-    let paragraph_count = cell
-        .split('<')
-        .filter_map(|tag| tag.strip_prefix("w:p"))
-        .filter(|tail| tail.starts_with([' ', '\t', '\r', '\n', '>', '/']))
-        .count();
-    assert_eq!(paragraph_count, 2, "{xml}");
-    assert_eq!(cell.matches("Cell text").count(), 1, "{xml}");
+    assert!(matches!(
+        session.save_docx(&SessionSaveOptions::default()),
+        Err(SessionSaveError::Unsupported(Unsupported::NestedParagraph))
+    ));
 }
 
 #[test]
@@ -266,13 +268,10 @@ fn delete_equation_keeps_entity() {
     let doc = open(&package(&format!("{equation}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    let saved = match doc.save_docx() {
-        Err(SessionSaveError::Unsupported(_)) => return,
-        result => result.unwrap(),
-    };
-    let xml = document_xml(&saved.bytes);
-    assert!(!xml.contains("<m:oMath"), "{xml}");
-    assert!(xml.contains("<w:t>&#x41;</w:t>"), "{xml}");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
+    ));
 }
 
 #[test]
@@ -305,14 +304,10 @@ fn delete_bookmark_start_keeps_untouched(content: &str) {
     let doc = open(&package(&format!("{first}{second}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    let saved = match doc.save_docx() {
-        Err(SessionSaveError::Unsupported(_)) => return,
-        result => result.unwrap(),
-    };
-    let xml = document_xml(&saved.bytes);
-    assert!(!xml.contains("Removed"), "{xml}");
-    assert!(xml.contains("Bookmark end"), "{xml}");
-    assert!(xml.contains(&untouched), "{xml}");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
+    ));
 }
 
 #[test]
@@ -320,24 +315,7 @@ fn retarget_footnote_keeps_run_properties() {
     let doc = open(&notes_package(
         r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
     ));
-    {
-        let mut txn = doc.yrs_doc().transact_mut();
-        let body: TextRef = txn
-            .get_map("stories")
-            .and_then(|stories| stories.get(&txn, "body"))
-            .unwrap()
-            .cast()
-            .unwrap();
-        let reference = body
-            .diff(&txn, YChange::identity)
-            .into_iter()
-            .find_map(|chunk| match chunk.insert {
-                Out::YMap(map) if map.get(&txn, "footnoteRefId").is_some() => Some(map),
-                _ => None,
-            })
-            .expect("seeded footnote reference");
-        reference.insert(&mut txn, "footnoteRefId", Any::Number(2.0));
-    }
+    retarget_footnote(&doc, 2.0);
 
     let xml = document_xml(&doc.save_docx().unwrap().bytes);
     assert_eq!(xml.matches("<w:footnoteReference").count(), 1, "{xml}");
@@ -353,6 +331,25 @@ fn retarget_footnote_keeps_run_properties() {
         reference_run.contains(r#"<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#),
         "{xml}"
     );
+}
+
+fn retarget_footnote(doc: &EditingDoc, target: f64) {
+    let mut txn = doc.yrs_doc().transact_mut();
+    let body: TextRef = txn
+        .get_map("stories")
+        .and_then(|stories| stories.get(&txn, "body"))
+        .unwrap()
+        .cast()
+        .unwrap();
+    let reference = body
+        .diff(&txn, YChange::identity)
+        .into_iter()
+        .find_map(|chunk| match chunk.insert {
+            Out::YMap(map) if map.get(&txn, "footnoteRefId").is_some() => Some(map),
+            _ => None,
+        })
+        .expect("seeded footnote reference");
+    reference.insert(&mut txn, "footnoteRefId", Any::Number(target));
 }
 
 #[test]
@@ -379,13 +376,244 @@ fn delete_first_adjacent_field() {
     doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 1))
         .unwrap();
 
-    let saved = match doc.save_docx() {
-        Err(SessionSaveError::Unsupported(_)) => return,
-        result => result.unwrap(),
-    };
-    let xml = document_xml(&saved.bytes);
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
     assert_eq!(xml.matches("<w:fldSimple").count(), 1, "{xml}");
     assert!(xml.contains(r#"w:instr="NUMPAGES""#), "{xml}");
+}
+
+#[test]
+fn insert_at_single_run_field_edge_never_drops_the_result() {
+    let page = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText>"#,
+        r#"<w:fldChar w:fldCharType="separate"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let index = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>XE "Entry"</w:instrText>"#,
+        r#"<w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    for (field, separators) in [(page, 1), (index, 0)] {
+        let body = paragraph("10000001", &format!("{}{field}", run("Page ")));
+        let doc = open(&package(&body, false, &[]));
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 5),
+            "number ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+
+        let saved = match doc.save_docx() {
+            Ok(saved) => saved,
+            Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) => {
+                assert_eq!(part, "word/document.xml");
+                continue;
+            }
+            Err(error) => panic!("{error:?}"),
+        };
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(field), "{xml}");
+        assert!(xml.contains("number "), "{xml}");
+        assert_eq!(
+            xml.matches(r#"w:fldCharType="separate""#).count(),
+            separators,
+            "{xml}"
+        );
+    }
+}
+
+#[test]
+fn refuses_bold_on_simple_field() {
+    let field = r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
+    let doc = open(&package(&paragraph("10000001", field), false, &[]));
+    doc.toggle_format(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, 1),
+        SimpleFormat::Bold,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields, kind, paragraph: 0,
+        })) if kind == "unsourcedField"
+    ));
+}
+
+#[test]
+fn refuses_bold_on_retained_footnote_reference() {
+    let doc = open(&notes_package(concat!(
+        r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
+        r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#,
+    )));
+    let ctx = EditCtx::local("", "");
+    let range = StoryRange::new("body", 0, 1);
+    doc.delete_range(&ctx, range.clone()).unwrap();
+    doc.toggle_format(&ctx, range, SimpleFormat::Bold).unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields, kind, paragraph: 0,
+        })) if kind == "unsourcedNoteRef"
+    ));
+}
+
+#[test]
+fn refuses_fractional_footnote_id() {
+    let doc = open(&notes_package(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#));
+    retarget_footnote(&doc, 2.5);
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields, kind, paragraph: 0,
+        })) if kind == "unsourcedNoteRef"
+    ));
+}
+
+#[test]
+fn refuses_removing_a_source_comment() {
+    let comments = format!(
+        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
+        paragraph("10000011", &run("Source comment")),
+    );
+    let body = paragraph(
+        "10000001",
+        r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
+    );
+    let doc = open(&package(
+        &body,
+        false,
+        &[("comments.xml", "comments", &comments)],
+    ));
+    doc.apply_raw_ops(
+        "body",
+        vec![RawOp::RemoveComment { id: "1".to_owned() }],
+        &EditCtx::local("", ""),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Comments))
+    ));
+}
+
+#[test]
+fn refuses_created_story() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    doc.create_story("hf:new", "Header", "Normal", "left").unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Story { family: ProjectionFamily::StoriesAux, kind }))
+            if kind == "hf:new"
+    ));
+}
+
+#[test]
+fn refuses_authored_raw_mark() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    doc.apply_raw_ops(
+        "body",
+        vec![RawOp::SetRawMark {
+            id: "body#0".to_owned(),
+            at: 1,
+            assoc: Assoc::After,
+            ordinal: 0,
+            xml: r#"<w:proofErr w:type="spellStart"/>"#.to_owned(),
+        }],
+        &EditCtx::local("", ""),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
+    ));
+}
+
+#[test]
+fn refuses_adding_tab_stop_to_existing_paragraph_properties() {
+    let body = paragraph(
+        "10000001",
+        "<w:pPr><w:keepNext/></w:pPr><w:r><w:t>Body</w:t></w:r>",
+    );
+    let doc = open(&package(&body, false, &[]));
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    doc.add_tab_stop(
+        &EditCtx::local("", ""),
+        &ParaSelector::One(key),
+        &TabStop {
+            pos: 720.0,
+            alignment: "left".to_owned(),
+            leader: None,
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields, kind, paragraph: 0,
+        })) if kind == "tabs"
+    ));
+}
+
+#[test]
+fn refuses_shading_edit_to_existing_paragraph_properties() {
+    let body = paragraph(
+        "10000001",
+        "<w:pPr><w:keepNext/></w:pPr><w:r><w:t>Body</w:t></w:r>",
+    );
+    let doc = open(&package(&body, false, &[]));
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    let mut delta = ParaAttrDelta::default();
+    delta.other.insert(
+        "shading".to_owned(),
+        Some(Any::from_json(r#"{"fill":"FFFF00"}"#).unwrap()),
+    );
+    doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
+        .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields, kind, paragraph: 0,
+        })) if kind == "shading"
+    ));
+}
+
+#[test]
+fn body_edit_with_single_quoted_header_duplicate_override_same_as_base() {
+    let header = format!(r#"<w:hdr {NS}>{}</w:hdr>"#, paragraph("10000002", &run("Header")));
+    let body = format!(
+        r#"{}<w:sectPr><w:headerReference xmlns:r="{OFFICE_RELS}" r:id="rId0" w:type="default"/></w:sectPr>"#,
+        paragraph("10000001", &run("Body"))
+    );
+    let source = package(&body, false, &[("header1.xml", "header", &header)]);
+    let path = "[Content_Types].xml";
+    let types = String::from_utf8(parts(&source).remove(path).unwrap()).unwrap();
+    let source = replace_part(
+        &source,
+        path,
+        types.replace(r#"PartName="/word/header1.xml""#, "PartName='/word/header1.xml'"),
+    );
+    let doc = open(&source);
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+
+    let saved = parts(&doc.save_docx().unwrap().bytes);
+    let types = std::str::from_utf8(&saved[path]).unwrap();
+    assert!(types.contains("PartName='/word/header1.xml'"), "{types}");
+    assert!(types.contains(r#"PartName="/word/header1.xml""#), "{types}");
+    assert_eq!(saved["word/header1.xml"], header.as_bytes());
 }
 
 #[test]
@@ -402,14 +630,10 @@ fn delete_paragraph_keeps_section_break() {
     ));
     remove_first_body_paragraph(&doc);
 
-    let saved = match doc.save_docx() {
-        Err(SessionSaveError::Unsupported(_)) => return,
-        result => result.unwrap(),
-    };
-    let xml = document_xml(&saved.bytes);
-    assert!(!xml.contains("Removed section text"), "{xml}");
-    assert!(xml.contains("Second section text"), "{xml}");
-    assert_eq!(xml.matches("<w:sectPr").count(), 2, "{xml}");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Sections))
+    ));
 }
 
 #[test]
@@ -420,6 +644,100 @@ fn stamp_without_core_properties() {
         doc.save_docx_with_options(&stamp_options()),
         Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
     ));
+}
+
+#[test]
+fn edited_stamp_without_core_properties() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    assert!(matches!(
+        doc.save_docx_with_options(&stamp_options()),
+        Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
+    ));
+}
+
+#[test]
+fn refuses_stamp_on_unsupported_core_roots() {
+    let source = package(&paragraph("10000001", &run("Body")), true, &[]);
+    let date = SessionSaveOptions {
+        update_modified_date: true,
+        ..SessionSaveOptions::default()
+    };
+    let author = stamp_options();
+    for (core, options) in [
+        (
+            format!(r#"<coreProperties xmlns="{CORE_NS}"></coreProperties>"#),
+            &author,
+        ),
+        (format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}"/>"#), &author),
+        (
+            format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:xsi="{XSI_NS}"></cp:coreProperties>"#),
+            &date,
+        ),
+        (
+            format!(r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:dcterms="{DCTERMS_NS}"></cp:coreProperties>"#),
+            &date,
+        ),
+    ] {
+        let doc = open(&replace_part(&source, CORE, core));
+        for edited in [false, true] {
+            if edited {
+                doc.insert_text(
+                    &EditCtx::local("", ""),
+                    Position::new("body", 0),
+                    "Edited ",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            assert!(matches!(
+                doc.save_docx_with_options(options),
+                Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
+            ));
+        }
+    }
+}
+
+#[test]
+fn refuses_duplicate_modified_by_stamp() {
+    let source = package(&paragraph("10000001", &run("Body")), true, &[]);
+    let core = format!(
+        r#"<cp:coreProperties xmlns:cp="{CORE_NS}"><cp:lastModifiedBy/></cp:coreProperties>"#,
+    );
+    let doc = open(&replace_part(&source, CORE, core));
+    assert!(matches!(
+        doc.save_docx_with_options(&stamp_options()),
+        Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
+    ));
+}
+
+#[test]
+fn stamps_modified_date_without_body_edits() {
+    let source = package(&paragraph("10000001", &run("Body")), true, &[]);
+    let core = format!(
+        r#"<cp:coreProperties xmlns:cp="{CORE_NS}" xmlns:dcterms="{DCTERMS_NS}" xmlns:xsi="{XSI_NS}"><cp:lastModifiedBy>Original</cp:lastModifiedBy></cp:coreProperties>"#,
+    );
+    let source = replace_part(&source, CORE, core);
+    let options = SessionSaveOptions {
+        now: "2026-01-02T03:04:05.006Z".to_owned(),
+        update_modified_date: true,
+        ..SessionSaveOptions::default()
+    };
+    let saved = open(&source).save_docx_with_options(&options).unwrap();
+    assert_eq!(saved.report.changed_parts, [CORE]);
+    let after = parts(&saved.bytes);
+    assert_eq!(after[DOCUMENT], parts(&source)[DOCUMENT]);
+    let core = std::str::from_utf8(&after[CORE]).unwrap();
+    assert!(
+        core.contains(r#"<dcterms:modified xsi:type="dcterms:W3CDTF">2026-01-02T03:04:05.006Z</dcterms:modified>"#),
+        "{core}"
+    );
 }
 
 #[test]
