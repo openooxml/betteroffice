@@ -586,9 +586,7 @@ test('runs can continue a list or use an explicit numbered style', async () => {
     expect(item(explicit, text).list).toEqual({ level: 0 });
     expect(item(reopened, text).list).toEqual({ level: 0 });
     const pilcrow = (source: DocxAgentDocument) => source.session.paragraphs('body').find(entry => entry.text === text)!.properties;
-    const { numPrFromStyle, ...inserted } = pilcrow(explicit);
-    expect(numPrFromStyle).toEqual(inserted.numPr);
-    expect(pilcrow(reopened)).toEqual(inserted);
+    expect(pilcrow(reopened)).toEqual(pilcrow(explicit));
     const paragraph = blocks(saved).find(block => textOf(block) === text)!;
     expect(paragraph).toContain('<w:pStyle w:val="ListNumber"/>');
     expect(paragraph).not.toMatch(/<w:(numPr|ind|jc|pageBreakBefore|bidi)\b/);

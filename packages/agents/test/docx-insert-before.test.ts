@@ -403,9 +403,7 @@ async function expectStyleNumbered(doc: DocxAgentDocument, texts: string[], styl
     expect(pPr).toContain(`<w:pStyle w:val="${style}"/>`);
     expect(item(reopened, text).list).toEqual({ level: 0 });
     const pilcrow = (source: DocxAgentDocument) => source.session.paragraphs('body').find(entry => entry.text === text)!.properties;
-    const { numPrFromStyle, ...inserted } = pilcrow(doc);
-    expect(numPrFromStyle).toEqual(inserted.numPr);
-    expect(pilcrow(reopened)).toEqual(inserted);
+    expect(pilcrow(reopened)).toEqual(pilcrow(doc));
   }
 }
 

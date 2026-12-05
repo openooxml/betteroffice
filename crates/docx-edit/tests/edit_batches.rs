@@ -1961,7 +1961,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
     let head = p("00000001", &r("head"));
     let tail = p("00000002", &r("tail"));
     let bytes = numbered_style_package(&format!("{head}{tail}"), &styles);
-    let segments = |doc: &EditingDoc, inserted: bool| {
+    let segments = |doc: &EditingDoc| {
         let paragraph = doc.paragraphs("body").unwrap().remove(1);
         assert_eq!(paragraph.text, "entry");
         let mut segments = doc
@@ -1971,13 +1971,6 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
         for segment in &mut segments {
             if let SegmentContent::Pilcrow(mark) = &mut segment.content {
                 mark.para_id.clear();
-                let style_numbering = mark.values.remove("numPrFromStyle");
-                if inserted {
-                    assert_eq!(style_numbering.as_ref(), mark.values.get("numPr"));
-                    assert!(style_numbering.is_some());
-                } else {
-                    assert!(style_numbering.is_none());
-                }
             }
         }
         segments
@@ -2013,8 +2006,8 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
                 vec![new_paragraph("entry", Some(style))],
             )],
         );
-        let inserted = segments(&doc, true);
-        assert_eq!(inserted, segments(&seeded, false), "{style}: seed");
+        let inserted = segments(&doc);
+        assert_eq!(inserted, segments(&seeded), "{style}: seed");
         assert_eq!(
             doc.paragraphs("body").unwrap()[1].properties.get("listNumFmt"),
             Some(&Any::from(list_format)),
@@ -2075,7 +2068,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
                 );
             }
             assert_eq!(
-                segments(&open_package(&saved), false),
+                segments(&open_package(&saved)),
                 inserted,
                 "{style}: {path}"
             );
@@ -2170,6 +2163,39 @@ fn save_numbered_insertion(doc: &EditingDoc, bytes: &[u8]) -> [(&'static str, Ve
     )
     .unwrap();
     [("whole body", whole), ("splice", spliced)]
+}
+
+#[test]
+fn paragraph_splice_preserves_existing_style_and_direct_numbering_bytes() {
+    let inherited = styled("00000001", "ListNumber", &r("Inherited"));
+    let direct = styled("00000002", "ListNumber", &r("Direct")).replace(
+        "</w:pPr>",
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>"#,
+    );
+    let anchor = p("00000003", &r("Anchor"));
+    let bytes = numbered_style_package(&format!("{inherited}{direct}{anchor}"), "");
+    for style in [None, Some("ListNumber")] {
+        let doc = open_package(&bytes);
+        apply(
+            &doc,
+            &UndoSession::new(),
+            vec![insert_paragraphs(
+                "00000003",
+                TargetEdge::End,
+                vec![new_paragraph("Inserted", style)],
+            )],
+        );
+
+        let [_, (_, spliced)] = save_numbered_insertion(&doc, &bytes);
+        let (_, xml) = ooxml_opc::unzip_parts(&spliced)
+            .unwrap()
+            .into_iter()
+            .find(|(part, _)| part == "word/document.xml")
+            .unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(&format!("{inherited}{direct}")), "{style:?}: {xml}");
+        assert!(xml.contains(">Inserted</w:t>"), "{style:?}: {xml}");
+    }
 }
 
 fn numbered_refusal(doc: &EditingDoc, step: EditStep, message: &str) {
@@ -3850,6 +3876,32 @@ fn budgets_return_limit_exceeded() {
         ),
         EditFailureCode::LimitExceeded
     );
+}
+
+#[test]
+fn numbered_insert_batch_validates_all_steps_against_the_operation_limit() {
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
+    let doc = open_package(&bytes);
+    let before = doc.encode_state_as_update_v1();
+    let steps: Vec<_> = (0..129)
+        .map(|_| {
+            insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph("Entry", Some("ListNumber"))],
+            )
+        })
+        .collect();
+
+    let validated = doc
+        .validate_edits(&request(&doc, steps.clone()))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(validated.failure.code, EditFailureCode::LimitExceeded);
+    assert_eq!(validated.failure.message, "a batch holds at most 128 steps");
+    assert_eq!(validated.failure.step_index, None);
+    assert_eq!(refuse(&doc, &UndoSession::new(), steps), validated);
+    assert_eq!(doc.encode_state_as_update_v1(), before);
 }
 
 /// Applies a peer's second edit without its first, so `doc` holds an update it cannot integrate.

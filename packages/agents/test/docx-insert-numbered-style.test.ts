@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { applyListToggle, yrsToDocument } from '@betteroffice/docx/yrs';
 import JSZip from 'jszip';
 import { openDocx, type DocumentToolError, type DocxAgentDocument } from '../src';
+import { insertParagraphsWithAnchorFormat } from '../src/docx-edits';
 import { editFixture } from './fixture';
 
 const NUMBERING = '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
@@ -17,7 +18,7 @@ const LIST_STYLES =
   '<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/>' +
   '<w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>';
 
-async function listFixture(numbering: string | null = NUMBERING) {
+async function listFixture(numbering: string | null = NUMBERING, listStyles = LIST_STYLES) {
   const zip = await JSZip.loadAsync(await editFixture());
   if (numbering) {
     const types = await zip.file('[Content_Types].xml')!.async('string');
@@ -30,7 +31,7 @@ async function listFixture(numbering: string | null = NUMBERING) {
   }
   const styles = (await zip.file('word/styles.xml')!.async('string'))
     .replace(/<w:rFonts[^>]*\/>/, '')
-    .replace('</w:styles>', `${LIST_STYLES}</w:styles>`);
+    .replace('</w:styles>', `${listStyles}</w:styles>`);
   zip.file('word/styles.xml', styles);
   return { bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), styles };
 }
@@ -90,9 +91,7 @@ test('insert_paragraphs with numbered styles adds bullet and numbered list items
   const reopened = await open(bytes);
   for (const text of ['First bullet', 'Second bullet', 'First step', 'Second step']) {
     expect(item(reopened, text).list).toEqual({ level: 0 });
-    const { numPrFromStyle, ...inserted } = pilcrow(doc, text);
-    expect(numPrFromStyle).toEqual(inserted.numPr);
-    expect(pilcrow(reopened, text)).toEqual(inserted);
+    expect(pilcrow(reopened, text)).toEqual(pilcrow(doc, text));
   }
   expect(reopened.read(item(reopened, 'First bullet').ref).style).toBe('ListBullet');
   expect(pilcrow(reopened, 'Second bullet')).toMatchObject({ numPr: { numId: 1 }, listIsBullet: true });
@@ -100,14 +99,130 @@ test('insert_paragraphs with numbered styles adds bullet and numbered list items
   expect(item(reopened, 'Obsolete remark.').list).toBeUndefined();
 }, 30_000);
 
+function collidingNumberingFixture() {
+  return listFixture(
+    NUMBERING.replace('<w:num w:numId="1"><w:abstractNumId w:val="1"/>', '<w:num w:numId="1"><w:abstractNumId w:val="2"/>'),
+    LIST_STYLES.replace('<w:numPr><w:numId w:val="1"/>', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>'),
+  );
+}
+
+test('TS save keeps bullets after toggling an inserted decimal list with the same numId and ilvl', async () => {
+  const doc = await open((await collidingNumberingFixture()).bytes);
+  const text = 'Inserted list item';
+  await doc.edit({ version: doc.list().version, edits: [{
+    op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style: 'ListBullet' }],
+  }] });
+  const { paraId } = doc.session.paragraphs('body').find(paragraph => paragraph.text === text)!;
+  const point = { paraId, offset: 0 };
+  expect(pilcrow(doc, text)).toMatchObject({ numPr: { numId: 1, ilvl: 0 }, listNumFmt: 'decimal' });
+  applyListToggle(doc.session, { story: 'body', start: point, end: point }, 'bullet');
+  expect(pilcrow(doc, text)).toMatchObject({ numPr: { numId: 1, ilvl: 0 }, listDef: { numId: 1 }, listIsBullet: true });
+
+  const reopened = await open(await doc.export());
+  expect(pilcrow(reopened, text)).toMatchObject({ listIsBullet: true, listNumFmt: 'bullet' });
+}, 30_000);
+
+test('inserted numbered style keeps defaultTextFormatting after saving a proofing-language edit', async () => {
+  const styles = proofingListStyles();
+  const doc = await open((await listFixture(NUMBERING, styles)).bytes);
+  const text = 'Inserted proofing item';
+  await doc.edit({ version: doc.list().version, edits: [
+    { op: 'set_language', style: 'ListBullet', lang: 'de-DE' },
+    { op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style: 'ListBullet' }] },
+  ] });
+  const live = pilcrow(doc, text).defaultTextFormatting;
+  const bytes = await doc.export();
+  const zip = await JSZip.loadAsync(bytes);
+  expect(await zip.file('word/styles.xml')!.async('string')).toContain('<w:lang w:val="de-DE"/>');
+  const reopened = await open(bytes);
+  const reseeded = pilcrow(reopened, text).defaultTextFormatting;
+  expect(reseeded).toMatchObject({ language: { latin: 'de-DE' } });
+  expect(reseeded).toEqual(live);
+}, 30_000);
+
+const PROOFING_RUN_PROPERTIES = '<w:rPr><w:lang w:val="en-US"/></w:rPr>';
+
+function proofingListStyles() {
+  return LIST_STYLES.replace('</w:pPr></w:style>', `</w:pPr>${PROOFING_RUN_PROPERTIES}</w:style>`);
+}
+
+async function expectProofingLanguageRoundTrip(doc: DocxAgentDocument, text: string, style: string) {
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_language', style, lang: 'de-DE' }] });
+  const live = pilcrow(doc, text).defaultTextFormatting;
+  const bytes = await doc.export();
+  const zip = await JSZip.loadAsync(bytes);
+  expect(await zip.file('word/styles.xml')!.async('string')).toContain('<w:lang w:val="de-DE"/>');
+  const reopened = await open(bytes);
+  const reseeded = pilcrow(reopened, text).defaultTextFormatting;
+  expect(reseeded).toMatchObject({ language: { latin: 'de-DE' } });
+  expect(reseeded).toEqual(live);
+}
+
+test('S3 control existing numbered-style paragraph keeps defaultTextFormatting', async () => {
+  const zip = await JSZip.loadAsync((await listFixture(NUMBERING, proofingListStyles())).bytes);
+  const text = 'Existing proofing item';
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const paragraph = `<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:body>', `<w:body>${paragraph}`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array' }));
+  await expectProofingLanguageRoundTrip(doc, text, 'ListBullet');
+}, 30_000);
+
+test('S3 control inserted plain-style paragraph keeps defaultTextFormatting', async () => {
+  const style = 'PlainProofing';
+  const styles = `${proofingListStyles()}<w:style w:type="paragraph" w:styleId="${style}"><w:basedOn w:val="Normal"/>${PROOFING_RUN_PROPERTIES}</w:style>`;
+  const doc = await open((await listFixture(NUMBERING, styles)).bytes);
+  const text = 'Inserted plain proofing item';
+  await doc.edit({ version: doc.list().version, edits: [{
+    op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style }],
+  }] });
+  await expectProofingLanguageRoundTrip(doc, text, style);
+}, 30_000);
+
+test('TS save preserves existing style and direct numbering bytes', async () => {
+  const zip = await JSZip.loadAsync((await listFixture()).bytes);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const inherited = '<w:p w14:paraId="00000001"><w:pPr><w:pStyle w:val="ListNumber"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>';
+  const direct = '<w:p w14:paraId="00000002"><w:pPr><w:pStyle w:val="ListNumber"/><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Direct</w:t></w:r></w:p>';
+  zip.file('word/document.xml', xml
+    .replace('<w:document ', '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ')
+    .replace('<w:body>', `<w:body>${inherited}${direct}`));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  for (const style of [undefined, 'ListNumber']) {
+    const doc = await open(bytes);
+    await doc.edit({ version: doc.list().version, edits: [{
+      op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text: 'Inserted', style }],
+    }] });
+
+    const saved = await JSZip.loadAsync(await doc.export());
+    const savedXml = await saved.file('word/document.xml')!.async('string');
+    expect(byText(savedXml, 'Inherited')).toBe(inherited);
+    expect(byText(savedXml, 'Direct')).toBe(direct);
+    expect(byText(savedXml, 'Inserted')).toBeDefined();
+  }
+}, 30_000);
+
+test('numbered anchor-format insert validates the full operation before refusing the style', async () => {
+  const doc = await open((await listFixture()).bytes);
+  const { paraId } = doc.session.paragraphs('body').find(paragraph => paragraph.text === 'Obsolete remark.')!;
+  const paragraphs = [{ text: 'Numbered', styleId: 'ListNumber' }, ...Array.from({ length: 1024 }, () => ({ text: 'Plain' }))];
+  const version = doc.session.version();
+  let error: unknown;
+  try {
+    insertParagraphsWithAnchorFormat(doc.session, { story: 'body', paraId }, paragraphs);
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toMatchObject({ code: 'LIMIT_EXCEEDED', message: 'a batch inserts at most 1024 paragraphs' });
+  expect(doc.session.version()).toBe(version);
+}, 30_000);
+
 async function styleNumberedAnchor() {
-  const source = await listFixture();
+  const source = await collidingNumberingFixture();
   const zip = await JSZip.loadAsync(source.bytes);
   const xml = await zip.file('word/document.xml')!.async('string');
   const anchor = byText(xml, 'Obsolete remark.');
   zip.file('word/document.xml', xml.replace(anchor, anchor.replace('<w:p>', '<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr>')));
-  zip.file('word/numbering.xml', NUMBERING.replace('<w:num w:numId="1"><w:abstractNumId w:val="1"/>', '<w:num w:numId="1"><w:abstractNumId w:val="2"/>'));
-  zip.file('word/styles.xml', source.styles.replace('<w:numPr><w:numId w:val="1"/>', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>'));
   return open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
 }
 
