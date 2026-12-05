@@ -150,7 +150,7 @@ api.oraclePage = async (index: number) => {
         `canvas[data-page-index="${index}"]`
       );
       if (!canvas?.width || !canvas?.height) return null;
-      const extent = capturePageExtent(captureProfile, index, canvas.width, canvas.height, true);
+      const extent = capturePageExtent(captureProfile, index, canvas.width, canvas.height);
       const output = document.createElement('canvas');
       output.width = extent.output.width_px;
       output.height = extent.output.height_px;
@@ -169,14 +169,7 @@ api.oraclePage = async (index: number) => {
     sleep,
     now: () => Date.now(),
   });
-  // local captures keep a page whose size differs from Word's page at that index
-  pageExtents[index] = capturePageExtent(
-    captureProfile,
-    index,
-    frame.width,
-    frame.height,
-    maxPages !== undefined
-  );
+  pageExtents[index] = capturePageExtent(captureProfile, index, frame.width, frame.height);
   return frame.value;
 };
 api.oracleCaptureMetadata = () => ({
