@@ -3,8 +3,8 @@ mod common;
 use std::sync::Arc;
 
 use betteroffice_docx::{
-    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, EditingDoc, Error,
-    ParagraphContent, ParseLimits, StoryRange, get_paragraph_text,
+    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditOperation, EditRequest,
+    EditingDoc, Error, ParagraphContent, ParseLimits, StoryRange, get_paragraph_text,
 };
 use serde_json::{Value, json};
 
@@ -272,9 +272,17 @@ fn mf04_section_blocks_match_the_reopened_document() {
     });
     let mut document = Document::open(&source).unwrap();
     append(&mut document);
+    let BlockContent::Paragraph(before) = &document.body().content[0] else {
+        unreachable!();
+    };
+    let before = Arc::clone(before);
     document
         .replace_paragraph_text("1A000050", "Edited")
         .unwrap();
+    let BlockContent::Paragraph(after) = &document.body().content[0] else {
+        unreachable!();
+    };
+    assert!(Arc::ptr_eq(&before, after));
     let xml = parts_of(&document.save().unwrap())
         .into_iter()
         .find_map(|(name, bytes)| (name == "word/document.xml").then_some(bytes))
@@ -480,6 +488,27 @@ fn mf10_suggesting_replacement_uses_the_requested_client_id() {
 }
 
 #[test]
+fn mf11_batch_refuses_text_over_the_utf16_budget() {
+    let source = package(PRIMARY);
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let mut batch = append_request(&document);
+    let EditOperation::InsertText { text, .. } = &mut batch.steps[0].operation else {
+        unreachable!();
+    };
+    *text = "😀".repeat((1 << 19) + 1);
+    let validation = document.validate_edits(&batch).unwrap().unwrap_err();
+    assert_eq!(validation.version, version);
+    assert_eq!(validation.failure.code, EditFailureCode::LimitExceeded);
+    assert_eq!(
+        document.apply_edits(&batch).unwrap().unwrap_err(),
+        validation
+    );
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
 fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     let original = EditingDoc::new(1);
     original
@@ -503,4 +532,9 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     let result = different.restore_checkpoint(&checkpoint);
     assert!(result.is_err(), "{result:?}");
     assert_eq!(different.paragraphs("body").unwrap()[0].text, "B");
+
+    let same = EditingDoc::new(1);
+    same.create_story("body", "A", "Normal", "left").unwrap();
+    same.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(same.paragraphs("body").unwrap()[0].text, "A!");
 }

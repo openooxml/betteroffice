@@ -384,14 +384,15 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    let text_box = self.has_text_box_paragraph(id);
-                    if context.suggesting.is_some() && text_box {
-                        return Err(Error::SuggestingEditUnsupported);
+                    if let Some(receipt) =
+                        self.replace_text_box_paragraph(id, text, client_id, context)?
+                    {
+                        return Ok(receipt);
                     }
-                    if session && !text_box {
+                    if session {
                         return self.replace_in_session(locator, label, text, client_id, context);
                     }
-                    return self.replace_text_box_paragraph(id, text, client_id, context);
+                    return Err(Error::ParagraphNotFound(id.to_owned()));
                 }
                 (Ok(_), _) if session => {
                     return self.replace_in_session(locator, label, text, client_id, context);

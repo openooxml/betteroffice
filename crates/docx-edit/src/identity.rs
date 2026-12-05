@@ -22,6 +22,7 @@ mod unit_matches;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -42,8 +43,8 @@ use yrs::{
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
 use crate::{
-    EditCtx, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId, map_string,
-    pilcrows, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
+    map_string, pilcrows, story_ref,
 };
 
 /// Pilcrow key: a Word paragraph ID the session allocated.
@@ -2554,13 +2555,26 @@ pub(crate) struct SeenIds {
 }
 
 impl EditingDoc {
-    /// What this replica has seen, if it read its identities yet.
-    pub(crate) fn seen_ids(&self) -> Option<SeenIds> {
-        self.seen_cell()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(Seen::reserved)
+    pub(crate) fn checkpoint_seen_ids(&self, budget: usize) -> EditResult<Option<SeenIds>> {
+        let seen = self.seen.lock().unwrap();
+        let Some(seen) = seen.as_ref() else {
+            return Ok(None);
+        };
+        let entries = seen
+            .ids
+            .len()
+            .saturating_mul(size_of::<u32>())
+            .saturating_add(seen.keys.len().saturating_mul(size_of::<String>()));
+        let bytes = seen
+            .keys
+            .iter()
+            .fold(entries, |bytes, key| bytes.saturating_add(key.len()));
+        if bytes > budget {
+            return Err(EditError::InvalidUpdate(format!(
+                "checkpoint identities exceed {budget} bytes"
+            )));
+        }
+        Ok(Some(seen.reserved()))
     }
 
     /// Reserves another replica's seen identities here too.

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,8 +33,8 @@ pub(super) fn version_nonce(seed: &str) -> u64 {
 
 /// An edit run on the editing session.
 #[cfg_attr(test, derive(Clone))]
-enum SessionOp {
-    Batch(EditRequest),
+enum SessionOp<'a> {
+    Batch(Cow<'a, EditRequest>),
     Accept(ChangeTarget),
     Reject(ChangeTarget),
     Replace {
@@ -54,11 +55,31 @@ struct Replica {
 }
 
 impl Replica {
-    fn request(&self, request: &EditRequest) -> EditRequest {
+    fn request(
+        &self,
+        request: &EditRequest,
+    ) -> Result<std::result::Result<EditRequest, EditRefusal>> {
+        let version = self.doc.version();
+        // The editor checks the batch budget before it checks the version or reads its targets.
+        let probe;
+        let validator = if request.expect_version == version {
+            probe = EditingDoc::new(1);
+            if request.expect_version == probe.version() {
+                return Err(EditError::InvalidUpdate("batch version collision".to_owned()).into());
+            }
+            &probe
+        } else {
+            &self.doc
+        };
+        if let Err(refusal) = validator.validate_edits(request)?
+            && refusal.failure.code != EditFailureCode::StaleVersion
+        {
+            return Ok(Err(refusal));
+        }
         let mut request = request.clone();
-        request.expect_version = self.doc.version();
+        request.expect_version = version;
         if self.aliases.is_empty() {
-            return request;
+            return Ok(Ok(request));
         }
         let translate = |story: &str, id: &mut String| {
             if let Some(key) = self
@@ -102,21 +123,17 @@ impl Replica {
                 _ => {}
             }
         }
-        request
+        Ok(Ok(request))
     }
 
-    fn run(&self, op: &SessionOp) -> Result<Outcome> {
+    fn run(&self, op: &SessionOp<'_>) -> Result<Outcome> {
         #[cfg(test)]
         tests::count_run();
         Ok(match op {
-            SessionOp::Batch(request) => {
-                let request = self.request(request);
-                match self.doc.apply_edits(&request, &self.undo)? {
-                    Ok(application) if application.applied => Outcome::Applied(application),
-                    Ok(application) => Outcome::Unchanged(application),
-                    Err(refusal) => Outcome::Refused(refusal),
-                }
-            }
+            SessionOp::Batch(request) => match self.request(request)? {
+                Ok(request) => self.apply_batch(&request)?,
+                Err(refusal) => Outcome::Refused(refusal),
+            },
             SessionOp::Accept(target) => {
                 Outcome::Resolved(self.doc.accept_change(&resolve_context(), target)?)
             }
@@ -133,6 +150,14 @@ impl Replica {
                     .ok_or_else(|| Error::ParagraphNotFound(key.clone()))?;
                 Outcome::Resolved(self.doc.replace_range(context, range, text)?)
             }
+        })
+    }
+
+    fn apply_batch(&self, request: &EditRequest) -> Result<Outcome> {
+        Ok(match self.doc.apply_edits(request, &self.undo)? {
+            Ok(application) if application.applied => Outcome::Applied(application),
+            Ok(application) => Outcome::Unchanged(application),
+            Err(refusal) => Outcome::Refused(refusal),
         })
     }
 }
@@ -172,19 +197,22 @@ impl Document {
         }
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica(1)?;
-            let session_request = replica.request(request);
+            let session_request = match replica.request(request)? {
+                Ok(request) => request,
+                Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
+            };
             let mut validation = match replica.doc.validate_edits(&session_request)? {
                 Ok(validation) => validation,
                 Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
             };
             validation.base_version = self.version();
             if validation.would_apply {
-                if let Outcome::Refused(refusal) =
-                    replica.run(&SessionOp::Batch(request.clone()))?
-                {
+                if let Outcome::Refused(refusal) = replica.apply_batch(&session_request)? {
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
-                self.prepare_session_save(&replica.doc)?;
+                if self.prepare_session_save(&replica.doc)?.is_some() {
+                    replica.doc.checkpoint(&replica.base)?;
+                }
             }
             Ok(Ok(validation))
         })
@@ -201,7 +229,7 @@ impl Document {
             return Ok(Err(refusal));
         }
         let base_version = self.version();
-        match self.commit(1, |_, _| Ok(SessionOp::Batch(request.clone())))? {
+        match self.commit(1, |_, _| Ok(SessionOp::Batch(Cow::Borrowed(request))))? {
             Outcome::Applied(mut application) => {
                 application.base_version = base_version;
                 application.version = self.version();
@@ -230,7 +258,7 @@ impl Document {
     fn resolve(
         &mut self,
         client_id: u64,
-        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp>,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'static>>,
     ) -> Result<Receipt> {
         match self.commit(client_id, op)? {
             Outcome::Resolved(receipt) => Ok(receipt),
@@ -296,10 +324,10 @@ impl Document {
 
     /// Runs the op `op` builds on the session of the current state and adopts the result only
     /// when it changed the session and the session save can write it.
-    fn commit(
+    fn commit<'a>(
         &mut self,
         client_id: u64,
-        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp>,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'a>>,
     ) -> Result<Outcome> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica(client_id)?;
@@ -334,6 +362,7 @@ impl Document {
             }
             self.session_plan = request.paragraph_ids;
             self.session_checkpoint = Some(checkpoint);
+            self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
             Ok(outcome)
@@ -682,6 +711,7 @@ impl SessionTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::cell::Cell;
 
     use docx_edit::{
@@ -739,13 +769,13 @@ mod tests {
         .unwrap()
     }
 
-    fn batch(steps: Value) -> SessionOp {
+    fn batch(steps: Value) -> SessionOp<'static> {
         let request = json!({ "expectVersion": "", "steps": steps });
-        SessionOp::Batch(
+        SessionOp::Batch(Cow::Owned(
             EditRequest::from_json(&request.to_string())
                 .unwrap()
                 .unwrap(),
-        )
+        ))
     }
 
     fn paragraph(para_id: &str) -> Value {
@@ -798,7 +828,7 @@ mod tests {
         }])) else {
             unreachable!();
         };
-        request.expect_version = version.clone();
+        request.to_mut().expect_version = version.clone();
         for result in [
             document.validate_edits(&request).map(|_| ()),
             document.apply_edits(&request).map(|_| ()),
@@ -814,7 +844,7 @@ mod tests {
     }
 
     /// Step `step` of a cycle of edits, built from what the session reported for earlier steps.
-    fn step(step: usize, outcomes: &[Outcome]) -> SessionOp {
+    fn step(step: usize, outcomes: &[Outcome]) -> SessionOp<'static> {
         let back = |back: usize| application(&outcomes[outcomes.len() - back]);
         let inserted = |at: usize| back(at).receipts[0].new_paragraphs[0].para_id.clone();
         let revision = |at: usize| back(at).receipts[0].revision_ids[0].clone();
@@ -890,6 +920,7 @@ mod tests {
             assert_eq!(reported(&actual), reported(&expected), "step {index}");
             outcomes.push(actual);
         }
+        assert!(document.session_edits.is_empty());
 
         let restored = document.replica(1).unwrap();
         assert_eq!(

@@ -1024,6 +1024,7 @@ pub struct EditingDoc {
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
+    checkpoint_base: Mutex<Option<checkpoint::CheckpointBase>>,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
     saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, u64>)>>,
     direct_batches: AtomicBool,
@@ -1172,6 +1173,7 @@ impl EditingDoc {
             package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
+            checkpoint_base: Mutex::default(),
             checkpoint_ids: Mutex::default(),
             saved_revision_ids: Mutex::default(),
             direct_batches: AtomicBool::new(false),
@@ -2607,7 +2609,10 @@ impl EditingDoc {
     }
 
     pub fn encode_state_vector_v1(&self) -> Vec<u8> {
-        self.doc.transact().state_vector().encode_v1()
+        let txn = self.doc.transact();
+        let vector = txn.state_vector();
+        self.remember_checkpoint_base(&txn, &vector);
+        vector.encode_v1()
     }
 
     /// Whether yrs holds remote structs or deletions whose dependencies have not arrived.
@@ -2819,12 +2824,17 @@ impl EditingDoc {
 }
 
 pub(crate) fn decode_peer_update_v1(bytes: &[u8]) -> EditResult<Update> {
-    if bytes.len() > MAX_UPDATE_BYTES {
+    check_peer_update_size(bytes.len())?;
+    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+}
+
+fn check_peer_update_size(len: usize) -> EditResult<()> {
+    if len > MAX_UPDATE_BYTES {
         return Err(EditError::InvalidUpdate(format!(
             "update exceeds {MAX_UPDATE_BYTES} bytes"
         )));
     }
-    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+    Ok(())
 }
 
 /// The story `story_id`, or why it cannot be read or written: a cell that a table of a live
