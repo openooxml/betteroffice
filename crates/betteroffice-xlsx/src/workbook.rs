@@ -286,6 +286,13 @@ impl PreservedSheetState {
         }
     }
 
+    fn forget_grid_provenance(&mut self) {
+        self.axes.fill(None);
+        for cells in Arc::make_mut(&mut self.shared_string_cells) {
+            cells.clear();
+        }
+    }
+
     /// Carries each cell's shared-string provenance to the address the op moves
     /// it to; a cell inside a deleted span loses it with the cell.
     fn shift(&mut self, sheet: SheetId, op: &Op) {
@@ -1404,6 +1411,7 @@ impl Workbook {
         {
             return Err(Error::CollaborativeStructureChanged);
         }
+        let forget_grid_provenance = !frozen.same_generation(&structure);
         let mut model = candidate.materialize().map_err(authority_error)?;
         retain_array_formulas(&self.model, &mut model);
         self.ensure_shared_table_headers_unchanged(&model)?;
@@ -1420,8 +1428,12 @@ impl Workbook {
             options.now_serial,
             self.rand_seed,
         );
-        let derived_hidden_sizes =
-            self.prepare_alternate_replay(&mut model, &frozen.sheet_keys, &structure)?;
+        let derived_hidden_sizes = self.prepare_alternate_replay(
+            &mut model,
+            &frozen.sheet_keys,
+            &structure,
+            forget_grid_provenance,
+        )?;
         let mut calculation = calculation_result(&recalc);
         calculation.changed = changed_cells_between(&self.model, &model);
         self.authority = AuthoritySlot::built(candidate);
@@ -1431,6 +1443,9 @@ impl Workbook {
         }
         self.install_model(model)?;
         self.rebase_sheet_positions(&frozen.sheet_keys, &structure.sheet_keys);
+        if forget_grid_provenance {
+            self.preserved.forget_grid_provenance();
+        }
         self.invalidate_sheet_info();
         self.graph = Some(graph);
         self.mark_graph_current();
@@ -1714,7 +1729,7 @@ impl Workbook {
             self.rand_seed,
         );
         let derived_hidden_sizes =
-            self.prepare_alternate_replay(&mut model, &previous_keys, &new_structure)?;
+            self.prepare_alternate_replay(&mut model, &previous_keys, &new_structure, false)?;
         let mut calculation = calculation_result(&recalc);
         calculation.changed = changed_cells_between(&self.model, &model);
         self.authority
@@ -3578,7 +3593,7 @@ impl Workbook {
                 self.rand_seed,
             );
             derived_hidden_sizes =
-                self.prepare_alternate_replay(&mut restored, &previous_keys, &new_structure)?;
+                self.prepare_alternate_replay(&mut restored, &previous_keys, &new_structure, false)?;
             self.authority = AuthoritySlot::built(candidate);
             Some((graph, recalc))
         } else {
@@ -4943,11 +4958,15 @@ impl Workbook {
         model: &mut WorkbookModel,
         before: &[String],
         after: &WorkbookStructure,
+        forget_grid_provenance: bool,
     ) -> Result<bool> {
         if self.needs_alternate_preview() {
             self.preview_replica_hidden_sizes(model, after, None);
             let mut preserved = self.preserved.clone();
             preserved.rekey(before, &after.sheet_keys);
+            if forget_grid_provenance {
+                preserved.forget_grid_provenance();
+            }
             self.validate_alternate_preview(model, &preserved)?;
             return Ok(true);
         }

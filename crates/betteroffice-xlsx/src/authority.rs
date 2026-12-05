@@ -728,8 +728,12 @@ impl WorkbookStructure {
         self.allows_change(next)
     }
 
+    pub(super) fn same_generation(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
+
     fn allows_change(&self, next: &Self) -> bool {
-        self.generation == next.generation
+        self.same_generation(next)
             && !next.foreign_auto_filter
             && appended_tail_changed_alone(&self.sheet_keys, &next.sheet_keys)
             && next.sheet_keys.iter().enumerate().all(|(at, key)| {
