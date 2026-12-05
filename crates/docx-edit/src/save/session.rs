@@ -16,6 +16,7 @@ use docx_parse::serializer::{
     write_docx_s13_parts_with_report,
 };
 use docx_parse::{BlockContent, S9DocumentWire};
+use ooxml_opc::RetainedPackage;
 
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
 use crate::identity::{
@@ -287,13 +288,17 @@ impl EditingDoc {
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
-        let top_level = |key: &String| keys.iter().any(|body| body == key);
-        if !written.changed.iter().all(top_level)
+        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        if !written
+            .changed
+            .iter()
+            .all(|key| top_level.contains(key.as_str()))
             || (!written.removed.is_empty()
                 && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY)))
         {
             return Err(Unsupported::NestedParagraph.into());
         }
+        drop(top_level);
         let synthetic = synthetic_keys(&identities);
         let ProjectionOutput {
             document,
@@ -314,32 +319,47 @@ impl EditingDoc {
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
-        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        if stamping {
-            core_properties_index(&original_parts)?;
-        }
-        let (bytes, report) =
+        let (bytes, report) = {
+            let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            if stamping {
+                core_properties_index(&original_parts)?;
+            }
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let saved_parts: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(&bytes)
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+        };
+        let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
             .map_err(SessionSaveError::Write)?
             .into_iter()
             .collect();
-        let preserved = original_parts
-            .iter()
-            .find(|(part, _)| part == &body_part)
-            .zip(saved_parts.get(&body_part))
-            .and_then(|((_, original), saved)| {
-                keeps_body_source(original, saved, &written, &identities, &body_part)
-            });
+        let original =
+            RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
+        let mut preserved = None;
+        let mut changed_parts = BTreeSet::new();
+        for (position, (part, _)) in original.parts().enumerate() {
+            ooxml_opc::progress::pulse();
+            let Some(saved) = saved_parts.remove(part) else {
+                changed_parts.insert(part.to_owned());
+                continue;
+            };
+            let before = original
+                .read(position)
+                .or_else(|_| read_source_part(&source, part))
+                .map_err(SessionSaveError::Write)?;
+            if part == body_part {
+                preserved = keeps_body_source(&before, &saved, &written, &identities, &body_part);
+            }
+            if before != saved {
+                changed_parts.insert(part.to_owned());
+            }
+        }
         if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
             return Err(Unsupported::WholePart { part: body_part }.into());
         }
-        let changed_parts = changed_parts(&original_parts, &saved_parts);
+        changed_parts.extend(saved_parts.into_keys());
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
-                changed_parts,
+                changed_parts: changed_parts.into_iter().collect(),
                 kept_unchanged: report.kept_unchanged,
                 kept_paragraphs: report.kept_paragraphs,
                 structure_dropped: report.structure_dropped,
@@ -445,12 +465,16 @@ fn written_body_paragraphs(
             }
         });
     }
-    if let Some((part, _)) = plan.touched_parts.iter().find(|(part, _)| {
-        !plan
-            .spliced_parts
-            .iter()
-            .any(|spliced| &spliced.part == part)
-    }) {
+    let spliced: BTreeSet<&str> = plan
+        .spliced_parts
+        .iter()
+        .map(|part| part.part.as_str())
+        .collect();
+    if let Some((part, _)) = plan
+        .touched_parts
+        .iter()
+        .find(|(part, _)| !spliced.contains(part.as_str()))
+    {
         return Err(if part == body_part {
             Unsupported::WholePart { part: part.clone() }
         } else {
@@ -795,22 +819,11 @@ fn unedited_body_slices<'a>(
     Some(slices)
 }
 
-fn changed_parts(
-    original: &[(String, Vec<u8>)],
-    saved: &BTreeMap<String, Vec<u8>>,
-) -> Vec<String> {
-    let original: BTreeMap<&str, &[u8]> = original
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let names: BTreeSet<&str> = original
-        .keys()
-        .copied()
-        .chain(saved.keys().map(String::as_str))
-        .collect();
-    names
-        .into_iter()
-        .filter(|name| original.get(name).copied() != saved.get(*name).map(Vec::as_slice))
-        .map(str::to_owned)
-        .collect()
+fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
+    ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
+        name == part
+    })?
+    .pop()
+    .map(|(_, bytes)| bytes)
+    .ok_or_else(|| format!("source part {part} is missing"))
 }

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, StoryRange, seed_from_docx};
+use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx};
 use serde_json::Value;
 use yrs::types::text::YChange;
 use yrs::{Any, Map, Out, ReadTxn, Text, TextRef, Transact};
@@ -129,6 +130,101 @@ fn stamp_options() -> SessionSaveOptions {
         modified_by: Some("Ada".to_owned()),
         ..SessionSaveOptions::default()
     }
+}
+
+#[test]
+fn saves_an_edit_without_options() {
+    let source = package(&paragraph("10000001", &run("Body")), true, &[]);
+    let doc = open(&source);
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+
+    let saved = doc.save_docx().unwrap();
+    assert_eq!(saved.report.changed_parts, [DOCUMENT]);
+    let reopened = open(&saved.bytes);
+    assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "Edited Body");
+    assert_eq!(parts(&saved.bytes)[CORE], parts(&source)[CORE]);
+}
+
+#[test]
+fn refuses_save_without_source() {
+    assert!(matches!(
+        EditingDoc::new(7).save_docx(),
+        Err(SessionSaveError::NoSource)
+    ));
+}
+
+#[test]
+fn refuses_a_created_list_definition() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    let key = &doc.paragraphs("body").unwrap()[0].para_id;
+    doc.ensure_list_definition(&EditCtx::local("", ""), "body", key, ListKind::Bullet)
+        .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::CreatedLists))
+    ));
+}
+
+#[test]
+fn refuses_a_style_language_edit() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    assert!(
+        doc.set_style_language(&EditCtx::local("", ""), None, r#"{"lang":"fr-FR"}"#)
+            .unwrap()
+    );
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
+    ));
+}
+
+#[test]
+fn refuses_a_whole_body_write() {
+    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+    doc.insert_table(&EditCtx::local("", ""), Position::new("body", 0), 1, 1)
+        .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
+    ));
+}
+
+#[test]
+fn refuses_a_story_with_revision_ranges() {
+    let plain = paragraph("10000001", &run("Body"));
+    let tracked = paragraph(
+        "10000002",
+        concat!(
+            r#"<w:moveFromRangeStart w:id="1" w:name="move"/>"#,
+            "<w:r><w:t>Moved text</w:t></w:r>",
+            r#"<w:moveFromRangeEnd w:id="1"/>"#,
+        ),
+    );
+    let doc = open(&package(&format!("{plain}{tracked}"), false, &[]));
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Story {
+            family: ProjectionFamily::Markers,
+            kind,
+        })) if kind == "revisions"
+    ));
 }
 
 #[test]
