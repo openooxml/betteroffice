@@ -2,6 +2,7 @@ import type { ProjectionAllowance } from './projectionParity.allowlist';
 
 export const markers: readonly ProjectionAllowance[] = [
   { kind: 'field', path: 'deferred', reason: 'Comment references use retained source runs.' },
+  { kind: 'unsourcedCommentReference', path: 'deferred', reason: 'A comment reference with no source run is not written natively.' },
   { kind: 'commentRanges', path: 'deferred', reason: 'Comment ranges await native lowering.' },
   { kind: 'bookmarks', path: 'deferred', reason: 'Bookmarks await native lowering.' },
   { kind: 'ins', path: 'deferred', reason: 'Insertion marks await native lowering.' },
