@@ -4,7 +4,6 @@ use std::sync::Arc;
 use docx_edit::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
 };
-use docx_edit::save::session::SessionSaveError;
 use docx_edit::{
     EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx,
     seed_from_docx_with_generation_and_limits,
@@ -299,42 +298,40 @@ const READ1_NOTE_RELS: &str = concat!(
 );
 
 #[test]
-fn read1_n3_uses_the_opening_limits_in_one_story_budget() {
-    let text = "x".repeat(320);
+fn read1_n3_reserves_opened_story_ids_without_reading_other_targets() {
+    let text = "x".repeat(32_768);
     let bytes = package_with_parts(
         READ1_BODY,
         "",
         READ1_NOTE_RELS,
         &[
             (
-                "word/extra-notes.xml",
+                "word/footnotes.xml",
                 format!(
-                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:ins w:id="2" w:author="Source"><w:bookmarkStart w:id="8" w:name="reserved"/><w:r><w:t>Note</w:t></w:r><w:bookmarkEnd w:id="8"/></w:ins></w:p></w:footnote></w:footnotes>"#
                 ),
             ),
             (
-                "word/extra-endnotes.xml",
+                "word/extra-notes.xml",
                 format!(
-                    r#"<w:endnotes xmlns:w="{WORD}"><w:endnote w:id="1"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:endnote></w:endnotes>"#
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"#
                 ),
             ),
         ],
     );
     let doc = EditingDoc::new(41);
     let limits = docx_parse::ParseLimits {
-        max_xml_text_bytes: 512,
+        max_xml_text_bytes: 16_384,
         ..docx_parse::ParseLimits::default()
     };
     seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits).unwrap();
     suggest_insertion(&doc);
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Write(message)) if message.contains("xmlText") && message.contains("word/extra-endnotes.xml")
-    ));
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="9" w:author="Ada""#), "{xml}");
 }
 
 #[test]
-fn read1_n5_refuses_to_save_when_a_related_story_fails_to_parse() {
+fn read1_n5_allows_save_with_malformed_unread_note_target() {
     let doc = seeded_with_parts(
         READ1_BODY,
         "",
@@ -345,14 +342,12 @@ fn read1_n5_refuses_to_save_when_a_related_story_fails_to_parse() {
         )],
     );
     suggest_insertion(&doc);
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Write(message)) if message.contains("word/extra-notes.xml")
-    ));
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
 }
 
 #[test]
-fn read1_u1_reserves_ids_from_related_stories_only() {
+fn read1_u1_reserves_ids_from_opened_stories_only() {
     let doc = seeded_with_parts(
         READ1_BODY,
         "",
@@ -364,6 +359,10 @@ fn read1_u1_reserves_ids_from_related_stories_only() {
             ),
             (
                 "word/extra-notes.xml",
+                format!(r#"<w:ins xmlns:w="{WORD}" w:id="998"/>"#),
+            ),
+            (
+                "word/footnotes.xml",
                 format!(
                     r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:ins w:id="8" w:author="Source"><w:r><w:t>Note</w:t></w:r></w:ins></w:p></w:footnote></w:footnotes>"#
                 ),
@@ -373,6 +372,19 @@ fn read1_u1_reserves_ids_from_related_stories_only() {
     suggest_insertion(&doc);
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="9" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn suggested_insertion_saves_with_unresolvable_footnotes_target() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        "",
+        r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="../../footnotes.xml"/>"#,
+        &[],
+    );
+    suggest_insertion(&doc);
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
 }
 
 #[test]

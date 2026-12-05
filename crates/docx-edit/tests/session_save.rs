@@ -815,7 +815,10 @@ fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
             r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#,
         ),
         ("ins", "<w15:collapsed/>"),
-        ("ins", "<w:r><w15:collapsed/></w:r>"),
+        (
+            "del",
+            r#"<w:r><w:delInstrText xml:space="preserve"> PAGE </w:delInstrText></w:r>"#,
+        ),
     ] {
         let text_tag = if matches!(tag, "del" | "moveFrom") {
             "delText"
@@ -839,37 +842,52 @@ fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
 
 #[test]
 fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
-    let begin = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> QUOTE </w:instrText></w:r></w:p>"#;
     let end = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
-    let table = |paragraph| {
+    let table = |paragraph: &str| {
         format!(
             "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"
         )
     };
-    let control = |paragraph| {
+    let control = |paragraph: &str| {
         format!(
             "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent>{paragraph}</w:sdtContent></w:sdt>"
         )
     };
     let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
-    for (before, after) in [
-        (table(begin), control(end)),
-        (control(begin), table(end)),
-        (begin.to_owned(), String::new()),
-    ] {
-        for split in [false, true] {
-            let session = open(&package(&format!("{before}{plain}{after}")));
-            let id = key(&session, "body", "Plain");
-            if split {
-                session.split_paragraph("body", &id, 2, None, None).unwrap();
-            } else {
-                session
-                    .insert_text("body", &id, 2, "New", None, None)
-                    .unwrap();
+    for (space, expected_whole_part) in [("", true), (r#" xml:space="preserve""#, false)] {
+        let begin = format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText{space}> QUOTE </w:instrText></w:r></w:p>"#
+        );
+        for (before, after) in [
+            (table(&begin), control(end)),
+            (control(&begin), table(end)),
+            (begin.clone(), String::new()),
+        ] {
+            for split in [false, true] {
+                let session = open(&package(&format!("{before}{plain}{after}")));
+                let id = key(&session, "body", "Plain");
+                if split {
+                    session.split_paragraph("body", &id, 2, None, None).unwrap();
+                } else {
+                    session
+                        .insert_text("body", &id, 2, "New", None, None)
+                        .unwrap();
+                }
+                let refused = refusal(&session);
+                if expected_whole_part {
+                    assert_eq!(
+                        refused,
+                        Unsupported::WholePart {
+                            part: "word/document.xml".to_owned()
+                        }
+                    );
+                } else {
+                    assert!(
+                        matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
+                        "{refused:?} for {before}{plain}{after}, split: {split}"
+                    );
+                }
             }
-            assert!(
-                matches!(refusal(&session), Unsupported::Paragraph { ref kind, .. } if kind == "spanningField")
-            );
         }
     }
 }
@@ -892,7 +910,7 @@ fn read1_n2_refuses_removing_a_paragraph_with_an_unmatched_field_end() {
 }
 
 #[test]
-fn read1_u2_allows_edit_beside_an_aliased_source_wrapper() {
+fn read1_u2_aliased_prefix_document_is_refused_whole_part() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
         r#"<word:ins xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:id="11" w:author="Source">"#,
@@ -903,13 +921,93 @@ fn read1_u2_allows_edit_beside_an_aliased_source_wrapper() {
     session
         .insert_text("body", &id, 1, "New", None, None)
         .unwrap();
-    let saved = open(&save(&session).bytes);
-    assert!(
-        saved
-            .paragraphs("body")
-            .unwrap()
-            .contains("PNewlainTracked")
+    assert_eq!(
+        refusal(&session),
+        Unsupported::WholePart {
+            part: "word/document.xml".to_owned()
+        }
     );
+}
+
+#[test]
+fn typing_beside_a_formatted_source_insertion_keeps_its_formatting() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
+        r#"<w:ins w:id="11" w:author="Source"><w:r w:rsidR="0000ABCD"><w:rPr><w:b/></w:rPr><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+    )));
+    let id = key(&session, "body", "Plain");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    let insertion = xml
+        .split_once("<w:ins ")
+        .unwrap()
+        .1
+        .split_once("</w:ins>")
+        .unwrap()
+        .0;
+    assert!(xml.contains("PNewlain"), "{xml}");
+    assert!(
+        insertion.contains("<w:rPr>")
+            && insertion.contains("<w:b/>")
+            && insertion.contains("Tracked"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn removes_a_whole_paragraph_with_a_nonrewritable_source_insertion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )));
+    let tracked = key(&session, "body", "Tracked");
+    let last = key(&session, "body", "Last");
+    session
+        .delete_range("body", &tracked, 0, &last, 0, None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(!xml.contains("Tracked") && !xml.contains("<w:ins "), "{xml}");
+    assert!(xml.contains("First") && xml.contains("Last"), "{xml}");
+}
+
+#[test]
+fn typing_in_the_body_ignores_an_unclosed_text_box_field() {
+    let text_box = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Anchor</w:t></w:r><w:r>"#,
+        r#"<w:pict><v:shape style="width:72pt;height:36pt"><v:textbox><w:txbxContent>"#,
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p>"#,
+        r#"</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#,
+    );
+    let session = open(&package(&format!(
+        r#"{text_box}<w:p w14:paraId="1A000031"><w:r><w:t>Plain</w:t></w:r></w:p>"#
+    )));
+    let id = key(&session, "body", "Plain");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("PNewlain") && xml.contains(text_box), "{xml}");
+}
+
+#[test]
+fn suggested_insertion_saves_with_an_empty_header_part() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    source.get_mut("word/header1.xml").unwrap().clear();
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
+    assert!(parts(&saved.bytes)["word/header1.xml"].is_empty());
 }
 
 #[test]

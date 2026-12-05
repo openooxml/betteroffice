@@ -595,6 +595,10 @@ impl SourceIndex {
         self.bytes.clone()
     }
 
+    pub(crate) fn story_part_paths(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(SourcePart::path)
+    }
+
     fn part_xml(&self, part: &SourcePart) -> Option<String> {
         let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
         let position = package.parts().position(|(path, _)| path == part.path())?;

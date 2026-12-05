@@ -12,12 +12,12 @@ use docx_parse::inline::{
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedInline};
 use docx_parse::shape::{DrawingSceneNode, Shape};
 use docx_parse::table::Table;
-use docx_parse::xml::{ParseBudget, XmlElement};
+use docx_parse::xml::XmlElement;
 use serde_json::Value;
 
 mod collect;
 
-use super::session::SessionSaveError;
+use crate::identity::SourceIndex;
 use collect::collect;
 
 const MAX_ID: u32 = 1 << 31;
@@ -92,24 +92,14 @@ pub fn assign_session_revision_ids(
 pub(super) fn assign_projected_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
+    index: &SourceIndex,
     original_parts: &[(String, Vec<u8>)],
     document_part: &str,
-    document: &XmlElement,
-    budget: &mut ParseBudget<'_>,
-) -> Result<(), SessionSaveError> {
+    document: Option<&XmlElement>,
+) -> Result<(), RevisionIdsError> {
     let mut source = Collected::default();
-    source
-        .reserve_source_ids(
-            original_parts,
-            document_part,
-            document,
-            &request.relationship_entries,
-            budget,
-        )
-        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-    assign(request, session, None, &NO_VIEWS, Some(source), || {})
-        .map(|_| ())
-        .map_err(SessionSaveError::RevisionIds)
+    source.reserve_source_ids(index, original_parts, document_part, document);
+    assign(request, session, None, &NO_VIEWS, Some(source), || {}).map(|_| ())
 }
 
 #[doc(hidden)]

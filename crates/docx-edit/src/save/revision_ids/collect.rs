@@ -2,11 +2,9 @@ use std::collections::BTreeSet;
 
 use docx_parse::inline::PropertyChangeInfo;
 use docx_parse::paragraph::{CommentRange, RangeEnd, RangeStart, TrackedChangeInfo};
-use docx_parse::relationships::relationship_types::{
-    COMMENTS, ENDNOTES, FOOTER, FOOTNOTES, HEADER,
-};
 use docx_parse::xml::{ParseBudget, XmlElement};
-use docx_parse::{ParseError, Relationship, RelationshipTarget, resolve_relationship_target};
+
+use crate::identity::SourceIndex;
 
 use super::{
     BlockContent, Collected, MAX_ID, ModelKind, ParagraphContent, RunContent, SessionIds, Value,
@@ -322,39 +320,27 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
 impl Collected {
     pub(super) fn reserve_source_ids(
         &mut self,
+        index: &SourceIndex,
         parts: &[(String, Vec<u8>)],
         document_part: &str,
-        document: &XmlElement,
-        relationships: &[(String, Relationship)],
-        budget: &mut ParseBudget<'_>,
-    ) -> Result<(), ParseError> {
-        use crate::structured::source::NOTE_COMMENT_STORY_PARTS;
-
-        let mut stories: BTreeSet<_> = NOTE_COMMENT_STORY_PARTS.map(str::to_owned).into();
-        for (_, relationship) in relationships {
-            let kind = relationship.relationship_type.as_str();
-            let story = matches!(kind, HEADER | FOOTER | FOOTNOTES | ENDNOTES | COMMENTS)
-                || matches!(
-                    kind.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/"),
-                    Some("header" | "footer" | "footnotes" | "endnotes" | "comments")
-                );
-            if story
-                && let RelationshipTarget::Internal(path) =
-                    resolve_relationship_target(document_part, relationship)?
-            {
-                stories.insert(path.to_ascii_lowercase());
-            }
+        document: Option<&XmlElement>,
+    ) {
+        if let Some(document) = document {
+            self.reserve_part_ids(document);
         }
-        self.reserve_part_ids(document);
+        let stories: BTreeSet<_> = index.story_part_paths().collect();
         for (path, bytes) in parts {
-            if !path.eq_ignore_ascii_case(document_part)
-                && stories.contains(&path.to_ascii_lowercase())
+            if path != document_part
+                && stories.contains(path.as_str())
+                && let Ok(Some(root)) = super::super::parse_source_part(
+                    bytes,
+                    path,
+                    &mut ParseBudget::new(&index.parse_limits),
+                )
             {
-                let root = super::super::parse_source_part(bytes, path, budget)?;
                 self.reserve_part_ids(&root);
             }
         }
-        Ok(())
     }
 
     fn reserve_part_ids(&mut self, root: &XmlElement) {
