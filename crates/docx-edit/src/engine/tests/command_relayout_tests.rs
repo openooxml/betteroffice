@@ -1071,6 +1071,22 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
     assert_eq!(measured_table(), lowered_table);
 }
 
+#[test]
+fn table_negative_zero_check_visits_nested_style_values() {
+    let table = |width: f64| {
+        let mut table: docx_layout::types::TableBlock =
+            serde_json::from_value(json!({"id": "table", "rows": []})).unwrap();
+        table.style_cascade = Some(json!({"styles": [{"width": width}]}));
+        LayoutBlock::Table(table)
+    };
+    let negative = table(-0.0);
+    let positive = table(0.0);
+
+    assert!(!blocks_have_no_negative_zero(&negative, &positive));
+    assert!(!blocks_have_no_negative_zero(&positive, &negative));
+    assert!(blocks_have_no_negative_zero(&positive, &positive));
+}
+
 fn table_reuse_package(first_cell: &str) -> Vec<u8> {
     let table = |id: &str, content: &str| {
         format!(
