@@ -6056,9 +6056,9 @@ fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usi
     }
 
     fn position_is_safe(position: Option<f64>) -> bool {
-        const POSITION_LIMIT: f64 = (1_u64 << 53) as f64;
+        const POSITION_LIMIT: f64 = (1_u64 << 52) as f64;
         position.is_none_or(|value| {
-            value.is_finite() && value.fract() == 0.0 && value.abs() < POSITION_LIMIT
+            value.is_finite() && value.fract() == 0.0 && (0.0..POSITION_LIMIT).contains(&value)
         })
     }
 

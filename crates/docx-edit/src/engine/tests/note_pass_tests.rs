@@ -358,6 +358,33 @@ fn note_pass_does_not_resume_after_inline_chart_position_shift() {
 }
 
 #[test]
+fn note_pass_does_not_resume_after_negative_prefix_position_collision() {
+    let mut initial: serde_json::Value =
+        serde_json::from_str(&shifted_note_layout_request(0, None)).unwrap();
+    let prefix = &mut initial["measured"][0]["block"];
+    prefix["pmStart"] = json!(-9_007_199_254_740_991_i64);
+    prefix["pmEnd"] = json!(1);
+    prefix["runs"][0]["pmStart"] = json!(0);
+    prefix["runs"][0]["pmEnd"] = json!(1);
+    let mut edited = initial.clone();
+    edited["measured"][0]["block"]["pmEnd"] = json!(2);
+    edited["measured"][3]["block"]["runs"][0]["text"] = json!("y");
+
+    let engine = EngineSession::new(95112);
+    engine
+        .layout_document_with_regions_retained(&initial.to_string())
+        .unwrap();
+    assert!(engine.pagination.borrow().note_passes.is_some());
+    let (full_before, resumed_before) = NOTE_PASS_PLACEMENTS.with(Cell::get);
+    engine
+        .layout_document_with_regions_after_edit(&edited.to_string(), None)
+        .unwrap();
+    let (full_after, resumed_after) = NOTE_PASS_PLACEMENTS.with(Cell::get);
+    assert_eq!(resumed_after, resumed_before);
+    assert!(full_after > full_before);
+}
+
+#[test]
 #[ignore = "final pass resumes over a prefix whose positions shifted"]
 fn final_pass_keeps_notes_when_positions_shift_before_dirty_page() {
     let engine = EngineSession::new(95112);
