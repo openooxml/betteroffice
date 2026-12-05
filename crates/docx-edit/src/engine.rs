@@ -6035,15 +6035,29 @@ struct RetainedNotePass {
 }
 
 fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usize) -> bool {
+    fn fragment_positions(block: &LayoutBlock) -> [Option<f64>; 4] {
+        match block {
+            LayoutBlock::Paragraph(block) => [block.pm_start, None, None, None],
+            LayoutBlock::Table(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::Image(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::Shape(block) => [block.pm_start, block.pm_end, block.doc_start, block.doc_end],
+            LayoutBlock::Chart(block) => [block.pm_start, block.pm_end, block.doc_start, block.doc_end],
+            LayoutBlock::TextBox(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::SectionBreak(_)
+            | LayoutBlock::PageBreak(_)
+            | LayoutBlock::ColumnBreak(_)
+            | LayoutBlock::Reserved(_)
+            | LayoutBlock::Unsupported => [None; 4],
+        }
+    }
+
     previous
         .measured
         .get(..end)
         .zip(next.measured.get(..end))
         .is_some_and(|(previous, next)| {
             previous.iter().zip(next).all(|(previous, next)| {
-                serde_json::to_vec(&previous.block).is_ok_and(|previous| {
-                    serde_json::to_vec(&next.block).is_ok_and(|next| previous == next)
-                })
+                fragment_positions(&previous.block) == fragment_positions(&next.block)
             })
         })
 }
@@ -10132,23 +10146,7 @@ impl EngineSession {
             } else {
                 block_fingerprints
             };
-            let (taken, checkpoints) = {
-                let mut pagination = self.pagination.borrow_mut();
-                let invalid_prefix = !pagination.checkpoints.is_empty()
-                    && pagination.input.as_ref().is_some_and(|previous| {
-                        pagination
-                            .block_fingerprints
-                            .iter()
-                            .zip(&fingerprints)
-                            .position(|(previous, next)| previous != next)
-                            .is_some_and(|dirty| {
-                                !note_pass_prefix_matches(previous, &final_input, dirty)
-                            })
-                    });
-                let checkpoints =
-                    invalid_prefix.then(|| std::mem::take(&mut pagination.checkpoints));
-                (take_note_areas(&mut pagination), checkpoints)
-            };
+            let taken = take_note_areas(&mut self.pagination.borrow_mut());
             let placed = self.layout_document_value_with_fingerprints(
                 final_input,
                 fingerprints,
@@ -10158,11 +10156,7 @@ impl EngineSession {
                 RelayoutTrigger::Interactive,
             );
             if let Err(error) = placed {
-                let mut pagination = self.pagination.borrow_mut();
-                if let Some(checkpoints) = checkpoints {
-                    pagination.checkpoints = checkpoints;
-                }
-                if let Some(layout) = pagination.layout.as_mut() {
+                if let Some(layout) = self.pagination.borrow_mut().layout.as_mut() {
                     for (page, areas) in layout.pages.iter_mut().zip(taken.pages) {
                         page.note_areas = areas;
                     }

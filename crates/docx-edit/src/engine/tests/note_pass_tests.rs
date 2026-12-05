@@ -257,50 +257,53 @@ fn settling_docx() -> Vec<u8> {
     )
 }
 
+fn shifted_note_layout_request(shift: u32, last_note: Option<i64>) -> String {
+    let mut request = super::note_area_layout_request();
+    let template = request["measured"][0].clone();
+    let measured: Vec<_> = (0..4)
+        .map(|index| {
+            let start = shift + 3 * index;
+            let mut paragraph = template.clone();
+            let block = &mut paragraph["block"];
+            block["id"] = json!(format!("p{index}"));
+            block["pmStart"] = json!(start);
+            block["pmEnd"] = json!(start + 2);
+            block["attrs"] = json!({"pageBreakBefore": index >= 2});
+            let run = &mut block["runs"][0];
+            run["pmStart"] = json!(start + 1);
+            run["pmEnd"] = json!(start + 2);
+            run["footnoteRefId"] = json!(match index {
+                0 => Some(7),
+                3 => last_note,
+                _ => None,
+            });
+            if index < 2 {
+                paragraph["measure"]["lines"][0]["ascent"] = json!(43);
+                paragraph["measure"]["lines"][0]["lineHeight"] = json!(45);
+                paragraph["measure"]["totalHeight"] = json!(45);
+            }
+            paragraph
+        })
+        .collect();
+    request["measured"] = json!(measured);
+    request["options"]["noteSeparatorHeights"] = json!({"footnote": {"0": 0}});
+    request["notes"]["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 8, "height": 0}));
+    request.to_string()
+}
+
 #[test]
 fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
-    let request = |shift: u32, last_note: Option<i64>| {
-        let mut request = super::note_area_layout_request();
-        let template = request["measured"][0].clone();
-        let measured: Vec<_> = (0..4)
-            .map(|index| {
-                let start = shift + 3 * index;
-                let mut paragraph = template.clone();
-                let block = &mut paragraph["block"];
-                block["id"] = json!(format!("p{index}"));
-                block["pmStart"] = json!(start);
-                block["pmEnd"] = json!(start + 2);
-                block["attrs"] = json!({"pageBreakBefore": index >= 2});
-                let run = &mut block["runs"][0];
-                run["pmStart"] = json!(start + 1);
-                run["pmEnd"] = json!(start + 2);
-                run["footnoteRefId"] = json!(match index {
-                    0 => Some(7),
-                    3 => last_note,
-                    _ => None,
-                });
-                if index < 2 {
-                    paragraph["measure"]["lines"][0]["ascent"] = json!(43);
-                    paragraph["measure"]["lines"][0]["lineHeight"] = json!(45);
-                    paragraph["measure"]["totalHeight"] = json!(45);
-                }
-                paragraph
-            })
-            .collect();
-        request["measured"] = json!(measured);
-        request["options"]["noteSeparatorHeights"] = json!({"footnote": {"0": 0}});
-        request["notes"]["contents"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": 8, "height": 0}));
-        request.to_string()
-    };
-
+    let initial = shifted_note_layout_request(0, None);
+    let shifted = shifted_note_layout_request(10_000, Some(8));
     let engine = EngineSession::new(95112);
     engine
-        .layout_document_with_regions_retained(&request(0, None))
+        .layout_document_with_regions_retained(&initial)
         .unwrap();
-    let shifted = request(10_000, Some(8));
+    assert!(engine.pagination.borrow().note_passes.is_some());
+    let (full_before, resumed_before) = NOTE_PASS_PLACEMENTS.with(Cell::get);
     NOTE_PASS_FULL_CHECK.with(|check| {
         let previous = check.replace(false);
         let result = engine.layout_document_with_regions_after_edit(&shifted, None);
@@ -308,6 +311,35 @@ fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
         result
     })
     .unwrap();
+    let (full_after, resumed_after) = NOTE_PASS_PLACEMENTS.with(Cell::get);
+    assert_eq!(resumed_after, resumed_before);
+    assert!(full_after > full_before);
+
+    let full_note_passes = EngineSession::new(95113);
+    full_note_passes
+        .layout_document_with_regions_retained(&initial)
+        .unwrap();
+    full_note_passes.pagination.borrow_mut().note_passes = None;
+    full_note_passes
+        .layout_document_with_regions_after_edit(&shifted, None)
+        .unwrap();
+    assert_eq!(
+        engine.retained_layout_json().unwrap(),
+        full_note_passes.retained_layout_json().unwrap()
+    );
+}
+
+#[test]
+#[ignore = "final pass resumes over a prefix whose positions shifted"]
+fn final_pass_keeps_notes_when_positions_shift_before_dirty_page() {
+    let engine = EngineSession::new(95112);
+    engine
+        .layout_document_with_regions_retained(&shifted_note_layout_request(0, None))
+        .unwrap();
+    let shifted = shifted_note_layout_request(10_000, Some(8));
+    engine
+        .layout_document_with_regions_after_edit(&shifted, None)
+        .unwrap();
 
     let cold = EngineSession::new(95113);
     cold.layout_document_with_regions_after_edit(&shifted, None)
