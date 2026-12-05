@@ -912,6 +912,7 @@ fn typing_moves_unchanged_tables_instead_of_copying_them() {
                 let label = format!("{label}: {place}: {key}");
                 REGION_FULL_PASSES.with(|count| count.set(0));
                 PLAIN_WALK_REUSE.with(|reuse| reuse.set((0, 0)));
+                PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(0));
                 assert!(host.command("body", start, end, text), "{label}");
                 assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0, "{label}");
                 assert_eq!(
@@ -919,6 +920,7 @@ fn typing_moves_unchanged_tables_instead_of_copying_them() {
                     (0, tables),
                     "{label}: (copied, moved) tables"
                 );
+                assert_eq!(PLAIN_WALK_TABLE_COPIES.with(Cell::get), 0, "{label}");
                 host.assert_matches_cold(&label);
             }
         }
@@ -1010,6 +1012,63 @@ fn typing_moves_unchanged_tables_with_tabs_breaks_fields_and_nested_tables() {
             host.assert_matches_cold(&label);
         }
     }
+}
+
+#[test]
+fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let engine = objects_engine(9783, &["table"]);
+    let para_id = "00000201";
+    let story = cell_holding(&engine, para_id);
+    let set_indent = |indent| {
+        engine
+            .doc()
+            .set_paragraph_attr(para_id, "indentLeft", Any::Number(indent))
+            .unwrap();
+    };
+    set_indent(0.0);
+    let _host = CommandHost::open(&engine, font);
+    let env = engine.render.borrow().stories["body"].env.clone();
+    let measured_table = || {
+        let pagination = engine.pagination.borrow();
+        let table = pagination
+            .input
+            .as_ref()
+            .unwrap()
+            .measured
+            .iter()
+            .map(|entry| &entry.block)
+            .find(|block| matches!(block, LayoutBlock::Table(_)))
+            .unwrap();
+        serde_json::to_vec(table).unwrap()
+    };
+    assert!(std::str::from_utf8(&measured_table()).unwrap().contains(r#""left":0.0"#));
+
+    set_indent(-0.0);
+    let lowered_table = engine
+        .with_resident_story("body", &env, |blocks| {
+            let table = blocks
+                .iter()
+                .map(Rc::as_ref)
+                .find(|block| matches!(block, LayoutBlock::Table(_)))
+                .unwrap();
+            serde_json::to_vec(table).unwrap()
+        })
+        .unwrap();
+    assert!(std::str::from_utf8(&lowered_table).unwrap().contains(r#""left":-0.0"#));
+
+    REGION_FULL_PASSES.with(|count| count.set(0));
+    let before = engine.stats();
+    let epoch = engine.display.borrow().binary_frame_epoch;
+    engine.apply_and_layout(&story, epoch).unwrap();
+    assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0);
+    assert_eq!(
+        engine.stats().resident_measure_calls,
+        before.resident_measure_calls
+    );
+    assert_eq!(measured_table(), lowered_table);
 }
 
 /// Filler paragraphs over several small pages around a table and a bookmarked

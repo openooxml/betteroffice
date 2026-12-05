@@ -4536,12 +4536,12 @@ thread_local! {
     /// Reused tables the plain walk copied from the new lowering, and those it moved out of the
     /// retained arena instead.
     static PLAIN_WALK_REUSE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static PLAIN_WALK_TABLE_COPIES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether a reused block can move out of the retained arena and take the positions of the
 /// equal block lowered now through [`adopt_block_positions`]: a table whose cells hold only such
-/// tables and paragraphs of text, tab, line break and field runs. Equality of those skips their
-/// positions and nothing else, so with them copied the moved block is the new one.
+/// tables and paragraphs of text, tab, line break and field runs.
 fn positions_adoptable(block: &LayoutBlock) -> bool {
     let LayoutBlock::Table(table) = block else {
         return false;
@@ -4561,6 +4561,38 @@ fn positions_adoptable(block: &LayoutBlock) -> bool {
             LayoutBlock::Table(_) => positions_adoptable(block),
             _ => false,
         })
+}
+
+fn blocks_have_no_negative_zero(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+    struct RejectNegativeZero;
+
+    impl serde_json::ser::Formatter for RejectNegativeZero {
+        fn write_f32<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+            value: f32,
+        ) -> std::io::Result<()> {
+            self.write_f64(writer, f64::from(value))
+        }
+
+        fn write_f64<W: ?Sized + std::io::Write>(
+            &mut self,
+            _: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            if value.to_bits() == (-0.0_f64).to_bits() {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        }
+    }
+
+    (previous, next)
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            std::io::sink(),
+            RejectNegativeZero,
+        ))
+        .is_ok()
 }
 
 /// Copies the positions of `source` into `target`, a block [`positions_adoptable`] admits that is
@@ -4697,30 +4729,53 @@ fn resident_walk_plain(
         let previous_fingerprint = previous_fingerprints[index];
         let previous_block = &previous[index].block;
         let spacing_clean = previous_spacing[index].matches(next_block, line_px);
-        let region_retained_block = region.and_then(|(regions, widths, previous_widths)| {
-            if !spacing_clean
-                || widths.get(block_index) != previous_widths.get(index)
-                || matches!(previous[index].measure, BlockExtent::Unsupported)
-                    != matches!(next_block, LayoutBlock::Unsupported)
-            {
-                return None;
-            }
-            if next_block == previous_block {
-                return Some(next_block.clone());
-            }
-            let owned = normalize_retained_block(blocks, block_index, regions, 0);
-            (owned == *previous_block).then_some(owned)
+        let clean_region = region.filter(|(_, widths, previous_widths)| {
+            spacing_clean
+                && widths.get(block_index) == previous_widths.get(index)
+                && matches!(previous[index].measure, BlockExtent::Unsupported)
+                    == matches!(next_block, LayoutBlock::Unsupported)
         });
+        let directly_equal = || {
+            spacing_clean
+                && (region.is_none() || clean_region.is_some())
+                && next_block == previous_block
+        };
+        let copy_retained_block = |directly_equal| {
+            let normalize_with = if directly_equal {
+                None
+            } else {
+                Some(clean_region?.0)
+            };
+            #[cfg(test)]
+            if matches!(next_block, LayoutBlock::Table(_)) {
+                PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(copies.get() + 1));
+            }
+            if let Some(regions) = normalize_with {
+                let owned = normalize_retained_block(blocks, block_index, regions, 0);
+                (owned == *previous_block).then_some(owned)
+            } else {
+                Some(next_block.clone())
+            }
+        };
         let (Some((next_id, _)), Some((previous_id, _))) = (
             paragraph_identity(next_block),
             paragraph_identity(previous_block),
         ) else {
-            let retained_block = if region.is_some() {
-                region_retained_block
+            let directly_equal = directly_equal();
+            let adopt = directly_equal
+                && take
+                && positions_adoptable(previous_block)
+                && relative_run_position_fingerprint(previous_block)
+                    == relative_run_position_fingerprint(next_block)
+                && blocks_have_no_negative_zero(previous_block, next_block);
+            let block = if adopt {
+                moved_blocks.push((index, measured.len()));
+                Some(take_block(&mut previous[index].block))
             } else {
-                (spacing_clean && next_block == previous_block).then(|| next_block.clone())
+                copy_retained_block(directly_equal)
             };
-            let Some(retained_block) = retained_block else {
+            let Some(block) = block else {
+                let previous_block = &previous[index].block;
                 let (true, Some(next_id), Some(previous_id)) = (
                     any_block,
                     fragment_identity(next_block),
@@ -4757,20 +4812,7 @@ fn resident_walk_plain(
                     .cloned()
                     .unwrap_or_else(FontChainDependencies::unknown),
             );
-            // Pagination skips the relative run positions of a moved block, so only a block
-            // whose own match them moves; the rest copy, and pagination compares them.
-            let adopt = take
-                && positions_adoptable(previous_block)
-                && relative_run_position_fingerprint(previous_block)
-                    == relative_run_position_fingerprint(next_block);
-            let to = measured.len();
-            let measure = reuse(previous, index, to);
-            let block = if adopt {
-                moved_blocks.push((index, to));
-                take_block(&mut previous[index].block)
-            } else {
-                retained_block
-            };
+            let measure = reuse(previous, index, measured.len());
             #[cfg(test)]
             if matches!(next_block, LayoutBlock::Table(_)) {
                 PLAIN_WALK_REUSE.with(|reuse| {
@@ -4792,7 +4834,7 @@ fn resident_walk_plain(
             return Err(identity());
         }
         let next_retained_block = if region.is_some() {
-            region_retained_block
+            copy_retained_block(directly_equal())
         } else {
             let mut owned = next_block.clone();
             suppress_contextual_spacing(blocks, block_index, &mut owned);
@@ -12235,15 +12277,10 @@ impl EngineSession {
                 adopt_block_positions(&mut measured[to].block, source);
                 #[cfg(any(test, debug_assertions))]
                 {
-                    // With regions the arena holds blocks as region measurement normalizes them.
-                    let expected = region.map_or_else(
-                        || source.clone(),
-                        |(regions, _)| normalize_retained_block(blocks, to, regions, 0),
-                    );
-                    assert_eq!(measured[to].block, expected, "moved block {to}");
+                    assert_eq!(&measured[to].block, source, "moved block {to}");
                     assert_eq!(
                         serde_json::to_vec(&measured[to].block).unwrap(),
-                        serde_json::to_vec(&expected).unwrap(),
+                        serde_json::to_vec(source).unwrap(),
                         "moved block {to} took every position"
                     );
                 }
