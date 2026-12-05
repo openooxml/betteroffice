@@ -247,6 +247,7 @@ mod tests {
                         floating_zones: None,
                         paragraph_y_offset: None,
                         authoritative_shaping: input.authoritative_shaping,
+                        in_table_cell: false,
                     };
                     let prepared = prepare_runs(&store, &request).unwrap();
                     let PreparedRun::Text(text) = &prepared[0] else {
