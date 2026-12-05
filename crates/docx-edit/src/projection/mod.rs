@@ -942,7 +942,8 @@ impl EditingDoc {
                 cache.stories.remove(aliases.get(id).unwrap_or(id));
             }
             for (id, (_, blocks)) in roots {
-                let projection = self.project_root(&mut cache, &txn, &id, input, blocks, for_save)?;
+                let projection =
+                    self.project_root(&mut cache, &txn, &id, input, blocks, for_save)?;
                 projections.insert(id, projection);
             }
         }
@@ -1019,7 +1020,8 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection = self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
+        let mut projection =
+            self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }

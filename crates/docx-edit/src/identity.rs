@@ -464,7 +464,7 @@ pub(crate) struct SourceIndex {
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
     #[serde(skip)]
-    pub(crate) parse_limits: ParseLimits,
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -773,7 +773,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
-            parse_limits: ParseLimits::default(),
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
