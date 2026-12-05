@@ -123,6 +123,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-font-preflight",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
