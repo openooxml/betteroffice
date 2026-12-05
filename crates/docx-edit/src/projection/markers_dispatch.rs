@@ -80,9 +80,17 @@ impl ProjectionHooks for Hooks {
                     _ => true,
                 })
         };
-        for (kind, marker) in [
-            ("pPrIns", &mut paragraph.p_pr_ins),
-            ("pPrDel", &mut paragraph.p_pr_del),
+        for (kind, marker, retained) in [
+            (
+                "pPrIns",
+                &mut paragraph.p_pr_ins,
+                source.and_then(|source| source.p_pr_ins.as_ref()),
+            ),
+            (
+                "pPrDel",
+                &mut paragraph.p_pr_del,
+                source.and_then(|source| source.p_pr_del.as_ref()),
+            ),
         ] {
             *marker = tracked_info(
                 props.and_then(|props| props.values.get(kind)),
@@ -90,6 +98,10 @@ impl ProjectionHooks for Hooks {
                 &mut story.result.session_revision_placeholders,
                 context.save_revision_ids.as_deref_mut(),
             );
+            if marker.is_none() && live(kind) {
+                story.defer_here(self.family(), kind);
+                *marker = retained.cloned();
+            }
         }
         if live("pPrChange") {
             story.defer_here(self.family(), "pPrChange");

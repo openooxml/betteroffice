@@ -1,3 +1,4 @@
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -11,7 +12,8 @@ use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
-use docx_parse::{BlockContent, S9DocumentWire};
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use sha2::{Digest, Sha256};
 
 use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
@@ -273,6 +275,12 @@ impl EditingDoc {
         {
             return Err(Unsupported::NestedParagraph.into());
         }
+        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+        if let Some(part) = plan.spliced_parts.iter().find(|part| part.part == body_part)
+            && let Some((_, xml)) = original_parts.iter().find(|(path, _)| path == &body_part)
+        {
+            refuse_source_rewrites(part, xml, &keys)?;
+        }
         let synthetic = synthetic_keys(&identities);
         let ordinals: BTreeMap<String, u32> = plan
             .spliced_parts
@@ -300,7 +308,6 @@ impl EditingDoc {
             },
             plan.into(),
         )?;
-        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
         assign_projected_revision_ids(&mut request, &session_revision_placeholders, &original_parts)
             .map_err(SessionSaveError::RevisionIds)?;
         let (bytes, report) =
@@ -532,6 +539,103 @@ fn holds_spanning_field(content: &ParagraphContent) -> bool {
         ParagraphContent::Tracked(change) => change.content.iter().any(loose),
         _ => false,
     }
+}
+
+fn refuse_source_rewrites(
+    part: &SplicedPart,
+    xml: &[u8],
+    keys: &[String],
+) -> Result<(), SessionSaveError> {
+    if !["<w:fldChar", "<w:ins", "<w:del", "<w:move"]
+        .into_iter()
+        .any(|tag| memchr::memmem::find(xml, tag.as_bytes()).is_some())
+    {
+        return Ok(());
+    }
+    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+    let mut edits: BTreeSet<_> = changed
+        .iter()
+        .chain(&part.removed)
+        .map(|&ordinal| (ordinal, Equal))
+        .collect();
+    edits.extend(part.inserted.iter().map(|anchor| {
+        let (ordinal, after) = anchor.position();
+        (ordinal, if after { Greater } else { Less })
+    }));
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    budget.record_source_ordinals();
+    let source = parse_xml(xml, &part.part, &mut budget)
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+    let Some(body) = source.root().and_then(|root| root.child("w", "body")) else {
+        return Ok(());
+    };
+    let paragraphs: Vec<_> = story_block_elements(body)
+        .into_iter()
+        .filter_map(|(_, block)| block.paragraph_ordinal.map(|ordinal| (ordinal, block)))
+        .collect();
+    let paragraph_index = |ordinal| {
+        part.paragraphs
+            .iter()
+            .find(|(at, _)| *at == ordinal)
+            .and_then(|(_, key)| keys.iter().position(|live| live == key))
+            .unwrap_or_else(|| paragraphs.partition_point(|(at, _)| *at < ordinal))
+    };
+    let mut openings = Vec::new();
+    for &(ordinal, paragraph) in &paragraphs {
+        let edited = changed.contains(&ordinal);
+        visit_paragraph_markup(paragraph, &mut |node| {
+            match node.name.as_str() {
+                "w:fldChar" => match node.attribute(Some("w"), "fldCharType") {
+                    Some("begin") => openings.push(ordinal),
+                    Some("end") => {
+                        if let Some(begin) = openings.pop()
+                            && begin < ordinal
+                            && let Some(&(affected, _)) =
+                                edits.range((begin, Equal)..=(ordinal, Equal)).next()
+                        {
+                            return Err(Unsupported::Paragraph {
+                                family: ProjectionFamily::Fields,
+                                kind: "spanningField".to_owned(),
+                                paragraph: paragraph_index(affected),
+                            });
+                        }
+                    }
+                    _ => {}
+                },
+                "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo"
+                    if edited
+                        && node
+                            .attributes
+                            .keys()
+                            .any(|name| !matches!(name.as_str(), "w:id" | "w:author" | "w:date")) =>
+                {
+                    return Err(Unsupported::Paragraph {
+                        family: ProjectionFamily::Markers,
+                        kind: node.local_name().to_owned(),
+                        paragraph: paragraph_index(ordinal),
+                    });
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn visit_paragraph_markup(
+    paragraph: &XmlElement,
+    visit: &mut impl FnMut(&XmlElement) -> Result<(), Unsupported>,
+) -> Result<(), Unsupported> {
+    for node in paragraph.child_elements().filter(|node| node.name != "w:p") {
+        visit(node)?;
+        visit_paragraph_markup(node, visit)?;
+    }
+    Ok(())
 }
 
 fn body_part(identities: &ParagraphIdentities) -> String {
