@@ -503,6 +503,8 @@ pub fn measure_paragraph_typed(
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
+        has_list_marker: insets.has_list_marker,
+        in_table_cell: request.in_table_cell,
         marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
@@ -536,6 +538,7 @@ struct LineInsets {
     first_line_offset: f32,
     inline_list_marker: Option<InlineListMarker<f32>>,
     marker_tab_overrun: f32,
+    has_list_marker: bool,
 }
 
 fn line_insets(
@@ -548,19 +551,19 @@ fn line_insets(
     let hanging = indent.and_then(|i| i.hanging).unwrap_or(0.0);
     let inline_list_marker =
         list_marker::measure_inline_list_marker(store, request, max_width, false)?;
-    let visible_marker = attrs.is_some_and(|a| {
+    let has_list_marker = attrs.is_some_and(|a| {
         !a.list_marker_hidden
             && a.list_marker
                 .as_ref()
                 .is_some_and(|marker| !marker.is_empty())
     });
     let marker_tab_overrun = match attrs {
-        Some(a) if visible_marker && hanging > 0.0 => {
+        Some(a) if has_list_marker && hanging > 0.0 => {
             list_marker::list_marker_tab_overrun(store, request, a)?
         }
         _ => 0.0,
     };
-    let first_line_offset = if visible_marker && hanging > 0.0 {
+    let first_line_offset = if has_list_marker && hanging > 0.0 {
         marker_tab_overrun
     } else {
         indent.and_then(|i| i.first_line).unwrap_or(0.0) - hanging
@@ -571,6 +574,7 @@ fn line_insets(
         first_line_offset,
         inline_list_marker,
         marker_tab_overrun,
+        has_list_marker,
     })
 }
 
