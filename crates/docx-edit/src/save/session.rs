@@ -666,10 +666,16 @@ fn refuse_mapped_id_collision(
             )));
         }
         pending.push((element, Some(scope)));
-        pending.extend(element.children.iter().rev().filter_map(|child| match child {
-            XmlNode::Element(child) => Some((child, None)),
-            _ => None,
-        }));
+        pending.extend(
+            element
+                .children
+                .iter()
+                .rev()
+                .filter_map(|child| match child {
+                    XmlNode::Element(child) => Some((child, None)),
+                    _ => None,
+                }),
+        );
     }
     Ok(())
 }

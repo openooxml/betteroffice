@@ -429,9 +429,7 @@ fn repro_typed_compare_diagnostics() {
     );
 
     let tabbed = replace_text(&original, "<w:tab/>", "<w:tab/><w:tab/>");
-    assert!(
-        !refusal(compare_docx(&original, &tabbed, &options()).unwrap()).is_empty()
-    );
+    assert!(!refusal(compare_docx(&original, &tabbed, &options()).unwrap()).is_empty());
 
     let tracked = replace_text(
         &original,

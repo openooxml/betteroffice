@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::save::session::{RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::save::session::{
+    RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
+};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use ooxml_fidelity::{element_census, losses};
@@ -923,11 +925,7 @@ fn repro_selective_save_with_package_metadata() {
     let source = package(SELECTIVE_BODY);
     let session = open(&source);
     let metadata = r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#;
-    assert!(
-        session
-            .set_part_metadata(metadata, "[]")
-            .unwrap()
-    );
+    assert!(session.set_part_metadata(metadata, "[]").unwrap());
     assert_eq!(session.part_metadata_json(), metadata);
     edit_beta(&session);
 
@@ -1015,9 +1013,10 @@ fn repro_unedited_save_validates_options() {
         ("now", bad_now),
     ]
     .into_iter()
-    .filter_map(|(name, options)| {
-        open(&source).save_docx(&options).is_ok().then_some(name)
-    })
+    .filter_map(|(name, options)| open(&source).save_docx(&options).is_ok().then_some(name))
     .collect();
-    assert!(accepted.is_empty(), "accepted invalid options: {accepted:?}");
+    assert!(
+        accepted.is_empty(),
+        "accepted invalid options: {accepted:?}"
+    );
 }

@@ -99,7 +99,8 @@ pub(crate) fn check_depth(
             && matches!(
                 parse_at_compare_depth(bytes, path),
                 Err(ParseError::ResourceLimit {
-                    kind: "xmlDepth", ..
+                    kind: "xmlDepth",
+                    ..
                 })
             )
         {
