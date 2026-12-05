@@ -341,9 +341,7 @@ fn note_pass_does_not_resume_with_duplicate_block_ids() {
         run["footnoteRefId"] = json!(note);
         measured
     };
-    let page_break = |id: &str| {
-        json!({"block": {"kind": "pageBreak", "id": id}, "measure": {"kind": "pageBreak"}})
-    };
+    let page_break = |id: &str| json!({"block": {"kind": "pageBreak", "id": id}, "measure": {"kind": "pageBreak"}});
     initial["measured"] = json!([
         paragraph("p1", 0, None),
         page_break("break1"),
