@@ -149,7 +149,7 @@ fn assert_background_bands(display: &SurfaceDisplayList, count: usize, period: f
         unreachable!();
     };
     assert_eq!(path.len(), count * 5);
-    assert!(path.chunks_exact(5).all(|band| matches!(
+    assert!(path.as_chunks::<5>().0.iter().all(|band| matches!(
         band,
         [
             Command::Move { .. },
@@ -160,7 +160,7 @@ fn assert_background_bands(display: &SurfaceDisplayList, count: usize, period: f
         ]
     )));
     let points = diagonal_points(hatch, |x, y| x + y);
-    for (index, band) in points.chunks_exact(4).enumerate() {
+    for (index, band) in points.as_chunks::<4>().0.iter().enumerate() {
         let edge = (period - width) / 2.0 + period * index as f64;
         for (actual, expected) in band.iter().zip([edge, edge, edge + width, edge + width]) {
             assert!((actual - expected).abs() < 1e-8);
@@ -353,7 +353,7 @@ fn shape_patterns_beat_placeholder_and_fill_ref_and_stay_aligned_after_rotation(
 
     let display = render(&source);
     assert_eq!(display.primitives.len(), 4);
-    for pair in display.primitives.chunks_exact(2) {
+    for pair in display.primitives.as_chunks::<2>().0 {
         let hatch = hatch_pair(pair);
         let Primitive::Shape {
             clip: Some(clip), ..
@@ -366,7 +366,7 @@ fn shape_patterns_beat_placeholder_and_fill_ref_and_stay_aligned_after_rotation(
                 .any(|command| matches!(command, Command::Cubic { .. }))
         );
         let points = diagonal_points(hatch, |x, y| x - y);
-        for band in points.chunks_exact(4) {
+        for band in points.as_chunks::<4>().0.iter() {
             assert!((band[0] - band[1]).abs() < 1e-5);
             assert!((band[2] - band[0] - 1.0).abs() < 1e-5);
             let phase = (band[0] - 1.5) / 4.0;
