@@ -280,9 +280,8 @@ impl EditingDoc {
         let body_xml = original_parts.iter().find(|(path, _)| path == &body_part);
         let checked_part = plan.spliced_parts.iter().find(|part| {
             part.part == body_part
-                && body_xml.is_some_and(|(_, xml)| {
-                    memchr::memmem::find(xml, b"<w:fldChar").is_some()
-                })
+                && body_xml
+                    .is_some_and(|(_, xml)| memchr::memmem::find(xml, b"<w:fldChar").is_some())
                 && !(part.changed.is_empty() && part.removed.is_empty() && part.inserted.is_empty())
         });
         let assigns_revision_ids = !output.session_revision_placeholders.is_empty();

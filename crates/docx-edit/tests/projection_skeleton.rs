@@ -198,11 +198,11 @@ const REVISION_41_1_PLACEHOLDER: u64 = 7_265_403_427_571_727;
 
 fn suggested_insertion(body: &str) -> EditingDoc {
     let doc = seeded(body);
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:1");
     doc
 }
 
-fn suggest_insertion(doc: &EditingDoc) {
+fn suggest_insertion(doc: &EditingDoc, expected_revision_id: &str) {
     let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z").suggesting();
     let receipt = doc
         .insert_text(
@@ -212,7 +212,7 @@ fn suggest_insertion(doc: &EditingDoc) {
             FormatPolicy::Inherit,
         )
         .unwrap();
-    assert_eq!(receipt.revision_ids, ["41:1"]);
+    assert_eq!(receipt.revision_ids, [expected_revision_id]);
 }
 
 fn mapped_insertion(id: f64) -> ProjectionInput {
@@ -334,7 +334,7 @@ fn read1_n3_reserves_ids_without_parsing_note_targets() {
         ..docx_parse::ParseLimits::default()
     };
     seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits).unwrap();
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:2");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="11" w:author="Ada""#), "{xml}");
 }
@@ -350,7 +350,7 @@ fn read1_n5_allows_save_with_malformed_unread_note_target() {
             format!(r#"<w:footnotes xmlns:w="{WORD}"><w:p></w:footnotes>"#),
         )],
     );
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
 }
@@ -378,9 +378,12 @@ fn read1_u1_reserves_ids_from_all_parts_and_prefixes() {
             ),
         ],
     );
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:2");
     let xml = saved_document_xml(&doc);
-    assert!(xml.contains(r#"<w:ins w:id="1000" w:author="Ada""#), "{xml}");
+    assert!(
+        xml.contains(r#"<w:ins w:id="1000" w:author="Ada""#),
+        "{xml}"
+    );
 }
 
 #[test]
@@ -391,10 +394,12 @@ fn suggested_insertion_reserves_id_from_non_default_footnotes_target() {
         READ1_NOTE_RELS,
         &[(
             "word/extra-notes.xml",
-            format!(r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p/></w:footnote></w:footnotes>"#),
+            format!(
+                r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p/></w:footnote></w:footnotes>"#
+            ),
         )],
     );
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
 }
@@ -412,7 +417,7 @@ fn assigns_revision_ids_with_a_utf16be_part() {
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
     let doc = EditingDoc::new(41);
     seed_from_docx(&doc, &bytes).unwrap();
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
 }
@@ -425,7 +430,7 @@ fn suggested_insertion_saves_with_unresolvable_footnotes_target() {
         r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="../../footnotes.xml"/>"#,
         &[],
     );
-    suggest_insertion(&doc);
+    suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
 }

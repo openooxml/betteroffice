@@ -326,8 +326,10 @@ impl Collected {
                         u16::from_be_bytes
                     };
                     let units: Vec<_> = rest
-                        .chunks_exact(2)
-                        .map(|pair| decode([pair[0], pair[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&pair| decode(pair))
                         .collect();
                     decoded = String::from_utf16_lossy(&units);
                     decoded.as_bytes()

@@ -1016,7 +1016,10 @@ fn removes_a_whole_paragraph_with_a_nonrewritable_source_insertion() {
         .delete_range("body", &tracked, 0, &last, 0, None, None)
         .unwrap();
     let xml = document_xml(&save(&session).bytes);
-    assert!(!xml.contains("Tracked") && !xml.contains("<w:ins "), "{xml}");
+    assert!(
+        !xml.contains("Tracked") && !xml.contains("<w:ins "),
+        "{xml}"
+    );
     assert!(xml.contains("First") && xml.contains("Last"), "{xml}");
 }
 
