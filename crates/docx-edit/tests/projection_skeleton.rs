@@ -400,24 +400,21 @@ fn suggested_insertion_reserves_id_from_non_default_footnotes_target() {
 }
 
 #[test]
-fn refuses_to_assign_revision_ids_with_a_utf16_part() {
-    for bom in [[0xff, 0xfe], [0xfe, 0xff]] {
-        let package = package_with_parts(READ1_BODY, "", "", &[]);
-        let mut parts = ooxml_opc::unzip_parts(&package).unwrap();
-        parts.push(("customXml/item1.xml".to_owned(), bom.to_vec()));
-        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
-        let doc = EditingDoc::new(41);
-        seed_from_docx(&doc, &bytes).unwrap();
-        suggest_insertion(&doc);
-        let result = doc.save_docx();
-        assert!(
-            matches!(
-                result,
-                Err(SessionSaveError::Write(ref message)) if message.contains("UTF-16 part customXml/item1.xml")
-            ),
-            "{result:?}"
-        );
-    }
+fn assigns_revision_ids_with_a_utf16be_part() {
+    let package = package_with_parts(READ1_BODY, "", "", &[]);
+    let mut parts = ooxml_opc::unzip_parts(&package).unwrap();
+    let xml = format!(r#"<w:ins xmlns:w="{WORD}" w:id="1"/>"#);
+    let bytes = [0xfe, 0xff]
+        .into_iter()
+        .chain(xml.encode_utf16().flat_map(u16::to_be_bytes))
+        .collect();
+    parts.push(("customXml/item1.XML".to_owned(), bytes));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let doc = EditingDoc::new(41);
+    seed_from_docx(&doc, &bytes).unwrap();
+    suggest_insertion(&doc);
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
 }
 
 #[test]

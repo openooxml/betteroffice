@@ -315,11 +315,31 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
 }
 
 impl Collected {
-    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) -> Result<(), String> {
+    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) {
         for (path, bytes) in parts {
-            if matches!(bytes.as_slice(), [0xff, 0xfe, ..] | [0xfe, 0xff, ..]) {
-                return Err(format!("cannot reserve revision ids in UTF-16 part {path}"));
+            if !path
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
+            {
+                continue;
             }
+            let decoded;
+            let bytes = match bytes.as_slice() {
+                [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+                    let decode: fn([u8; 2]) -> u16 = if bytes[0] == 0xff {
+                        u16::from_le_bytes
+                    } else {
+                        u16::from_be_bytes
+                    };
+                    let units: Vec<_> = rest
+                        .chunks_exact(2)
+                        .map(|pair| decode([pair[0], pair[1]]))
+                        .collect();
+                    decoded = String::from_utf16_lossy(&units);
+                    decoded.as_bytes()
+                }
+                _ => bytes,
+            };
             for offset in memchr::memmem::find_iter(bytes, b":id") {
                 let Some(tail) = bytes[offset + 3..].trim_ascii_start().strip_prefix(b"=") else {
                     continue;
@@ -330,10 +350,8 @@ impl Collected {
                 if !matches!(quote, b'\'' | b'"') {
                     continue;
                 }
-                let digits = value.iter().take_while(|byte| byte.is_ascii_digit()).count();
-                if value.get(digits) == Some(&quote)
-                    && let Ok(number) = std::str::from_utf8(&value[..digits])
-                    && let Ok(id) = number.parse::<u32>()
+                if let Some(end) = memchr::memchr(quote, value)
+                    && let Some(id) = source_revision_id(&value[..end])
                     && id < MAX_ID
                 {
                     self.used.insert(id);
@@ -341,8 +359,31 @@ impl Collected {
                 }
             }
         }
-        Ok(())
     }
+}
+
+fn source_revision_id(value: &[u8]) -> Option<u32> {
+    let value = std::str::from_utf8(value).ok()?;
+    let Some((head, tail)) = value.split_once('&') else {
+        return value.trim_ascii().parse().ok();
+    };
+    let mut decoded = head.to_owned();
+    for part in tail.split('&') {
+        let (reference, rest) = part.strip_prefix('#')?.split_once(';')?;
+        let (digits, radix) = reference
+            .strip_prefix('x')
+            .map_or((reference, 10), |digits| (digits, 16));
+        if !digits.as_bytes().first()?.is_ascii_hexdigit() {
+            return None;
+        }
+        let byte = u8::from_str_radix(digits, radix).ok()?;
+        if !matches!(byte, b'0'..=b'9' | b'+' | b'\t' | b'\n' | b'\r' | b' ') {
+            return None;
+        }
+        decoded.push(char::from(byte));
+        decoded.push_str(rest);
+    }
+    decoded.trim_ascii().parse().ok()
 }
 
 impl Visit for String {

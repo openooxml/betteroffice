@@ -94,9 +94,7 @@ pub(super) fn assign_projected_revision_ids(
     original_parts: &[(String, Vec<u8>)],
 ) -> Result<(), SessionSaveError> {
     let mut source = Collected::default();
-    source
-        .reserve_source_ids(original_parts)
-        .map_err(SessionSaveError::Write)?;
+    source.reserve_source_ids(original_parts);
     assign(request, session, None, &NO_VIEWS, Some(source), || {})
         .map(|_| ())
         .map_err(SessionSaveError::RevisionIds)

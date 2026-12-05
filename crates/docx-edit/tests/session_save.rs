@@ -987,6 +987,23 @@ fn refuses_edits_to_source_paragraph_mark_revisions() {
 }
 
 #[test]
+fn refuses_suggested_merge_over_a_source_paragraph_mark_deletion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:del w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    )));
+    let first = key(&session, "body", "First");
+    let (author, date) = suggesting();
+    session
+        .merge_paragraphs("body", &first, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "pPrDel"
+    ));
+}
+
+#[test]
 fn removes_a_whole_paragraph_with_a_nonrewritable_source_insertion() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
@@ -1038,6 +1055,63 @@ fn suggested_insertion_saves_with_an_empty_header_part() {
     let saved = save(&session);
     assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
     assert!(parts(&saved.bytes)["word/header1.xml"].is_empty());
+}
+
+#[test]
+fn suggested_insertion_reserves_decoded_section_revision_ids() {
+    let paragraph = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let change = |id| {
+        format!(r#"<w:sectPrChange w:id="{id}" w:author="Source"><w:sectPr/></w:sectPrChange>"#)
+    };
+    for (changes, expected) in [
+        (change("&#49;"), 2),
+        (format!("{}{}", change("&#49;"), change(" 2 ")), 3),
+        (change("&#x20;+&#x31;&#9;"), 2),
+    ] {
+        let mut source = parts(&package(paragraph));
+        let xml = source.get_mut("word/document.xml").unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replacen("</w:sectPr>", &format!("{changes}</w:sectPr>"), 1)
+            .into_bytes();
+        let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+        let session = open(&source);
+        let id = key(&session, "body", "Plain");
+        let (author, date) = suggesting();
+        session
+            .insert_text("body", &id, 1, "New", author, date)
+            .unwrap();
+        assert_eq!(revision_ids(&save(&session).bytes), [("<w:ins ", expected)]);
+    }
+}
+
+#[test]
+fn suggested_insertion_reserves_utf16_header_ids_and_ignores_binary_parts() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    let header = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><w:hdr {NS}><w:p><w:ins w:id="1" w:author="Source"><w:r><w:t>Header</w:t></w:r></w:ins></w:p></w:hdr>"#
+    );
+    let header = [0xff, 0xfe]
+        .into_iter()
+        .chain(header.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect::<Vec<_>>();
+    let binary = b"\xff\xfew:id=\"99\"";
+    source.insert("word/header2.xml".to_owned(), header.clone());
+    source.insert("word/media/opaque.bin".to_owned(), binary.to_vec());
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 2)]);
+    let saved = parts(&saved.bytes);
+    assert_eq!(saved["word/header2.xml"], header);
+    assert_eq!(saved["word/media/opaque.bin"].as_slice(), binary);
 }
 
 #[test]

@@ -80,6 +80,8 @@ impl ProjectionHooks for Hooks {
                     _ => true,
                 })
         };
+        let source_mark =
+            source.is_some_and(|source| source.p_pr_ins.is_some() || source.p_pr_del.is_some());
         for (kind, marker, retained) in [
             (
                 "pPrIns",
@@ -93,7 +95,9 @@ impl ProjectionHooks for Hooks {
             ),
         ] {
             let value = props.and_then(|props| props.values.get(kind));
-            *marker = if context.save_revision_ids.is_none() || is_session_revision(value) {
+            *marker = if context.save_revision_ids.is_none()
+                || (!source_mark && is_session_revision(value))
+            {
                 tracked_info(
                     value,
                     None,
