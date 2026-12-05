@@ -1129,6 +1129,7 @@ impl UnitState {
 
     fn same_except_runs(&self, other: &Self) -> bool {
         self.key == other.key
+            && self.blocks == other.blocks
             && self
                 .retained_digest()
                 .is_some_and(|digest| Some(digest) == other.retained_digest())

@@ -788,6 +788,26 @@ fn line_breaks_are_kept_but_not_inserted() {
 }
 
 #[test]
+fn compare_rejects_nonempty_session_before_input_size_check() {
+    let doc = EditingDoc::new(9);
+    doc.create_story(BODY, "Existing text", "Normal", "left")
+        .unwrap();
+    let outcome = compare_into(
+        &doc,
+        &UndoSession::new(),
+        b"large",
+        b"large",
+        &options(r#","limits":{"maxInputBytes":4}"#),
+    );
+    assert_eq!(
+        outcome.err(),
+        Some(EditError::InvalidUpdate(
+            "a comparison needs a session that holds no document".to_owned()
+        ))
+    );
+}
+
+#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn native_input_sizes_are_checked_before_package_inspection() {
     use crate::session::{EditSessionCore, Host};

@@ -1342,6 +1342,16 @@ pub(crate) fn compare_into(
     revised_bytes: &[u8],
     options: &ResolvedOptions,
 ) -> EditResult<CompareOutcome> {
+    let empty = {
+        let txn = doc.yrs_doc().transact();
+        txn.get_map(crate::STORIES)
+            .is_none_or(|stories| crate::live_stories(&stories, &txn).next().is_none())
+    };
+    if !empty {
+        return Err(EditError::InvalidUpdate(
+            "a comparison needs a session that holds no document".to_owned(),
+        ));
+    }
     let compare = || {
         compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false)
     };
@@ -1364,16 +1374,6 @@ fn compare_into_with_save_seed(
     options: &ResolvedOptions,
     capture_save_seed: bool,
 ) -> EditResult<CompareOutcome> {
-    let empty = {
-        let txn = doc.yrs_doc().transact();
-        txn.get_map(crate::STORIES)
-            .is_none_or(|stories| crate::live_stories(&stories, &txn).next().is_none())
-    };
-    if !empty {
-        return Err(EditError::InvalidUpdate(
-            "a comparison needs a session that holds no document".to_owned(),
-        ));
-    }
     let limits = &options.limits;
     let mut diagnostics = Diagnostics::new(limits.max_diagnostics, options.unsupported);
     let revised_doc = EditingDoc::new(REVISED_CLIENT_ID);
