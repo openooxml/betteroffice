@@ -577,7 +577,11 @@ test('runs can continue a list or use an explicit numbered style', async () => {
 
   const explicit = await open(await numberedStyleFixture(false));
   for (const [where, text] of [[{ before: 'x' }, 'Explicit before'], [{ after: 'x' }, 'Explicit after']] as const) {
-    await insert(explicit, 'Plain', { ...where, paragraphs: [{ style: 'ListNumber', runs: [{ text, bold: true }] }] });
+    await expect(insert(explicit, 'Plain', { ...where, paragraphs: [{ style: 'ListNumber', runs: [{ text, bold: true }] }] })).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+      message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
+    });
+    await insert(explicit, 'Plain', { ...where, paragraphs: [{ style: 'ListNumber', runs: [{ text }] }] });
   }
   const bytes = await explicit.export();
   const reopened = await open(bytes);
@@ -590,7 +594,7 @@ test('runs can continue a list or use an explicit numbered style', async () => {
     const paragraph = blocks(saved).find(block => textOf(block) === text)!;
     expect(paragraph).toContain('<w:pStyle w:val="ListNumber"/>');
     expect(paragraph).not.toMatch(/<w:(numPr|ind|jc|pageBreakBefore|bidi)\b/);
-    expect(marks(paragraph)).toEqual([{ text, bold: true, italic: false, underline: false }]);
+    expect(marks(paragraph)).toEqual([{ text, bold: false, italic: false, underline: false }]);
   }
 });
 

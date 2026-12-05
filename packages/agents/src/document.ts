@@ -83,7 +83,7 @@ interface SectionPage {
 
 const BLOCK_EMBEDS = new Set(['table', 'blockSdt', 'pageBreak', 'columnBreak']);
 
-type EditStep = (draft: YrsSession) => { result: Omit<DocxEditOutcome, 'index' | 'op' | 'refs'>; created?: DocxParagraphTarget[] };
+type EditStep = (draft: YrsSession, refuseNumbered?: boolean) => { result: Omit<DocxEditOutcome, 'index' | 'op' | 'refs'>; created?: DocxParagraphTarget[] };
 
 interface HeldProposal {
   value: Proposal;
@@ -172,6 +172,7 @@ export class DocxAgentDocument {
   private nextMatch = 1;
   private closed = false;
   private paragraphStyles?: ParagraphStyle[];
+  private numberedParagraphStyles = new Set<string>();
   private defaultParagraphStyleIsNumbered = false;
   private commentPartCheck?: { source: ArrayBuffer; allowLegacy: boolean; check: Promise<CommentSource> };
   private commentPackageBaseline?: { version: number; deletion: boolean; bytes: Promise<Uint8Array> };
@@ -1507,7 +1508,12 @@ export class DocxAgentDocument {
     let failed: number | undefined;
     try {
       const steps: EditStep[] = [];
-      for (const [index, edit] of edits.entries()) { failed = index; steps.push(await this.plan(edit)); }
+      let numberedInsertEdits = 0;
+      for (const [index, edit] of edits.entries()) {
+        failed = index;
+        steps.push(await this.plan(edit, () => { numberedInsertEdits++; }));
+      }
+      const refuseNumbered = numberedInsertEdits > 1;
       failed = undefined;
       const carryProvenance = edits.some(edit => edit.op === 'set_runs');
       const draft = await this.forkForAdoption(carryProvenance);
@@ -1522,7 +1528,7 @@ export class DocxAgentDocument {
         let commentBaseline: DocxCommentSaveBaseline | undefined;
         let resetCommentBaseline = false;
         const doneBefore = edits.some(edit => edit.op === 'resolve_comment') ? new Map(draft.listComments().map(comment => [comment.id, comment.done])) : undefined;
-        for (const [index, step] of steps.entries()) { failed = index; outcomes.push(step(draft)); }
+        for (const [index, step] of steps.entries()) { failed = index; outcomes.push(step(draft, refuseNumbered)); }
         failed = undefined;
         if (edits.some(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment')) {
           failed = edits.findIndex(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment');
@@ -1547,7 +1553,7 @@ export class DocxAgentDocument {
               if (edits.some(edit => edit.op !== 'delete_comment')) {
                 const kept = await this.fork(draft.clientId);
                 try {
-                  for (const [index, step] of steps.entries()) if (edits[index].op !== 'delete_comment') step(kept);
+                  for (const [index, step] of steps.entries()) if (edits[index].op !== 'delete_comment') step(kept, refuseNumbered);
                   baseline = (await engines.get('docx').module.yrs.saveYrsDocx(kept, { updateModifiedDate: false, useLocalProvenance: true, commentIdentities: identities,
                     commentBaseline: { bytes: baseline, comments: previous },
                   })).bytes;
@@ -1595,7 +1601,7 @@ export class DocxAgentDocument {
     }
   }
 
-  private async plan(edit: DocxAgentEditInput): Promise<EditStep> {
+  private async plan(edit: DocxAgentEditInput, countNumberedInsert: () => void): Promise<EditStep> {
     if (edit.op === 'set_runs') {
       const p = this.get(edit.paragraph);
       if (this.runRevision(p) !== edit.revision) throw new DocumentToolError('STALE_TARGET', 'The paragraph changed. Read its runs again.', { refs: [p.ref] });
@@ -1779,23 +1785,29 @@ export class DocxAgentDocument {
             if (story.kind === 'contentControl') throw new DocumentToolError('UNSUPPORTED_TARGET', 'Lists inside content controls cannot be continued yet. Use a list item outside the content control.');
           }
         }
-        return draft => {
+        const isNumbered = (styleId: string | null | undefined) => styleId
+          ? this.numberedParagraphStyles.has(styleId) : this.defaultParagraphStyleIsNumbered;
+        if (paragraphs.some(({ styleId }) => isNumbered(styleId ?? p.style))) countNumberedInsert();
+        return (draft, refuseNumbered) => {
           requireParagraph(draft, target);
-          if (edit.after !== undefined && !edit.list && edit.runFormat !== 'anchor' && fallback && this.defaultParagraphStyleIsNumbered) {
-            const hasImplicitStyle = edit.paragraphs.some(paragraph => !paragraph.style);
-            if (hasImplicitStyle) {
-              const validation = draft.validateEdits({
-                expectVersion: draft.version(), source: 'agent', history: 'none',
-                steps: [{ op: 'insertParagraphs', target, at: 'end', paragraphs }],
-              });
-              if (!validation.ok) throw new DocumentToolError(validation.failure.code.toUpperCase().replaceAll('-', '_'), validation.failure.message);
-              throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(fallback)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
-            }
+          const anchor = draft.paragraphSegments(target.story, target.paraId)?.at(-1);
+          const anchorStyle = anchor?.kind === 'pilcrow' && typeof anchor.properties.pStyle === 'string' ? anchor.properties.pStyle : null;
+          const firstNumbered = paragraphs.findIndex(({ styleId }) => isNumbered(styleId ?? anchorStyle));
+          const implicitNumbered = edit.paragraphs.some(({ style }, index) =>
+            !style && isNumbered(paragraphs[index].styleId ?? anchorStyle));
+          let inputs = paragraphs;
+          if (firstNumbered !== -1 && (refuseNumbered || implicitNumbered)) {
+            const first = paragraphs[firstNumbered];
+            const text = first.runs ? first.runs.length === 1 && first.runs[0].marks === undefined
+              ? first.runs[0].text : undefined : first.text;
+            if (text) inputs = paragraphs.map((paragraph, index) => index === firstNumbered
+              ? { styleId: paragraph.styleId, runs: [{ text, marks: { bold: false } }] }
+              : paragraph);
           }
-          const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
-            : edit.list ? continueList(draft, target, paragraphs)
-              : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)
-                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+          const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, inputs, edit.runFormat)
+            : edit.list ? continueList(draft, target, inputs)
+              : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, inputs)
+                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs: inputs }).newParagraphs;
           return { result: {}, created };
         };
       }
@@ -1882,9 +1894,13 @@ export class DocxAgentDocument {
 
   private styles(): ParagraphStyle[] {
     if (!this.paragraphStyles) {
-      const styles = (this.session.materializeDocx()?.package.styles?.styles ?? [])
-        .filter(style => style.type === 'paragraph');
-      this.defaultParagraphStyleIsNumbered = !!styles.find(style => style.default)?.pPr?.numPr?.numId;
+      const definitions = this.session.materializeDocx()?.package.styles;
+      const styles = (definitions?.styles ?? []).filter(style => style.type === 'paragraph');
+      const defaultNumbering = definitions?.docDefaults?.pPr?.numPr?.numId;
+      const isNumbered = (style: typeof styles[number] | undefined) =>
+        !!(style?.pPr?.numPr?.numId ?? defaultNumbering);
+      this.numberedParagraphStyles = new Set(styles.filter(isNumbered).map(style => style.styleId));
+      this.defaultParagraphStyleIsNumbered = isNumbered(styles.find(style => style.default) ?? styles.find(style => style.styleId === 'Normal'));
       this.paragraphStyles = styles.map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
     }
     return this.paragraphStyles;

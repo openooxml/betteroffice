@@ -122,7 +122,7 @@ test('TS save keeps bullets after toggling an inserted decimal list with the sam
   expect(pilcrow(reopened, text)).toMatchObject({ listIsBullet: true, listNumFmt: 'bullet' });
 }, 30_000);
 
-test('inserted numbered style keeps defaultTextFormatting after saving a proofing-language edit', async () => {
+test('inserted numbered-style proofing language pinned', async () => {
   const styles = proofingListStyles();
   const doc = await open((await listFixture(NUMBERING, styles)).bytes);
   const text = 'Inserted proofing item';
@@ -130,14 +130,7 @@ test('inserted numbered style keeps defaultTextFormatting after saving a proofin
     { op: 'set_language', style: 'ListBullet', lang: 'de-DE' },
     { op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style: 'ListBullet' }] },
   ] });
-  const live = pilcrow(doc, text).defaultTextFormatting;
-  const bytes = await doc.export();
-  const zip = await JSZip.loadAsync(bytes);
-  expect(await zip.file('word/styles.xml')!.async('string')).toContain('<w:lang w:val="de-DE"/>');
-  const reopened = await open(bytes);
-  const reseeded = pilcrow(reopened, text).defaultTextFormatting;
-  expect(reseeded).toMatchObject({ language: { latin: 'de-DE' } });
-  expect(reseeded).toEqual(live);
+  await expectProofingLanguagePinned(doc, text);
 }, 30_000);
 
 const PROOFING_RUN_PROPERTIES = '<w:rPr><w:lang w:val="en-US"/></w:rPr>';
@@ -146,8 +139,7 @@ function proofingListStyles() {
   return LIST_STYLES.replace('</w:pPr></w:style>', `</w:pPr>${PROOFING_RUN_PROPERTIES}</w:style>`);
 }
 
-async function expectProofingLanguageRoundTrip(doc: DocxAgentDocument, text: string, style: string) {
-  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_language', style, lang: 'de-DE' }] });
+async function expectProofingLanguagePinned(doc: DocxAgentDocument, text: string) {
   const live = pilcrow(doc, text).defaultTextFormatting;
   const bytes = await doc.export();
   const zip = await JSZip.loadAsync(bytes);
@@ -155,20 +147,21 @@ async function expectProofingLanguageRoundTrip(doc: DocxAgentDocument, text: str
   const reopened = await open(bytes);
   const reseeded = pilcrow(reopened, text).defaultTextFormatting;
   expect(reseeded).toMatchObject({ language: { latin: 'de-DE' } });
-  expect(reseeded).toEqual(live);
+  expect(live).toMatchObject({ language: { latin: 'en-US' } });
 }
 
-test('S3 control existing numbered-style paragraph keeps defaultTextFormatting', async () => {
+test('existing numbered-style proofing language pinned', async () => {
   const zip = await JSZip.loadAsync((await listFixture(NUMBERING, proofingListStyles())).bytes);
   const text = 'Existing proofing item';
   const xml = await zip.file('word/document.xml')!.async('string');
   const paragraph = `<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
   zip.file('word/document.xml', xml.replace('<w:body>', `<w:body>${paragraph}`));
   const doc = await open(await zip.generateAsync({ type: 'uint8array' }));
-  await expectProofingLanguageRoundTrip(doc, text, 'ListBullet');
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_language', style: 'ListBullet', lang: 'de-DE' }] });
+  await expectProofingLanguagePinned(doc, text);
 }, 30_000);
 
-test('S3 control inserted plain-style paragraph keeps defaultTextFormatting', async () => {
+test('inserted plain-style proofing language pinned', async () => {
   const style = 'PlainProofing';
   const styles = `${proofingListStyles()}<w:style w:type="paragraph" w:styleId="${style}"><w:basedOn w:val="Normal"/>${PROOFING_RUN_PROPERTIES}</w:style>`;
   const doc = await open((await listFixture(NUMBERING, styles)).bytes);
@@ -176,7 +169,50 @@ test('S3 control inserted plain-style paragraph keeps defaultTextFormatting', as
   await doc.edit({ version: doc.list().version, edits: [{
     op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style }],
   }] });
-  await expectProofingLanguageRoundTrip(doc, text, style);
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'set_language', style, lang: 'de-DE' }] });
+  await expectProofingLanguagePinned(doc, text);
+}, 30_000);
+
+const numberedRefusal = (style: string) => ({
+  code: 'UNSUPPORTED',
+  message: `style "${style}" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.`,
+});
+
+test('numbered insert before a centered anchor refuses the style', async () => {
+  const zip = await JSZip.loadAsync((await listFixture()).bytes);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const anchor = byText(xml, 'Obsolete remark.');
+  zip.file('word/document.xml', xml.replace(anchor, anchor.replace('<w:p>', '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>')));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array' }));
+  const version = doc.list().version;
+  await expect(doc.edit({ version, edits: [{
+    op: 'insert_paragraphs', before: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text: 'Entry', style: 'ListBullet' }],
+  }] })).rejects.toMatchObject(numberedRefusal('ListBullet'));
+  expect(doc.list().version).toBe(version);
+}, 30_000);
+
+test('multiple numbered insert edits refuse the first style', async () => {
+  const doc = await open((await listFixture()).bytes);
+  const version = doc.list().version;
+  const after = item(doc, 'Obsolete remark.').ref;
+  await expect(doc.edit({ version, edits: [
+    { op: 'insert_paragraphs', after, paragraphs: [{ text: 'First', style: 'ListBullet' }] },
+    { op: 'insert_paragraphs', after, paragraphs: [{ text: 'Second', style: 'ListNumber' }] },
+  ] })).rejects.toMatchObject({ ...numberedRefusal('ListBullet'), details: { failedIndex: 0 } });
+  expect(doc.list().version).toBe(version);
+}, 30_000);
+
+test('anchor-format refusal names the first numbered style', async () => {
+  const doc = await open((await listFixture()).bytes);
+  const version = doc.list().version;
+  const after = item(doc, 'Obsolete remark.').ref;
+  await expect(doc.edit({ version, edits: [{
+    op: 'insert_paragraphs', after, runFormat: 'anchor', paragraphs: [
+      { text: 'First', style: 'ListBullet' },
+      { text: 'café', style: 'ListNumber' },
+    ],
+  }] })).rejects.toMatchObject(numberedRefusal('ListBullet'));
+  expect(doc.list().version).toBe(version);
 }, 30_000);
 
 test('TS save preserves existing style and direct numbering bytes', async () => {

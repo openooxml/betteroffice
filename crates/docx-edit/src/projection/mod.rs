@@ -23,7 +23,6 @@ mod story;
 mod tables_dispatch;
 
 pub(crate) use marker_index::MarkerIndex;
-pub(crate) use runs::project_style_run;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]

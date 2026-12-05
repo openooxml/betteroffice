@@ -294,11 +294,7 @@ test('insert before a numbered style anchor requires an explicit style', async (
 });
 
 test('an explicit numbered style numbers paragraphs inserted before and after, and a missing default style does not break before', async () => {
-  const zip = await JSZip.loadAsync(await numberedStyleFixture());
-  const xml = await zip.file('word/document.xml')!.async('string');
-  const plain = blockOf(xml, 'Plain');
-  zip.file('word/document.xml', xml.replace(plain, plain.replace('<w:r>', '<w:pPr><w:jc w:val="center"/><w:ind w:left="300"/></w:pPr><w:r>')));
-  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  const doc = await open(await numberedStyleFixture());
   await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', after: item(doc, 'Plain').ref, paragraphs: [{ text: 'X after', style: 'ListNumber' }] }] });
   await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', before: item(doc, 'Plain').ref, paragraphs: [{ text: 'X before', style: 'ListNumber' }] }] });
   await expectStyleNumbered(doc, ['X before', 'X after'], 'ListNumber');

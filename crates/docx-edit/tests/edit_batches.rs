@@ -1914,6 +1914,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
         <w:style w:type="paragraph" w:styleId="LevelOne"><w:basedOn w:val="ListNumber"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="FirstLine"><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Override"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr><w:ind w:left="540" w:hanging="240"/><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="StyledRun"><w:basedOn w:val="ListChild"/><w:rPr><w:i/><w:sz w:val="24"/><w:lang w:val="en-US"/></w:rPr></w:style>
         <w:docDefaults><w:pPrDefault><w:pPr><w:numPr/></w:pPr></w:pPrDefault></w:docDefaults>
     "#
     .to_owned();
@@ -1982,6 +1983,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
         ("ListChild", "decimal"),
         ("FirstLine", "decimal"),
         ("Override", "decimal"),
+        ("StyledRun", "decimal"),
     ]
     .into_iter()
     .chain(formatting.map(|(style, _)| (style, "decimal")))
@@ -2204,6 +2206,109 @@ fn numbered_refusal(doc: &EditingDoc, step: EditStep, message: &str) {
     assert_eq!(failure.code, EditFailureCode::Unsupported);
     assert_eq!(failure.message, message);
     assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
+fn numbered_insert_refuses_unlisted_run_properties() {
+    let head = p("00000001", &r("Anchor"));
+    for rpr in [r#"<w:rStyle w:val="Strong"/>"#, "<w:snapToGrid/>", "<w:caps/>"] {
+        let styles = format!(r#"<w:style w:type="paragraph" w:styleId="RunProperties"><w:basedOn w:val="ListNumber"/><w:rPr>{rpr}</w:rPr></w:style>"#);
+        let doc = open_package(&numbered_style_package(&head, &styles));
+        numbered_refusal(
+            &doc,
+            insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Entry", Some("RunProperties"))]),
+            r#"style "RunProperties" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+        );
+    }
+}
+
+#[test]
+fn numbered_insert_refuses_marked_or_multiple_runs() {
+    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
+    for runs in [
+        vec![TextRun {
+            text: "Marked".to_owned(),
+            marks: Some(serde_json::Map::from_iter([
+                ("fontFamily".to_owned(), "A|B".into()),
+                ("color".to_owned(), "0066AA".into()),
+            ])),
+        }],
+        (0..4096)
+            .map(|_| TextRun {
+                text: "x".to_owned(),
+                marks: None,
+            })
+            .collect(),
+    ] {
+        let input = ParagraphInput {
+            runs: Some(runs),
+            ..new_paragraph("", Some("ListNumber"))
+        };
+        numbered_refusal(
+            &doc,
+            insert_paragraphs("00000001", TargetEdge::End, vec![input]),
+            r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+        );
+    }
+    let oversized = "x".repeat(1_048_577);
+    assert_eq!(
+        code(&doc, vec![insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph(&oversized, Some("ListNumber"))],
+        )]),
+        EditFailureCode::LimitExceeded,
+    );
+}
+
+#[test]
+fn numbered_insert_refuses_excessive_style_tabs() {
+    let tabs: String = (1..=65)
+        .map(|position| format!(r#"<w:tab w:val="left" w:pos="{position}"/>"#))
+        .collect();
+    let styles = format!(r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#);
+    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), &styles));
+    numbered_refusal(
+        &doc,
+        insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Entry", Some("ManyTabs"))]),
+        r#"style "ManyTabs" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+    );
+}
+
+#[test]
+fn plain_numbered_insert_with_bold_matches_both_reopened_writers() {
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
+    let doc = open_package(&bytes);
+    let insert = ParagraphInput {
+        runs: Some(vec![TextRun {
+            text: " Entry & text ".to_owned(),
+            marks: None,
+        }]),
+        ..new_paragraph("", Some("ListChild"))
+    };
+    apply(
+        &doc,
+        &UndoSession::new(),
+        vec![insert_paragraphs("00000001", TargetEdge::End, vec![insert])],
+    );
+    let segments = |doc: &EditingDoc| {
+        let paragraph = &doc.paragraphs("body").unwrap()[1];
+        assert_eq!(paragraph.text, " Entry & text ");
+        let mut segments = doc
+            .paragraph_segments("body", &paragraph.para_id)
+            .unwrap()
+            .unwrap();
+        for segment in &mut segments {
+            if let SegmentContent::Pilcrow(mark) = &mut segment.content {
+                mark.para_id.clear();
+            }
+        }
+        segments
+    };
+    let live = segments(&doc);
+    for (writer, saved) in save_numbered_insertion(&doc, &bytes) {
+        assert_eq!(segments(&open_package(&saved)), live, "{writer}");
+    }
 }
 
 #[test]
