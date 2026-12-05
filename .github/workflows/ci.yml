@@ -24,16 +24,16 @@ defaults:
     shell: bash
 
 jobs:
-  # Routing picks GitHub-hosted or self-hosted runners per job group; fork pull requests bypass routing.
-  # Package tests and the Rust jobs prefer self-hosted runners and spill to GitHub-hosted only when those are saturated.
-  # Native gate is not routed: self-hosted 8x16, never spilled, and GitHub-hosted for fork pull requests.
-  # Security audit (4x8) and Native panic hooks (8x16) are not routed either: self-hosted, never spilled, GitHub-hosted for fork pull requests.
-  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
-  # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
+  # Fork pull requests follow the same route as trusted events; routing picks GitHub-hosted or kyora runners per job group.
+  # Package gate, Python gate, and Native viewer lint use GitHub-hosted runners while those have room, else kyora runners.
+  # Package tests and Rust jobs use kyora runners and spill to GitHub-hosted runners when kyora runners are saturated.
+  # Native gate (8x16), Security audit (4x8), and Native panic hooks (8x16) never spill.
+  # Set BO_CI_RUNNER=ubuntu-latest to force every job onto GitHub-hosted runners.
+  # BO_CI_SPILL=off disables spill. BO_CI_GH_LIMIT/BO_CI_GH_RESERVE size the GitHub share.
+  # BO_CI_SH_LIMIT/BO_CI_SH_STALL_S govern when kyora runners count as saturated.
   route:
     name: Route runners
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
-    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted during a self-hosted outage.
+    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted runners.
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
     permissions:
@@ -76,7 +76,7 @@ jobs:
     name: Package gate
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.packages || 'kyora-4x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.packages || 'kyora-4x8' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
@@ -237,7 +237,7 @@ jobs:
     name: Package tests (${{ matrix.shard }}/2)
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.package_tests || 'kyora-8x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.package_tests || 'kyora-8x8' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -313,7 +313,7 @@ jobs:
 
   audit:
     name: Security audit
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -341,7 +341,7 @@ jobs:
     name: Rust tests
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
     timeout-minutes: 90
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
@@ -462,7 +462,7 @@ jobs:
     name: Rust optional features
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
     timeout-minutes: 60
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
@@ -529,7 +529,7 @@ jobs:
     name: Rust gate
     needs: [rust, rust-features]
     if: ${{ always() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-4x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
     steps:
       - name: Check Rust job results
@@ -542,7 +542,7 @@ jobs:
     name: Native viewer lint
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.native_viewer || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.native_viewer || 'kyora-8x16' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -599,7 +599,7 @@ jobs:
     name: Python gate
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.python || 'kyora-4x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.python || 'kyora-4x8' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -641,7 +641,7 @@ jobs:
 
   native-build:
     name: Native bindings build
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
@@ -715,7 +715,7 @@ jobs:
 
   native-parity:
     name: Native crate and WASM parity
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 45
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
@@ -809,7 +809,7 @@ jobs:
   native-packages:
     name: Native package tests
     needs: [native-build, native-parity]
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     env:
       DENO_VERSION: "2.9.0"
@@ -987,7 +987,7 @@ jobs:
     name: Native gate
     needs: [native-build, native-packages, native-parity]
     if: ${{ always() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 5
     steps:
       - name: Check native job results
@@ -999,7 +999,7 @@ jobs:
 
   native-hooks:
     name: Native panic hooks
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
