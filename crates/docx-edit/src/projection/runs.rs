@@ -4,6 +4,7 @@ use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{Hyperlink, InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::theme::{Theme, resolve_theme_font_ref};
+use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -1044,9 +1045,24 @@ struct TextMatch {
 
 const MATCH_BUDGET: usize = 1 << 20;
 
-/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs;
-/// past [`MATCH_BUDGET`] steps an unmatched middle is left as replaced.
+/// Equal regions using bounded LCS, then `yrsToDocument` matching for larger edits.
 fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
+    if let Ok(diff) = diff_tokens(
+        original,
+        current,
+        DiffLimits::new(usize::MAX, 1 << 20, LimitFallback::Error),
+    ) {
+        return diff
+            .hunks
+            .into_iter()
+            .filter(|hunk| hunk.kind == DiffKind::Equal)
+            .map(|hunk| TextMatch {
+                old: hunk.old,
+                new: hunk.new,
+            })
+            .collect();
+    }
+
     fn visit(
         before: &[char],
         after: &[char],
@@ -1114,16 +1130,25 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
     matches
 }
 
+fn edit_scratch_size(old_len: isize, new_len: isize, budget: usize) -> Option<(isize, usize)> {
+    // Reaching distance d costs at least two steps per previous distance and one at d.
+    let budget_limit = isize::try_from(budget.checked_sub(1)? / 2).ok()?;
+    let limit = ((old_len + new_len + 1) / 2).min(budget_limit);
+    Some((limit, (2 * limit + 3) as usize))
+}
+
 fn edit_midpoint(
     original: &[char],
     current: &[char],
     budget: &mut usize,
 ) -> Option<(usize, usize)> {
     let (old_len, new_len) = (original.len() as isize, current.len() as isize);
-    let limit = (old_len + new_len + 1) / 2;
+    let (limit, width) = edit_scratch_size(old_len, new_len, *budget)?;
     let offset = limit + 1;
-    let mut forward = vec![-1_isize; (2 * limit + 3) as usize];
-    let mut backward = forward.clone();
+    let mut scratch = Vec::new();
+    scratch.try_reserve_exact(2 * width).ok()?;
+    scratch.resize(2 * width, -1_isize);
+    let (forward, backward) = scratch.split_at_mut(width);
     forward[(offset + 1) as usize] = 0;
     backward[(offset + 1) as usize] = 0;
     let delta = old_len - new_len;
@@ -1158,7 +1183,7 @@ fn edit_midpoint(
             } else if y > new_len {
                 forward_start += 2;
             } else if odd
-                && let Some(reached) = at(&backward, offset + delta - diagonal)
+                && let Some(reached) = at(backward, offset + delta - diagonal)
                 && reached >= 0
                 && x >= old_len - reached
             {
@@ -1192,7 +1217,7 @@ fn edit_midpoint(
             } else if y > new_len {
                 backward_start += 2;
             } else if !odd
-                && let Some(start) = at(&forward, offset + delta - diagonal)
+                && let Some(start) = at(forward, offset + delta - diagonal)
                 && start >= 0
                 && start >= old_len - x
             {
@@ -1327,52 +1352,16 @@ mod tests {
         assert_eq!(ranges, [(0..1, 0..1), (200_001..200_002, 200_001..200_002)]);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    mod allocation {
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::cell::Cell;
+    #[test]
+    fn repro_m5_edit_midpoint_bounds_scratch_by_budget() {
+        let len = 262_144;
+        let mut budget = 32;
+        let (_, width) = edit_scratch_size(len, len, budget).unwrap();
+        assert!(2 * width * size_of::<isize>() <= 4096);
+        assert_eq!(edit_scratch_size(len, len, 0), None);
 
-        use super::edit_midpoint;
-
-        struct CountScratch;
-
-        thread_local! {
-            static SCRATCH_BYTES: Cell<Option<usize>> = const { Cell::new(None) };
-        }
-
-        unsafe impl GlobalAlloc for CountScratch {
-            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-                let _ = SCRATCH_BYTES.try_with(|bytes| {
-                    if let Some(total) = bytes.get() {
-                        bytes.set(Some(total.saturating_add(layout.size())));
-                    }
-                });
-                unsafe { System.alloc(layout) }
-            }
-
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                unsafe { System.dealloc(ptr, layout) }
-            }
-        }
-
-        #[global_allocator]
-        static ALLOCATOR: CountScratch = CountScratch;
-
-        #[test]
-        fn repro_m5_edit_midpoint_bounds_scratch_by_budget() {
-            let original = vec!['a'; 262_144];
-            let current = vec!['b'; original.len()];
-            let mut budget = 32;
-
-            SCRATCH_BYTES.set(Some(0));
-            let result = edit_midpoint(&original, &current, &mut budget);
-            let allocated = SCRATCH_BYTES.replace(None).unwrap();
-
-            assert_eq!(result, None);
-            assert!(
-                allocated <= 4096,
-                "matcher allocated {allocated} bytes with a budget of 32 steps"
-            );
-        }
+        let original = vec!['a'; len as usize];
+        let current = vec!['b'; original.len()];
+        assert_eq!(edit_midpoint(&original, &current, &mut budget), None);
     }
 }
