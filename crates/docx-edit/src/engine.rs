@@ -2459,13 +2459,6 @@ struct DisplayState {
     range_rect_pages: RefCell<docx_layout::hit::RangeRectPages>,
 }
 
-impl DisplayState {
-    fn replace_list(&mut self, list: DisplayList) {
-        self.list = Some(list);
-        *self.range_rect_pages.get_mut() = Default::default();
-    }
-}
-
 /// Engine observability snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EngineStats {
@@ -11876,7 +11869,8 @@ impl EngineSession {
         let display_json =
             serde_json::to_string(&list).map_err(|error| format!("serialize: {error}"))?;
         let mut display = self.display.borrow_mut();
-        display.replace_list(list);
+        display.list = Some(list);
+        *display.range_rect_pages.get_mut() = Default::default();
         display.resident_input = None;
         display.frame_epoch = display.frame_epoch.wrapping_add(1);
         display.display_builds = display.display_builds.wrapping_add(1);
@@ -12022,18 +12016,9 @@ impl EngineSession {
                 let shifts = if let DisplayState {
                     list: Some(previous),
                     resident_input: Some(resident_input),
-                    range_rect_pages,
                     ..
                 } = &mut *display
                 {
-                    if build.as_ref().is_some_and(|build| {
-                        rebuilt_pages.iter().any(|&index| {
-                            !build.contains(&index)
-                                && previous.pages.get(index).is_some_and(|page| !page.unbuilt)
-                        })
-                    }) {
-                        *range_rect_pages.get_mut() = Default::default();
-                    }
                     resident_input.defer_stale_block_pruning(
                         self.certified_measurement_epoch.get() != Some(self.doc_epoch()),
                     );
@@ -12073,7 +12058,7 @@ impl EngineSession {
                     resident_input
                         .remember_measurement_fingerprints(input, &pagination.block_fingerprints);
                     display.resident_input = Some(resident_input);
-                    display.replace_list(list);
+                    display.list = Some(list);
                 }
                 let rebuilt_display_pages = if incremental {
                     rebuilt_pages
@@ -12108,7 +12093,7 @@ impl EngineSession {
                 resident_input
                     .remember_measurement_fingerprints(input, &pagination.block_fingerprints);
                 display.resident_input = Some(resident_input);
-                display.replace_list(list);
+                display.list = Some(list);
                 (
                     false,
                     layout.pages.len(),
@@ -12387,17 +12372,7 @@ impl EngineSession {
             else {
                 return Err("resident display list is not built".to_owned());
             };
-            let released = docx_layout::release_resident_display_pages(
-                input,
-                layout,
-                resident_input,
-                list,
-                pages,
-            )?;
-            if !released.is_empty() {
-                *display.range_rect_pages.get_mut() = Default::default();
-            }
-            released
+            docx_layout::release_resident_display_pages(input, layout, resident_input, list, pages)?
         };
         self.encode_display_pages_frame(&released, expected_frame_epoch)
     }
@@ -16082,10 +16057,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         );
     }
 
-    fn has_kept_range_rect_pages(engine: &EngineSession) -> bool {
+    fn kept_range_rect_page_count(engine: &EngineSession) -> usize {
         let display = engine.display.borrow();
         let cache = display.range_rect_pages.borrow();
-        format!("{cache:?}").contains("KeptRangePage {")
+        format!("{cache:?}").matches("KeptRangePage {").count()
     }
 
     fn prime_range_rect_pages(engine: &EngineSession) {
@@ -16093,25 +16068,65 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .display_range_rects_batch("body", "", &[(0, 100)])
             .unwrap();
         assert!(!rects[0].is_empty());
-        assert!(has_kept_range_rect_pages(engine));
+        assert!(kept_range_rect_page_count(engine) > 0);
+    }
+
+    fn assert_range_rect_batch_matches_fresh(engine: &EngineSession) {
+        use docx_layout::hit::{RangeRect, RangeRectIndex};
+
+        let ranges = [(0, i64::MAX), (1, 4), (250, 140)];
+        let actual = engine
+            .display_range_rects_batch("body", "", &ranges)
+            .unwrap();
+        assert!(!actual[0].is_empty());
+        let bits = |rect: &RangeRect| {
+            (
+                rect.page_index,
+                [rect.x, rect.y, rect.width, rect.height].map(f64::to_bits),
+            )
+        };
+        engine
+            .with_display_list(|list| {
+                let fresh: Vec<_> = list
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(index, page)| RangeRectIndex::new(&page.primitives, index))
+                    .collect();
+                for ((from, to), rects) in ranges.into_iter().zip(&actual) {
+                    let expected: Vec<_> = fresh
+                        .iter()
+                        .flat_map(|page| page.rects(from.min(to), from.max(to)))
+                        .map(|rect| bits(&rect))
+                        .collect();
+                    assert_eq!(rects.iter().map(bits).collect::<Vec<_>>(), expected);
+                }
+            })
+            .unwrap();
     }
 
     #[test]
-    fn range_rect_pages_clear_when_display_pages_are_released() {
-        let (engine, extras) = paged_filler_engine(9790, 0);
+    fn range_rect_pages_keep_unreleased_display_pages() {
+        let (engine, extras) = paged_filler_engine(9790, 40);
         engine.build_display_list_frame(&extras, 0).unwrap();
         prime_range_rect_pages(&engine);
         let page_count = engine.with_display_list(|list| list.pages.len()).unwrap();
-        let pages: Vec<_> = (0..page_count).collect();
+        assert!(page_count > 1);
+        assert_eq!(kept_range_rect_page_count(&engine), page_count);
         let epoch = engine.display.borrow().binary_frame_epoch;
 
-        let released = engine.release_display_pages_frame(&pages, epoch).unwrap();
+        let released = engine.release_display_pages_frame(&[0], epoch).unwrap();
         assert!(!released.is_empty());
-        assert_eq!(
-            engine.with_display_list(|list| list.pages.iter().all(|page| page.unbuilt)),
-            Some(true)
-        );
-        assert!(!has_kept_range_rect_pages(&engine));
+        engine
+            .with_display_list(|list| {
+                assert!(list.pages[0].unbuilt && list.pages[0].primitives.is_empty());
+                assert!(list.pages[1..].iter().all(|page| !page.unbuilt));
+            })
+            .unwrap();
+        assert_eq!(kept_range_rect_page_count(&engine), page_count);
+        assert_range_rect_batch_matches_fresh(&engine);
+        assert_eq!(kept_range_rect_page_count(&engine), page_count - 1);
+        docx_layout::clear_measure_fonts();
     }
 
     #[test]
@@ -16124,14 +16139,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .build_display_list_json(r#"{"layout":{"pages":[]}}"#)
             .unwrap();
         assert_eq!(engine.with_display_list(|list| list.pages.len()), Some(0));
-        assert!(!has_kept_range_rect_pages(&engine));
+        assert_eq!(kept_range_rect_page_count(&engine), 0);
     }
 
     #[test]
-    fn range_rect_pages_clear_after_full_display_frame_rebuild() {
-        let (engine, extras) = paged_filler_engine(9792, 0);
+    fn range_rect_pages_survive_a_full_rebuild_and_an_incremental_edit() {
+        let (engine, extras) = paged_filler_engine(9792, 40);
         engine.build_display_list_frame(&extras, 0).unwrap();
         prime_range_rect_pages(&engine);
+        let kept_pages = kept_range_rect_page_count(&engine);
+        let incremental_builds = engine.stats().incremental_display_builds;
         let epoch = engine.display.borrow().binary_frame_epoch;
         let mut extras: serde_json::Value = serde_json::from_str(&extras).unwrap();
         extras["contractVersion"] = 1.into();
@@ -16143,21 +16160,30 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             engine.with_display_list(|list| list.contract_version),
             Some(Some(1))
         );
-        assert!(!has_kept_range_rect_pages(&engine));
-    }
+        assert_eq!(engine.stats().incremental_display_builds, incremental_builds);
+        assert_eq!(kept_range_rect_page_count(&engine), kept_pages);
+        assert_range_rect_batch_matches_fresh(&engine);
 
-    #[test]
-    fn range_rect_pages_clear_after_incremental_display_falls_back_to_rebuild() {
-        let (engine, extras) = paged_filler_engine(9793, 0);
-        engine.build_display_list_frame(&extras, 0).unwrap();
-        engine.pagination.borrow_mut().last_incremental = true;
-        engine.display.borrow_mut().resident_input = None;
-        prime_range_rect_pages(&engine);
+        let paragraph = engine.doc().paragraphs("body").unwrap().remove(0);
+        let offset = u32::try_from(paragraph.text.encode_utf16().count()).unwrap();
+        engine
+            .doc()
+            .insert_text(
+                &crate::EditCtx::local("", ""),
+                crate::Position::new("body", offset),
+                " that now runs long enough to wrap onto a second line of the page",
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
         let epoch = engine.display.borrow().binary_frame_epoch;
-
-        engine.build_display_list_frame(&extras, epoch).unwrap();
-        assert!(engine.display.borrow().resident_input.is_some());
-        assert!(!has_kept_range_rect_pages(&engine));
+        engine.apply_and_layout("body", epoch).unwrap();
+        assert_eq!(
+            engine.stats().incremental_display_builds,
+            incremental_builds + 1
+        );
+        assert_eq!(kept_range_rect_page_count(&engine), kept_pages);
+        assert_range_rect_batch_matches_fresh(&engine);
+        docx_layout::clear_measure_fonts();
     }
 
     #[test]
@@ -16167,17 +16193,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let session = EditSessionCore::new(9794, Host::deterministic());
         let first = docx_bytes("", "<w:p><w:r><w:t>First document</w:t></w:r></w:p>");
         session.open_docx(&first, true, None, None).unwrap();
-        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
-        let engine = &session.engine;
-        engine
+        let font = session.register_measure_font(lowering_pages::FONT).unwrap();
+        session
             .layout_document_with_regions_json(&small_page_request(font))
             .unwrap();
-        engine.build_display_list_frame("{}", 0).unwrap();
-        prime_range_rect_pages(engine);
+        session.build_display_list_frame("{}", 0.0).unwrap();
+        prime_range_rect_pages(&session.engine);
 
         let second = docx_bytes("", "<w:p><w:r><w:t>Second document</w:t></w:r></w:p>");
         session.open_docx(&second, false, None, None).unwrap();
-        assert!(!has_kept_range_rect_pages(engine));
+        assert_eq!(kept_range_rect_page_count(&session.engine), 0);
     }
 
     #[test]

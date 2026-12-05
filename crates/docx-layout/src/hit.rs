@@ -500,13 +500,13 @@ fn text_hits(prims: &[Primitive]) -> Vec<TextHit<'_>> {
 }
 
 fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
-    let stops = &hit.stops().stops;
-    let mut best = stops.first().copied().unwrap_or(CaretStop {
+    let stops = hit.stops();
+    let mut best = stops.stops.first().copied().unwrap_or(CaretStop {
         x: hit.x,
-        position: hit.doc_start,
+        position: stops.doc_start,
     });
     let mut best_distance = (x - best.x).abs();
-    for stop in stops.iter().copied().skip(1) {
+    for stop in stops.stops.iter().copied().skip(1) {
         let distance = (x - stop.x).abs();
         if distance < best_distance - CARET_MIDPOINT_EPSILON
             || ((distance - best_distance).abs() <= CARET_MIDPOINT_EPSILON && stop.x > best.x)
@@ -515,7 +515,7 @@ fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
             best_distance = distance;
         }
     }
-    best.position
+    best.position + (hit.doc_start - stops.doc_start)
 }
 
 fn x_at_position(hit: &TextHit<'_>, position: i64) -> f64 {
@@ -3953,24 +3953,60 @@ mod tests {
         assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
     }
 
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn range_rect_pages_refresh_end_when_both_span_lengths_overflow() {
-        let mut text = run(100.0, 100.0, 40.0, -2);
-        text["text"] = "a".into();
-        text["docEnd"] = (i64::MAX - 1).into();
-        let mut frame = page(serde_json::Value::Null, vec![text]);
-        let mut kept = RangeRectPages::default();
-        let ranges = [(-2, 0)];
-        assert!(!kept.rects(&frame.pages, &ranges)[0].is_empty());
-        let Primitive::Text(text) = &mut frame.pages[0].primitives[0] else {
+    fn range_rect_pages_refresh_rejects_overflowing_span_lengths() {
+        let mut frame = page(
+            serde_json::Value::Null,
+            vec![run(100.0, 100.0, 40.0, -2), image(100.0, 120.0, Some(-2))],
+        );
+        let [text, atom] = frame.pages[0].primitives.as_mut_slice() else {
             unreachable!()
         };
-        text.attrs.doc_end = Some(i64::MAX);
+        let mut kept_text = KeptRangePage::new(std::slice::from_ref(text));
+        let mut kept_atom = KeptRangePage::new(std::slice::from_ref(atom));
+        kept_text.hits[0].doc_end = i64::MAX - 1;
+        kept_atom.atoms[0].end = i64::MAX - 1;
+        let Primitive::Text(run) = text else {
+            unreachable!()
+        };
+        let Primitive::Image(image) = atom else {
+            unreachable!()
+        };
+        run.attrs.doc_end = Some(i64::MAX);
+        image.attrs.doc_end = Some(i64::MAX);
+        assert_eq!(kept_text.refresh(std::slice::from_ref(text)), None);
+        assert_eq!(kept_atom.refresh(std::slice::from_ref(atom)), None);
+    }
 
-        let expected = fresh_page_rects(&frame, ranges[0].0, ranges[0].1);
-        let actual = kept.rects(&frame.pages, &ranges);
-        assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+    #[test]
+    fn range_rect_pages_rebuild_when_glyph_stop_rebase_overflows() {
+        let frame = |start| {
+            page(
+                serde_json::Value::Null,
+                vec![glyph_word(100.0, 100.0, start, 0)],
+            )
+        };
+        let mut kept = RangeRectPages::default();
+        assert!(kept.rects(&frame(0).pages, &[]).is_empty());
+        assert!(kept.pages[0].as_ref().unwrap().hits[0].stops.get().is_none());
+
+        let check = |kept: &mut RangeRectPages, start| {
+            let frame = frame(start);
+            let (from, to) = (start + 1, start + 4);
+            let expected = fresh_page_rects(&frame, from, to);
+            let actual = kept.rects(&frame.pages, &[(from, to)]);
+            assert!(!expected.is_empty());
+            assert_eq!(range_rect_bits(&actual[0]), range_rect_bits(&expected));
+        };
+        let negative = i64::MIN + 5;
+        check(&mut kept, negative);
+        let hit = &kept.pages[0].as_ref().unwrap().hits[0];
+        assert_eq!(hit.doc_start, 0);
+        assert_eq!(hit.stops.get().unwrap().doc_start, negative);
+
+        let positive = i64::MAX - 5;
+        check(&mut kept, positive);
+        assert_eq!(kept.pages[0].as_ref().unwrap().hits[0].doc_start, positive);
     }
 
     #[test]
@@ -3989,11 +4025,13 @@ mod tests {
             .collect();
         assert_eq!(CARET_STOPS_BUILD_COUNT.with(std::cell::Cell::get), 1);
 
+        KEPT_RANGE_PAGE_BUILD_COUNT.with(|count| count.set(0));
         CARET_STOPS_BUILD_COUNT.with(|count| count.set(0));
         let actual = kept.rects(&frame.pages, &ranges);
         let actual: Vec<_> = actual.iter().map(|rects| range_rect_bits(rects)).collect();
         assert_eq!(actual, expected);
         assert_eq!(CARET_STOPS_BUILD_COUNT.with(std::cell::Cell::get), 1);
+        assert_eq!(KEPT_RANGE_PAGE_BUILD_COUNT.with(std::cell::Cell::get), 0);
     }
 
     #[test]
