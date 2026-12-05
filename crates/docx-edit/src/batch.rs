@@ -123,7 +123,7 @@ pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
     )
 }
 
-/// Who asked for a batch. History and revision authorship are separate.
+/// Numbered-style paragraph inserts require a non-Agent source.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EditSource {
@@ -1573,7 +1573,6 @@ fn plan_selection<T: ReadTxn>(
 #[derive(Default)]
 struct NumberedInserts<'a> {
     enabled: bool,
-    agent: bool,
     first_refusal: Option<EditFailure>,
     paragraphs: Vec<(u32, usize, &'a str, &'a str)>,
     styles: HashMap<&'a str, docx_parse::StyleMap>,
@@ -1691,7 +1690,6 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             let text = unmarked_paragraph_text(paragraph).ok_or_else(&refused)?;
             let id = paragraph.style_id.as_deref().ok_or_else(&refused)?;
             if !numbered.enabled
-                || (numbered.agent && (at != TargetEdge::End || step.expect.is_none()))
                 || target.story != "body"
                 || !plain_batch
                 || direct_before
@@ -3527,10 +3525,10 @@ impl EditingDoc {
         let mut views = Views::committed(self, &txn);
         let mut planned_steps = Vec::with_capacity(steps.len());
         let mut numbered = NumberedInserts {
-            enabled: txn
-                .get_map(crate::style_languages::STYLE_LANGUAGES)
-                .is_none_or(|map| map.len(&txn) == 0),
-            agent: edit_source == EditSource::Agent,
+            enabled: edit_source != EditSource::Agent
+                && txn
+                    .get_map(crate::style_languages::STYLE_LANGUAGES)
+                    .is_none_or(|map| map.len(&txn) == 0),
             ..NumberedInserts::default()
         };
         for (index, step) in steps.iter().enumerate() {

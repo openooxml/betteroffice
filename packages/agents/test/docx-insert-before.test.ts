@@ -252,11 +252,10 @@ async function numberedStyleFixture(anchorText = 'Style one', noDefault = false)
   const styles = '<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr><w:spacing w:after="60"/></w:pPr></w:style>';
   const body = para('<w:pStyle w:val="Heading1"/>', 'Heading') + para('<w:pStyle w:val="ListNumber"/>', anchorText) + para('', 'Plain') + para('', 'Tail');
   return fixtureWith(body, styles, async zip => {
-    const definitions = (await zip.file('word/styles.xml')!.async('string')).replace(/<w:rFonts[^>]*\/>/, '');
-    zip.file('word/styles.xml', noDefault ? definitions.replace(' w:default="1"', '') : definitions);
     zip.file('[Content_Types].xml', (await zip.file('[Content_Types].xml')!.async('string')).replace('</Types>', '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
     zip.file('word/_rels/document.xml.rels', (await zip.file('word/_rels/document.xml.rels')!.async('string')).replace('</Relationships>', '<Relationship Id="numbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>'));
     zip.file('word/numbering.xml', numbering);
+    if (noDefault) zip.file('word/styles.xml', (await zip.file('word/styles.xml')!.async('string')).replace(' w:default="1"', ''));
   });
 }
 
@@ -293,15 +292,22 @@ test('insert before a numbered style anchor requires an explicit style', async (
   expect(pPrOf(blockOf(await xmlOf(styled), 'Not a list'))).not.toContain('<w:numPr>');
 });
 
-test('an explicit numbered style is admitted after only, and a missing default style does not break before', async () => {
+test('an explicit numbered style is refused before and after', async () => {
   const doc = await open(await numberedStyleFixture());
-  await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', after: item(doc, 'Plain').ref, paragraphs: [{ text: 'X after', style: 'ListNumber' }] }] });
-  await expect(doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', before: item(doc, 'Plain').ref, paragraphs: [{ text: 'X before', style: 'ListNumber' }] }] })).rejects.toMatchObject({
-    code: 'UNSUPPORTED',
-    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
-  });
-  await expectStyleNumbered(doc, ['X after'], 'ListNumber');
+  const version = doc.list().version;
+  const plain = item(doc, 'Plain').ref;
+  for (const where of [{ before: plain }, { after: plain }]) {
+    await expect(doc.edit({ version, edits: [{
+      op: 'insert_paragraphs', ...where, paragraphs: [{ text: 'Entry', style: 'ListNumber' }],
+    }] })).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+      message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
+    });
+  }
+  expect(doc.list().version).toBe(version);
+});
 
+test('a missing default style does not break insert before', async () => {
   const noDefault = await open(await numberedStyleFixture('Style one', true));
   await noDefault.edit({ version: noDefault.list().version, edits: [{
     op: 'insert_paragraphs', before: item(noDefault, 'Heading').ref, paragraphs: [{ text: 'No default top' }],
@@ -410,21 +416,6 @@ test('anchor run format refuses explicit numbered styles before and after', asyn
   expect(doc.list().version).toBe(version);
   expect(await xmlOf(doc)).toBe(baseline);
 });
-
-async function expectStyleNumbered(doc: DocxAgentDocument, texts: string[], style: string) {
-  const bytes = await doc.export();
-  const xml = (await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string'));
-  const reopened = await open(bytes);
-  for (const text of texts) {
-    expect(item(doc, text).list).toEqual({ level: 0 });
-    const pPr = pPrOf(blockOf(xml, text));
-    expect(pPr).not.toMatch(/<w:(numPr|ind|jc|pageBreakBefore|bidi)\b/);
-    expect(pPr).toContain(`<w:pStyle w:val="${style}"/>`);
-    expect(item(reopened, text).list).toEqual({ level: 0 });
-    const pilcrow = (source: DocxAgentDocument) => source.session.paragraphs('body').find(entry => entry.text === text)!.properties;
-    expect(pilcrow(reopened)).toEqual(pilcrow(doc));
-  }
-}
 
 test('insert before a list style anchor keeps inherited alignment out of direct properties', async () => {
   for (const inControl of [false, true]) {

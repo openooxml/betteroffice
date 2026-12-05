@@ -1,6 +1,6 @@
 ---
-'@betteroffice/agents': patch
 '@betteroffice/docx': patch
+'@betteroffice/rust-crates': patch
 ---
 
-`insert_paragraphs` creates list items when given a supported style that defines list numbering. `set_paragraph_style` still refuses numbered styles.
+DOCX edit batches can insert body paragraphs of plain text with an explicit numbered paragraph style, numbered as the style defines. Agent batches and other numbered inserts still refuse as before.

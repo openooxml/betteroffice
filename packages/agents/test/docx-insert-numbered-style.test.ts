@@ -51,76 +51,12 @@ const byText = (xml: string, text: string) =>
 const pilcrow = (doc: DocxAgentDocument, text: string) =>
   doc.session.paragraphs('body').find(entry => entry.text === text)!.properties;
 
-test('insert_paragraphs with numbered styles adds bullet and numbered list items numbered by their style', async () => {
-  const source = await listFixture();
-  const doc = await open(source.bytes);
-  await doc.edit({
-    version: doc.list().version,
-    edits: [{
-      op: 'insert_paragraphs',
-      after: item(doc, 'Revenue grew strongly in the third quarter.').ref,
-      paragraphs: [
-        { text: 'First bullet', style: 'ListBullet' },
-        { text: 'Second bullet', style: 'List Bullet' },
-        { text: 'First step', style: 'ListNumber' },
-        { text: 'Second step', style: 'ListNumber' },
-      ],
-    }],
-  });
-  for (const text of ['First bullet', 'Second bullet', 'First step', 'Second step']) {
-    expect(item(doc, text).list).toEqual({ level: 0 });
-  }
-  expect(pilcrow(doc, 'First bullet')).toMatchObject({ numPr: { numId: 1 }, listIsBullet: true });
-  expect(pilcrow(doc, 'Second step')).toMatchObject({ numPr: { numId: 2 }, listNumFmt: 'decimal' });
-
-  const bytes = await doc.export();
-  const saved = await JSZip.loadAsync(bytes);
-  const xml = await saved.file('word/document.xml')!.async('string');
-  for (const [text, style] of [['First bullet', 'ListBullet'], ['Second step', 'ListNumber']]) {
-    const paragraph = byText(xml, text);
-    expect(paragraph).toContain(`<w:pStyle w:val="${style}"/>`);
-    expect(paragraph).not.toContain('<w:numPr>');
-    expect(paragraph).not.toContain('<w:ind');
-  }
-  expect(await saved.file('word/styles.xml')!.async('string')).toBe(source.styles);
-  const numbering = await saved.file('word/numbering.xml')!.async('string');
-  expect(numbering).toBe(NUMBERING);
-  expect(numbering).toContain('<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>');
-  expect(numbering).toContain('<w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>');
-
-  const reopened = await open(bytes);
-  for (const text of ['First bullet', 'Second bullet', 'First step', 'Second step']) {
-    expect(item(reopened, text).list).toEqual({ level: 0 });
-    expect(pilcrow(reopened, text)).toEqual(pilcrow(doc, text));
-  }
-  expect(reopened.read(item(reopened, 'First bullet').ref).style).toBe('ListBullet');
-  expect(pilcrow(reopened, 'Second bullet')).toMatchObject({ numPr: { numId: 1 }, listIsBullet: true });
-  expect(pilcrow(reopened, 'Second step')).toMatchObject({ numPr: { numId: 2 }, listNumFmt: 'decimal' });
-  expect(item(reopened, 'Obsolete remark.').list).toBeUndefined();
-}, 30_000);
-
 function collidingNumberingFixture() {
   return listFixture(
     NUMBERING.replace('<w:num w:numId="1"><w:abstractNumId w:val="1"/>', '<w:num w:numId="1"><w:abstractNumId w:val="2"/>'),
     LIST_STYLES.replace('<w:numPr><w:numId w:val="1"/>', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>'),
   );
 }
-
-test('TS save keeps bullets after toggling an inserted decimal list with the same numId and ilvl', async () => {
-  const doc = await open((await collidingNumberingFixture()).bytes);
-  const text = 'Inserted list item';
-  await doc.edit({ version: doc.list().version, edits: [{
-    op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style: 'ListBullet' }],
-  }] });
-  const { paraId } = doc.session.paragraphs('body').find(paragraph => paragraph.text === text)!;
-  const point = { paraId, offset: 0 };
-  expect(pilcrow(doc, text)).toMatchObject({ numPr: { numId: 1, ilvl: 0 }, listNumFmt: 'decimal' });
-  applyListToggle(doc.session, { story: 'body', start: point, end: point }, 'bullet');
-  expect(pilcrow(doc, text)).toMatchObject({ numPr: { numId: 1, ilvl: 0 }, listDef: { numId: 1 }, listIsBullet: true });
-
-  const reopened = await open(await doc.export());
-  expect(pilcrow(reopened, text)).toMatchObject({ listIsBullet: true, listNumFmt: 'bullet' });
-}, 30_000);
 
 test('a style language edit and numbered insert in the same batch preserve the main refusal', async () => {
   const styles = proofingListStyles();
@@ -234,19 +170,16 @@ test('TS save preserves existing style and direct numbering bytes', async () => 
   zip.file('word/document.xml', xml
     .replace('<w:document ', '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ')
     .replace('<w:body>', `<w:body>${inherited}${direct}`));
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
-  for (const style of [undefined, 'ListNumber']) {
-    const doc = await open(bytes);
-    await doc.edit({ version: doc.list().version, edits: [{
-      op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text: 'Inserted', style }],
-    }] });
+  const doc = await open(await zip.generateAsync({ type: 'uint8array' }));
+  await doc.edit({ version: doc.list().version, edits: [{
+    op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text: 'Inserted' }],
+  }] });
 
-    const saved = await JSZip.loadAsync(await doc.export());
-    const savedXml = await saved.file('word/document.xml')!.async('string');
-    expect(byText(savedXml, 'Inherited')).toBe(inherited);
-    expect(byText(savedXml, 'Direct')).toBe(direct);
-    expect(byText(savedXml, 'Inserted')).toBeDefined();
-  }
+  const saved = await JSZip.loadAsync(await doc.export());
+  const savedXml = await saved.file('word/document.xml')!.async('string');
+  expect(byText(savedXml, 'Inherited')).toBe(inherited);
+  expect(byText(savedXml, 'Direct')).toBe(direct);
+  expect(byText(savedXml, 'Inserted')).toBeDefined();
 }, 30_000);
 
 test('numbered anchor-format insert validates the full operation before refusing the style', async () => {

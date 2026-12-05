@@ -2015,7 +2015,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
             Some(&Any::from(list_format)),
             "{style}",
         );
-        for (path, saved) in save_numbered_insertion(&doc, &bytes) {
+        for (path, saved) in save_numbered_insertion(&doc, &bytes, 1) {
             let parts = ooxml_opc::unzip_parts(&saved).unwrap();
             let (_, xml) = parts
                 .iter()
@@ -2078,7 +2078,11 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
     }
 }
 
-fn save_numbered_insertion(doc: &EditingDoc, bytes: &[u8]) -> [(&'static str, Vec<u8>); 2] {
+fn save_numbered_insertion(
+    doc: &EditingDoc,
+    bytes: &[u8],
+    inserted_count: usize,
+) -> [(&'static str, Vec<u8>); 2] {
     use docx_parse::serializer::{
         S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveRequest, S13SpliceAnchor,
         S13SplicedPart, SerializerDeterminism, write_docx_s13,
@@ -2096,7 +2100,7 @@ fn save_numbered_insertion(doc: &EditingDoc, bytes: &[u8]) -> [(&'static str, Ve
         .into_iter()
         .find(|part| part.part == "word/document.xml")
         .unwrap();
-    assert_eq!(part.inserted.len(), 1);
+    assert_eq!(part.inserted.len(), inserted_count);
     let paragraph_ids = S13ParagraphIds {
         spliced_parts: vec![S13SplicedPart {
             part: part.part,
@@ -2188,7 +2192,7 @@ fn paragraph_splice_preserves_existing_style_and_direct_numbering_bytes() {
             )],
         );
 
-        let [_, (_, spliced)] = save_numbered_insertion(&doc, &bytes);
+        let [_, (_, spliced)] = save_numbered_insertion(&doc, &bytes, 1);
         let (_, xml) = ooxml_opc::unzip_parts(&spliced)
             .unwrap()
             .into_iter()
@@ -2205,6 +2209,71 @@ fn numbered_refusal(doc: &EditingDoc, step: EditStep, message: &str) {
     let failure = refuse(doc, &UndoSession::new(), vec![step]).failure;
     assert_eq!(failure.code, EditFailureCode::Unsupported);
     assert_eq!(failure.message, message);
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
+fn agent_numbered_inserts_keep_the_main_refusal_with_or_without_a_guard() {
+    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
+    let insert = insert_paragraphs(
+        "00000001",
+        TargetEdge::End,
+        vec![new_paragraph("Entry", Some("ListNumber"))],
+    );
+    let before = doc.encode_state_as_update_v1();
+    for step in [insert.clone(), guarded(insert, "Anchor")] {
+        let mut request = request(&doc, vec![step]);
+        request.source = EditSource::Agent;
+        let validated = doc.validate_edits(&request).unwrap().unwrap_err();
+        let refusal = doc
+            .apply_edits(&request, &UndoSession::new())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal, validated);
+        let failure = refusal.failure;
+        assert_eq!(failure.code, EditFailureCode::Unsupported);
+        assert_eq!(failure.step_index, Some(0));
+        assert_eq!(
+            failure.target.as_deref(),
+            Some(&EditTarget::Paragraph(body("00000001")))
+        );
+        assert_eq!(
+            failure.message,
+            r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+    }
+}
+
+#[test]
+fn host_numbered_insert_refuses_an_anchor_after_a_deleted_paragraph_mark() {
+    let body_xml = format!(
+        r#"<w:p w14:paraId="00000001"><w:pPr><w:rPr><w:del w:id="3" w:author="Ann" w:date="{DATE}"/></w:rPr></w:pPr>{}</w:p>{}"#,
+        r("Before"),
+        p("00000002", &r("Anchor")),
+    );
+    let doc = open_package(&numbered_style_package(&body_xml, ""));
+    let before = doc.encode_state_as_update_v1();
+    let failure = refuse(
+        &doc,
+        &UndoSession::new(),
+        vec![insert_paragraphs(
+            "00000002",
+            TargetEdge::End,
+            vec![new_paragraph("Entry", Some("ListNumber"))],
+        )],
+    )
+    .failure;
+    assert_eq!(failure.code, EditFailureCode::TrackedRevisionConflict);
+    assert_eq!(failure.step_index, Some(0));
+    assert_eq!(
+        failure.target.as_deref(),
+        Some(&EditTarget::Paragraph(body("00000002")))
+    );
+    assert_eq!(
+        failure.message,
+        "the anchor paragraph has a pending paragraph-mark revision"
+    );
     assert_eq!(doc.encode_state_as_update_v1(), before);
 }
 
@@ -2310,6 +2379,89 @@ fn numbered_insert_refuses_excessive_style_tabs() {
 }
 
 #[test]
+fn numbered_insert_with_64_style_tabs_matches_reopen() {
+    let tabs: String = (1..=64)
+        .map(|position| format!(r#"<w:tab w:val="left" w:pos="{position}"/>"#))
+        .collect();
+    let styles = format!(r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#);
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), &styles);
+    let doc = open_package(&bytes);
+    let applied = apply(
+        &doc,
+        &UndoSession::new(),
+        vec![insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph("Entry", Some("ManyTabs"))],
+        )],
+    );
+    let live = properties(&doc, &applied.receipts[0].new_paragraphs[0].para_id);
+    assert!(matches!(live.get("tabs"), Some(Any::Array(tabs)) if tabs.len() == 64));
+    for (writer, saved) in save_numbered_insertion(&doc, &bytes, 1) {
+        let reopened = open_package(&saved).paragraphs("body").unwrap().remove(1);
+        assert_eq!(reopened.text, "Entry", "{writer}");
+        assert_eq!(reopened.properties, live, "{writer}");
+    }
+}
+
+#[test]
+fn one_insert_step_mixes_explicit_plain_and_numbered_styles_and_matches_reopen() {
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
+    let doc = open_package(&bytes);
+    apply(
+        &doc,
+        &UndoSession::new(),
+        vec![insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![
+                new_paragraph("Plain entry", Some("Normal")),
+                new_paragraph("Numbered entry", Some("ListNumber")),
+            ],
+        )],
+    );
+    assert_eq!(accepted(&doc), ["Anchor", "Plain entry", "Numbered entry"]);
+    let inserted_segments = |doc: &EditingDoc| {
+        doc.paragraphs("body").unwrap()[1..]
+            .iter()
+            .map(|paragraph| {
+                let mut segments = doc
+                    .paragraph_segments("body", &paragraph.para_id)
+                    .unwrap()
+                    .unwrap();
+                for segment in &mut segments {
+                    if let SegmentContent::Pilcrow(mark) = &mut segment.content {
+                        mark.para_id.clear();
+                        if paragraph.text == "Plain entry" {
+                            mark.values.remove("_originalRunBoundaries");
+                        }
+                    }
+                }
+                segments
+            })
+            .collect::<Vec<_>>()
+    };
+    let live = inserted_segments(&doc);
+    let paragraphs = doc.paragraphs("body").unwrap();
+    assert_eq!(
+        paragraphs[1].properties.get("pStyle"),
+        Some(&Any::from("Normal"))
+    );
+    assert!(!paragraphs[1].properties.contains_key("numPr"));
+    assert_eq!(
+        paragraphs[2].properties.get("pStyle"),
+        Some(&Any::from("ListNumber"))
+    );
+    assert_eq!(
+        paragraphs[2].properties.get("listNumFmt"),
+        Some(&Any::from("decimal"))
+    );
+    for (writer, saved) in save_numbered_insertion(&doc, &bytes, 2) {
+        assert_eq!(inserted_segments(&open_package(&saved)), live, "{writer}");
+    }
+}
+
+#[test]
 fn plain_numbered_insert_with_bold_matches_both_reopened_writers() {
     let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
     let doc = open_package(&bytes);
@@ -2340,7 +2492,7 @@ fn plain_numbered_insert_with_bold_matches_both_reopened_writers() {
         segments
     };
     let live = segments(&doc);
-    for (writer, saved) in save_numbered_insertion(&doc, &bytes) {
+    for (writer, saved) in save_numbered_insertion(&doc, &bytes, 1) {
         assert_eq!(segments(&open_package(&saved)), live, "{writer}");
     }
 }

@@ -1506,7 +1506,7 @@ export class DocxAgentDocument {
     let failed: number | undefined;
     try {
       const steps: EditStep[] = [];
-      for (const [index, edit] of edits.entries()) { failed = index; steps.push(await this.plan(edit, edits.length === 1)); }
+      for (const [index, edit] of edits.entries()) { failed = index; steps.push(await this.plan(edit)); }
       failed = undefined;
       const carryProvenance = edits.some(edit => edit.op === 'set_runs');
       const draft = await this.forkForAdoption(carryProvenance);
@@ -1594,7 +1594,7 @@ export class DocxAgentDocument {
     }
   }
 
-  private async plan(edit: DocxAgentEditInput, singleEdit: boolean): Promise<EditStep> {
+  private async plan(edit: DocxAgentEditInput): Promise<EditStep> {
     if (edit.op === 'set_runs') {
       const p = this.get(edit.paragraph);
       if (this.runRevision(p) !== edit.revision) throw new DocumentToolError('STALE_TARGET', 'The paragraph changed. Read its runs again.', { refs: [p.ref] });
@@ -1780,16 +1780,10 @@ export class DocxAgentDocument {
         }
         return draft => {
           requireParagraph(draft, target);
-          const eligible = singleEdit && target.story === 'body' && edit.after !== undefined && edit.before === undefined
-            && !edit.list && edit.runFormat !== 'anchor' && edit.paragraphs.every(paragraph => !!paragraph.style);
-          const anchor = eligible ? draft.readParagraphs({ story: target.story, paraIds: [target.paraId], view: 'accepted' }) : undefined;
-          const text = anchor?.ok ? anchor.paragraphs[0]?.text : undefined;
           const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
             : edit.list ? continueList(draft, target, paragraphs)
               : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)
-                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs,
-                  ...(text === undefined ? {} : { expect: { text } }),
-                }).newParagraphs;
+                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
           return { result: {}, created };
         };
       }
