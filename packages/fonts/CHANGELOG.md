@@ -1,5 +1,15 @@
 # @betteroffice/fonts
 
+## 0.5.1
+
+### Patch Changes
+
+- 2fe9952: Adds `preloadFontScripts` to the worker editor: the bundled sliced fallback face for the named scripts loads whole in the background, so newly typed text in those scripts does not wait for its outlines. Off by default.
+- 71c52b6: Font files requested by several readers at the same time are now downloaded once, and each reader still gets its own copy of the bytes.
+- e163044: The presentation editor loads fallback fonts for scripts like Hebrew, Thai and Devanagari, using the same faces as PNG export. When a font pack is unavailable, it warns once and skips repeated downloads.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+  - @betteroffice/fonts-latin@0.5.1
+
 ## 0.5.0
 
 ### Minor Changes
