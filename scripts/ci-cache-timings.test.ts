@@ -227,6 +227,7 @@ if (jobsRun) {
   const limit = Number(query.get('per_page') ?? 100);
   const offset = (Number(query.get('page') ?? 1) - 1) * limit;
   const runs = (fixture.runs ?? []).filter((run) => {
+    if (head && fixture.unfilteredCutoff) return true;
     if (workflow && run.workflow !== workflow) return false;
     if (branch && run.head_branch !== branch) return false;
     if (event && run.event !== event) return false;
@@ -246,6 +247,7 @@ type CliFixture = {
   runs?: ReturnType<typeof workflowRun>[];
   jobs?: Record<number, (ReturnType<typeof successful> & { steps?: ReturnType<typeof successful>[] })[]>;
   commit?: { sha: string; committed: string; pushed: string };
+  unfilteredCutoff?: boolean;
   retry?: boolean;
   stats?: [string | null, string | null];
   preload?: string;
@@ -320,35 +322,39 @@ test('M2: a backdated commit does not put pre-push runs in the after cohort', ()
   const sha = 'b'.repeat(40);
   withCli({
     commit: { sha, committed: '2026-11-23T12:00:00Z', pushed: cutoff },
+    unfilteredCutoff: true,
     runs: [
-      workflowRun(6, later(cutoff, -60), 20, 'pull_request', sha, 'feature/test'),
-      workflowRun(5, later(cutoff, -60), 20, 'push', sha, 'feature/test'),
+      workflowRun(8, later(cutoff, -120), 20, 'pull_request', sha, 'feature/test'),
+      workflowRun(7, later(cutoff, -120), 20, 'pull_request', sha),
+      workflowRun(6, later(cutoff, -120), 20, 'push', sha, 'feature/test'),
+      workflowRun(5, later(cutoff, -30), 20),
       workflowRun(4, later(cutoff, -60), 20, 'push', sha, 'main', 'release.yml'),
       workflowRun(3, later(cutoff, 60), 20, 'push', sha),
       workflowRun(2, cutoff, 10, 'push', sha),
-      workflowRun(1, later(cutoff, -30), 20),
+      workflowRun(1, later(cutoff, -90), 20),
     ],
     jobs: { 1: [successful('Old workflow', 10)], 2: [successful('New workflow', 5)] },
   }, (cli) => {
     const result = cli.run(...runsArgs({ before: sha, after: sha }));
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Before: 1 runs; after: 2 runs.');
+    expect(result.stdout).toContain('Before: 1 runs; after: 3 runs.');
     expect(result.stdout).toContain('| Old workflow | 1 | 10s | 10s | 0 |');
     expect(result.stdout).toContain('| New workflow | 0 | - | - | 1 | 5s | 5s |');
     const [request] = cli.calls('gh');
-    expect(request).toStartWith('repos/openooxml/betteroffice/actions/workflows/ci.yml/runs?');
+    expect(request).toStartWith('repos/openooxml/betteroffice/actions/runs?');
     const query = new URLSearchParams(request.split('?')[1]);
     expect([query.get('branch'), query.get('head_sha'), query.get('event')]).toEqual(['main', sha, 'push']);
   });
 });
 
-test('M2: visual-fidelity runs include manual dispatches', () => {
+test('M2: visual-fidelity uses another workflow’s push cutoff and includes manual dispatches', () => {
   const sha = 'b'.repeat(40);
   const workflow = 'visual-fidelity.yml';
   withCli({ runs: [
     workflowRun(1, tuesday, 20, 'workflow_dispatch', 'a'.repeat(40), 'main', workflow),
-    workflowRun(2, cutoff, 10, 'workflow_dispatch', sha, 'main', workflow),
-    workflowRun(3, later(tuesday, -60), 30, 'pull_request', sha, 'main', workflow),
+    workflowRun(2, cutoff, 10, 'workflow_dispatch', 'a'.repeat(40), 'main', workflow),
+    workflowRun(3, cutoff, 30, 'push', sha),
+    workflowRun(4, later(tuesday, -60), 30, 'pull_request', sha, 'feature/test'),
   ] }, (cli) => {
     const result = cli.run(...runsArgs({ workflow, before: sha, after: sha }));
     expect(result.status, result.stderr).toBe(0);
@@ -356,12 +362,22 @@ test('M2: visual-fidelity runs include manual dispatches', () => {
   });
 });
 
-test('runs rejects overlapping cutoffs before fetching cohorts or jobs', () => {
+test('runs rejects overlapping dates before looking up a numeric workflow', () => {
   withCli({}, (cli) => {
-    const result = cli.run(...runsArgs({ before: cutoff, after: tuesday }));
+    const result = cli.run(...runsArgs({ workflow: '12345', before: cutoff, after: tuesday }));
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/--before.*--after/);
     expect(cli.calls('gh')).toEqual([]);
+  });
+});
+
+test('runs rejects overlapping cutoffs after resolving a SHA', () => {
+  const sha = 'b'.repeat(40);
+  withCli({ runs: [workflowRun(1, cutoff, 10, 'push', sha)] }, (cli) => {
+    const result = cli.run(...runsArgs({ before: sha, after: tuesday }));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/--before.*--after/);
+    expect(cli.calls('gh')).toHaveLength(1);
   });
 });
 
@@ -389,11 +405,21 @@ test('M5: report refuses oversized input with a size diagnostic', () => {
   });
 });
 
-test.skipIf(!existsSync('/dev/zero'))('M5: report refuses a non-regular input', () => {
+test.skipIf(!existsSync('/dev/null'))('M5: report refuses a non-regular input', () => {
   withCli({}, (cli) => {
-    const result = cli.run('report', '/dev/zero');
+    const result = cli.run('report', '/dev/null');
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('/dev/zero: expected a regular file');
+    expect(result.stderr).toContain('/dev/null: expected a regular file');
+  });
+});
+
+test('report reads phase rows across buffer boundaries', () => {
+  withCli({}, (cli) => {
+    const data = JSON.stringify(cargo);
+    writeFileSync(cli.path('cargo.json'), `[${' '.repeat(64 * 1024)}${data.slice(1)}`);
+    const result = cli.run('report', 'cargo.json');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trimEnd()).toBe(phaseTable(cargo));
   });
 });
 
@@ -425,6 +451,15 @@ test('M7: time refuses cargo test without the required separator', () => {
   });
 });
 
+test('time refuses an unsupported tool before running the command', () => {
+  withCli({}, (cli) => {
+    const result = cli.run(...timeArgs('rustc'));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/usage: time.*--tool <cargo\|mbx>/);
+    expect(cli.calls('cargo')).toEqual([]);
+  });
+});
+
 test.each([
   ['--limit abc', ['--limit', 'abc'], /limit/],
   ['--limit 0', ['--limit', '0'], /limit/],
@@ -447,6 +482,7 @@ test.each([
   ['repository', [...runsArgs(), '--repo', 'a/b/extra'], /repo/i],
   ['repository ../..', [...runsArgs(), '--repo', '../..'], /repo/i],
   ['repository owner/..', [...runsArgs(), '--repo', 'owner/..'], /repo/i],
+  ['repository ./x', [...runsArgs(), '--repo', './x'], /repo/i],
   ['workflow', runsArgs({ workflow: 'nested/file.yml' }), /workflow/i],
 ] as const)('M8: runs rejects an invalid %s before invoking gh', (_label, args, diagnostic) => {
   withCli({}, (cli) => {
@@ -454,6 +490,16 @@ test.each([
     expect(cli.calls('gh')).toEqual([]);
     expect(result.status, result.stdout).not.toBe(0);
     expect(result.stderr).toMatch(diagnostic);
+  });
+});
+
+test('runs accepts a repository with an underscore in the owner', () => {
+  withCli({}, (cli) => {
+    const result = cli.run(...runsArgs(), '--repo', 'alice_corp/betteroffice');
+    expect(result.status, result.stderr).toBe(0);
+    const requests = cli.calls('gh');
+    expect(requests).toHaveLength(2);
+    for (const request of requests) expect(request).toStartWith('repos/alice_corp/betteroffice/');
   });
 });
 
@@ -542,11 +588,14 @@ test('M10: runs normalizes dates and forwards branch, limit and step filters', (
   });
 });
 
-test('M10: runs diagnoses an invalid date', () => {
+test.each([
+  ['before looking up a numeric workflow', { workflow: '12345', before: 'invalid-date' }],
+  ['before resolving an earlier SHA argument', { before: 'b'.repeat(40), after: 'invalid-date' }],
+] as const)('M10: runs diagnoses an invalid date %s', (_label, options) => {
   withCli({}, (cli) => {
-    const result = cli.run(...runsArgs({ before: 'invalid-date' }));
+    const result = cli.run(...runsArgs(options));
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toMatch(/date/i);
+    expect(result.stderr).toContain('not a commit SHA or date: invalid-date');
     expect(cli.calls('gh')).toEqual([]);
   });
 });
@@ -582,6 +631,28 @@ test('M12: time refuses to append a duplicate phase and tool', () => {
     expect(second.stderr).toMatch(/duplicate|already (?:exists|recorded)/i);
     expect(cli.phases()).toEqual(rows);
     expect(cli.calls('cargo')).toEqual(['test']);
+  });
+});
+
+test.each(['"x"', '[null]', '["x"]', '[[]]'])('time refuses invalid phase rows (%s) before running the command', (data) => {
+  withCli({}, (cli) => {
+    const file = cli.path('timings.json');
+    writeFileSync(file, data);
+    const result = cli.run(...timeArgs());
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('timings.json: expected a JSON array of phase rows');
+    expect(cli.calls('cargo')).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toBe(data);
+  });
+});
+
+test('compare names the input whose JSON is not an array of phase rows', () => {
+  withCli({}, (cli) => {
+    writeFileSync(cli.path('cargo.json'), JSON.stringify(cargo));
+    writeFileSync(cli.path('mbx.json'), '"x"');
+    const result = cli.run('compare', 'cargo.json', 'mbx.json');
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('mbx.json: expected a JSON array of phase rows');
   });
 });
 

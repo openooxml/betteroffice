@@ -7,8 +7,9 @@ export type Phase = { phase: string; tool: string; seconds: number; ok: boolean;
 export type RunTiming = { id: number; sha: string; created: string; wall: number; jobs: Record<string, number>; steps: Record<string, number> };
 
 const RUST_STEP = /\b(cargo|clippy|rust|wasm|test|build|lint|native|bindings|extensions|mbx|Swatinem\/rust-cache|mr-boxington)\b/i;
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
 const FILE_LIMIT = 64 * 1024 * 1024;
-const TIME_USAGE = 'usage: time --phase <name> --tool <name> --out <file.json> -- <command...>';
+const TIME_USAGE = 'usage: time --phase <name> --tool <cargo|mbx> --out <file.json> -- <command...>';
 const RUNS_USAGE = 'usage: runs --workflow <file.yml|id> --before <sha|date> --after <sha|date> [--branch main] [--limit 20] [--repo openooxml/betteroffice] [--steps <pattern,pattern,...>] (* matches any characters)';
 const USAGE = 'usage: ci-cache-timings.ts time|report <file>|compare <cargo.json> <mbx.json>|runs ...';
 
@@ -174,35 +175,39 @@ function gh(path: string): any {
   }
 }
 
-function resolveDate(repo: string, workflow: string, branch: string, value: string, includeDispatch: boolean): string {
-  if (/^[0-9a-f]{7,40}$/i.test(value)) {
-    let sha = value.toLowerCase();
-    if (sha.length < 40) {
-      try {
-        sha = gh(`repos/${repo}/commits/${sha}`).sha;
-      } catch (error) {
-        throw new Error(`could not resolve ${value}; provide an ISO date\n${(error as Error).message}`);
-      }
+function resolveDate(repo: string, branch: string, value: string): number {
+  let sha = value.toLowerCase();
+  if (sha.length < 40) {
+    try {
+      sha = gh(`repos/${repo}/commits/${sha}`).sha;
+    } catch (error) {
+      throw new Error(`could not resolve ${value}; provide an ISO date\n${(error as Error).message}`);
     }
-    let earliest = Infinity;
-    for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ branch, head_sha: sha, per_page: '100', page: String(page) });
-      if (!includeDispatch) query.set('event', 'push');
-      const body = gh(`repos/${repo}/actions/workflows/${workflow}/runs?${query}`);
-      const batch = body.workflow_runs ?? [];
-      for (const run of batch) {
-        if (run.head_sha !== sha || run.head_branch !== branch) continue;
-        if (run.event !== 'push' && !(includeDispatch && run.event === 'workflow_dispatch')) continue;
-        const created = Date.parse(run.created_at);
-        if (created < earliest) earliest = created;
-      }
-      if (batch.length < 100 || page * 100 >= body.total_count) break;
-    }
-    if (!Number.isFinite(earliest)) throw new Error(`no workflow runs found for ${value}; provide an ISO date`);
-    return new Date(earliest).toISOString().replace(/\.000Z$/, 'Z');
   }
-  if (Number.isNaN(Date.parse(value))) throw new Error(`not a commit SHA or date: ${value}`);
-  return new Date(value).toISOString().replace(/\.000Z$/, 'Z');
+  let earliest = Infinity;
+  for (let page = 1; ; page++) {
+    const query = new URLSearchParams({ branch, event: 'push', head_sha: sha, per_page: '100', page: String(page) });
+    const body = gh(`repos/${repo}/actions/runs?${query}`);
+    const batch = body.workflow_runs ?? [];
+    for (const run of batch) {
+      if (run.head_sha !== sha || run.head_branch !== branch || run.event !== 'push') continue;
+      const created = Date.parse(run.created_at);
+      if (created < earliest) earliest = created;
+    }
+    if (batch.length < 100 || page * 100 >= body.total_count) break;
+  }
+  if (!Number.isFinite(earliest)) throw new Error(`no workflow runs found for ${value}; provide an ISO date`);
+  return earliest;
+}
+
+function parseDate(value: string): number {
+  const date = Date.parse(value);
+  if (Number.isNaN(date)) throw new Error(`not a commit SHA or date: ${value}`);
+  return date;
+}
+
+function checkCutoffs(before: number, after: number): void {
+  if (before > after) throw new Error('--before must be at or before --after');
 }
 
 function listRuns(repo: string, workflow: string, branch: string, created: string, limit: number, includeDispatch: boolean): any[] {
@@ -252,26 +257,30 @@ function readPhases(file: string, next?: Pick<Phase, 'phase' | 'tool'>): Phase[]
     if (next && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  let phases: Phase[];
+  let parsed: unknown;
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error(`${file}: expected a regular file`);
     const tooLarge = `${file}: too large (limit 64 MiB)`;
     if (stat.size > FILE_LIMIT) throw new Error(tooLarge);
     const chunks: Buffer[] = [];
+    const chunk = Buffer.allocUnsafe(64 * 1024);
     let remaining = FILE_LIMIT + 1;
     while (remaining > 0) {
-      const chunk = Buffer.allocUnsafe(Math.min(remaining, 64 * 1024));
-      const length = readSync(fd, chunk, 0, chunk.length, null);
+      const length = readSync(fd, chunk, 0, Math.min(remaining, chunk.length), null);
       if (length === 0) break;
-      chunks.push(chunk.subarray(0, length));
+      chunks.push(Buffer.from(chunk.subarray(0, length)));
       remaining -= length;
     }
     if (remaining === 0) throw new Error(tooLarge);
-    phases = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } finally {
     closeSync(fd);
   }
+  if (!Array.isArray(parsed) || parsed.some((row) => row === null || typeof row !== 'object' || Array.isArray(row))) {
+    throw new Error(`${file}: expected a JSON array of phase rows`);
+  }
+  const phases: Phase[] = parsed;
   const pairs = new Set<string>();
   if (next) pairs.add(JSON.stringify([next.phase, next.tool]));
   for (const { phase, tool } of phases) {
@@ -306,7 +315,8 @@ async function time(args: string[]): Promise<number> {
   const split = args.indexOf('--');
   const options = flags(split < 0 ? args : args.slice(0, split), ['phase', 'tool', 'out'], TIME_USAGE);
   const command = args.slice(split + 1);
-  if (split < 0 || command.length === 0 || !options.phase || !options.tool || !options.out) {
+  const validTool = options.tool === 'cargo' || options.tool === 'mbx';
+  if (split < 0 || command.length === 0 || !options.phase || !validTool || !options.out) {
     throw new Error(TIME_USAGE);
   }
   readPhases(options.out, { phase: options.phase, tool: options.tool });
@@ -386,17 +396,23 @@ function runs(args: string[]): string {
   if (!/^\d+$/.test(limitArg) || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
     throw new Error(`--limit must be an integer between 1 and 1000\n${RUNS_USAGE}`);
   }
-  const [, repoName] = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/([A-Za-z0-9_.-]+)$/.exec(repo) ?? [];
-  if (!repoName || repoName === '.' || repoName === '..') throw new Error(`invalid --repo: ${repo}\n${RUNS_USAGE}`);
+  const segments = repo.split('/');
+  if (segments.length !== 2 || segments.some((segment) => !/^[A-Za-z0-9_.-]+$/.test(segment) || segment === '.' || segment === '..')) {
+    throw new Error(`invalid --repo: ${repo}\n${RUNS_USAGE}`);
+  }
   const numericWorkflow = /^\d+$/.test(workflow);
   if (!numericWorkflow && !/^[A-Za-z0-9_.-]+\.ya?ml$/.test(workflow)) throw new Error(`invalid --workflow: ${workflow}\n${RUNS_USAGE}`);
+  const beforeLocal = COMMIT_SHA.test(before) ? undefined : parseDate(before);
+  const afterLocal = COMMIT_SHA.test(after) ? undefined : parseDate(after);
+  if (beforeLocal !== undefined && afterLocal !== undefined) checkCutoffs(beforeLocal, afterLocal);
   const workflowFile = numericWorkflow ? gh(`repos/${repo}/actions/workflows/${workflow}`).path?.split('/').pop() : workflow;
   const includeDispatch = workflowFile === 'visual-fidelity.yml';
-  const beforeDate = resolveDate(repo, workflow, branch, before, includeDispatch);
-  const afterDate = before === after ? beforeDate : resolveDate(repo, workflow, branch, after, includeDispatch);
-  if (Date.parse(beforeDate) > Date.parse(afterDate)) throw new Error('--before must be at or before --after');
+  const beforeDate = beforeLocal ?? resolveDate(repo, branch, before);
+  const afterDate = afterLocal ?? (before === after ? beforeDate : resolveDate(repo, branch, after));
+  checkCutoffs(beforeDate, afterDate);
+  const isoDate = (date: number) => new Date(date).toISOString().replace(/\.000Z$/, 'Z');
   const steps = options.steps ? stepPatterns(options.steps) : RUST_STEP;
-  const sides = [`<${beforeDate}`, `>=${afterDate}`].map((created) =>
+  const sides = [`<${isoDate(beforeDate)}`, `>=${isoDate(afterDate)}`].map((created) =>
     listRuns(repo, workflow, branch, created, limit, includeDispatch).map((run) => measureRun(run, listJobs(repo, run.id), steps))
   );
   return runsReport(sides[0], sides[1]);
