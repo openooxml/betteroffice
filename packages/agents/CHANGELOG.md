@@ -1,5 +1,95 @@
 # @betteroffice/agents
 
+## 0.5.0
+
+### Minor Changes
+
+- f711c55: `insert_paragraphs` in `docx_edit` now supports opt-in `runs` with `bold`, `italic`, or `underline`, including when copying anchor formatting or continuing a list.
+- 1ed63f5: `docx_edit` adds `insert_table`, which inserts a full-width table of plain cell texts after a body paragraph, with an optional table `style` from the document, and returns the new cells' refs.
+
+### Patch Changes
+
+- 0069752: Accepting a proposed replacement now keeps the formatting and runs of the words the change did not touch, in the tracked markup and in the saved document.
+- 44ff013: Accepting proposed edits through the agents tools reads only the paragraph each edit changes, which makes accepting edits in long DOCX documents several times faster.
+- Updated dependencies [f711c55]
+- Updated dependencies [0069752]
+- Updated dependencies [45e96dc]
+- Updated dependencies [bee9d4d]
+- Updated dependencies [3a1ad43]
+- Updated dependencies [721a04b]
+- Updated dependencies [212e046]
+- Updated dependencies [509604d]
+- Updated dependencies [d046643]
+- Updated dependencies [0af4409]
+- Updated dependencies [149c353]
+- Updated dependencies [1656bef]
+- Updated dependencies [c9a261c]
+- Updated dependencies [94e792d]
+- Updated dependencies [a86f55f]
+- Updated dependencies [46434b2]
+- Updated dependencies [7155bfd]
+- Updated dependencies [e54268e]
+- Updated dependencies [a4afeff]
+- Updated dependencies [58aca69]
+- Updated dependencies [99a3e9b]
+- Updated dependencies [9cd8351]
+- Updated dependencies [ea9805e]
+- Updated dependencies [370925b]
+- Updated dependencies [5da49cf]
+- Updated dependencies [c03b83e]
+- Updated dependencies [44ff013]
+- Updated dependencies [6f36d31]
+- Updated dependencies [1c277dc]
+- Updated dependencies [5f07dd7]
+- Updated dependencies [375547c]
+- Updated dependencies [b3b8b9a]
+- Updated dependencies [d38f47b]
+- Updated dependencies [f613d62]
+- Updated dependencies [85fd7fc]
+- Updated dependencies [1cfb642]
+- Updated dependencies [15366f8]
+- Updated dependencies [504f163]
+- Updated dependencies [305d381]
+- Updated dependencies [ba183f0]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [8475b31]
+- Updated dependencies [dc42992]
+- Updated dependencies [e163044]
+- Updated dependencies [ca8b6c1]
+- Updated dependencies [fc72c4a]
+- Updated dependencies [20d5f79]
+- Updated dependencies [08094a4]
+- Updated dependencies [6a3e2d8]
+- Updated dependencies [8996c46]
+- Updated dependencies [c91e3b4]
+- Updated dependencies [fd324a2]
+- Updated dependencies [2336a61]
+- Updated dependencies [662a971]
+- Updated dependencies [b74719a]
+- Updated dependencies [59a9c66]
+- Updated dependencies [a42798b]
+- Updated dependencies [352eda1]
+- Updated dependencies [e92a4b2]
+- Updated dependencies [287ef07]
+- Updated dependencies [ae9c605]
+- Updated dependencies [2258d36]
+- Updated dependencies [185d71f]
+- Updated dependencies [8e80c3d]
+- Updated dependencies [8e97b12]
+- Updated dependencies [6cda493]
+- Updated dependencies [372e1e3]
+- Updated dependencies [3bafc1a]
+- Updated dependencies [948544f]
+- Updated dependencies [d28d5c9]
+  - @betteroffice/docx@0.7.0
+  - @betteroffice/docx-native@0.7.0
+  - @betteroffice/pptx@0.7.0
+  - @betteroffice/pptx-native@0.7.0
+  - @betteroffice/xlsx@0.7.0
+  - @betteroffice/xlsx-native@0.7.0
+  - @betteroffice/fonts@0.5.1
+
 ## 0.4.0
 
 ### Minor Changes
