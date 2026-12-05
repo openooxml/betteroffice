@@ -149,7 +149,7 @@ const SWEEP: Record<string, string[]> = {
   'sections-next-column': [
     'saved',
     'body paragraph # holding unprojected Markers/ins',
-    'saved',
+    'a section edit',
     'body paragraph # holding unprojected Markers/del',
     'body paragraph # holding unprojected Markers/ins',
   ],
