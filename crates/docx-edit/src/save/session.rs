@@ -815,7 +815,8 @@ fn refuse_deferrals(
         if deferral.story_id != BODY_STORY {
             continue;
         }
-        if selective && !deferral.block && SOURCE_CONTAINER_KINDS.contains(&deferral.kind.as_str()) {
+        if selective && !deferral.block && SOURCE_CONTAINER_KINDS.contains(&deferral.kind.as_str())
+        {
             return Err(Unsupported::Story {
                 family: deferral.family,
                 kind: deferral.kind.clone(),

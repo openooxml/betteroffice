@@ -336,7 +336,11 @@ pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
     check_date_length(value)?;
     let invalid = || {
         let preview: String = value.chars().take(24).collect();
-        let suffix = if preview.len() < value.len() { "…" } else { "" };
+        let suffix = if preview.len() < value.len() {
+            "…"
+        } else {
+            ""
+        };
         format!(
             "date {preview:?}{suffix} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
         )

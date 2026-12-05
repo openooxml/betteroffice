@@ -1561,7 +1561,9 @@ fn settle_comparison(
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, || settle_valid_comparison(original, revised, &options))
+                .spawn_scoped(scope, || {
+                    settle_valid_comparison(original, revised, &options)
+                })
                 .map_err(|error| EditError::InvalidUpdate(error.to_string()))?
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
