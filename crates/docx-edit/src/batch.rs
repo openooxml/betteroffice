@@ -1627,28 +1627,12 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
         ));
     }
     let anchor_style = anchor.mark.style_id();
-    let plain_batch = paragraphs.iter().all(|paragraph| {
-        paragraph.style_id.is_some() && unmarked_paragraph_text(paragraph).is_some()
-    });
-    let direct_before = at == TargetEdge::Start
-        && source
-            .styled_paragraph(anchor_style.as_deref())
-            .map_or(true, |styled| {
-                crate::seed::style_resolved_keys()
-                    .chain(["numPr", "cnfStyle"])
-                    .any(|key| {
-                        let inherited = styled
-                            .properties
-                            .iter()
-                            .find_map(|(name, value)| (name == key).then_some(value));
-                        let live = anchor
-                            .mark
-                            .properties
-                            .get(key)
-                            .filter(|value| !matches!(value, Any::Null | Any::Undefined));
-                        live != inherited
-                    })
-            });
+    let allow_numbered = at == TargetEdge::End
+        && numbered.enabled
+        && target.story == "body"
+        && paragraphs.iter().all(|paragraph| {
+            paragraph.style_id.is_some() && unmarked_paragraph_text(paragraph).is_some()
+        });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
         let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
@@ -1689,10 +1673,7 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             let refused = || (*first).clone();
             let text = unmarked_paragraph_text(paragraph).ok_or_else(&refused)?;
             let id = paragraph.style_id.as_deref().ok_or_else(&refused)?;
-            if !numbered.enabled
-                || target.story != "body"
-                || !plain_batch
-                || direct_before
+            if !allow_numbered
                 || text.is_empty()
                 || !text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
             {

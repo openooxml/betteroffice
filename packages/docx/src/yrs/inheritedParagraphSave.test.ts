@@ -672,6 +672,47 @@ function numberingInstance(levels: string): string {
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
 }
 
+test('saveYrsDocx reopens a Host numbered insert with the same paragraph attributes', async () => {
+  const style = '<w:style w:type="paragraph" w:styleId="ListNumber"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>';
+  const bytes = fixture('', '', style, {
+    defaults: '',
+    numbering: numberingInstance(numberingLevel(0, 1440)),
+  });
+  const session = await createYrsSession();
+  const reopened = await createYrsSession();
+  try {
+    session.openDocx(bytes, true);
+    const anchor = session.paragraphs('body')[0]!;
+    const result = session.applyEdits({
+      expectVersion: session.version(),
+      source: 'host',
+      steps: [{
+        op: 'insertParagraphs',
+        target: { story: 'body', paraId: anchor.paraId },
+        at: 'end',
+        paragraphs: [{ text: 'Numbered entry', styleId: 'ListNumber' }],
+      }],
+    });
+    expect(result).toMatchObject({ ok: true, applied: true });
+    const live = session.paragraphs('body')[1]!;
+    expect(live.text).toBe('Numbered entry');
+    expect(live.properties).toMatchObject({ pStyle: 'ListNumber', listNumFmt: 'decimal' });
+
+    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+    reopened.openDocx(saved.bytes, true);
+    const paragraph = reopened.paragraphs('body')[1]!;
+    expect(paragraph.text).toBe(live.text);
+    expect(paragraph.properties).toEqual(live.properties);
+    const savedParagraph = paragraphs(documentXml(saved.bytes))[1]!;
+    expect(savedParagraph).toContain('>Numbered entry</w:t>');
+    expect(savedParagraph.match(/<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/)?.[0])
+      .toBe('<w:pPr><w:pStyle w:val="ListNumber"/></w:pPr>');
+  } finally {
+    reopened.destroy();
+    session.destroy();
+  }
+});
+
 test('preserves the saved indent after zero edits in a styled cell and a numbered paragraph', async () => {
   const table = fixture('', '', INDENTED_TABLE_STYLE, { defaults: '', table: true, tableStyle: 'IndentedTable' });
   const tableXml = await repackAfter(table, (session) => setFirst(session, { indentLeft: 0 }, 'body:t0:r0c0'));
