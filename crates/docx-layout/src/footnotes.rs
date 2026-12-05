@@ -340,6 +340,12 @@ fn fragment_matches_ref(fragment: &Fragment, reference: &NoteRefLocation) -> boo
 thread_local! {
     /// Fragment and reference pairs [`fragment_matches_ref`] checked.
     static ANCHOR_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ANCHOR_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_anchor_visit() {
+    ANCHOR_VISITS.with(|visits| visits.set(visits.get() + 1));
 }
 
 /// The pages each reference's note is anchored on: the first page holding a fragment that
@@ -359,7 +365,11 @@ pub fn map_note_anchors_to_pages(
     let mut positioned: Vec<(f64, usize)> = Vec::new();
     for (index, reference) in refs.iter().enumerate() {
         match (&reference.table_block_id, reference.row_index) {
-            (Some(table), Some(_)) => match tables.iter_mut().find(|(id, _)| *id == table) {
+            (Some(table), Some(_)) => match tables.iter_mut().find(|(id, _)| {
+                #[cfg(test)]
+                record_anchor_visit();
+                *id == table
+            }) {
                 Some((_, members)) => members.push(index),
                 None => tables.push((table, vec![index])),
             },
@@ -391,8 +401,14 @@ pub fn map_note_anchors_to_pages(
             break;
         }
         for fragment in &page.fragments {
+            #[cfg(test)]
+            record_anchor_visit();
             if let Fragment::Table(table) = fragment
-                && let Some((_, members)) = tables.iter_mut().find(|(id, _)| **id == table.block_id)
+                && let Some((_, members)) = tables.iter_mut().find(|(id, _)| {
+                    #[cfg(test)]
+                    record_anchor_visit();
+                    **id == table.block_id
+                })
             {
                 members.retain(|&index| {
                     let matched = fragment_matches_ref(fragment, &refs[index]);
@@ -460,6 +476,8 @@ impl<'a> AnchorPages<'a> {
         }
         let mut by_number = HashMap::new();
         for (index, page) in pages.iter().enumerate() {
+            #[cfg(test)]
+            record_anchor_visit();
             by_number.entry(page.number).or_insert(index);
         }
         let mut by_note = HashMap::new();
@@ -1443,6 +1461,8 @@ pub fn attach_note_areas_with(
     }
 }
 
+#[cfg(test)] #[path = "footnotes/anchor_work_tests.rs"] mod anchor_work_tests;
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1455,7 +1475,7 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    fn page(number: u32, section: usize, fragments: Vec<Fragment>) -> Page {
+    pub(super) fn page(number: u32, section: usize, fragments: Vec<Fragment>) -> Page {
         Page {
             number,
             fragments,
@@ -1498,7 +1518,7 @@ mod tests {
         }
     }
 
-    fn paragraph_fragment(start: f64, end: f64) -> Fragment {
+    pub(super) fn paragraph_fragment(start: f64, end: f64) -> Fragment {
         Fragment::Paragraph(ParagraphFragment {
             horizontal_frame: None,
             block_id: BlockId::Str("p".to_owned()),
@@ -2222,7 +2242,10 @@ mod tests {
     }
 
     /// Reference implementation of [`map_note_anchors_to_pages`]: every page scanned for each reference.
-    fn anchors_by_scan(pages: &[Page], refs: &[NoteRefLocation]) -> OrderedMap<u32, Vec<i64>> {
+    pub(super) fn anchors_by_scan(
+        pages: &[Page],
+        refs: &[NoteRefLocation],
+    ) -> OrderedMap<u32, Vec<i64>> {
         let mut result = OrderedMap::new();
         for reference in refs {
             if let Some(page) = pages.iter().find(|page| {
@@ -2292,27 +2315,50 @@ mod tests {
         result.entries
     }
 
-    /// Reference implementation of the page and section each note is numbered on, built on the scans
-    /// above.
-    fn presentation_pages_by_scan(
+    fn presentations_by_scan(
         pages: &[Page],
         refs: &[NoteRefLocation],
-    ) -> Vec<(i64, u32, usize)> {
+        regions: &DocumentRegions,
+    ) -> OrderedMap<i64, NotePresentation> {
         let anchors = anchors_by_scan(pages, refs);
-        let mut result: Vec<(i64, u32, usize)> = Vec::new();
+        let mut result = OrderedMap::new();
+        let mut counters = NoteCounters::default();
         for reference in refs {
             let map_id = reference.map_id();
-            if result.iter().any(|(id, ..)| *id == map_id) {
+            if result.get(&map_id).is_some() {
                 continue;
             }
-            if let Some(page) = page_by_scan(pages, &anchors, map_id) {
-                result.push((map_id, page.number, page.region_section_index));
-            }
+            let Some(page) = page_by_scan(pages, &anchors, map_id) else {
+                continue;
+            };
+            let properties =
+                regions.note_properties(page.region_section_index, reference.note_kind.as_str());
+            let section = page
+                .section_id
+                .clone()
+                .unwrap_or_else(|| page.region_section_index.to_string());
+            let (display_number, display_label) = counters.next(
+                reference.note_kind,
+                &properties,
+                &section,
+                Some(page.number),
+            );
+            result.set(
+                map_id,
+                NotePresentation {
+                    display_number,
+                    display_label,
+                    anchor: NoteAnchor {
+                        doc_start: Some(reference.pm_pos),
+                        doc_end: Some(reference.pm_pos + 1.0),
+                    },
+                },
+            );
         }
         result
     }
 
-    fn table_rows(id: &str, pm: (f64, f64), rows: (usize, usize)) -> Fragment {
+    pub(super) fn table_rows(id: &str, pm: (f64, f64), rows: (usize, usize)) -> Fragment {
         Fragment::Table(TableFragment {
             block_id: BlockId::Str(id.to_owned()),
             x: 96.0,
@@ -2333,7 +2379,7 @@ mod tests {
         })
     }
 
-    fn text_ref(note_id: i64, note_kind: NoteKind, pm_pos: f64) -> NoteRefLocation {
+    pub(super) fn text_ref(note_id: i64, note_kind: NoteKind, pm_pos: f64) -> NoteRefLocation {
         NoteRefLocation {
             note_id,
             note_kind,
@@ -2343,7 +2389,7 @@ mod tests {
         }
     }
 
-    fn row_ref(note_id: i64, pm_pos: f64, table: &str, row: usize) -> NoteRefLocation {
+    pub(super) fn row_ref(note_id: i64, pm_pos: f64, table: &str, row: usize) -> NoteRefLocation {
         NoteRefLocation {
             note_id,
             note_kind: NoteKind::Footnote,
@@ -2442,26 +2488,12 @@ mod tests {
                     notes_to_pages_by_scan(&pages, refs, regions),
                     "{label}"
                 );
+                assert_eq!(
+                    build_note_presentations(refs, &pages, regions),
+                    presentations_by_scan(&pages, refs, regions),
+                    "{label}"
+                );
             }
-            let presented: Vec<_> =
-                build_note_presentations(refs, &pages, &DocumentRegions::default())
-                    .iter()
-                    .map(|(map_id, presentation)| (*map_id, presentation.clone()))
-                    .collect();
-            let numbered: Vec<_> = presented
-                .iter()
-                .map(|(map_id, _)| {
-                    let page = AnchorPages::new(&pages, &map_note_anchors_to_pages(&pages, refs))
-                        .page(*map_id)
-                        .unwrap();
-                    (*map_id, page.number, page.region_section_index)
-                })
-                .collect();
-            assert_eq!(
-                numbered,
-                presentation_pages_by_scan(&pages, refs),
-                "{label}"
-            );
         };
         same_pages(&refs, "all references");
         let expected: OrderedMap<u32, Vec<i64>> = [
