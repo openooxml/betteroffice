@@ -691,7 +691,7 @@ function refuseNumberedInsert(
   if (index === -1) return;
   const validation = draft.validateEdits({
     expectVersion: draft.version(), source: 'agent', history: 'none',
-    steps: [{ ...step, paragraphs: step.paragraphs.slice(0, index + 1) }],
+    steps: [step],
   });
   if (!validation.ok) throw new DocumentToolError(validation.failure.code.toUpperCase().replaceAll('-', '_'), validation.failure.message);
   throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(step.paragraphs[index].styleId)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
@@ -773,7 +773,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
     const current = new Map(draft.storySegments(target.story).flatMap((segment): Array<[string, Record<string, unknown>]> => segment.kind === 'pilcrow' ? [[segment.paraId, segment.properties]] : []));
     created.forEach((entry, index) => {
       const properties = current.get(entry.paraId);
-      numberedByStyle[index] = properties?.numPrFromStyle != null;
+      numberedByStyle[index] = (properties?._originalFormatting as ParagraphFormatting | undefined)?.numPrFromStyle != null;
       if (!numberedByStyle[index]) {
         applyDirectProperties(draft, entry, properties,
           plain[index] === undefined ? withAuthoredFonts : direct, effective[index], markProperties);

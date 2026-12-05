@@ -914,12 +914,11 @@ impl SourceMetadata {
         paragraph.list_rendering.as_ref()?;
         let mut paragraph = serde_json::to_value(paragraph).ok()?;
         resolve_seed_font_names(&mut paragraph, &parser.theme);
-        let mut seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
-        let num_pr = seeded.ppr.get("numPr")?.clone();
-        if field(field(Some(&paragraph), "formatting"), "numPrFromStyle") != Some(&num_pr) {
+        let seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+        let num_pr = seeded.ppr.get("numPr")?;
+        if field(seeded.ppr.get("_originalFormatting"), "numPrFromStyle") != Some(num_pr) {
             return None;
         }
-        seeded.ppr.insert("numPrFromStyle".to_owned(), num_pr);
         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
         if units_text(&seeded.units) != text
             || seeded

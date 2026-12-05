@@ -1782,11 +1782,11 @@ export class DocxAgentDocument {
         return draft => {
           requireParagraph(draft, target);
           if (edit.after !== undefined && !edit.list && edit.runFormat !== 'anchor' && fallback && this.defaultParagraphStyleIsNumbered) {
-            const implicit = edit.paragraphs.findIndex(paragraph => !paragraph.style);
-            if (implicit !== -1) {
+            const hasImplicitStyle = edit.paragraphs.some(paragraph => !paragraph.style);
+            if (hasImplicitStyle) {
               const validation = draft.validateEdits({
                 expectVersion: draft.version(), source: 'agent', history: 'none',
-                steps: [{ op: 'insertParagraphs', target, at: 'end', paragraphs: paragraphs.slice(0, implicit + 1) }],
+                steps: [{ op: 'insertParagraphs', target, at: 'end', paragraphs }],
               });
               if (!validation.ok) throw new DocumentToolError(validation.failure.code.toUpperCase().replaceAll('-', '_'), validation.failure.message);
               throw new DocumentToolError('UNSUPPORTED', `style ${JSON.stringify(fallback)} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up`);
