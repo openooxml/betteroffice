@@ -145,7 +145,7 @@ test('only a private collection manifest 404 adds a fixed reason to the job log'
       const hidden = await run(plan, { ...env, ...bucket, QUALITY_COLLECTION: missing });
       expect(hidden).toEqual({
         code: 44,
-        output: 'plan: exit 44; output kept in the private log\ncollection manifest not found in the private store (HTTP 404: the manifest or the bucket is missing)\n',
+        output: 'plan: exit 44; output kept in the private log\nthe private store answered HTTP 404 for the collection manifest\n',
       });
       expect(await privateLogs(bucket.QUALITY_PRIVATE_LOGS)).toContain(`${BUCKET}/collections/${missing}.json`);
 
@@ -161,7 +161,7 @@ test('only a private collection manifest 404 adds a fixed reason to the job log'
       const shown = await run(plan, { ...env, QUALITY_COLLECTION: missing, QUALITY_CORPUS_ORIGIN: origin, QUALITY_PRIVATE: 'false' });
       expect(shown.code).toBe(1);
       expect(shown.output).toContain(`Download failed (404): ${origin}/collections/${missing}.json`);
-      expect(shown.output).not.toContain('collection manifest not found in the private store');
+      expect(shown.output).not.toContain('the private store answered HTTP 404');
     });
   });
 }, 30_000);

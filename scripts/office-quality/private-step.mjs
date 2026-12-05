@@ -38,7 +38,7 @@ export async function runStep(label, command, args, environment = process.env) {
     if (isPrivate) {
       process.stdout.write(`${label}: exit ${code}; output kept in the private log\n`);
       if (label === 'plan' && code === COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE)
-        process.stdout.write('collection manifest not found in the private store (HTTP 404: the manifest or the bucket is missing)\n');
+        process.stdout.write('the private store answered HTTP 404 for the collection manifest\n');
     }
     return code;
   } finally {
