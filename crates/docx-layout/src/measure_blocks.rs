@@ -83,7 +83,11 @@ thread_local! {
         RefCell::new(InlineShapeDependencies::default());
 }
 
-fn inline_shape_dependency_key(shape: &ShapeBlock, config: &MeasurementConfig) -> Option<Vec<u8>> {
+fn inline_shape_dependency_key(
+    shape: &ShapeBlock,
+    config: &MeasurementConfig,
+    in_table_cell: bool,
+) -> Option<Vec<u8>> {
     let mut key = Vec::new();
     crate::extent_key::encode(
         &mut key,
@@ -92,6 +96,7 @@ fn inline_shape_dependency_key(shape: &ShapeBlock, config: &MeasurementConfig) -
             &config.defaults,
             &config.compat,
             config.authoritative_shaping,
+            in_table_cell,
             crate::measure_font_cache_identity(&config.font_chains),
         ),
     )
@@ -102,6 +107,7 @@ fn inline_shape_dependency_key(shape: &ShapeBlock, config: &MeasurementConfig) -
 fn measure_inline_shape_text(
     paragraph: &mut ParagraphBlock,
     config: &MeasurementConfig,
+    in_table_cell: bool,
 ) -> Result<(), String> {
     for run in &mut paragraph.runs {
         let Run::Image(image) = run else {
@@ -117,7 +123,7 @@ fn measure_inline_shape_text(
             shape.inner_measures = None;
             continue;
         }
-        if let Some(key) = inline_shape_dependency_key(shape, config)
+        if let Some(key) = inline_shape_dependency_key(shape, config, in_table_cell)
             && INLINE_SHAPE_DEPENDENCIES.with(|cache| {
                 cache
                     .borrow()
@@ -127,9 +133,9 @@ fn measure_inline_shape_text(
             continue;
         }
         let (result, dependencies) =
-            FontChainDependencies::capture(|| measure_shape(shape, config));
+            FontChainDependencies::capture(|| measure_shape(shape, config, in_table_cell));
         result?;
-        if let Some(key) = inline_shape_dependency_key(shape, config) {
+        if let Some(key) = inline_shape_dependency_key(shape, config, in_table_cell) {
             INLINE_SHAPE_DEPENDENCIES.with(|cache| cache.borrow_mut().insert(key, dependencies));
         }
     }
@@ -2337,7 +2343,7 @@ fn measure_block_with_context(
 ) -> Result<BlockExtent, String> {
     match block {
         LayoutBlock::Paragraph(paragraph) => {
-            measure_inline_shape_text(paragraph, config)?;
+            measure_inline_shape_text(paragraph, config, context.in_table_cell)?;
             measure_paragraph_with_context(paragraph, content_width, config, context)
                 .map(BlockExtent::Paragraph)
         }
@@ -2348,7 +2354,9 @@ fn measure_block_with_context(
             width: rotation_bound(&image.rotation_bounds, "width").unwrap_or(image.width),
             height: rotation_bound(&image.rotation_bounds, "height").unwrap_or(image.height),
         })),
-        LayoutBlock::Shape(shape) => measure_shape(shape, config).map(BlockExtent::Shape),
+        LayoutBlock::Shape(shape) => {
+            measure_shape(shape, config, context.in_table_cell).map(BlockExtent::Shape)
+        }
         LayoutBlock::Chart(chart) => Ok(BlockExtent::Chart(ChartExtent {
             width: chart.width,
             height: chart.height,
@@ -2360,10 +2368,16 @@ fn measure_block_with_context(
             let top = margins.map_or(4.0, |value| value.top);
             let bottom = margins.map_or(4.0, |value| value.bottom);
             let inner_width = (text_box.width - left - right).max(1.0);
+            let inner_context = ParagraphMeasureContext {
+                in_table_cell: context.in_table_cell,
+                ..Default::default()
+            };
             let inner_measures = text_box
                 .content
                 .iter()
-                .map(|paragraph| measure_paragraph(paragraph, inner_width, config))
+                .map(|paragraph| {
+                    measure_paragraph_with_context(paragraph, inner_width, config, inner_context)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let content_height = inner_measures
                 .iter()
@@ -2421,23 +2435,18 @@ fn measure_paragraph_with_context(
             if !content_width.is_finite() || content_width <= 0.0 {
                 synthetic_paragraph_extent(paragraph, content_width)
             } else {
-                crate::typed_measure::measure_paragraph(
-                    paragraph,
-                    content_width,
-                    config,
-                    context,
-                )
-                .unwrap_or_else(|| {
-                    if config.font_chains.values().all(Vec::is_empty)
-                        || config
-                            .font_chains
-                            .contains_key("@betteroffice/fonts/coverage")
-                    {
-                        wrapped_synthetic_paragraph_extent(paragraph, content_width)
-                    } else {
-                        synthetic_paragraph_extent(paragraph, content_width)
-                    }
-                })
+                crate::typed_measure::measure_paragraph(paragraph, content_width, config, context)
+                    .unwrap_or_else(|| {
+                        if config.font_chains.values().all(Vec::is_empty)
+                            || config
+                                .font_chains
+                                .contains_key("@betteroffice/fonts/coverage")
+                        {
+                            wrapped_synthetic_paragraph_extent(paragraph, content_width)
+                        } else {
+                            synthetic_paragraph_extent(paragraph, content_width)
+                        }
+                    })
             }
         };
         let mut extent = measure(paragraph);
@@ -3965,6 +3974,7 @@ fn emu_to_pixels(value: f64) -> f64 {
 fn measure_shape(
     shape: &mut ShapeBlock,
     config: &MeasurementConfig,
+    in_table_cell: bool,
 ) -> Result<ShapeExtent, String> {
     let properties = shape.text_body_properties.as_ref();
     let stroke = shape
@@ -3990,6 +4000,10 @@ fn measure_shape(
     } else {
         inner_width
     };
+    let context = ParagraphMeasureContext {
+        in_table_cell,
+        ..Default::default()
+    };
     let inner_measures = shape
         .inner_text
         .as_mut()
@@ -3997,8 +4011,8 @@ fn measure_shape(
             paragraphs
                 .iter_mut()
                 .map(|paragraph| {
-                    measure_inline_shape_text(paragraph, config)?;
-                    measure_paragraph(paragraph, inner_width, config)
+                    measure_inline_shape_text(paragraph, config, in_table_cell)?;
+                    measure_paragraph_with_context(paragraph, inner_width, config, context)
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
@@ -4006,7 +4020,7 @@ fn measure_shape(
         .unwrap_or_default();
     shape.inner_measures = Some(inner_measures.clone());
     for child in &mut shape.children {
-        measure_shape(child, config)?;
+        measure_shape(child, config, in_table_cell)?;
     }
     Ok(ShapeExtent {
         width: shape.width,
@@ -4038,20 +4052,19 @@ fn measure_cell_blocks_with_table_floats(
         // `y` tracks the paragraph's top, space-before included, which is the
         // origin the measurer probes float zones from.
         y += (previous_after - before).max(0.0);
-        if let LayoutBlock::Paragraph(paragraph) = &mut *block {
-            measure_inline_shape_text(paragraph, config)?;
-        }
-        let extent = match &*block {
+        let extent = match &mut *block {
             LayoutBlock::Paragraph(paragraph) => {
+                let context = ParagraphMeasureContext {
+                    floating_zones: (!zones.is_empty()).then_some(zones.as_slice()),
+                    cumulative_y: y,
+                    ..ParagraphMeasureContext::TABLE_CELL
+                };
+                measure_inline_shape_text(paragraph, config, context.in_table_cell)?;
                 BlockExtent::Paragraph(measure_paragraph_with_context(
                     paragraph,
                     content_width,
                     config,
-                    ParagraphMeasureContext {
-                        floating_zones: (!zones.is_empty()).then_some(zones.as_slice()),
-                        cumulative_y: y,
-                        ..ParagraphMeasureContext::TABLE_CELL
-                    },
+                    context,
                 )?)
             }
             _ => measurement.measure_block(
@@ -4732,7 +4745,12 @@ impl TableCellMeasurement<'_> {
             blocks
                 .iter_mut()
                 .map(|block| {
-                    measurement.measure_block(block, width, true, ParagraphMeasureContext::TABLE_CELL)
+                    measurement.measure_block(
+                        block,
+                        width,
+                        true,
+                        ParagraphMeasureContext::TABLE_CELL,
+                    )
                 })
                 .collect()
         }
@@ -8629,6 +8647,103 @@ mod tests {
         assert!(body_extent.lines[0].line_height < space.line_height);
     }
 
+    fn paragraph_with_tall_plain_space() -> Value {
+        json!({
+            "kind": "paragraph", "id": "with-space",
+            "attrs": {"spacing": {"line": 1.5, "lineUnit": "multiplier", "lineRule": "auto"}},
+            "runs": [
+                {"kind": "text", "text": "0", "fontSize": 11},
+                {"kind": "text", "text": " ", "fontSize": 20},
+                {"kind": "text", "text": "0", "fontSize": 11}
+            ]
+        })
+    }
+
+    #[test]
+    fn table_cell_text_boxes_and_shapes_keep_the_tall_space_line_box() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let paragraph = paragraph_with_tall_plain_space();
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id": "table", "columnWidths": [100],
+            "rows": [{"id": "row", "cells": [{
+                "id": "cell", "padding": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+                "blocks": [
+                    paragraph,
+                    {"kind": "textBox", "id": "box", "width": 100,
+                        "margins": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+                        "content": [paragraph]},
+                    {"kind": "shape", "id": "shape", "shapeType": "rect",
+                        "width": 100, "height": 60, "geometryPath": [], "children": [],
+                        "innerText": [paragraph]}
+                ]
+            }]}]
+        }))
+        .unwrap();
+        let measured = measure_table(&mut table, 100.0, &config).unwrap();
+        let [
+            BlockExtent::Paragraph(reference),
+            BlockExtent::TextBox(text_box),
+            BlockExtent::Shape(shape),
+        ] = measured.rows[0].cells[0].blocks.as_slice()
+        else {
+            panic!("expected paragraph, text box, and shape extents");
+        };
+        let shape_text = &shape.inner_measures.as_ref().unwrap()[0];
+        assert_eq!(text_box.height, reference.total_height);
+        assert_eq!(shape_text.total_height, reference.total_height);
+    }
+
+    #[test]
+    fn table_cell_inline_shapes_keep_the_tall_space_line_box_after_body_measurement() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let paragraph = paragraph_with_tall_plain_space();
+        let mut body: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "outer",
+            "runs": [{
+                "kind": "image", "src": "", "width": 100, "height": 60,
+                "inlineShape": {
+                    "id": "shape", "shapeType": "rect", "width": 100, "height": 60,
+                    "geometryPath": [], "children": [], "innerText": [paragraph]
+                }
+            }]
+        }))
+        .unwrap();
+        let inline_text_height = |block: &LayoutBlock| {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a paragraph");
+            };
+            let [Run::Image(image)] = paragraph.runs.as_slice() else {
+                panic!("expected an inline shape");
+            };
+            let shape = image.inline_shape.as_ref().unwrap();
+            shape.inner_measures.as_ref().unwrap()[0].total_height
+        };
+        measure_block(&mut body, 100.0, &config).unwrap();
+        let body_height = inline_text_height(&body);
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id": "table", "columnWidths": [100],
+            "rows": [{"id": "row", "cells": [{
+                "id": "cell", "padding": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+                "blocks": [paragraph]
+            }]}]
+        }))
+        .unwrap();
+        table.rows[0].cells[0].blocks.push(body);
+        let measured = measure_table(&mut table, 100.0, &config).unwrap();
+        let BlockExtent::Paragraph(reference) = &measured.rows[0].cells[0].blocks[0] else {
+            panic!("expected a paragraph extent");
+        };
+        let inline_shape = &mut table.rows[0].cells[0].blocks[1];
+        assert_eq!(inline_text_height(inline_shape), reference.total_height);
+        assert!(body_height < reference.total_height);
+        measure_block(inline_shape, 100.0, &config).unwrap();
+        assert_eq!(inline_text_height(inline_shape), body_height);
+    }
+
     #[test]
     fn inline_math_only_cells_keep_the_measured_paragraph_height() {
         let fonts = crate::MeasureFonts::default();
@@ -9996,9 +10111,7 @@ mod tests {
             "attrs": {"spacing": {"before": 2, "after": 3}}
         }))
         .unwrap();
-        assert!(
-            measure_typed_paragraph(&paragraph, 32.0, &config, Default::default()).is_none()
-        );
+        assert!(measure_typed_paragraph(&paragraph, 32.0, &config, Default::default()).is_none());
         let expected = ParagraphExtent {
             lines: vec![TypesetRow {
                 head_run: 0,
