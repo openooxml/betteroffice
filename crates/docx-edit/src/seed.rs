@@ -19,6 +19,7 @@ use crate::identity::{
     OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC, SeededParagraph, SourceIndex,
     SourcePackage, SourcePartInput, SourceStory, SourceStoryKind,
 };
+use crate::list_marker::{LEVELS, numbering_level};
 use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
@@ -456,6 +457,49 @@ fn numbered_style_properties_supported(style: Option<&docx_parse::XmlElement>) -
                 .children_named("w", "pPr")
                 .all(|properties| numbered_paragraph_properties_supported(Some(properties)))
     })
+}
+
+fn bounded_insert_numbering(
+    numbering: &docx_parse::NumberingMap,
+    properties: &docx_parse::NumberingProperties,
+) -> Option<()> {
+    const MAX_DEFINITIONS: usize = 256;
+    const MAX_LEVEL_TEXT_BYTES: usize = 256;
+
+    let num_id = properties.num_id.filter(|id| *id != 0.0)?;
+    let ilvl = properties.ilvl.unwrap_or(0.0);
+    numbering_level(ilvl)?;
+    if numbering.definitions.nums.len() > MAX_DEFINITIONS
+        || numbering.definitions.abstract_nums.len() > MAX_DEFINITIONS
+    {
+        return None;
+    }
+    let instance = numbering.get_instance(num_id)?;
+    let overrides = instance.level_overrides.as_deref().unwrap_or_default();
+    let abstract_numbering = numbering.get_abstract(instance.abstract_num_id)?;
+    if overrides.len() > LEVELS
+        || abstract_numbering.levels.len() > LEVELS
+        || (abstract_numbering.levels.is_empty()
+            && abstract_numbering
+                .num_style_link
+                .as_ref()
+                .is_some_and(|link| !link.is_empty()))
+    {
+        return None;
+    }
+    let level = |ilvl| {
+        overrides
+            .iter()
+            .find(|value| value.ilvl == ilvl)
+            .and_then(|value| value.lvl.as_ref())
+            .or_else(|| numbering.get_abstract_level(instance.abstract_num_id, ilvl))
+    };
+    level(ilvl)?;
+    (0..LEVELS)
+        .all(|ilvl| {
+            level(ilvl as f64).is_none_or(|level| level.lvl_text.len() <= MAX_LEVEL_TEXT_BYTES)
+        })
+        .then_some(())
 }
 
 /// A paragraph's style-derived pilcrow properties and run formatting.
@@ -905,7 +949,7 @@ impl SourceMetadata {
             chain.push((id, style));
             current = string(field(Some(style), "basedOn"));
         }
-        chain
+        let styles: docx_parse::StyleMap = chain
             .into_iter()
             .map(|(id, style)| {
                 let p_pr = field(Some(style), "pPr")
@@ -924,7 +968,10 @@ impl SourceMetadata {
                     },
                 ))
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        let properties = styles.get(style_id)?.p_pr.as_ref()?.num_pr.as_ref()?;
+        bounded_insert_numbering(&self.read.numbering, properties)?;
+        Some(styles)
     }
 
     pub(crate) fn numbered_paragraph(

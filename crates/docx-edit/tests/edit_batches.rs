@@ -2440,6 +2440,51 @@ fn numbered_insert_refuses_marked_or_multiple_runs() {
 }
 
 #[test]
+fn numbered_insert_refuses_oversized_level_text() {
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let (_, numbering) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "word/numbering.xml")
+        .unwrap();
+    let level_text = "x".repeat(1024);
+    *numbering = std::str::from_utf8(numbering)
+        .unwrap()
+        .replacen("%1.", &level_text, 1)
+        .into_bytes();
+    let doc = open_package(&ooxml_opc::rezip_parts(&parts).unwrap());
+    let before = doc.encode_state_as_update_v1();
+    let request = request(
+        &doc,
+        vec![insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![
+                new_paragraph("First entry", Some("ListNumber")),
+                new_paragraph("Second entry", Some("ListNumber")),
+            ],
+        )],
+    );
+    let validated = doc.validate_edits(&request).unwrap().unwrap_err();
+    let refusal = doc
+        .apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal, validated);
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+    assert_eq!(refusal.failure.step_index, Some(0));
+    assert_eq!(
+        refusal.failure.target.as_deref(),
+        Some(&EditTarget::Paragraph(body("00000001")))
+    );
+    assert_eq!(
+        refusal.failure.message,
+        r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+    );
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
 fn numbered_insert_refuses_excessive_style_tabs() {
     let tabs: String = (1..=65)
         .map(|position| format!(r#"<w:tab w:val="left" w:pos="{position}"/>"#))
@@ -2599,6 +2644,52 @@ fn numbered_inserts_in_one_step_and_after_a_list_anchor_match_reopen() {
                 "{writer}: {entries:?}"
             );
         }
+    }
+}
+
+#[test]
+fn column_break_anchor_plain_style_insert_matches_reopen() {
+    assert_column_break_anchor_insert_matches_reopen("Normal");
+}
+
+#[test]
+fn column_break_anchor_numbered_style_insert_matches_reopen() {
+    assert_column_break_anchor_insert_matches_reopen("ListNumber");
+}
+
+fn assert_column_break_anchor_insert_matches_reopen(style: &str) {
+    let anchor = p(
+        "00000001",
+        r#"<w:r><w:t>Anchor</w:t><w:br w:type="column"/></w:r>"#,
+    );
+    let tail = p("00000002", &r("Tail"));
+    let bytes = numbered_style_package(&format!("{anchor}{tail}"), "");
+    let doc = open_package(&bytes);
+    apply(
+        &doc,
+        &UndoSession::new(),
+        vec![insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph("Entry", Some(style))],
+        )],
+    );
+    let inserted = |doc: &EditingDoc| {
+        assert_eq!(accepted(doc), ["Anchor", "Entry", "Tail"]);
+        let paragraph = &doc.paragraphs("body").unwrap()[1];
+        let mut segments = paragraph_segments_without_id(doc, &paragraph.para_id);
+        if style == "Normal" {
+            for segment in &mut segments {
+                if let SegmentContent::Pilcrow(mark) = &mut segment.content {
+                    mark.values.remove("_originalRunBoundaries");
+                }
+            }
+        }
+        segments
+    };
+    let live = inserted(&doc);
+    for (writer, saved) in save_numbered_insertion(&doc, &bytes, 1) {
+        assert_eq!(inserted(&open_package(&saved)), live, "{writer}");
     }
 }
 
