@@ -2852,7 +2852,11 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
         .gradient
         .iter_mut()
         .flat_map(|gradient| gradient.stops.iter_mut().map(|stop| &mut stop.color));
-    for color in fill.color.iter_mut().chain(stops) {
+    let pattern_colors = fill
+        .pattern
+        .iter_mut()
+        .flat_map(|pattern| [&mut pattern.fg, &mut pattern.bg]);
+    for color in fill.color.iter_mut().chain(stops).chain(pattern_colors) {
         if let Some(rgb) = &mut color.rgb {
             rgb.make_ascii_uppercase();
         }
@@ -2871,6 +2875,16 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
 /// Rejects backgrounds the writer cannot serialize; `theme` fills only come
 /// from parsed sources and are not settable.
 pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
+    if let Some(pattern) = &fill.pattern {
+        if fill.fill_type != "pattern" || fill.color.is_some() || fill.gradient.is_some() {
+            return Err(EditError::InvalidFill(
+                "the background pattern must be the only fill".to_owned(),
+            ));
+        }
+        crate::model::validate_xml_text(&pattern.preset)?;
+        validate_background_color(&pattern.fg)?;
+        return validate_background_color(&pattern.bg);
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(()),
         "solid" => {
@@ -3021,8 +3035,14 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         story_ids,
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
-    let (autofit, text_insets) =
-        shape_body_properties(source_nodes.get(&snapshot.source_id).copied());
+    let source_node = source_nodes.get(&snapshot.source_id).copied();
+    if snapshot.fill.is_none()
+        && let Some(ShapeNode::Shape(source)) = source_node
+        && source.fill.as_ref().is_some_and(|fill| fill.pattern.is_some())
+    {
+        snapshot.fill.clone_from(&source.fill);
+    }
+    let (autofit, text_insets) = shape_body_properties(source_node);
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -3763,6 +3783,7 @@ pub(crate) fn shape_fill(color: Option<&str>) -> EditResult<ShapeFill> {
             fill_type: "solid".to_owned(),
             color: Some(color_value(color)?),
             gradient: None,
+            pattern: None,
         },
         None => ShapeFill::named("none"),
     })

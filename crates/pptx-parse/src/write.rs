@@ -2342,6 +2342,16 @@ fn fill_element(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<XmlElement, PptxError> {
+    if let Some(pattern) = &fill.pattern {
+        let fg = color_element(&pattern.fg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a foreground color"))?;
+        let bg = color_element(&pattern.bg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a background color"))?;
+        return Ok(XmlElement::new(prefixes.drawing("pattFill"))
+            .with_attribute("prst", pattern.preset.clone())
+            .with_child(XmlElement::new(prefixes.drawing("fgClr")).with_child(fg))
+            .with_child(XmlElement::new(prefixes.drawing("bgClr")).with_child(bg)));
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(XmlElement::new(prefixes.drawing("noFill"))),
         "solid" => {

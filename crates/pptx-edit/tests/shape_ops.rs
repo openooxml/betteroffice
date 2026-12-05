@@ -289,6 +289,7 @@ fn snapshot_resolves_shape_colors_with_the_presentation_theme() {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     });
     shape.outline = Some(ShapeOutline {
         color: Some(ColorValue {

@@ -53,6 +53,10 @@ use crate::{
 };
 use ooxml_metafile::{MetafileDrawing, decode as decode_metafile, is_metafile};
 
+mod pattern;
+
+use pattern::{Hatch, MAX_HATCH_COMMANDS, PatternPaint};
+
 const EMU_PER_CSS_PIXEL: f32 = 9_525.0;
 const EMU_PER_POINT: f64 = 12_700.0;
 const CSS_PIXELS_PER_POINT: f64 = 96.0 / 72.0;
@@ -774,7 +778,7 @@ impl SlideRenderer {
         } else {
             parsed_slide.map(BackgroundSource::from_slide)
         };
-        let background_source = if shape_filter.is_none() {
+        let (background_source, background_pattern) = if shape_filter.is_none() {
             [
                 slide_background,
                 layout.map(BackgroundSource::from_layout),
@@ -782,9 +786,18 @@ impl SlideRenderer {
             ]
             .into_iter()
             .flatten()
-            .find(BackgroundSource::is_declared)
+            .filter(BackgroundSource::is_declared)
+            .find_map(|source| {
+                let pattern = PatternPaint::resolve(source.fill, theme);
+                let skipped_pattern = source.fill.is_some_and(|fill| fill.pattern.is_some())
+                    && pattern.is_none()
+                    && source.picture.is_none()
+                    && source.reference.is_none();
+                (!skipped_pattern).then_some((Some(source), pattern))
+            })
+            .unwrap_or_default()
         } else {
-            None
+            (None, None)
         };
         let background_fill =
             background_source
@@ -804,9 +817,10 @@ impl SlideRenderer {
         });
         // A referenced picture style carries no colour of its own, so keep the
         // reference's own colour for the fills we cannot paint, such as a tile.
-        let background = background_fill
+        let background = background_pattern
             .as_ref()
-            .and_then(|fill| paint(fill, theme))
+            .map(|pattern| pattern.background.clone())
+            .or_else(|| background_fill.as_ref().and_then(|fill| paint(fill, theme)))
             .or_else(|| {
                 background_source
                     .as_ref()
@@ -819,6 +833,12 @@ impl SlideRenderer {
                     color: "#ffffff".to_owned(),
                 })
             });
+        let hatched_background = background_pattern.as_ref().and_then(|pattern| {
+            pattern
+                .hatch
+                .as_ref()
+                .map(|hatch| (&pattern.background, hatch))
+        });
         let width = slide_extent_px(width_emu);
         let height = slide_extent_px(height_emu);
         let mut builder = LayoutBuilder {
@@ -852,10 +872,38 @@ impl SlideRenderer {
             slide_number: i64::from(package.presentation.first_slide_num) + slide_index as i64,
             slide_width: width,
             slide_height: height,
-            background_paint: background.clone(),
+            background_paint: hatched_background
+                .map(|(ground, _)| ground.clone())
+                .or_else(|| background.clone()),
             background_picture: background_picture.cloned(),
+            background_hatch: hatched_background.map(|(_, hatch)| hatch.clone()),
+            hatch_commands_left: MAX_HATCH_COMMANDS,
         };
         let root_space = Space::root();
+        if let Some((ground, hatch)) = hatched_background {
+            builder.push_hatched_fill(
+                Primitive::Shape {
+                    object_id: 0,
+                    shape_id: None,
+                    name: "Background".to_owned(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: width,
+                    h: height,
+                    geometry: "rect".to_owned(),
+                    path: geometry_path("rect", &BTreeMap::new(), 1.0),
+                    geometry_fallback: false,
+                    clip: None,
+                    even_odd: false,
+                    adjust_values: BTreeMap::new(),
+                    fill: Some(ground.clone()),
+                    stroke: None,
+                    shadow: None,
+                    transform: Transform::default(),
+                },
+                hatch,
+            )?;
+        }
         if shape_filter.is_none()
             && let Some(picture) = background_picture
             && let Some(asset_id) = picture.media_part_path.clone()
@@ -905,7 +953,9 @@ impl SlideRenderer {
                 contract_version: CONTRACT_VERSION,
                 width,
                 height,
-                background,
+                background: background.filter(|_| {
+                    hatched_background.is_none_or(|(ground, _)| is_invisible(ground))
+                }),
                 primitives: builder.primitives,
                 alt_text: builder.alt_text,
                 title_shape: builder.title_shape,
@@ -1991,6 +2041,8 @@ struct LayoutBuilder<'a> {
     slide_height: f32,
     background_paint: Option<Paint>,
     background_picture: Option<PictureFill>,
+    background_hatch: Option<Hatch>,
+    hatch_commands_left: usize,
 }
 
 impl<'a> LayoutBuilder<'a> {
@@ -2205,6 +2257,7 @@ impl<'a> LayoutBuilder<'a> {
             let picture = effective_fill
                 .filter(|fill| fill.fill_type == PICTURE_FILL)
                 .and_then(|_| picture_fill(&inherited));
+            let pattern = PatternPaint::resolve(effective_fill, self.theme);
             let use_bg_fill = shape.kind == ShapeKind::Shape && node_use_bg_fill(original);
             let background_picture = use_bg_fill
                 .then(|| self.background_picture.clone())
@@ -2216,6 +2269,8 @@ impl<'a> LayoutBuilder<'a> {
             };
             let fill = if use_bg_fill {
                 self.background_paint.clone()
+            } else if let Some(pattern) = &pattern {
+                Some(pattern.background.clone())
             } else {
                 effective_fill.and_then(|fill| paint(fill, self.theme))
             };
@@ -2288,7 +2343,14 @@ impl<'a> LayoutBuilder<'a> {
                         transform,
                     };
                     let start = self.primitives.len();
-                    if use_bg_fill {
+                    let hatch = if use_bg_fill {
+                        self.background_hatch.clone()
+                    } else {
+                        pattern.and_then(|pattern| pattern.hatch)
+                    };
+                    if let Some(hatch) = &hatch {
+                        self.push_pattern_shape(primitive, paths, hatch)?;
+                    } else if use_bg_fill {
                         self.push_background_shape(primitive, paths, picture)?;
                     } else {
                         self.push_shape(primitive, paths, picture)?;
@@ -2461,12 +2523,15 @@ impl<'a> LayoutBuilder<'a> {
         match shape {
             ShapeNode::Shape(value) => {
                 let resolved_fill = self.resolved_fill(&[Some(shape)]);
+                let pattern = PatternPaint::resolve(resolved_fill.as_ref(), self.theme);
                 let use_bg_fill = value.use_bg_fill;
                 let background_picture = use_bg_fill
                     .then(|| self.background_picture.clone())
                     .flatten();
                 let fill = if use_bg_fill {
                     self.background_paint.clone()
+                } else if let Some(pattern) = &pattern {
+                    Some(pattern.background.clone())
                 } else {
                     resolved_fill
                         .as_ref()
@@ -2530,7 +2595,14 @@ impl<'a> LayoutBuilder<'a> {
                     transform,
                 };
                 let start = self.primitives.len();
-                if use_bg_fill {
+                let hatch = if use_bg_fill {
+                    self.background_hatch.clone()
+                } else {
+                    pattern.and_then(|pattern| pattern.hatch)
+                };
+                if let Some(hatch) = &hatch {
+                    self.push_pattern_shape(primitive, &value.paths, hatch)?;
+                } else if use_bg_fill {
                     self.push_background_shape(primitive, &value.paths, picture)?;
                 } else {
                     self.push_shape(primitive, &value.paths, picture)?;
@@ -2922,6 +2994,81 @@ impl<'a> LayoutBuilder<'a> {
                 *shadow = None;
             }
             self.primitives.push(part);
+        }
+        Ok(())
+    }
+
+    fn push_pattern_shape(
+        &mut self,
+        mut base: Primitive,
+        paths: &[CustomGeometryPath],
+        hatch: &Hatch,
+    ) -> Result<(), RenderError> {
+        let start = self.primitives.len();
+        self.push_shape(base.clone(), paths, None)?;
+        let mut parts = self.primitives.split_off(start);
+        let mut outline = Vec::new();
+        let mut outline_fallback = false;
+        for part in &parts {
+            if let Primitive::Shape {
+                fill: Some(_),
+                path,
+                geometry_fallback,
+                ..
+            } = part
+            {
+                outline.extend_from_slice(path);
+                outline_fallback |= *geometry_fallback;
+            }
+        }
+        if outline.is_empty() {
+            self.primitives.extend(parts);
+            return Ok(());
+        }
+        if let Primitive::Shape {
+            path,
+            stroke,
+            shadow,
+            geometry_fallback,
+            ..
+        } = &mut base
+        {
+            *path = outline;
+            *geometry_fallback = outline_fallback;
+            *stroke = None;
+            *shadow = parts.iter_mut().find_map(|part| match part {
+                Primitive::Shape { shadow, .. } => shadow.take(),
+                _ => None,
+            });
+        }
+        self.push_hatched_fill(base, hatch)?;
+        for mut part in parts {
+            if let Primitive::Shape {
+                stroke: Some(_),
+                fill,
+                shadow,
+                ..
+            } = &mut part
+            {
+                *fill = None;
+                *shadow = None;
+                self.primitives.push(part);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_hatched_fill(&mut self, base: Primitive, hatch: &Hatch) -> Result<(), RenderError> {
+        let overlay = hatch.primitive(
+            &base,
+            self.slide_width,
+            self.slide_height,
+            &mut self.hatch_commands_left,
+        );
+        self.primitives.push(base);
+        if let Some(overlay) = overlay {
+            self.charge_shape()?;
+            self.primitives.push(overlay);
         }
         Ok(())
     }
@@ -7136,6 +7283,16 @@ impl Affine {
         )
     }
 
+    fn inverse_point(self, x: f64, y: f64) -> (f64, f64) {
+        let dx = x - self.tx;
+        let dy = y - self.ty;
+        let determinant = self.xx * self.yy - self.xy * self.yx;
+        (
+            (self.yy * dx - self.xy * dy) / determinant,
+            (self.xx * dy - self.yx * dx) / determinant,
+        )
+    }
+
     fn reorient_about(self, rect: PxRect, orientation: Orientation) -> Self {
         let (sin, cos) = fmath::sin_cos(orientation.rotation_deg.to_radians());
         let flip_x = if orientation.flip_h { -1.0 } else { 1.0 };
@@ -7852,7 +8009,7 @@ fn resolve_paint_color(color: Option<&ColorValue>, theme: &Theme) -> Option<Stri
 }
 
 fn paint(fill: &ShapeFill, theme: &Theme) -> Option<Paint> {
-    if fill.fill_type == "none" {
+    if fill.fill_type == "none" || fill.pattern.is_some() {
         return None;
     }
     if let Some(paint) = fill
@@ -10960,6 +11117,7 @@ mod tests {
                         angle: Some(45.0),
                         stops: indices.map(|index| ordered[index].clone()).to_vec(),
                     }),
+                    pattern: None,
                 };
                 let source = serde_json::to_vec(&fill).unwrap();
                 assert_eq!(
@@ -11300,6 +11458,7 @@ mod tests {
                 ..ColorValue::default()
             }),
             gradient: None,
+            pattern: None,
         };
         assert_eq!(
             paint(&translucent, &theme),
@@ -11349,6 +11508,7 @@ mod tests {
                     },
                 ],
             }),
+            pattern: None,
         };
         let Some(Paint::Gradient { stops, .. }) = paint(&gradient, &theme) else {
             panic!("expected a gradient paint");
@@ -12021,6 +12181,7 @@ mod tests {
                         ..ColorValue::default()
                     }),
                     gradient: None,
+                    pattern: None,
                 }),
             )
             .unwrap();
@@ -12052,6 +12213,7 @@ mod tests {
                         ..ColorValue::default()
                     }),
                     gradient: None,
+                    pattern: None,
                 }),
             )
             .unwrap();
@@ -12081,6 +12243,7 @@ mod tests {
                 ..ColorValue::default()
             }),
             gradient: None,
+            pattern: None,
         });
         let rendered = renderer().layout_slide(&package, &snapshot, 0).unwrap();
         assert_eq!(
@@ -12115,6 +12278,7 @@ mod tests {
                     })
                     .collect(),
             }),
+            pattern: None,
         };
         let mut package = pptx_parse::parse_pptx(FIXTURE).unwrap();
         let session = DeckSession::open(FIXTURE, 8_317).unwrap();
@@ -12155,6 +12319,7 @@ mod tests {
             fill_type: "theme".to_owned(),
             color: Some(color),
             gradient: None,
+            pattern: None,
         });
         package.slides[0].background_reference = Some(StyleReference {
             index: 1_003,
@@ -17042,6 +17207,8 @@ mod tests {
             slide_height: 400.0,
             background_paint: None,
             background_picture: None,
+            background_hatch: None,
+            hatch_commands_left: MAX_HATCH_COMMANDS,
         };
         let metrics = family_metrics("aptos", false, false).unwrap();
         let body = TextBody {
@@ -17199,6 +17366,8 @@ mod tests {
             slide_height: 540.0,
             background_paint: None,
             background_picture: None,
+            background_hatch: None,
+            hatch_commands_left: MAX_HATCH_COMMANDS,
         };
         let content = content_from_body("fit-test", &body, &theme, 1, None);
         let mut substitutions = SubstitutionLog::default();
