@@ -163,18 +163,15 @@ impl Workbook {
                 let Some(facts) = package.source_cell_facts(source_sheet) else {
                     return true;
                 };
+                if self.preserved.axes[sheet.0 as usize].is_none()
+                    && !facts.has_sheet_data_alternates()
+                {
+                    return false;
+                }
                 match source_cell {
                     Some(at) => facts.rich_inline.get(&(at.row, at.col)) == Some(value),
                     None => rich_texts
                         .get_or_init(|| {
-                            if self.preserved.axes[sheet.0 as usize].is_none()
-                                && !facts.has_sheet_data_alternates()
-                                && package.original_workbook().sheets[source_sheet]
-                                    .iter_cells()
-                                    .ne(self.model.sheets[sheet.0 as usize].iter_cells())
-                            {
-                                return HashSet::new();
-                            }
                             let shared = &package.original_workbook().shared_strings;
                             (0..package.source_sheet_count())
                                 .filter_map(|index| package.source_cell_facts(index))
