@@ -839,7 +839,9 @@ fn native_input_sizes_are_checked_before_package_inspection() {
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             expected
         );
-        let json = session.compare_docx_json(original, revised, bridge).unwrap();
+        let json = session
+            .compare_docx_json(original, revised, bridge)
+            .unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             expected

@@ -4079,10 +4079,7 @@ impl EditingDoc {
         marks
     }
 
-    fn live_save_seed_states(
-        &self,
-        stories: HashMap<String, Arc<StoryState>>,
-    ) -> SeedStates {
+    fn live_save_seed_states(&self, stories: HashMap<String, Arc<StoryState>>) -> SeedStates {
         SeedStates {
             stories,
             patch_table_styles: self

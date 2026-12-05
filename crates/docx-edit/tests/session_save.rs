@@ -974,7 +974,8 @@ fn repro_selective_save_with_unsourced_blocks() {
 
 #[test]
 fn selective_save_refuses_table_width_edit_before_selected_paragraph() {
-    let source = package(&SELECTIVE_BODY.replacen("</w:p>", &format!("</w:p>{SELECTIVE_TABLE}"), 1));
+    let source =
+        package(&SELECTIVE_BODY.replacen("</w:p>", &format!("</w:p>{SELECTIVE_TABLE}"), 1));
     let session = open(&source);
     session
         .set_table_width(r#"{"story":"body","tableIndex":0}"#, 5000.0)

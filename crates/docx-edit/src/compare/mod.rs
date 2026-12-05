@@ -1352,9 +1352,8 @@ pub(crate) fn compare_into(
             "a comparison needs a session that holds no document".to_owned(),
         ));
     }
-    let compare = || {
-        compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false)
-    };
+    let compare =
+        || compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false);
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(diagnostics) = input_size_refusal(original_bytes, revised_bytes, options) {
