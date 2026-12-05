@@ -24,8 +24,9 @@ defaults:
     shell: bash
 
 jobs:
-  # Fork pull requests follow the same route as trusted events and use kyora runners by default.
-  # Package tests and Rust jobs spill to GitHub-hosted runners when kyora runners are saturated.
+  # Fork pull requests follow the same route as trusted events; routing picks GitHub-hosted or kyora runners per job group.
+  # Package gate, Python gate, and Native viewer lint use GitHub-hosted runners while those have room, else kyora runners.
+  # Package tests and Rust jobs use kyora runners and spill to GitHub-hosted runners when kyora runners are saturated.
   # Native gate (8x16), Security audit (4x8), and Native panic hooks (8x16) never spill.
   # Set BO_CI_RUNNER=ubuntu-latest to force every job onto GitHub-hosted runners.
   # BO_CI_SPILL=off disables spill. BO_CI_GH_LIMIT/BO_CI_GH_RESERVE size the GitHub share.
