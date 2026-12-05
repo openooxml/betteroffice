@@ -1071,6 +1071,205 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
     assert_eq!(measured_table(), lowered_table);
 }
 
+fn table_reuse_package(first_cell: &str) -> Vec<u8> {
+    let table = |id: &str, content: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="2100" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2100"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2100" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            para(id, content)
+        )
+    };
+    let body = format!(
+        "{}{}{}{}{}",
+        para("0000F101", &run("Before both tables")),
+        table("0000F102", first_cell),
+        para("0000F103", &run("Between the tables")),
+        table("0000F104", &run("Second cell")),
+        para("0000F105", &run("After both tables")),
+    );
+    Package::new(&body)
+        .rel("rIdImage", "image", "media/image1.png")
+        .bytes()
+}
+
+fn assert_plain_walk_table_reuse(expected: (u64, u64), edit: impl FnOnce()) {
+    REGION_FULL_PASSES.with(|passes| passes.set(0));
+    PLAIN_WALK_REUSE.with(|reuse| reuse.set((0, 0)));
+    PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(0));
+    edit();
+    assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0);
+    assert_eq!(PLAIN_WALK_REUSE.with(Cell::get), expected, "(copied, moved)");
+    assert_eq!(PLAIN_WALK_TABLE_COPIES.with(Cell::get), expected.0);
+}
+
+#[test]
+fn typing_copies_a_reused_table_with_an_inline_image() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9891;
+    let image = lowering_fixture::image("rIdImage", "Cell image");
+    let bytes = table_reuse_package(&format!("{}{image}", run("Picture")));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+    {
+        let pagination = engine.pagination.borrow();
+        let block = &pagination.input.as_ref().unwrap().measured[1].block;
+        let LayoutBlock::Table(table) = block else {
+            panic!("expected a table");
+        };
+        let LayoutBlock::Paragraph(cell) = &table.rows[0].cells[0].blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        assert!(cell.runs.iter().any(|run| matches!(run, Run::Image(_))));
+        assert!(!positions_adoptable(block));
+    }
+
+    let at = paragraph_end(&engine, 0);
+    assert_plain_walk_table_reuse((1, 1), || {
+        assert!(host.command("body", at, at, Some("x")));
+    });
+    host.assert_matches_cold("typing before an image table");
+}
+
+#[test]
+fn typing_copies_a_reused_table_with_different_relative_run_positions() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9892;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+    {
+        let mut pagination = engine.pagination.borrow_mut();
+        let retained = &mut pagination.input.as_mut().unwrap().measured[1];
+        let original = retained.block.clone();
+        let LayoutBlock::Table(table) = &mut retained.block else {
+            panic!("expected a table");
+        };
+        let LayoutBlock::Paragraph(cell) = &mut table.rows[0].cells[0].blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        let Run::Text(run) = &mut cell.runs[0] else {
+            panic!("expected a text run");
+        };
+        run.pm_start = Some(run.pm_start.unwrap() + 1.0);
+        assert_eq!(retained.block, original);
+        assert!(positions_adoptable(&retained.block));
+        assert_ne!(
+            relative_run_position_fingerprint(&retained.block),
+            relative_run_position_fingerprint(&original)
+        );
+        let fingerprint = measured_fingerprint(retained).unwrap();
+        pagination.block_fingerprints[1] = fingerprint;
+    }
+
+    let at = paragraph_end(&engine, 0);
+    assert_plain_walk_table_reuse((1, 1), || {
+        assert!(host.command("body", at, at, Some("x")));
+    });
+    host.assert_matches_cold("typing before a table with changed relative run positions");
+}
+
+#[test]
+fn enter_and_backspace_before_tables_move_the_unchanged_tables() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9893;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let paragraphs = engine.doc().paragraphs("body").unwrap().len();
+    let at = paragraph_end(&engine, 0) - 3;
+    let split = engine
+        .split_resident_paragraph(crate::Position::new("body", at))
+        .unwrap();
+    assert_eq!(engine.doc().paragraphs("body").unwrap().len(), paragraphs + 1);
+    assert_plain_walk_table_reuse((0, 2), || host.relayout(Some("body")));
+    host.assert_matches_cold("enter before the tables");
+
+    let ctx = crate::EditCtx::local("", "");
+    engine
+        .doc()
+        .merge_paragraphs(&ctx, &split.second_para_id, crate::MergeDirection::Backward)
+        .unwrap();
+    assert_eq!(engine.doc().paragraphs("body").unwrap().len(), paragraphs);
+    assert_plain_walk_table_reuse((0, 2), || {
+        let epoch = engine.display.borrow().binary_frame_epoch;
+        let frame = engine.apply_and_layout("body", epoch).unwrap();
+        crate::frame_delta::apply_placeholder_test_frame(&frame, &mut host.retained);
+    });
+    host.assert_matches_cold("backspace at the start of the split paragraph");
+}
+
+#[test]
+fn successive_keystrokes_keep_moving_tables_on_both_sides_of_the_caret() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9894;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let end = paragraph_end(&engine, 1);
+    for (key, start, end, text) in [
+        ("x", end, end, Some("x")),
+        ("y", end + 1, end + 1, Some("y")),
+        ("backspace", end + 1, end + 2, None),
+        ("z", end + 1, end + 1, Some("z")),
+    ] {
+        assert_plain_walk_table_reuse((0, 2), || {
+            assert!(host.command("body", start, end, text), "{key}");
+        });
+        host.assert_matches_cold(key);
+    }
+}
+
+#[test]
+fn a_failed_plain_walk_restores_the_table_for_the_next_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9895;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let before = engine.retained_kernel_inputs_json().unwrap();
+    let at = paragraph_end(&engine, 1);
+    engine
+        .edit_resident_text(crate::StoryRange::new("body", at, at), Some("x"), true)
+        .unwrap();
+    let env = engine.render.borrow().stories["body"].env.clone();
+    let blocks = engine
+        .with_lowered_story("body", &env, |blocks| blocks.to_vec())
+        .unwrap();
+    assert_plain_walk_table_reuse((0, 1), || {
+        let error = engine
+            .resident_layout_input_from_blocks(
+                &blocks,
+                true,
+                true,
+                RelayoutTrigger::Interactive,
+                None,
+                &mut |index, _, _, _| {
+                    assert_eq!(index, 2, "the paragraph after the first table");
+                    Err("measurement failed".to_owned())
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, "measurement failed");
+    });
+    assert_eq!(engine.retained_kernel_inputs_json().unwrap(), before);
+    assert!(engine.pagination.borrow().moved_blocks.is_empty());
+
+    assert_plain_walk_table_reuse((0, 2), || host.relayout(Some("body")));
+    host.assert_matches_cold("retry after a failed plain walk");
+}
+
 /// Filler paragraphs over several small pages around a table and a bookmarked
 /// paragraph. The local patch declines edits in either: typing in the
 /// bookmarked paragraph re-lowers the whole body, typing in a cell only its
