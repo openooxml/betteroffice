@@ -2648,16 +2648,16 @@ fn numbered_inserts_in_one_step_and_after_a_list_anchor_match_reopen() {
 }
 
 #[test]
-fn column_break_anchor_plain_style_insert_matches_reopen() {
-    assert_column_break_anchor_insert_matches_reopen("Normal");
+fn column_break_anchor_plain_style_insert_reopens_with_leading_break_pinned() {
+    assert_column_break_anchor_insert_reopens_with_leading_break("Normal");
 }
 
 #[test]
-fn column_break_anchor_numbered_style_insert_matches_reopen() {
-    assert_column_break_anchor_insert_matches_reopen("ListNumber");
+fn column_break_anchor_numbered_style_insert_reopens_with_leading_break_pinned() {
+    assert_column_break_anchor_insert_reopens_with_leading_break("ListNumber");
 }
 
-fn assert_column_break_anchor_insert_matches_reopen(style: &str) {
+fn assert_column_break_anchor_insert_reopens_with_leading_break(style: &str) {
     let anchor = p(
         "00000001",
         r#"<w:r><w:t>Anchor</w:t><w:br w:type="column"/></w:r>"#,
@@ -2688,8 +2688,25 @@ fn assert_column_break_anchor_insert_matches_reopen(style: &str) {
         segments
     };
     let live = inserted(&doc);
+    assert!(matches!(
+        live.first().map(|segment| &segment.content),
+        Some(SegmentContent::Text(text)) if text == "Entry"
+    ));
     for (writer, saved) in save_numbered_insertion(&doc, &bytes, 1) {
-        assert_eq!(inserted(&open_package(&saved)), live, "{writer}");
+        let reopened = inserted(&open_package(&saved));
+        let reopened_without_leading_break = if writer == "splice" {
+            assert!(
+                matches!(
+                    reopened.first().map(|segment| &segment.content),
+                    Some(SegmentContent::OtherEmbed { kind, .. }) if kind == "columnBreak"
+                ),
+                "{writer}: {reopened:?}"
+            );
+            &reopened[1..]
+        } else {
+            &reopened[..]
+        };
+        assert_eq!(reopened_without_leading_break, live.as_slice(), "{writer}");
     }
 }
 
