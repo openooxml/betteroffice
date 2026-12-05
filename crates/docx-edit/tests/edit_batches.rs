@@ -2215,6 +2215,52 @@ fn numbered_refusal(doc: &EditingDoc, step: EditStep, message: &str) {
     assert_eq!(doc.encode_state_as_update_v1(), before);
 }
 
+fn list_number_insert_after_anchor() -> EditStep {
+    insert_paragraphs(
+        "00000001",
+        TargetEdge::End,
+        vec![new_paragraph("Entry", Some("ListNumber"))],
+    )
+}
+
+fn assert_host_list_number_insert_refused(doc: &EditingDoc) {
+    let before = doc.encode_state_as_update_v1();
+    let failure = refuse(
+        doc,
+        &UndoSession::new(),
+        vec![list_number_insert_after_anchor()],
+    )
+    .failure;
+    assert_eq!(failure.code, EditFailureCode::Unsupported);
+    assert_eq!(failure.step_index, Some(0));
+    assert_eq!(
+        failure.target.as_deref(),
+        Some(&EditTarget::Paragraph(body("00000001")))
+    );
+    assert_eq!(
+        failure.message,
+        r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+    );
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
+fn host_numbered_insert_refuses_after_style_language_edit() {
+    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
+    let insert = request(&doc, vec![list_number_insert_after_anchor()]);
+    let validation = doc.validate_edits(&insert).unwrap().unwrap();
+    assert!(validation.would_apply);
+    assert!(
+        doc.set_style_language(
+            &EditCtx::local("", ""),
+            Some("ListNumber"),
+            r#"{"lang":"de-DE"}"#,
+        )
+        .unwrap()
+    );
+    assert_host_list_number_insert_refused(&doc);
+}
+
 #[test]
 fn agent_numbered_inserts_keep_the_main_refusal_with_or_without_a_guard() {
     let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
@@ -2482,6 +2528,59 @@ fn numbered_insert_refuses_oversized_level_text() {
         r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
     );
     assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+fn open_with_modified_numbering(edit: impl FnOnce(&str) -> String) -> EditingDoc {
+    let bytes = numbered_style_package(&p("00000001", &r("Anchor")), "");
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let (_, numbering) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "word/numbering.xml")
+        .unwrap();
+    *numbering = edit(std::str::from_utf8(numbering).unwrap()).into_bytes();
+    open_package(&ooxml_opc::rezip_parts(&parts).unwrap())
+}
+
+#[test]
+fn numbered_insert_refuses_257_numbering_instances() {
+    let doc = open_with_modified_numbering(|numbering| {
+        let instances: String = (5..=257)
+            .map(|id| format!(r#"<w:num w:numId="{id}"><w:abstractNumId w:val="3"/></w:num>"#))
+            .collect();
+        numbering.replace("</w:numbering>", &format!("{instances}</w:numbering>"))
+    });
+    assert_host_list_number_insert_refused(&doc);
+}
+
+#[test]
+fn numbered_insert_refuses_257_abstract_numbering_definitions() {
+    let doc = open_with_modified_numbering(|numbering| {
+        let abstracts: String = (6..=259)
+            .map(|id| {
+                format!(
+                    r#"<w:abstractNum w:abstractNumId="{id}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#
+                )
+            })
+            .collect();
+        let first_num = r#"<w:num w:numId="1">"#;
+        numbering.replacen(first_num, &format!("{abstracts}{first_num}"), 1)
+    });
+    assert_host_list_number_insert_refused(&doc);
+}
+
+#[test]
+fn numbered_insert_refuses_oversized_override_level_text() {
+    let doc = open_with_modified_numbering(|numbering| {
+        let level_text = "x".repeat(257);
+        numbering.replacen(
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="3"/></w:num>"#,
+            &format!(
+                r#"<w:num w:numId="1"><w:abstractNumId w:val="3"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{level_text}"/></w:lvl></w:lvlOverride></w:num>"#
+            ),
+            1,
+        )
+    });
+    assert_host_list_number_insert_refused(&doc);
 }
 
 #[test]

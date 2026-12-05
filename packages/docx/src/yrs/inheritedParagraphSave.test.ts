@@ -672,11 +672,18 @@ function numberingInstance(levels: string): string {
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
 }
 
-test('saveYrsDocx reopens a Host numbered insert with the same paragraph attributes', async () => {
-  const style = '<w:style w:type="paragraph" w:styleId="ListNumber"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>';
+async function expectHostNumberedInsertRoundTrip(
+  styleId: string,
+  level: number,
+  numFmt: string,
+  levels: string,
+  styleName = styleId,
+): Promise<void> {
+  const style = `<w:style w:type="paragraph" w:styleId="${styleId}"><w:name w:val="${styleName}"/>` +
+    `<w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>`;
   const bytes = fixture('', '', style, {
     defaults: '',
-    numbering: numberingInstance(numberingLevel(0, 1440)),
+    numbering: numberingInstance(levels),
   });
   const session = await createYrsSession();
   const reopened = await createYrsSession();
@@ -690,13 +697,17 @@ test('saveYrsDocx reopens a Host numbered insert with the same paragraph attribu
         op: 'insertParagraphs',
         target: { story: 'body', paraId: anchor.paraId },
         at: 'end',
-        paragraphs: [{ text: 'Numbered entry', styleId: 'ListNumber' }],
+        paragraphs: [{ text: 'Numbered entry', styleId }],
       }],
     });
     expect(result).toMatchObject({ ok: true, applied: true });
     const live = session.paragraphs('body')[1]!;
     expect(live.text).toBe('Numbered entry');
-    expect(live.properties).toMatchObject({ pStyle: 'ListNumber', listNumFmt: 'decimal' });
+    expect(live.properties).toMatchObject({
+      pStyle: styleId,
+      numPr: { numId: 1, ilvl: level },
+      listNumFmt: numFmt,
+    });
 
     const saved = await saveYrsDocx(session, { updateModifiedDate: false });
     reopened.openDocx(saved.bytes, true);
@@ -706,11 +717,26 @@ test('saveYrsDocx reopens a Host numbered insert with the same paragraph attribu
     const savedParagraph = paragraphs(documentXml(saved.bytes))[1]!;
     expect(savedParagraph).toContain('>Numbered entry</w:t>');
     expect(savedParagraph.match(/<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/)?.[0])
-      .toBe('<w:pPr><w:pStyle w:val="ListNumber"/></w:pPr>');
+      .toBe(`<w:pPr><w:pStyle w:val="${styleId}"/></w:pPr>`);
   } finally {
     reopened.destroy();
     session.destroy();
   }
+}
+
+test('saveYrsDocx reopens a Host numbered insert with the same paragraph attributes', async () => {
+  await expectHostNumberedInsertRoundTrip('ListNumber', 0, 'decimal', numberingLevel(0, 1440));
+});
+
+test('saveYrsDocx reopens a Host List Bullet insert with the same paragraph attributes', async () => {
+  const level = '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#x2022;"/>' +
+    '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>';
+  await expectHostNumberedInsertRoundTrip('ListBullet', 0, 'bullet', level, 'List Bullet');
+});
+
+test('saveYrsDocx reopens a Host level-1 numbered insert with the same paragraph attributes', async () => {
+  const levels = numberingLevel(0, 720) + numberingLevel(1, 1440);
+  await expectHostNumberedInsertRoundTrip('ListLevelOne', 1, 'decimal', levels);
 });
 
 test('preserves the saved indent after zero edits in a styled cell and a numbered paragraph', async () => {
