@@ -173,7 +173,10 @@ fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
         match node {
             ShapeNode::Shape(shape) if is_pattern(&shape.fill) => {
                 shape.fill = None;
-                shape.style.get_or_insert_with(Default::default).fill_disabled = true;
+                shape
+                    .style
+                    .get_or_insert_with(Default::default)
+                    .fill_disabled = true;
             }
             ShapeNode::Group(group) => omit_shape_patterns(&mut group.children),
             _ => {}
@@ -186,10 +189,23 @@ fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
         .slides
         .iter()
         .map(|part| (&part.background, &part.shapes))
-        .chain(package.layouts.iter().map(|part| (&part.background, &part.shapes)))
-        .chain(package.masters.iter().map(|part| (&part.background, &part.shapes)));
+        .chain(
+            package
+                .layouts
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        );
     if !parts.any(|(fill, shapes)| is_pattern(fill) || has_shape_pattern(shapes))
-        && !package.diagram_drawings.iter().any(|drawing| has_shape_pattern(&drawing.shapes))
+        && !package
+            .diagram_drawings
+            .iter()
+            .any(|drawing| has_shape_pattern(&drawing.shapes))
     {
         return Cow::Borrowed(package);
     }
@@ -198,8 +214,18 @@ fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
         .slides
         .iter_mut()
         .map(|part| (&mut part.background, &mut part.shapes))
-        .chain(package.layouts.iter_mut().map(|part| (&mut part.background, &mut part.shapes)))
-        .chain(package.masters.iter_mut().map(|part| (&mut part.background, &mut part.shapes)));
+        .chain(
+            package
+                .layouts
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        );
     for (fill, shapes) in parts {
         if is_pattern(fill) {
             *fill = None;
@@ -2998,13 +3024,60 @@ pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
 }
 
 const PRESET_PATTERN_VALUES: [&str; 54] = [
-    "pct5", "pct10", "pct20", "pct25", "pct30", "pct40", "pct50", "pct60", "pct70", "pct75",
-    "pct80", "pct90", "horz", "vert", "ltHorz", "ltVert", "dkHorz", "dkVert", "narHorz",
-    "narVert", "dashHorz", "dashVert", "cross", "dnDiag", "upDiag", "ltDnDiag", "ltUpDiag",
-    "dkDnDiag", "dkUpDiag", "wdDnDiag", "wdUpDiag", "dashDnDiag", "dashUpDiag", "diagCross",
-    "smCheck", "lgCheck", "smGrid", "lgGrid", "dotGrid", "smConfetti", "lgConfetti", "horzBrick",
-    "diagBrick", "solidDmnd", "openDmnd", "dotDmnd", "plaid", "sphere", "weave", "divot",
-    "shingle", "wave", "trellis", "zigZag",
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
 ];
 
 fn validate_background_color(color: &ColorValue) -> EditResult<()> {
@@ -3196,8 +3269,8 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         .ok_or_else(|| EditError::InvalidState(format!("missing shape {shape_id}")))?;
     let story_ids = map_string_array(&shape, txn, "textStories")?;
     let child_ids = map_string_array(&shape, txn, "children")?;
-    let fill: Option<ShapeFill> =
-        optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?.filter(|fill| fill.pattern.is_none());
+    let fill: Option<ShapeFill> = optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?
+        .filter(|fill| fill.pattern.is_none());
     let outline: Option<ShapeOutline> = optional_json(&shape, txn, "outlineJson")?;
     let resolved_fill_color = fill
         .as_ref()

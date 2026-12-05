@@ -86,9 +86,7 @@ fn with_slide_background(background: &str) -> Vec<u8> {
 }
 
 fn with_group_background() -> Vec<u8> {
-    with_slide_background(
-        "<p:bg><p:bgPr><a:grpFill/><a:effectLst/></p:bgPr></p:bg>",
-    )
+    with_slide_background("<p:bg><p:bgPr><a:grpFill/><a:effectLst/></p:bgPr></p:bg>")
 }
 
 /// The deck state after a peer stores `json` as the slide's background the way

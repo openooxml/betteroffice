@@ -20,9 +20,10 @@ fn deck(shapes: &str, parent_shapes: &str, backgrounds: [&str; 3]) -> Vec<u8> {
     let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
     for (name, bytes) in &mut parts {
         let xml = match name.as_str() {
-            "ppt/presentation.xml" => std::str::from_utf8(bytes)
-                .unwrap()
-                .replace(r#"cx="9144000" cy="5143500""#, r#"cx="12192000" cy="6858000""#),
+            "ppt/presentation.xml" => std::str::from_utf8(bytes).unwrap().replace(
+                r#"cx="9144000" cy="5143500""#,
+                r#"cx="12192000" cy="6858000""#,
+            ),
             SLIDE | support::LAYOUT | support::MASTER => {
                 let index = match name.as_str() {
                     SLIDE => 0,
@@ -87,18 +88,21 @@ fn solid(color: &str) -> Paint {
 }
 
 fn hatch_pair(primitives: &[Primitive]) -> &Primitive {
-    let [Primitive::Shape {
-        path: base,
-        fill: bg,
-        clip: None,
-        stroke: None,
-        ..
-    }, hatch @ Primitive::Shape {
-        clip: Some(clip),
-        fill: fg,
-        stroke: None,
-        ..
-    }] = primitives
+    let [
+        Primitive::Shape {
+            path: base,
+            fill: bg,
+            clip: None,
+            stroke: None,
+            ..
+        },
+        hatch @ Primitive::Shape {
+            clip: Some(clip),
+            fill: fg,
+            stroke: None,
+            ..
+        },
+    ] = primitives
     else {
         panic!("expected one solid base and one clipped hatch");
     };
@@ -171,7 +175,11 @@ fn pattern_backgrounds_parse_at_all_levels_and_save_untouched() {
         r#"<a:schemeClr val="accent1"><a:alpha val="50000"/></a:schemeClr>"#,
     );
     let default_preset = UP.replace(r#" prst="ltUpDiag""#, "");
-    let source = deck(&shape(2, 0, 0, "", UP), "", [&scheme, &default_preset, DOWN]);
+    let source = deck(
+        &shape(2, 0, 0, "", UP),
+        "",
+        [&scheme, &default_preset, DOWN],
+    );
     let session = DeckSession::open(&source, 1).unwrap();
     let package = session.package();
     let [slide, layout, master] = [
@@ -264,7 +272,10 @@ fn pattern_paint_requires_resolved_opaque_colors_even_when_the_colors_match() {
         let source = with_theme(&deck(&authored, &parent, [&pattern, PARENT_FILL, ""]));
         assert_eq!(render(&source), expected, "{pattern}");
     }
-    let scheme = replace_rgb(r#"<a:srgbClr val="112233"/>"#, r#"<a:schemeClr val="accent1"/>"#);
+    let scheme = replace_rgb(
+        r#"<a:srgbClr val="112233"/>"#,
+        r#"<a:schemeClr val="accent1"/>"#,
+    );
     let defined = render(&with_theme(&deck("", "", [&scheme, "", ""])));
     hatch_pair(&defined.primitives);
 }
@@ -344,7 +355,10 @@ fn shape_patterns_beat_placeholder_and_fill_ref_and_stay_aligned_after_rotation(
     assert_eq!(display.primitives.len(), 4);
     for pair in display.primitives.chunks_exact(2) {
         let hatch = hatch_pair(pair);
-        let Primitive::Shape { clip: Some(clip), .. } = hatch else {
+        let Primitive::Shape {
+            clip: Some(clip), ..
+        } = hatch
+        else {
             unreachable!();
         };
         assert!(
@@ -371,7 +385,10 @@ fn connector_shapes_and_shapes_with_multiple_paths_keep_the_legacy_paint() {
         .replace("p:cNvSpPr", "p:cNvCxnSpPr");
     let path = r#"<a:path w="100" h="100"><a:moveTo><a:pt x="50" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:lnTo><a:pt x="0" y="100"/></a:lnTo><a:close/></a:path>"#;
     let custom = format!("<a:custGeom><a:pathLst>{path}{path}</a:pathLst></a:custGeom>");
-    let multipath = basic.replace(r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#, &custom);
+    let multipath = basic.replace(
+        r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#,
+        &custom,
+    );
     for actual in [
         connector,
         basic.replace("ellipse", "straightConnector1"),
@@ -397,25 +414,29 @@ fn a_single_closed_shape_paints_ground_with_shadow_then_hatch_then_stroke() {
             r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></a:ln><a:effectLst><a:outerShdw dist="38100"><a:srgbClr val="223344"/></a:outerShdw></a:effectLst>"#,
         );
     let display = render(&deck(&rect, "", ["", "", ""]));
-    let [Primitive::Shape {
-        path: ground,
-        fill: Some(bg),
-        shadow: Some(_),
-        stroke: None,
-        ..
-    }, Primitive::Shape {
-        clip: Some(clip),
-        fill: Some(fg),
-        shadow: None,
-        stroke: None,
-        ..
-    }, Primitive::Shape {
-        path: outline,
-        fill: None,
-        shadow: None,
-        stroke: Some(stroke),
-        ..
-    }] = display.primitives.as_slice()
+    let [
+        Primitive::Shape {
+            path: ground,
+            fill: Some(bg),
+            shadow: Some(_),
+            stroke: None,
+            ..
+        },
+        Primitive::Shape {
+            clip: Some(clip),
+            fill: Some(fg),
+            shadow: None,
+            stroke: None,
+            ..
+        },
+        Primitive::Shape {
+            path: outline,
+            fill: None,
+            shadow: None,
+            stroke: Some(stroke),
+            ..
+        },
+    ] = display.primitives.as_slice()
     else {
         panic!("expected ground, clipped hatch, and stroke");
     };
@@ -437,7 +458,11 @@ fn unsupported_shape_patterns_paint_as_explicit_no_fill() {
     let expected = render(&expected);
     for preset in ["pct50", "narHorz"] {
         let unsupported = UP.replace("ltUpDiag", preset);
-        let actual = deck(&shape(2, 0, 0, PLACEHOLDER, &unsupported), &parent, ["", "", ""]);
+        let actual = deck(
+            &shape(2, 0, 0, PLACEHOLDER, &unsupported),
+            &parent,
+            ["", "", ""],
+        );
         assert_eq!(render(&actual), expected);
     }
 }
@@ -563,7 +588,11 @@ fn writing_a_shape_fill_and_setting_a_slide_background_round_trip_the_pattern() 
     let snapshot = session.snapshot().unwrap();
     assert!(snapshot.slides[0].shapes[0].fill.is_none());
     session
-        .set_slide_background(&EditCtx::local("pattern"), &snapshot.slides[0].id, Some(&fill))
+        .set_slide_background(
+            &EditCtx::local("pattern"),
+            &snapshot.slides[0].id,
+            Some(&fill),
+        )
         .unwrap();
     let saved = session.save().unwrap();
     let parts = ooxml_opc::unzip_parts(&saved).unwrap();

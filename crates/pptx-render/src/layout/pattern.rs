@@ -49,10 +49,7 @@ pub(super) struct PatternPaint {
 }
 
 impl PatternPaint {
-    pub(super) fn resolve(
-        fill: Option<&ShapeFill>,
-        theme: &Theme,
-    ) -> Option<Self> {
+    pub(super) fn resolve(fill: Option<&ShapeFill>, theme: &Theme) -> Option<Self> {
         let pattern = fill?.pattern.as_ref()?;
         let fg = opaque_color(&pattern.fg, theme)?;
         let bg = opaque_color(&pattern.bg, theme)?;
