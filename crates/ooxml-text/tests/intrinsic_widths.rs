@@ -28,6 +28,7 @@ fn measured_widths(runs: serde_json::Value, attrs: serde_json::Value) -> ((f32, 
         floating_zones: None,
         paragraph_y_offset: None,
         authoritative_shaping: input.authoritative_shaping,
+        in_table_cell: false,
     };
     let intrinsic = measure_intrinsic_widths(&store, &request).unwrap();
     let measured = measure_paragraph(&store, &input).unwrap();

@@ -81,6 +81,7 @@ pub(super) struct FillParams<'a> {
     /// carrying no font-bearing run. `None` falls back to a synthetic box.
     pub mark_font: Option<(FontId, f32)>,
     pub(super) has_list_marker: bool,
+    pub(super) in_table_cell: bool,
     pub(super) marker_ascent: Option<f32>,
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
@@ -934,8 +935,9 @@ impl Filler<'_> {
     }
 
     fn filtered_content_box(&self) -> Option<wm::LineBox> {
-        if !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+        if self.p.in_table_cell
             || (self.lines.is_empty() && self.p.has_list_marker)
+            || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
             || self.cur.max_visible_size_pt == 0.0
             || self.cur.max_plain_space_start_size_pt <= self.cur.max_visible_size_pt
         {
@@ -1810,6 +1812,7 @@ mod tests {
             default_font_size_pt: 12.0,
             mark_font: None,
             has_list_marker: false,
+            in_table_cell: false,
             marker_ascent: None,
             compat: &compat,
             tabs: &[],

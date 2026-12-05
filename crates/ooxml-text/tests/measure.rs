@@ -681,6 +681,39 @@ fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
 }
 
 #[test]
+fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
+    use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
+
+    let input: MeasureInput = serde_json::from_value(json!({
+        "block": { "kind": "paragraph", "runs": [
+            { "kind": "text", "text": "  ", "fontSize": 20.0 },
+            { "kind": "text", "text": "00" }
+        ] },
+        "maxWidth": 200.0,
+        "fontChains": { "liberation sans|0|0": [0] },
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+    }))
+    .unwrap();
+    let request = MeasureRequest {
+        block: &input.block,
+        max_width: input.max_width,
+        font_chains: FontChains::Hash(&input.font_chains),
+        defaults: &input.defaults,
+        compat: input.compat,
+        floating_zones: None,
+        paragraph_y_offset: None,
+        authoritative_shaping: false,
+        in_table_cell: true,
+    };
+    let result = measure_paragraph_typed(&store(), &request).unwrap();
+    assert_eq!(result.lines.len(), 1);
+    let (ascent, descent, height) = line_box(&result.lines[0]);
+    approx(f64::from(ascent), ASC * 20.0 / 12.0, "20pt ascent");
+    approx(f64::from(descent), DESC * 20.0 / 12.0, "20pt descent");
+    approx(f64::from(height), LH * 20.0 / 12.0, "20pt height");
+}
+
+#[test]
 fn list_marker_first_line_keeps_tall_plain_space_metrics() {
     let runs = json!([
         { "kind": "text", "text": "  ", "fontSize": 20.0 },

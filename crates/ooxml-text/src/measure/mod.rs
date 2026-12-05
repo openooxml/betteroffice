@@ -504,6 +504,7 @@ pub fn measure_paragraph_typed(
         default_font_size_pt: request.defaults.font_size,
         mark_font,
         has_list_marker: insets.has_list_marker,
+        in_table_cell: request.in_table_cell,
         marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),

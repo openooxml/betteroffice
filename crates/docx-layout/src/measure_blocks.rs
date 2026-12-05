@@ -1263,7 +1263,7 @@ pub fn measure_blocks_without_table_compat_shift(
     };
     blocks
         .iter_mut()
-        .map(|block| measurement.measure_block(block, content_width, false))
+        .map(|block| measurement.measure_block(block, content_width, false, Default::default()))
         .collect()
 }
 
@@ -1950,8 +1950,11 @@ impl FlowState {
                 block,
                 width,
                 config,
-                (!zones.is_empty()).then_some(zones),
-                *cumulative_y,
+                ParagraphMeasureContext {
+                    floating_zones: (!zones.is_empty()).then_some(zones),
+                    cumulative_y: *cumulative_y,
+                    in_table_cell: false,
+                },
             )?
         };
         if let (Some(bands), BlockExtent::Paragraph(paragraph)) = (column_bands, &mut extent) {
@@ -2303,15 +2306,40 @@ impl FloatFlow {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ParagraphMeasureContext<'a> {
+    pub(crate) floating_zones: Option<&'a [FloatingZone]>,
+    pub(crate) cumulative_y: f64,
+    pub(crate) in_table_cell: bool,
+}
+
+impl ParagraphMeasureContext<'_> {
+    const TABLE_CELL: Self = Self {
+        floating_zones: None,
+        cumulative_y: 0.0,
+        in_table_cell: true,
+    };
+}
+
 pub fn measure_block(
     block: &mut LayoutBlock,
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Result<BlockExtent, String> {
+    measure_block_with_context(block, content_width, config, Default::default())
+}
+
+fn measure_block_with_context(
+    block: &mut LayoutBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+    context: ParagraphMeasureContext<'_>,
+) -> Result<BlockExtent, String> {
     match block {
         LayoutBlock::Paragraph(paragraph) => {
             measure_inline_shape_text(paragraph, config)?;
-            measure_paragraph(paragraph, content_width, config).map(BlockExtent::Paragraph)
+            measure_paragraph_with_context(paragraph, content_width, config, context)
+                .map(BlockExtent::Paragraph)
         }
         LayoutBlock::Table(table) => {
             measure_table(table, content_width, config).map(BlockExtent::Table)
@@ -2362,29 +2390,6 @@ pub fn measure_block(
     }
 }
 
-fn measure_block_with_context(
-    block: &mut LayoutBlock,
-    content_width: f64,
-    config: &MeasurementConfig,
-    floating_zones: Option<&[FloatingZone]>,
-    cumulative_y: f64,
-) -> Result<BlockExtent, String> {
-    match block {
-        LayoutBlock::Paragraph(paragraph) => {
-            measure_inline_shape_text(paragraph, config)?;
-            measure_paragraph_with_context(
-                paragraph,
-                content_width,
-                config,
-                floating_zones,
-                cumulative_y,
-            )
-            .map(BlockExtent::Paragraph)
-        }
-        _ => measure_block(block, content_width, config),
-    }
-}
-
 fn rotation_bound(bounds: &Option<Value>, field: &str) -> Option<f64> {
     bounds.as_ref()?.get(field)?.as_f64()
 }
@@ -2394,23 +2399,16 @@ pub(crate) fn measure_paragraph(
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Result<ParagraphExtent, String> {
-    measure_paragraph_with_context(paragraph, content_width, config, None, 0.0)
+    measure_paragraph_with_context(paragraph, content_width, config, Default::default())
 }
 
 fn measure_paragraph_with_context(
     paragraph: &ParagraphBlock,
     content_width: f64,
     config: &MeasurementConfig,
-    floating_zones: Option<&[FloatingZone]>,
-    cumulative_y: f64,
+    context: ParagraphMeasureContext<'_>,
 ) -> Result<ParagraphExtent, String> {
-    let lookup = extent_cache_lookup(
-        paragraph,
-        content_width,
-        config,
-        floating_zones,
-        cumulative_y,
-    );
+    let lookup = extent_cache_lookup(paragraph, content_width, config, context);
     if let ExtentLookup::Hit(extent) = lookup {
         return Ok(extent);
     }
@@ -2427,8 +2425,7 @@ fn measure_paragraph_with_context(
                     paragraph,
                     content_width,
                     config,
-                    floating_zones,
-                    cumulative_y,
+                    context,
                 )
                 .unwrap_or_else(|| {
                     if config.font_chains.values().all(Vec::is_empty)
@@ -2663,8 +2660,7 @@ fn extent_cache_lookup(
     paragraph: &ParagraphBlock,
     content_width: f64,
     config: &MeasurementConfig,
-    floating_zones: Option<&[FloatingZone]>,
-    cumulative_y: f64,
+    context: ParagraphMeasureContext<'_>,
 ) -> ExtentLookup {
     EXTENT_KEY_BUF.with(|scratch| {
         let key = &mut *scratch.borrow_mut();
@@ -2676,8 +2672,9 @@ fn extent_cache_lookup(
             return ExtentLookup::Miss(None);
         }
         key.extend_from_slice(&content_width.to_bits().to_le_bytes());
-        key.extend_from_slice(&cumulative_y.to_bits().to_le_bytes());
-        match floating_zones {
+        key.extend_from_slice(&context.cumulative_y.to_bits().to_le_bytes());
+        key.push(u8::from(context.in_table_cell));
+        match context.floating_zones {
             None => key.push(0),
             Some(zones) => {
                 key.push(1);
@@ -4050,11 +4047,19 @@ fn measure_cell_blocks_with_table_floats(
                     paragraph,
                     content_width,
                     config,
-                    (!zones.is_empty()).then_some(zones.as_slice()),
-                    y,
+                    ParagraphMeasureContext {
+                        floating_zones: (!zones.is_empty()).then_some(zones.as_slice()),
+                        cumulative_y: y,
+                        ..ParagraphMeasureContext::TABLE_CELL
+                    },
                 )?)
             }
-            _ => measurement.measure_block(block, content_width, true)?,
+            _ => measurement.measure_block(
+                block,
+                content_width,
+                true,
+                ParagraphMeasureContext::TABLE_CELL,
+            )?,
         };
         if let (LayoutBlock::Table(table), BlockExtent::Table(measure)) = (&*block, &extent)
             && let Some(floating) = table.floating.as_ref()
@@ -4093,7 +4098,12 @@ fn paragraph_content_width(
         .attrs
         .as_ref()
         .and_then(|attrs| attrs.indent.as_ref());
-    let extent = measure_paragraph(paragraph, budget, config)?;
+    let extent = measure_paragraph_with_context(
+        paragraph,
+        budget,
+        config,
+        ParagraphMeasureContext::TABLE_CELL,
+    )?;
     if let Some(marker) = extent
         .lines
         .first()
@@ -4689,13 +4699,14 @@ impl TableCellMeasurement<'_> {
         block: &mut LayoutBlock,
         width: f64,
         apply_compat_shift: bool,
+        context: ParagraphMeasureContext<'_>,
     ) -> Result<BlockExtent, String> {
         match block {
             LayoutBlock::Table(table) => {
                 measure_table_with_compat_shift(table, width, self, apply_compat_shift)
                     .map(BlockExtent::Table)
             }
-            _ => measure_block(block, width, self.config),
+            _ => measure_block_with_context(block, width, self.config, context),
         }
     }
 
@@ -4720,7 +4731,9 @@ impl TableCellMeasurement<'_> {
         } else {
             blocks
                 .iter_mut()
-                .map(|block| measurement.measure_block(block, width, true))
+                .map(|block| {
+                    measurement.measure_block(block, width, true, ParagraphMeasureContext::TABLE_CELL)
+                })
                 .collect()
         }
     }
@@ -5190,6 +5203,7 @@ fn cell_border_height(cell: &crate::types::TableCell) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::typed_measure::measure_paragraph as measure_typed_paragraph;
     use serde_json::json;
 
     fn cache_measurement_config() -> MeasurementConfig {
@@ -5283,19 +5297,16 @@ mod tests {
             }))
             .unwrap();
             let original =
-                crate::typed_measure::measure_paragraph(&paragraph, 300.0, &config, None, 0.0)
-                    .unwrap();
+                measure_typed_paragraph(&paragraph, 300.0, &config, Default::default()).unwrap();
             let mut ungridded = paragraph.clone();
             ungridded.attrs.as_mut().unwrap().doc_grid_pitch_px = None;
             assert_eq!(
                 original,
-                crate::typed_measure::measure_paragraph(&ungridded, 300.0, &config, None, 0.0)
-                    .unwrap()
+                measure_typed_paragraph(&ungridded, 300.0, &config, Default::default()).unwrap()
             );
             ungridded.runs.clear();
             let mark =
-                crate::typed_measure::measure_paragraph(&ungridded, 300.0, &config, None, 0.0)
-                    .unwrap();
+                measure_typed_paragraph(&ungridded, 300.0, &config, Default::default()).unwrap();
             assert!(mark.total_height < 20.0 && 20.0 < original.total_height);
             let actual = measure_paragraph(&paragraph, 300.0, &config).unwrap();
             assert_eq!(actual.total_height, original.total_height);
@@ -5321,7 +5332,7 @@ mod tests {
         }))
         .unwrap();
         let measure = |paragraph: &ParagraphBlock| {
-            crate::typed_measure::measure_paragraph(paragraph, 300.0, &config, None, 0.0).unwrap()
+            measure_typed_paragraph(paragraph, 300.0, &config, Default::default()).unwrap()
         };
         let original = measure(&paragraph);
         let mut mark = paragraph.clone();
@@ -5386,7 +5397,7 @@ mod tests {
             assert!(!expected.lines.is_empty());
             assert_ne!(expected.lines[0].synthetic_fallback, Some(true));
             let ExtentLookup::Hit(cached) =
-                extent_cache_lookup(paragraph, 300.0, &config, None, 0.0)
+                extent_cache_lookup(paragraph, 300.0, &config, Default::default())
             else {
                 panic!("expected a cached paragraph extent");
             };
@@ -5522,7 +5533,7 @@ mod tests {
         let backstop = measure_paragraph(&paragraph, 300.0, &config).unwrap();
         assert_ne!(backstop.lines[0].synthetic_fallback, Some(true));
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Hit(_)
         ));
         let font = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
@@ -5532,7 +5543,7 @@ mod tests {
             crate::measure_font_cache_identity(&config.font_chains)
         );
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Miss(_)
         ));
         let before = EXTENT_MEASURE_CALLS.with(|calls| calls.get());
@@ -5542,7 +5553,7 @@ mod tests {
             .font_chains
             .insert("requested|0|0".to_owned(), vec![0]);
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Miss(_)
         ));
         let real = measure_paragraph(&paragraph, 300.0, &config).unwrap();
@@ -5573,7 +5584,7 @@ mod tests {
         assert_eq!(empty.lines.len(), 2);
         assert_ne!(empty.lines[0].synthetic_fallback, Some(true));
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Hit(_)
         ));
         let font = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -5583,7 +5594,7 @@ mod tests {
             .insert("unrelated|0|0".to_owned(), vec![0]);
         assert!(dependencies.matches(FontChains::BTree(&config.font_chains)));
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Miss(_)
         ));
         let before = EXTENT_MEASURE_CALLS.with(|calls| calls.get());
@@ -5626,13 +5637,13 @@ mod tests {
         });
         assert_eq!(synthetic.lines[0].synthetic_fallback, Some(true));
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Hit(_)
         ));
         assert_eq!(crate::register_measure_font_bytes(appended).unwrap(), 1);
         assert!(dependencies.matches(FontChains::BTree(&config.font_chains)));
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Miss(_)
         ));
         let before = EXTENT_MEASURE_CALLS.with(|calls| calls.get());
@@ -5722,7 +5733,7 @@ mod tests {
             );
             assert!(
                 matches!(
-                    extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+                    extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
                     ExtentLookup::Miss(_)
                 ),
                 "{label}"
@@ -5756,7 +5767,7 @@ mod tests {
         assert!(!dependencies.matches(FontChains::BTree(&config.font_chains)));
         config = cache_measurement_config();
         assert!(matches!(
-            extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+            extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
             ExtentLookup::Miss(_)
         ));
         measure_paragraph(&paragraph, 300.0, &config).unwrap();
@@ -5770,7 +5781,7 @@ mod tests {
             ))
             .unwrap();
             assert!(matches!(
-                extent_cache_lookup(&paragraph, 300.0, &config, None, 0.0),
+                extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),
                 ExtentLookup::Miss(_)
             ));
         });
@@ -8566,7 +8577,7 @@ mod tests {
     }
 
     #[test]
-    fn tall_plain_spaces_in_table_cells_keep_visible_line_metrics() {
+    fn tall_plain_spaces_in_table_cells_keep_the_tall_line_box() {
         let fonts = crate::MeasureFonts::default();
         let _fonts = fonts.enter();
         let config = cache_measurement_config();
@@ -8576,8 +8587,8 @@ mod tests {
             "rows":[{"id":"row", "cells":[{
                 "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
                 "blocks":[
-                    {"kind":"paragraph","id":"text-only","attrs":attrs,
-                        "runs":[{"kind":"text","text":"00"}]},
+                    {"kind":"paragraph","id":"tall-text","attrs":attrs,
+                        "runs":[{"kind":"text","text":"00","fontSize":20}]},
                     {"kind":"paragraph","id":"with-space","attrs":attrs,
                         "runs":[{"kind":"text","text":"0"},
                             {"kind":"text","text":" ","fontSize":20},
@@ -8586,20 +8597,36 @@ mod tests {
             }]}]
         }))
         .unwrap();
+        let body = &table.rows[0].cells[0].blocks[1];
+        let LayoutBlock::Paragraph(paragraph) = body else {
+            panic!("expected a paragraph");
+        };
+        let body_extent = measure_paragraph(paragraph, 100.0, &config).unwrap();
+        let mut no_shift = [body.clone()];
+        let no_shift_extents =
+            measure_blocks_without_table_compat_shift(&mut no_shift, 100.0, &config).unwrap();
+        let [BlockExtent::Paragraph(no_shift_extent)] = no_shift_extents.as_slice() else {
+            panic!("expected a paragraph extent");
+        };
+        assert_eq!(no_shift_extent, &body_extent);
         let measured = measure_table(&mut table, 100.0, &config).unwrap();
         let row = &measured.rows[0];
         let [
-            BlockExtent::Paragraph(text),
+            BlockExtent::Paragraph(tall_text),
             BlockExtent::Paragraph(with_space),
         ] = row.cells[0].blocks.as_slice()
         else {
             panic!("expected two paragraph extents");
         };
-        assert_eq!(text.lines.len(), 1);
+        assert_eq!(tall_text.lines.len(), 1);
         assert_eq!(with_space.lines.len(), 1);
-        assert_eq!(with_space.lines[0].line_height, text.lines[0].line_height);
-        assert_eq!(with_space.lines[0].ascent, text.lines[0].ascent);
-        assert_eq!(row.height, text.lines[0].line_height * 2.0);
+        let tall = &tall_text.lines[0];
+        let space = &with_space.lines[0];
+        assert_eq!(space.line_height, tall.line_height);
+        assert_eq!(space.ascent, tall.ascent);
+        assert_eq!(space.descent, tall.descent);
+        assert_eq!(row.height, tall.line_height * 2.0);
+        assert!(body_extent.lines[0].line_height < space.line_height);
     }
 
     #[test]
@@ -9867,8 +9894,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                crate::typed_measure::measure_paragraph(&paragraph, 32.0, &config, None, 0.0)
-                    .is_none()
+                measure_typed_paragraph(&paragraph, 32.0, &config, Default::default()).is_none()
             );
             let extent = measure_paragraph(&paragraph, 32.0, &config).unwrap();
             let ranges: Vec<_> = extent
@@ -9918,7 +9944,7 @@ mod tests {
             assert_eq!(wrapped.lines.len(), 2);
             assert!(dependencies.matches(FontChains::BTree(&config.font_chains)));
             assert!(matches!(
-                extent_cache_lookup(&paragraph, 32.0, &config, None, 0.0),
+                extent_cache_lookup(&paragraph, 32.0, &config, Default::default()),
                 ExtentLookup::Hit(_)
             ));
             let before = EXTENT_MEASURE_CALLS.with(|calls| calls.get());
@@ -9938,7 +9964,7 @@ mod tests {
                 crate::measure_font_cache_identity(&config.font_chains)
             );
             assert!(matches!(
-                extent_cache_lookup(&paragraph, 32.0, &config, None, 0.0),
+                extent_cache_lookup(&paragraph, 32.0, &config, Default::default()),
                 ExtentLookup::Miss(_)
             ));
             let configured = measure_paragraph(&paragraph, 32.0, &config).unwrap();
@@ -9946,12 +9972,12 @@ mod tests {
             assert_eq!(configured.lines.len(), 1);
             assert_eq!(configured.lines[0].synthetic_fallback, Some(true));
             assert!(matches!(
-                extent_cache_lookup(&paragraph, 32.0, &config, None, 0.0),
+                extent_cache_lookup(&paragraph, 32.0, &config, Default::default()),
                 ExtentLookup::Hit(_)
             ));
             config.font_chains.insert("another|0|0".to_owned(), vec![0]);
             assert!(matches!(
-                extent_cache_lookup(&paragraph, 32.0, &config, None, 0.0),
+                extent_cache_lookup(&paragraph, 32.0, &config, Default::default()),
                 ExtentLookup::Hit(_)
             ));
         }
@@ -9971,7 +9997,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            crate::typed_measure::measure_paragraph(&paragraph, 32.0, &config, None, 0.0).is_none()
+            measure_typed_paragraph(&paragraph, 32.0, &config, Default::default()).is_none()
         );
         let expected = ParagraphExtent {
             lines: vec![TypesetRow {
