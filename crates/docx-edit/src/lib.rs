@@ -1024,7 +1024,6 @@ pub struct EditingDoc {
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
-    checkpoint_base: Mutex<Option<checkpoint::CheckpointBase>>,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
     saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, u64>)>>,
     direct_batches: AtomicBool,
@@ -1173,7 +1172,6 @@ impl EditingDoc {
             package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
-            checkpoint_base: Mutex::default(),
             checkpoint_ids: Mutex::default(),
             saved_revision_ids: Mutex::default(),
             direct_batches: AtomicBool::new(false),
@@ -2609,10 +2607,7 @@ impl EditingDoc {
     }
 
     pub fn encode_state_vector_v1(&self) -> Vec<u8> {
-        let txn = self.doc.transact();
-        let vector = txn.state_vector();
-        self.remember_checkpoint_base(&txn, &vector);
-        vector.encode_v1()
+        self.doc.transact().state_vector().encode_v1()
     }
 
     /// Whether yrs holds remote structs or deletions whose dependencies have not arrived.

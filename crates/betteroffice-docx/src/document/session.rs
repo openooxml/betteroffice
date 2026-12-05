@@ -4,11 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::structured::Anchor;
 use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
-    EditFailureCode, EditOperation, EditRefusal, EditRequest, EditValidation, EditingDoc,
-    ParagraphIdentities, ParagraphIdentity, ParagraphRef, Receipt, SearchScope, TextTarget,
-    UndoSession, seed_from_docx_with_generation_and_limits,
+    EditFailureCode, EditOperation, EditRefusal, EditRequest, EditTarget, EditValidation,
+    EditingDoc, ParagraphIdentities, ParagraphIdentity, ParagraphRef, ParagraphTarget, Receipt,
+    ResolvedControl, SearchScope, TextRange, TextTarget, UndoSession,
+    seed_from_docx_with_generation_and_limits,
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
@@ -16,6 +18,7 @@ use docx_parse::paragraph::Paragraph;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, write_docx_s13_parts_with_report,
 };
+use sha2::{Digest, Sha256};
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
@@ -49,9 +52,10 @@ enum SessionOp<'a> {
 struct Replica {
     doc: EditingDoc,
     undo: UndoSession,
-    /// The state vector of the seeded source, which checkpoints are taken against.
+    /// The state digest and vector of the seeded source.
     base: Vec<u8>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
+    model_ids: ModelIds,
 }
 
 impl Replica {
@@ -147,6 +151,106 @@ enum Outcome {
     Resolved(Receipt),
 }
 
+#[derive(Default)]
+struct ModelIds(BTreeMap<String, BTreeMap<String, Option<String>>>);
+
+impl ModelIds {
+    fn translate(&self, story: &str, id: &mut String) -> Result<()> {
+        if let Some(model_id) = self.0.get(story).and_then(|ids| ids.get(id.as_str())) {
+            id.clone_from(model_id.as_ref().ok_or(Error::SessionConflict)?);
+        }
+        Ok(())
+    }
+
+    fn paragraph(&self, target: &mut ParagraphTarget) -> Result<()> {
+        self.translate(&target.story, &mut target.para_id)
+    }
+
+    fn range(&self, range: &mut TextRange) -> Result<()> {
+        self.translate(&range.story, &mut range.start.para_id)?;
+        self.translate(&range.story, &mut range.end.para_id)
+    }
+
+    fn target(&self, target: &mut EditTarget) -> Result<()> {
+        match target {
+            EditTarget::Paragraph(target)
+            | EditTarget::Search {
+                within: SearchScope::Paragraph(target),
+                ..
+            } => self.paragraph(target),
+            EditTarget::Range(range) => self.range(range),
+            EditTarget::Paragraphs {
+                story,
+                first_para_id,
+                last_para_id,
+            } => {
+                self.translate(story, first_para_id)?;
+                self.translate(story, last_para_id)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn control(&self, control: &mut Option<ResolvedControl>) -> Result<()> {
+        match control.as_mut().map(|control| &mut control.anchor) {
+            Some(Anchor::Paragraph { story, para_id }) => self.translate(story, para_id),
+            Some(Anchor::Range(range)) => self.range(range),
+            _ => Ok(()),
+        }
+    }
+
+    fn failure(&self, failure: &mut EditFailure) -> Result<()> {
+        if let Some(target) = failure.target.as_deref_mut() {
+            self.target(target)?;
+        }
+        Ok(())
+    }
+
+    fn outcome(&self, outcome: &mut Outcome, request: &EditRequest) -> Result<()> {
+        let application = match outcome {
+            Outcome::Applied(application) | Outcome::Unchanged(application) => application,
+            Outcome::Refused(refusal) => return self.failure(&mut refusal.failure),
+            Outcome::Resolved(_) => return Ok(()),
+        };
+        for receipt in &mut application.receipts {
+            if let Some(range) = &mut receipt.range {
+                self.range(range)?;
+            }
+            for paragraph in receipt
+                .new_paragraphs
+                .iter_mut()
+                .chain(&mut receipt.removed_paragraphs)
+            {
+                self.paragraph(paragraph)?;
+            }
+            if let EditOperation::FormatText { target, .. } =
+                &request.steps[receipt.step_index as usize].operation
+            {
+                let story = match target {
+                    TextTarget::Paragraph(target)
+                    | TextTarget::Search {
+                        within: SearchScope::Paragraph(target),
+                        ..
+                    } => Some(target.story.as_str()),
+                    TextTarget::Search {
+                        within: SearchScope::Story { story },
+                        ..
+                    } => Some(story.as_str()),
+                    TextTarget::Range(range) => Some(range.story.as_str()),
+                    _ => None,
+                };
+                if let Some(story) = story {
+                    for skipped in &mut receipt.skipped {
+                        self.translate(story, &mut skipped.para_id)?;
+                    }
+                }
+            }
+            self.control(&mut receipt.control)?;
+        }
+        Ok(())
+    }
+}
+
 struct PreparedSave {
     request: S13SaveRequest,
     authored_ids: BTreeMap<usize, (String, String)>,
@@ -173,20 +277,31 @@ impl Document {
             return Ok(Err(refusal));
         }
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let replica = self.replica(1)?;
+            let mut replica = self.replica(1)?;
             let session_request = replica.request(request);
             let mut validation = match replica.doc.validate_edits(&session_request)? {
                 Ok(validation) => validation,
-                Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
+                Err(mut refusal) => {
+                    replica.model_ids.failure(&mut refusal.failure)?;
+                    return Ok(Err(self.refusal(refusal.failure)));
+                }
             };
             validation.base_version = self.version();
             if validation.would_apply {
-                if let Outcome::Refused(refusal) = replica.apply_batch(&session_request)? {
+                let mut outcome = replica.apply_batch(&session_request)?;
+                if let Outcome::Refused(mut refusal) = outcome {
+                    replica.model_ids.failure(&mut refusal.failure)?;
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
                 if self.prepare_session_save(&replica.doc)?.is_some() {
                     replica.doc.checkpoint(&replica.base)?;
+                    self.record_paragraph_ids(&replica.doc, &mut replica.model_ids)?;
                 }
+                replica.model_ids.outcome(&mut outcome, request)?;
+            }
+            for preview in &mut validation.previews {
+                replica.model_ids.target(&mut preview.target)?;
+                replica.model_ids.control(&mut preview.control)?;
             }
             Ok(Ok(validation))
         })
@@ -203,7 +318,7 @@ impl Document {
             return Ok(Err(refusal));
         }
         let base_version = self.version();
-        match self.commit(1, |_, _| Ok(SessionOp::Batch(Cow::Borrowed(request))))? {
+        match self.commit(1, true, |_, _| Ok(SessionOp::Batch(Cow::Borrowed(request))))? {
             Outcome::Applied(mut application) => {
                 application.base_version = base_version;
                 application.version = self.version();
@@ -234,7 +349,7 @@ impl Document {
         client_id: u64,
         op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'static>>,
     ) -> Result<Receipt> {
-        match self.commit(client_id, op)? {
+        match self.commit(client_id, false, op)? {
             Outcome::Resolved(receipt) => Ok(receipt),
             _ => unreachable!("a resolve returns its receipt"),
         }
@@ -301,22 +416,31 @@ impl Document {
     fn commit<'a>(
         &mut self,
         client_id: u64,
+        report_model_ids: bool,
         op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'a>>,
     ) -> Result<Outcome> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let replica = self.replica(client_id)?;
+            let mut replica = self.replica(client_id)?;
             let op = op(self, &replica.doc)?;
             let before = replica.doc.version();
-            let outcome = replica.run(&op)?;
-            if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_))
+            let mut outcome = replica.run(&op)?;
+            let prepared = if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_))
                 || replica.doc.version() == before
             {
-                return Ok(outcome);
+                None
+            } else {
+                self.prepare_session_save(&replica.doc)?
+            };
+            if report_model_ids && let SessionOp::Batch(batch) = &op {
+                if prepared.is_some() {
+                    self.record_paragraph_ids(&replica.doc, &mut replica.model_ids)?;
+                }
+                replica.model_ids.outcome(&mut outcome, batch)?;
             }
             let Some(PreparedSave {
                 request,
                 authored_ids,
-            }) = self.prepare_session_save(&replica.doc)?
+            }) = prepared
             else {
                 return Ok(outcome);
             };
@@ -335,7 +459,7 @@ impl Document {
                 model.numbering = numbering;
             }
             self.session_plan = request.paragraph_ids;
-            self.session_checkpoint = Some(checkpoint);
+            self.session_checkpoint = Some((checkpoint, replica.base));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -428,41 +552,65 @@ impl Document {
         )
         .map_err(|error| Error::Edit(EditError::InvalidUpdate(error)))?;
         doc.prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
-        let base = doc.encode_state_vector_v1();
-        match &self.session_checkpoint {
-            Some(checkpoint) => doc.restore_checkpoint(checkpoint)?,
+        let base = match &self.session_checkpoint {
+            Some((checkpoint, base)) => {
+                doc.restore_checkpoint(checkpoint)?;
+                base.clone()
+            }
             None => {
+                let mut base = Sha256::digest(doc.encode_state_as_update_v1()).to_vec();
+                base.extend(doc.encode_state_vector_v1());
                 let identities = doc.paragraph_identities();
                 let body_part = body_part(&identities);
                 for edit in &self.session_edits {
                     edit.replay(&doc, &identities, &body_part)?;
                 }
+                base
             }
-        }
-        let mut aliases = BTreeMap::new();
-        if !self.opened_ids.is_empty() {
-            let ids = self.source_paragraph_ids(self.session_source_body()?);
-            let identities = doc.paragraph_identities();
-            let body = body_part(&identities);
-            for identity in identities.paragraphs {
-                if let (ParagraphRef::Session { story, para_id }, Some(source)) =
-                    (identity.paragraph, identity.source)
-                    && part_path(&source.part_uri) == body
-                    && let Some((fresh, _)) = ids.get(&source.paragraph_ordinal)
-                {
-                    aliases
-                        .entry(story)
-                        .or_insert_with(BTreeMap::new)
-                        .insert(fresh.clone(), para_id);
-                }
-            }
-        }
+        };
+        let mut model_ids = ModelIds::default();
+        let aliases = self.record_paragraph_ids(&doc, &mut model_ids)?;
         Ok(Replica {
             doc,
             undo: UndoSession::new(),
             base,
             aliases,
+            model_ids,
         })
+    }
+
+    fn record_paragraph_ids(
+        &self,
+        doc: &EditingDoc,
+        model_ids: &mut ModelIds,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        let source_ids = self.source_paragraph_ids(self.session_source_body()?);
+        let identities = doc.paragraph_identities();
+        let body = body_part(&identities);
+        let mut aliases = BTreeMap::new();
+        for identity in identities.paragraphs {
+            let ParagraphRef::Session { story, para_id } = identity.paragraph else {
+                continue;
+            };
+            let fresh = identity
+                .source
+                .as_ref()
+                .filter(|source| part_path(&source.part_uri) == body)
+                .and_then(|source| source_ids.get(&source.paragraph_ordinal))
+                .map(|ids| &ids.0);
+            let id = fresh.cloned().or(identity.ooxml_para_id);
+            if (fresh.is_some() || identity.source.is_none())
+                && let Some(id) = &id
+                && id != &para_id
+            {
+                aliases
+                    .entry(story.clone())
+                    .or_insert_with(BTreeMap::new)
+                    .insert(id.clone(), para_id.clone());
+            }
+            model_ids.0.entry(story).or_default().insert(para_id, id);
+        }
+        Ok(aliases)
     }
 
     fn session_source_body(&self) -> Result<&DocumentBody> {
@@ -1014,7 +1162,7 @@ mod tests {
                 let _ = live.doc.save_docx_request(&options).unwrap();
             }
             RUNS.with(|runs| runs.set(0));
-            let actual = document.commit(1, |_, _| Ok(op)).unwrap();
+            let actual = document.commit(1, false, |_, _| Ok(op)).unwrap();
             assert_eq!(RUNS.with(Cell::get), 1, "step {index}");
             assert_eq!(reported(&actual), reported(&expected), "step {index}");
             outcomes.push(actual);

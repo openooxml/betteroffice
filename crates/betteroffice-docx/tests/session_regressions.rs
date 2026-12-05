@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use betteroffice_docx::{
     BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditOperation, EditRequest,
-    EditingDoc, Error, InlineNode, OpError, ParagraphContent, ParseLimits, RunContent, StoryRange,
-    TextRun, get_paragraph_text,
+    EditTarget, EditingDoc, Error, InlineNode, OpError, ParagraphContent, ParseLimits, RunContent,
+    StoryRange, TextRun, get_paragraph_text,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use common::{parts_of, sample_docx, with_document_xml};
+use common::{parts_of, sample_docx, with_document_xml, with_part};
 
 const PRIMARY: &str = r#"<w:p w14:paraId="1A000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#;
 const AFTER_TABLE: &str = r#"<w:p w14:paraId="1A000004"><w:r><w:t>Delta</w:t></w:r></w:p>"#;
@@ -64,9 +65,30 @@ fn append_request(document: &Document) -> EditRequest {
     request(document, "insertText", "1A000001", " appended")
 }
 
+fn insert_paragraph_request(document: &Document) -> EditRequest {
+    let request = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000001" },
+            "at": "end",
+            "paragraphs": [{ "text": "Bravo" }],
+        }],
+    });
+    EditRequest::from_json(&request.to_string())
+        .unwrap()
+        .unwrap()
+}
+
 fn append(document: &mut Document) {
     let batch = append_request(document);
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+}
+
+fn checkpoint_base(doc: &EditingDoc) -> Vec<u8> {
+    let mut base = Sha256::digest(doc.encode_state_as_update_v1()).to_vec();
+    base.extend(doc.encode_state_vector_v1());
+    base
 }
 
 fn section_blocks(document: &Document) -> Vec<Vec<BlockContent>> {
@@ -522,6 +544,7 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
         .create_story("body", "A", "Normal", "left")
         .unwrap();
     let base = original.encode_state_vector_v1();
+    let bound_base = checkpoint_base(&original);
     original
         .replace_range(
             &EditCtx::local(REVIEWER, DATE),
@@ -529,7 +552,7 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
             "!",
         )
         .unwrap();
-    let checkpoint = original.checkpoint(&base).unwrap();
+    let checkpoint = original.checkpoint(&bound_base).unwrap();
 
     let different = EditingDoc::new(1);
     different
@@ -673,4 +696,188 @@ fn r2_batch_budget_counts_both_typed_text_and_runs() {
     );
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn r2_intermediate_vector_preserves_the_checkpoint_base() {
+    let doc = EditingDoc::new(1);
+    doc.create_story("body", "Alpha", "Normal", "left").unwrap();
+    let vector = doc.encode_state_vector_v1();
+    let base = checkpoint_base(&doc);
+    doc.replace_range(
+        &EditCtx::local(REVIEWER, DATE),
+        StoryRange::new("body", 5, 5),
+        "!",
+    )
+    .unwrap();
+    assert_ne!(doc.encode_state_vector_v1(), vector);
+    let checkpoint = doc.checkpoint(&base).unwrap();
+
+    let restored = EditingDoc::new(1);
+    restored
+        .create_story("body", "Alpha", "Normal", "left")
+        .unwrap();
+    restored.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(restored.paragraphs("body").unwrap()[0].text, "Alpha!");
+}
+
+#[test]
+fn r2_delete_only_checkpoint_preserves_the_base() {
+    let doc = EditingDoc::new(1);
+    doc.create_story("body", "Alpha", "Normal", "left").unwrap();
+    let vector = doc.encode_state_vector_v1();
+    let base = checkpoint_base(&doc);
+    doc.replace_range(
+        &EditCtx::local(REVIEWER, DATE),
+        StoryRange::new("body", 4, 5),
+        "",
+    )
+    .unwrap();
+    assert_eq!(doc.encode_state_vector_v1(), vector);
+    let checkpoint = doc.checkpoint(&base).unwrap();
+    assert!(doc.restore_checkpoint(&checkpoint).is_err());
+
+    let restored = EditingDoc::new(1);
+    restored
+        .create_story("body", "Alpha", "Normal", "left")
+        .unwrap();
+    restored.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(restored.paragraphs("body").unwrap()[0].text, "Alph");
+}
+
+#[test]
+fn r2_batch_targets_use_inserted_model_paragraph_ids() {
+    let mut document = Document::open(&package(PRIMARY)).unwrap();
+    let batch = insert_paragraph_request(&document);
+    let inserted = document.apply_edits(&batch).unwrap().unwrap();
+    let id = document.paragraphs()[1].para_id.clone().unwrap();
+
+    let batch = request(&document, "insertText", &id, "!");
+    let validation = document.validate_edits(&batch).unwrap().unwrap();
+    let EditTarget::Range(preview) = &validation.previews[0].target else {
+        panic!("expected a range preview: {validation:?}");
+    };
+    assert_eq!(preview.start.para_id, id);
+    assert_eq!(preview.end.para_id, id);
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    for range in [
+        inserted.receipts[0].range.as_ref().unwrap(),
+        applied.receipts[0].range.as_ref().unwrap(),
+    ] {
+        assert_eq!(range.start.para_id, id);
+        assert_eq!(range.end.para_id, id);
+    }
+    assert_eq!(inserted.receipts[0].new_paragraphs[0].para_id, id);
+
+    let invalid_range = json!({
+        "kind": "range", "story": "body", "view": "accepted",
+        "start": { "paraId": id, "offset": 100 },
+        "end": { "paraId": id, "offset": 100 },
+    });
+    let batch = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{ "op": "replaceText", "target": invalid_range, "text": "X" }],
+    });
+    let batch = EditRequest::from_json(&batch.to_string()).unwrap().unwrap();
+    let refusal = document.validate_edits(&batch).unwrap().unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::InvalidStep);
+    assert_eq!(document.apply_edits(&batch).unwrap().unwrap_err(), refusal);
+    assert_eq!(
+        serde_json::to_value(refusal.failure.target).unwrap(),
+        invalid_range
+    );
+
+    let saved = document.save().unwrap();
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(
+        get_paragraph_text(reopened.paragraph(&id).unwrap()),
+        "Bravo!"
+    );
+
+    let batch = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{
+            "op": "deleteParagraphs", "story": "body", "firstParaId": id, "lastParaId": id,
+        }],
+    });
+    let batch = EditRequest::from_json(&batch.to_string()).unwrap().unwrap();
+    let deleted = document.apply_edits(&batch).unwrap().unwrap();
+    assert_eq!(deleted.receipts[0].removed_paragraphs[0].para_id, id);
+    assert!(document.paragraph(&id).is_none());
+}
+
+#[test]
+fn r2_pinned_raised_relationship_attribute_limit() {
+    let limit = ParseLimits::default().max_attributes_per_element;
+    let attributes: String = (0..limit).map(|index| format!(r#" a{index}="""#)).collect();
+    let source = with_part(&package(PRIMARY), "_rels/.rels", |xml| {
+        xml.replacen(
+            "<Relationships ",
+            &format!("<Relationships{attributes} "),
+            1,
+        )
+    });
+    let limits = ParseLimits {
+        max_attributes_per_element: limit + 1,
+        ..ParseLimits::default()
+    };
+    let mut direct = Document::open_with_limits(&source, &limits).unwrap();
+    direct
+        .replace_paragraph_text("1A000001", "Changed")
+        .unwrap();
+    assert!(matches!(
+        direct.save(),
+        Err(Error::Parse(docx_parse::ParseError::ResourceLimit {
+            kind: "attributesPerElement",
+            part,
+        })) if part == "_rels/.rels"
+    ));
+
+    let mut session = Document::open_with_limits(&source, &limits).unwrap();
+    let batch = append_request(&session);
+    assert!(matches!(
+        session.validate_edits(&batch),
+        Err(Error::SessionSave(_))
+    ));
+    assert!(matches!(
+        session.apply_edits(&batch),
+        Err(Error::SessionSave(_))
+    ));
+    assert_eq!(session.save().unwrap(), source);
+}
+
+#[test]
+fn r2_pinned_save_can_exceed_the_open_paragraph_limit() {
+    let source = with_part(&package(PRIMARY), "word/header1.xml", |_| {
+        r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#
+            .to_owned()
+    });
+    let limits = ParseLimits {
+        max_paragraphs: 1,
+        ..ParseLimits::default()
+    };
+    let mut direct = Document::open_with_limits(&source, &limits).unwrap();
+    let mut added = direct.paragraph("1A000001").unwrap().clone();
+    added.para_id = Some("1A000002".to_owned());
+    added.source_ordinal = None;
+    direct
+        .model_mut()
+        .body
+        .content
+        .push(BlockContent::Paragraph(Arc::new(added)));
+
+    let mut session = Document::open_with_limits(&source, &limits).unwrap();
+    let batch = insert_paragraph_request(&session);
+    assert!(session.apply_edits(&batch).unwrap().unwrap().applied);
+    for document in [&direct, &session] {
+        let saved = document.save().unwrap();
+        assert_eq!(Document::open(&saved).unwrap().paragraphs().len(), 2);
+        assert!(matches!(
+            Document::open_with_limits(&saved, &limits),
+            Err(Error::Parse(docx_parse::ParseError::ResourceLimit {
+                kind: "paragraphs",
+                ..
+            }))
+        ));
+    }
 }

@@ -78,7 +78,7 @@ pub struct Document {
     source_body: Option<DocumentBody>,
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
-    session_checkpoint: Option<SessionCheckpoint>,
+    session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
     version_nonce: u64,

@@ -5727,6 +5727,22 @@ mod tests {
         EditCtx::local("", DATE)
     }
 
+    #[test]
+    fn r2_checkpoint_seen_ids_cap() {
+        use crate::MAX_UPDATE_BYTES;
+
+        let doc = EditingDoc::new(1);
+        let base = crate::checkpoint::base_bytes(&doc);
+        doc.with_seen(&doc.yrs_doc().transact(), |seen| {
+            seen.keys.insert("x".repeat(MAX_UPDATE_BYTES));
+        });
+        assert!(matches!(
+            doc.checkpoint(&base),
+            Err(crate::EditError::InvalidUpdate(message))
+                if message == format!("checkpoint identities exceed {MAX_UPDATE_BYTES} bytes")
+        ));
+    }
+
     fn save_seed_package(body: &str) -> Vec<u8> {
         ooxml_opc::rezip_parts(&[
             (
