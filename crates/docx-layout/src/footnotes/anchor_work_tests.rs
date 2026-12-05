@@ -215,13 +215,7 @@ fn scattered_overlapping_ranges_match_plain_scan() {
         page(6, 0, vec![paragraph_fragment(0.0, f64::INFINITY)]),
     ];
     let mut refs: Vec<_> = (0..64)
-        .map(|id| {
-            text_ref(
-                i64::from(id),
-                NoteKind::Footnote,
-                f64::from((id * 97) % 64),
-            )
-        })
+        .map(|id| text_ref(i64::from(id), NoteKind::Footnote, f64::from((id * 97) % 64)))
         .collect();
     refs.push(text_ref(64, NoteKind::Footnote, f64::MAX));
     assert_eq!(
