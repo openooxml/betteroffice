@@ -81,7 +81,7 @@ jobs:
     environment: &private-environment
       name: "${{ inputs.private_corpus && 'private-corpus' || '' }}"
       deployment: false
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       source-sha: ${{ steps.source.outputs.sha }}
       run-date: ${{ steps.run-date.outputs.date }}

@@ -13,6 +13,7 @@ const sourceCheckout = (job: any, path = '.source/native-source') =>
   job.steps.find((step: any) => step.uses?.startsWith('actions/checkout@') && step.with?.path === path);
 
 test('one frozen plan feeds independent format jobs at the same source revision', () => {
+  expect(prepare['timeout-minutes']).toBe(20);
   expect(workflow.on.workflow_dispatch.inputs.collection.default).toBe('office-quality');
   expect(workflow.on.workflow_dispatch.inputs.corpus_origin.default).toBe('');
   expect(workflow.env.QUALITY_CORPUS_ORIGIN).toBe('${{ inputs.corpus_origin }}');
