@@ -9,9 +9,9 @@ use docx_edit::{
     EditTarget, EditTextView, EditingDoc, FindTextRequest, FormatPolicy, ParaAttrDelta,
     ParaSelector, ParagraphIdOrigin, ParagraphIdentity, ParagraphInput, ParagraphOrigin,
     ParagraphRef, ParagraphTarget, Position, RawOp, ReadParagraphsRequest, ReadStoriesRequest,
-    SearchScope, SegmentContent, StoryRange, StorySegment, StorySelection, StoryText, StyleResolver,
-    TargetEdge, TextPosition, TextRange, TextRun, TextTarget, UndoCaptureMode, UndoSession,
-    seed_from_docx,
+    SearchScope, SegmentContent, StoryRange, StorySegment, StorySelection, StoryText,
+    StyleResolver, TargetEdge, TextPosition, TextRange, TextRun, TextTarget, UndoCaptureMode,
+    UndoSession, seed_from_docx,
 };
 use yrs::{Any, Map, MapPrelim, ReadTxn, Text, TextRef, Transact};
 
@@ -1946,7 +1946,10 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
         ("KeepLines", "<w:keepLines/>"),
         ("ContextualSpacing", "<w:contextualSpacing/>"),
         ("OutlineLevel", r#"<w:outlineLvl w:val="2"/>"#),
-        ("MarkProperties", r#"<w:rPr><w:i/><w:sz w:val="24"/></w:rPr>"#),
+        (
+            "MarkProperties",
+            r#"<w:rPr><w:i/><w:sz w:val="24"/></w:rPr>"#,
+        ),
         ("Spacing", r#"<w:spacing w:before="120" w:after="180"/>"#),
         (
             "SpacingLines",
@@ -2008,7 +2011,9 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
         let inserted = segments(&doc);
         assert_eq!(inserted, segments(&seeded), "{style}: seed");
         assert_eq!(
-            doc.paragraphs("body").unwrap()[1].properties.get("listNumFmt"),
+            doc.paragraphs("body").unwrap()[1]
+                .properties
+                .get("listNumFmt"),
             Some(&Any::from(list_format)),
             "{style}",
         );
@@ -2036,7 +2041,9 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
                 .child("w", "pPr")
                 .unwrap();
             assert_eq!(
-                ppr.child("w", "pStyle").unwrap().attribute(Some("w"), "val"),
+                ppr.child("w", "pStyle")
+                    .unwrap()
+                    .attribute(Some("w"), "val"),
                 Some(style),
             );
             for key in [
@@ -2066,11 +2073,7 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
                     "{style}: {path}: direct {key}"
                 );
             }
-            assert_eq!(
-                segments(&open_package(&saved)),
-                inserted,
-                "{style}: {path}"
-            );
+            assert_eq!(segments(&open_package(&saved)), inserted, "{style}: {path}");
         }
     }
 }
@@ -2196,7 +2199,10 @@ fn paragraph_splice_preserves_existing_style_and_direct_numbering_bytes() {
             .find(|(part, _)| part == "word/document.xml")
             .unwrap();
         let xml = String::from_utf8(xml).unwrap();
-        assert!(xml.contains(&format!("{inherited}{direct}")), "{style:?}: {xml}");
+        assert!(
+            xml.contains(&format!("{inherited}{direct}")),
+            "{style:?}: {xml}"
+        );
         assert!(xml.contains(">Inserted</w:t>"), "{style:?}: {xml}");
     }
 }
@@ -2421,11 +2427,14 @@ fn numbered_insert_refuses_marked_or_multiple_runs() {
     }
     let oversized = "x".repeat(1_048_577);
     assert_eq!(
-        code(&doc, vec![insert_paragraphs(
-            "00000001",
-            TargetEdge::End,
-            vec![new_paragraph(&oversized, Some("ListNumber"))],
-        )]),
+        code(
+            &doc,
+            vec![insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph(&oversized, Some("ListNumber"))],
+            )]
+        ),
         EditFailureCode::LimitExceeded,
     );
 }
@@ -2435,11 +2444,20 @@ fn numbered_insert_refuses_excessive_style_tabs() {
     let tabs: String = (1..=65)
         .map(|position| format!(r#"<w:tab w:val="left" w:pos="{position}"/>"#))
         .collect();
-    let styles = format!(r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#);
-    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), &styles));
+    let styles = format!(
+        r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#
+    );
+    let doc = open_package(&numbered_style_package(
+        &p("00000001", &r("Anchor")),
+        &styles,
+    ));
     numbered_refusal(
         &doc,
-        insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Entry", Some("ManyTabs"))]),
+        insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph("Entry", Some("ManyTabs"))],
+        ),
         r#"style "ManyTabs" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
     );
 }
@@ -2449,7 +2467,9 @@ fn numbered_insert_with_64_style_tabs_matches_reopen() {
     let tabs: String = (1..=64)
         .map(|position| format!(r#"<w:tab w:val="left" w:pos="{position}"/>"#))
         .collect();
-    let styles = format!(r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#);
+    let styles = format!(
+        r#"<w:style w:type="paragraph" w:styleId="ManyTabs"><w:basedOn w:val="ListNumber"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"#
+    );
     let bytes = numbered_style_package(&p("00000001", &r("Anchor")), &styles);
     let doc = open_package(&bytes);
     let applied = apply(
@@ -2655,9 +2675,11 @@ fn plain_numbered_insert_with_bold_matches_both_reopened_writers() {
 #[test]
 fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properties() {
     let head = p("00000001", &r("head"));
-    let message = |named: &str| format!(
-        "{named} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"
-    );
+    let message = |named: &str| {
+        format!(
+            "{named} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"
+        )
+    };
     let default_list = r#"<w:style w:type="paragraph" w:default="1" w:styleId="DefaultList"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#;
     let doc = open_package(&numbered_style_package(&head, default_list));
     for at in [TargetEdge::Start, TargetEdge::End] {
@@ -2672,7 +2694,11 @@ fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properti
     let doc = open_package(&numbered_style_package(&anchor, ""));
     numbered_refusal(
         &doc,
-        insert_paragraphs("00000001", TargetEdge::Start, vec![new_paragraph("entry", None)]),
+        insert_paragraphs(
+            "00000001",
+            TargetEdge::Start,
+            vec![new_paragraph("entry", None)],
+        ),
         &message(r#"style "ListNumber""#),
     );
 
@@ -2707,14 +2733,20 @@ fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properti
         "<w:adjustRightInd/>",
         r#"<w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr>"#,
     ] {
-        let styles = format!(r#"
+        let styles = format!(
+            r#"
             <w:style w:type="paragraph" w:styleId="Parent"><w:basedOn w:val="ListNumber"/><w:pPr>{ppr}</w:pPr></w:style>
             <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Parent"/></w:style>
-        "#);
+        "#
+        );
         let doc = open_package(&numbered_style_package(&head, &styles));
         numbered_refusal(
             &doc,
-            insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("entry", Some("Child"))]),
+            insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph("entry", Some("Child"))],
+            ),
             &message(r#"style "Child""#),
         );
     }
@@ -2723,7 +2755,11 @@ fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properti
     let doc = open_package(&numbered_style_package(&head, undefined));
     numbered_refusal(
         &doc,
-        insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("entry", Some("UndefinedList"))]),
+        insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph("entry", Some("UndefinedList"))],
+        ),
         &message(r#"style "UndefinedList""#),
     );
 
@@ -2745,7 +2781,10 @@ fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properti
             .into_iter()
             .map(|text| TextRun {
                 text: text.to_owned(),
-                marks: Some(serde_json::Map::from_iter([("bold".to_owned(), true.into())])),
+                marks: Some(serde_json::Map::from_iter([(
+                    "bold".to_owned(),
+                    true.into(),
+                )])),
             })
             .collect(),
     );
@@ -2781,7 +2820,9 @@ fn insert_refuses_numbering_outside_explicit_body_styles_with_inherited_properti
     let control = p("0000D001", &r("control"));
     let reference = p("00000002", NOTE_REFERENCE);
     let doc = open_package(&numbered_style_package(
-        &format!(r#"{head}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl><w:sdt><w:sdtPr><w:tag w:val="fill"/></w:sdtPr><w:sdtContent>{control}</w:sdtContent></w:sdt>{reference}"#),
+        &format!(
+            r#"{head}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl><w:sdt><w:sdtPr><w:tag w:val="fill"/></w:sdtPr><w:sdtContent>{control}</w:sdtContent></w:sdt>{reference}"#
+        ),
         "",
     ));
     let note = doc.paragraphs("fn:1").unwrap().remove(0);
@@ -2808,8 +2849,14 @@ fn doc_defaults_without_active_numbering_keep_plain_inserts() {
     let head = p("00000001", &r("head"));
     let plain = r#"<w:style w:type="paragraph" w:styleId="Plain"><w:basedOn w:val="ListNumber"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>"#;
     for (numbering, styles_without_numbering) in [
-        (r#"<w:numId w:val="0"/>"#, &[Some("Plain"), None, Some("Normal")][..]),
-        (r#"<w:ilvl w:val="1"/>"#, &[Some("Plain"), None, Some("Normal")][..]),
+        (
+            r#"<w:numId w:val="0"/>"#,
+            &[Some("Plain"), None, Some("Normal")][..],
+        ),
+        (
+            r#"<w:ilvl w:val="1"/>"#,
+            &[Some("Plain"), None, Some("Normal")][..],
+        ),
         (r#"<w:numId w:val="1"/>"#, &[Some("Plain")][..]),
     ] {
         let styles = format!(
@@ -2829,7 +2876,10 @@ fn doc_defaults_without_active_numbering_keep_plain_inserts() {
             );
             let mark = properties(&doc, &applied.receipts[0].new_paragraphs[0].para_id);
             assert!(!mark.contains_key("numPr"), "{style:?}, {numbering}");
-            assert!(!mark.contains_key("numPrFromStyle"), "{style:?}, {numbering}");
+            assert!(
+                !mark.contains_key("numPrFromStyle"),
+                "{style:?}, {numbering}"
+            );
         }
     }
 }
@@ -2906,7 +2956,10 @@ fn restyle_to_a_numbered_style_is_refused_regardless_of_direct_numbering() {
         r#"<w:numPr><w:numId w:val="2"/></w:numPr>"#,
     ] {
         let doc = open_package(&numbered_style_package(
-            &p("00000001", &format!("<w:pPr>{direct}</w:pPr>{}", r("target"))),
+            &p(
+                "00000001",
+                &format!("<w:pPr>{direct}</w:pPr>{}", r("target")),
+            ),
             "",
         ));
         numbered_refusal(

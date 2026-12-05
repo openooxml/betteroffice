@@ -801,7 +801,10 @@ impl SourceMetadata {
     }
 
     /// What seeding produces for an unformatted paragraph carrying only `style_id`.
-    pub(crate) fn styled_paragraph(&self, style_id: Option<&str>) -> Result<StyledParagraph, String> {
+    pub(crate) fn styled_paragraph(
+        &self,
+        style_id: Option<&str>,
+    ) -> Result<StyledParagraph, String> {
         let formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
         let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
         let attrs = paragraph_attrs(&paragraph, &self.styles, &[], &[], None);
@@ -849,9 +852,9 @@ impl SourceMetadata {
         ];
         let run_supported = |run| {
             object(run).is_none_or(|properties| {
-                properties.keys().all(|key| {
-                    matches!(key.as_str(), "bold" | "italic" | "fontSize" | "language")
-                })
+                properties
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "bold" | "italic" | "fontSize" | "language"))
             })
         };
         let supported = |style| {
@@ -860,7 +863,9 @@ impl SourceMetadata {
                 && run_supported(field(ppr, "runProperties"))
                 && array(field(ppr, "tabs")).len() <= 64
                 && ppr.and_then(Value::as_object).is_none_or(|properties| {
-                    properties.keys().all(|key| INHERITED.contains(&key.as_str()))
+                    properties
+                        .keys()
+                        .all(|key| INHERITED.contains(&key.as_str()))
                 })
         };
         let defaults = self.styles.doc_defaults.as_ref();

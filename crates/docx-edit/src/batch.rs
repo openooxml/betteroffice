@@ -2890,7 +2890,15 @@ fn plan_step<'a, T: ReadTxn>(
             target,
             at,
             paragraphs,
-        } => plan_insert_paragraphs(views, source, index, step, (target, *at), paragraphs, numbered),
+        } => plan_insert_paragraphs(
+            views,
+            source,
+            index,
+            step,
+            (target, *at),
+            paragraphs,
+            numbered,
+        ),
         EditOperation::DeleteParagraphs {
             story,
             first_para_id,
