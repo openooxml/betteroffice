@@ -460,7 +460,7 @@ impl ProjectionCache {
                 let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
                     index.bytes(),
                     index.package_digest().to_owned(),
-                    &docx_parse::ParseLimits::default(),
+                    &index.parse_limits,
                 )
                 .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))

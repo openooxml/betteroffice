@@ -1131,8 +1131,8 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
 }
 
 fn edit_scratch_size(old_len: isize, new_len: isize, budget: usize) -> Option<(isize, usize)> {
-    // Reaching distance d costs at least two steps per previous distance and one at d.
-    let budget_limit = isize::try_from(budget.checked_sub(1)? / 2).ok()?;
+    // At distance d the two buffers use 4d + 6 slots, and the walk needs at least 2d + 1 steps.
+    let budget_limit = isize::try_from(budget.checked_sub(7)? / 6).ok()?;
     let limit = ((old_len + new_len + 1) / 2).min(budget_limit);
     Some((limit, (2 * limit + 3) as usize))
 }
@@ -1145,9 +1145,11 @@ fn edit_midpoint(
     let (old_len, new_len) = (original.len() as isize, current.len() as isize);
     let (limit, width) = edit_scratch_size(old_len, new_len, *budget)?;
     let offset = limit + 1;
+    let scratch_width = 2 * width;
+    *budget = budget.checked_sub(scratch_width)?;
     let mut scratch = Vec::new();
-    scratch.try_reserve_exact(2 * width).ok()?;
-    scratch.resize(2 * width, -1_isize);
+    scratch.try_reserve_exact(scratch_width).ok()?;
+    scratch.resize(scratch_width, -1_isize);
     let (forward, backward) = scratch.split_at_mut(width);
     forward[(offset + 1) as usize] = 0;
     backward[(offset + 1) as usize] = 0;
@@ -1363,5 +1365,14 @@ mod tests {
         let original = vec!['a'; len as usize];
         let current = vec!['b'; original.len()];
         assert_eq!(edit_midpoint(&original, &current, &mut budget), None);
+    }
+
+    #[test]
+    fn read1_u4_charges_both_scratch_buffers_to_the_match_budget() {
+        let mut budget = 20;
+        let (_, width) = edit_scratch_size(1, 1, budget).unwrap();
+        assert!(edit_midpoint(&['a'], &['b'], &mut budget).is_some());
+        assert!(budget <= 20 - 2 * width);
+        assert_eq!(edit_midpoint(&['a'], &['b'], &mut 6), None);
     }
 }

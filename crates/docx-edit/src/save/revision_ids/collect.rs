@@ -2,7 +2,11 @@ use std::collections::BTreeSet;
 
 use docx_parse::inline::PropertyChangeInfo;
 use docx_parse::paragraph::{CommentRange, RangeEnd, RangeStart, TrackedChangeInfo};
-use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
+use docx_parse::relationships::relationship_types::{
+    COMMENTS, ENDNOTES, FOOTER, FOOTNOTES, HEADER,
+};
+use docx_parse::xml::{ParseBudget, XmlElement};
+use docx_parse::{ParseError, Relationship, RelationshipTarget, resolve_relationship_target};
 
 use super::{
     BlockContent, Collected, MAX_ID, ModelKind, ParagraphContent, RunContent, SessionIds, Value,
@@ -316,35 +320,61 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
 }
 
 impl Collected {
-    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) {
-        let limits = ParseLimits::default();
-        for (path, bytes) in parts {
-            if memchr::memmem::find(bytes, b":id").is_none() {
-                continue;
-            }
-            let Ok(xml) = parse_xml(bytes, path, &mut ParseBudget::new(&limits)) else {
-                continue;
-            };
-            if let Some(root) = xml.root() {
-                crate::compare::visit_word_ids(root, |kind, id| {
-                    if id >= MAX_ID
-                        || matches!(
-                            kind,
-                            "footnote" | "endnote" | "footnoteReference" | "endnoteReference"
-                        )
-                    {
-                        return;
-                    }
-                    self.used.insert(id);
-                    if !matches!(
-                        kind,
-                        "comment" | "commentRangeStart" | "commentRangeEnd" | "commentReference"
-                    ) {
-                        self.max = self.max.max(id);
-                    }
-                });
+    pub(super) fn reserve_source_ids(
+        &mut self,
+        parts: &[(String, Vec<u8>)],
+        document_part: &str,
+        document: &XmlElement,
+        relationships: &[(String, Relationship)],
+        budget: &mut ParseBudget<'_>,
+    ) -> Result<(), ParseError> {
+        use crate::structured::source::NOTE_COMMENT_STORY_PARTS;
+
+        let mut stories: BTreeSet<_> = NOTE_COMMENT_STORY_PARTS.map(str::to_owned).into();
+        for (_, relationship) in relationships {
+            let kind = relationship.relationship_type.as_str();
+            let story = matches!(kind, HEADER | FOOTER | FOOTNOTES | ENDNOTES | COMMENTS)
+                || matches!(
+                    kind.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/"),
+                    Some("header" | "footer" | "footnotes" | "endnotes" | "comments")
+                );
+            if story
+                && let RelationshipTarget::Internal(path) =
+                    resolve_relationship_target(document_part, relationship)?
+            {
+                stories.insert(path.to_ascii_lowercase());
             }
         }
+        self.reserve_part_ids(document);
+        for (path, bytes) in parts {
+            if !path.eq_ignore_ascii_case(document_part)
+                && stories.contains(&path.to_ascii_lowercase())
+            {
+                let root = super::super::parse_source_part(bytes, path, budget)?;
+                self.reserve_part_ids(&root);
+            }
+        }
+        Ok(())
+    }
+
+    fn reserve_part_ids(&mut self, root: &XmlElement) {
+        crate::compare::visit_word_ids(root, |kind, id| {
+            if id >= MAX_ID
+                || matches!(
+                    kind,
+                    "footnote" | "endnote" | "footnoteReference" | "endnoteReference"
+                )
+            {
+                return;
+            }
+            self.used.insert(id);
+            if !matches!(
+                kind,
+                "comment" | "commentRangeStart" | "commentRangeEnd" | "commentReference"
+            ) {
+                self.max = self.max.max(id);
+            }
+        });
     }
 }
 

@@ -783,6 +783,136 @@ fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
 }
 
 #[test]
+fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
+    for (tag, markup) in [
+        (
+            "ins",
+            r#"<w:bookmarkStart w:id="7" w:name="nested"/><w:bookmarkEnd w:id="7"/>"#,
+        ),
+        (
+            "ins",
+            r#"<w:del w:id="8" w:author="Nested"><w:r><w:delText>Nested</w:delText></w:r></w:del>"#,
+        ),
+        (
+            "ins",
+            r#"<w:commentRangeStart w:id="7"/><w:commentRangeEnd w:id="7"/>"#,
+        ),
+        (
+            "ins",
+            r#"<w:moveFromRangeStart w:id="7" w:name="nested"/><w:moveFromRangeEnd w:id="7"/>"#,
+        ),
+        (
+            "del",
+            r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        ),
+        (
+            "moveFrom",
+            r#"<w:r><w:instrText> PAGE </w:instrText></w:r>"#,
+        ),
+        ("moveTo", r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#),
+        (
+            "ins",
+            r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#,
+        ),
+        ("ins", "<w15:collapsed/>"),
+        ("ins", "<w:r><w15:collapsed/></w:r>"),
+    ] {
+        let text_tag = if matches!(tag, "del" | "moveFrom") {
+            "delText"
+        } else {
+            "t"
+        };
+        let session = open(&package(&format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r><w:{tag} w:id="11" w:author="Source"><w:r><w:{text_tag}>Tracked</w:{text_tag}></w:r>{markup}</w:{tag}></w:p>"#
+        )));
+        let id = key(&session, "body", "Plain");
+        session
+            .insert_text("body", &id, 1, "New", None, None)
+            .unwrap();
+        let result = session.save_docx(&SessionSaveOptions::default());
+        assert!(
+            matches!(result, Err(SessionSaveError::Unsupported(_))),
+            "{tag} {markup}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
+    let begin = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> QUOTE </w:instrText></w:r></w:p>"#;
+    let end = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let table = |paragraph| {
+        format!(
+            "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"
+        )
+    };
+    let control = |paragraph| {
+        format!(
+            "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent>{paragraph}</w:sdtContent></w:sdt>"
+        )
+    };
+    let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    for (before, after) in [
+        (table(begin), control(end)),
+        (control(begin), table(end)),
+        (begin.to_owned(), String::new()),
+    ] {
+        for split in [false, true] {
+            let session = open(&package(&format!("{before}{plain}{after}")));
+            let id = key(&session, "body", "Plain");
+            if split {
+                session.split_paragraph("body", &id, 2, None, None).unwrap();
+            } else {
+                session
+                    .insert_text("body", &id, 2, "New", None, None)
+                    .unwrap();
+            }
+            assert!(
+                matches!(refusal(&session), Unsupported::Paragraph { ref kind, .. } if kind == "spanningField")
+            );
+        }
+    }
+}
+
+#[test]
+fn read1_n2_refuses_removing_a_paragraph_with_an_unmatched_field_end() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>Close</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )));
+    let close = key(&session, "body", "Close");
+    let last = key(&session, "body", "Last");
+    session
+        .delete_range("body", &close, 0, &last, 0, None, None)
+        .unwrap();
+    assert!(
+        matches!(refusal(&session), Unsupported::Paragraph { ref kind, .. } if kind == "spanningField")
+    );
+}
+
+#[test]
+fn read1_u2_allows_edit_beside_an_aliased_source_wrapper() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
+        r#"<word:ins xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:id="11" w:author="Source">"#,
+        r#"<w:r><w:t>Tracked</w:t></w:r><w:bookmarkStart w:id="7" w:name="nested"/><w:bookmarkEnd w:id="7"/>"#,
+        r#"</word:ins></w:p>"#,
+    )));
+    let id = key(&session, "body", "PlainTracked");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    let saved = open(&save(&session).bytes);
+    assert!(
+        saved
+            .paragraphs("body")
+            .unwrap()
+            .contains("PNewlainTracked")
+    );
+}
+
+#[test]
 fn repro_m3_preserves_source_insertion_date_utc_when_typing_beside_it() {
     let source = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
     let (session, zeta) = tracked_session(&package(source));

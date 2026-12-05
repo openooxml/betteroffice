@@ -8419,6 +8419,7 @@ pub(crate) fn source_index(
 /// Seeds every story of the parsed package, resolving source provenance against `parts`, and
 /// retains its identity index.
 /// `digest` is the package's [`package_digest`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn seed_parsed_docx(
     document: &EditingDoc,
     envelope: docx_parse::S9WireEnvelope,
@@ -8427,11 +8428,12 @@ pub(crate) fn seed_parsed_docx(
     digest: String,
     media: SeedMedia<'_>,
     depth: usize,
+    limits: &docx_parse::ParseLimits,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
     let mut lowered = lower_docx(envelope, Some(&parts), depth)?;
-    let index = build_source_index(
+    let mut index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -8440,6 +8442,7 @@ pub(crate) fn seed_parsed_docx(
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
     );
+    index.parse_limits = limits.clone();
     seed_lowered(document, lowered, Some(index), media, true)
 }
 
@@ -8508,6 +8511,7 @@ pub fn seed_from_parsed_docx(
         package_digest(bytes),
         SeedMedia::AsParsed,
         depth,
+        &docx_parse::ParseLimits::default(),
     )?;
     document.begin_opening(None);
     Ok(())
@@ -8685,6 +8689,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
             layout_tokens: true,
         },
         depth,
+        &docx_parse::ParseLimits::default(),
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -8717,6 +8722,7 @@ fn seed_stories_with_limits(
                 layout_tokens: false,
             },
             depth,
+            limits,
         )?;
         document.install_media(media);
         Ok(())

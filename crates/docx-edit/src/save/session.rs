@@ -12,10 +12,11 @@ use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
-use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+use docx_parse::xml::{ParseBudget, XmlElement, XmlNode};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use sha2::{Digest, Sha256};
 
+use super::parse_source_part;
 use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
 use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
@@ -236,8 +237,8 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
-        let source = source.bytes();
+        let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let source = index.bytes();
         if self.unchanged_since_seeded()
             && !options.update_modified_date
             && options.modified_by.is_none()
@@ -276,10 +277,32 @@ impl EditingDoc {
             return Err(Unsupported::NestedParagraph.into());
         }
         let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        if let Some(part) = plan.spliced_parts.iter().find(|part| part.part == body_part)
-            && let Some((_, xml)) = original_parts.iter().find(|(path, _)| path == &body_part)
-        {
-            refuse_source_rewrites(part, xml, &keys)?;
+        let body_xml = original_parts.iter().find(|(path, _)| path == &body_part);
+        let checked_part = plan.spliced_parts.iter().find(|part| {
+            part.part == body_part
+                && body_xml.is_some_and(|(_, xml)| {
+                    ["<w:fldChar", "<w:ins", "<w:del", "<w:move"]
+                        .into_iter()
+                        .any(|tag| memchr::memmem::find(xml, tag.as_bytes()).is_some())
+                })
+                && !(part.changed.is_empty() && part.removed.is_empty() && part.inserted.is_empty())
+        });
+        let mut budget = ParseBudget::new(&index.parse_limits);
+        let assigns_revision_ids = !output.session_revision_placeholders.is_empty();
+        let parsed_body = if checked_part.is_some() || assigns_revision_ids {
+            let (path, xml) = body_xml.ok_or_else(|| {
+                SessionSaveError::Write(format!("missing source story part {body_part}"))
+            })?;
+            budget.record_source_ordinals();
+            Some(
+                parse_source_part(xml, path, &mut budget)
+                    .map_err(|error| SessionSaveError::Write(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        if let Some(part) = checked_part {
+            refuse_source_rewrites(part, parsed_body.as_ref().expect("parsed body"), &keys)?;
         }
         let synthetic = synthetic_keys(&identities);
         let ordinals: BTreeMap<String, u32> = plan
@@ -308,8 +331,17 @@ impl EditingDoc {
             },
             plan.into(),
         )?;
-        assign_projected_revision_ids(&mut request, &session_revision_placeholders, &original_parts)
-            .map_err(SessionSaveError::RevisionIds)?;
+        if assigns_revision_ids {
+            assign_projected_revision_ids(
+                &mut request,
+                &session_revision_placeholders,
+                &original_parts,
+                &body_part,
+                parsed_body.as_ref().expect("parsed body"),
+                &mut budget,
+            )?;
+        }
+        drop(parsed_body);
         let (bytes, report) =
             write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
@@ -543,17 +575,14 @@ fn holds_spanning_field(content: &ParagraphContent) -> bool {
 
 fn refuse_source_rewrites(
     part: &SplicedPart,
-    xml: &[u8],
+    source: &XmlElement,
     keys: &[String],
-) -> Result<(), SessionSaveError> {
-    if !["<w:fldChar", "<w:ins", "<w:del", "<w:move"]
-        .into_iter()
-        .any(|tag| memchr::memmem::find(xml, tag.as_bytes()).is_some())
-    {
+) -> Result<(), Unsupported> {
+    let Some(body) = source.child("w", "body") else {
         return Ok(());
-    }
-    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
-    let mut edits: BTreeSet<_> = changed
+    };
+    let mut edits: BTreeSet<_> = part
+        .changed
         .iter()
         .chain(&part.removed)
         .map(|&ordinal| (ordinal, Equal))
@@ -562,80 +591,119 @@ fn refuse_source_rewrites(
         let (ordinal, after) = anchor.position();
         (ordinal, if after { Greater } else { Less })
     }));
-    if edits.is_empty() {
-        return Ok(());
-    }
-    let limits = ParseLimits::default();
-    let mut budget = ParseBudget::new(&limits);
-    budget.record_source_ordinals();
-    let source = parse_xml(xml, &part.part, &mut budget)
-        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-    let Some(body) = source.root().and_then(|root| root.child("w", "body")) else {
-        return Ok(());
-    };
-    let paragraphs: Vec<_> = story_block_elements(body)
-        .into_iter()
-        .filter_map(|(_, block)| block.paragraph_ordinal.map(|ordinal| (ordinal, block)))
-        .collect();
     let paragraph_index = |ordinal| {
         part.paragraphs
             .iter()
             .find(|(at, _)| *at == ordinal)
             .and_then(|(_, key)| keys.iter().position(|live| live == key))
-            .unwrap_or_else(|| paragraphs.partition_point(|(at, _)| *at < ordinal))
+            .unwrap_or_else(|| {
+                story_block_elements(body)
+                    .into_iter()
+                    .filter_map(|(_, block)| block.paragraph_ordinal)
+                    .take_while(|at| *at < ordinal)
+                    .count()
+            })
+    };
+    let field_error = |ordinal| Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "spanningField".to_owned(),
+        paragraph: paragraph_index(ordinal),
     };
     let mut openings = Vec::new();
-    for &(ordinal, paragraph) in &paragraphs {
-        let edited = changed.contains(&ordinal);
-        visit_paragraph_markup(paragraph, &mut |node| {
-            match node.name.as_str() {
-                "w:fldChar" => match node.attribute(Some("w"), "fldCharType") {
-                    Some("begin") => openings.push(ordinal),
-                    Some("end") => {
-                        if let Some(begin) = openings.pop()
-                            && begin < ordinal
-                            && let Some(&(affected, _)) =
-                                edits.range((begin, Equal)..=(ordinal, Equal)).next()
-                        {
-                            return Err(Unsupported::Paragraph {
-                                family: ProjectionFamily::Fields,
-                                kind: "spanningField".to_owned(),
-                                paragraph: paragraph_index(affected),
-                            });
-                        }
+    let mut pending = vec![(body, "", "", None)];
+    while let Some((node, parent, grandparent, ordinal)) = pending.pop() {
+        let ordinal = node.paragraph_ordinal.or(ordinal);
+        pending.extend(node.children.iter().rev().filter_map(|child| match child {
+            XmlNode::Element(child) => Some((child, node.name.as_str(), parent, ordinal)),
+            _ => None,
+        }));
+        let Some(ordinal) = ordinal else { continue };
+        match node.name.as_str() {
+            "w:fldChar" => match node.attribute(Some("w"), "fldCharType") {
+                Some("begin") => openings.push(ordinal),
+                Some("end") => {
+                    let affected = match openings.pop() {
+                        Some(begin) if begin != ordinal => edits
+                            .range((begin.min(ordinal), Equal)..=(begin.max(ordinal), Equal))
+                            .next(),
+                        None => edits.get(&(ordinal, Equal)),
+                        _ => None,
+                    };
+                    if let Some(&(affected, _)) = affected {
+                        return Err(field_error(affected));
                     }
-                    _ => {}
-                },
-                "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo"
-                    if edited
-                        && node
-                            .attributes
-                            .keys()
-                            .any(|name| !matches!(name.as_str(), "w:id" | "w:author" | "w:date")) =>
-                {
-                    return Err(Unsupported::Paragraph {
-                        family: ProjectionFamily::Markers,
-                        kind: node.local_name().to_owned(),
-                        paragraph: paragraph_index(ordinal),
-                    });
                 }
                 _ => {}
+            },
+            "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo"
+                if edits.contains(&(ordinal, Equal))
+                    && !rewritable_source_revision(node, parent, grandparent) =>
+            {
+                return Err(Unsupported::Paragraph {
+                    family: ProjectionFamily::Markers,
+                    kind: node.local_name().to_owned(),
+                    paragraph: paragraph_index(ordinal),
+                });
             }
-            Ok(())
-        })?;
+            _ => {}
+        }
+    }
+    if let Some(begin) = openings.into_iter().min()
+        && let Some(&(affected, _)) = edits.range((begin, Equal)..).next()
+    {
+        return Err(field_error(affected));
     }
     Ok(())
 }
 
-fn visit_paragraph_markup(
-    paragraph: &XmlElement,
-    visit: &mut impl FnMut(&XmlElement) -> Result<(), Unsupported>,
-) -> Result<(), Unsupported> {
-    for node in paragraph.child_elements().filter(|node| node.name != "w:p") {
-        visit(node)?;
-        visit_paragraph_markup(node, visit)?;
+fn rewritable_source_revision(node: &XmlElement, parent: &str, grandparent: &str) -> bool {
+    let whitespace = |child: &XmlNode| matches!(child, XmlNode::Text(text) if text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')));
+    if node
+        .attributes
+        .keys()
+        .any(|name| !matches!(name.as_str(), "w:id" | "w:author" | "w:date"))
+        || !node
+            .attributes
+            .get("w:id")
+            .and_then(|id| id.parse::<u64>().ok())
+            .is_some_and(|id| id < 1 << 53)
+        || !node
+            .attributes
+            .get("w:author")
+            .is_some_and(|value| !value.is_empty() && value.trim() == value.as_str())
+        || node
+            .attributes
+            .get("w:date")
+            .is_some_and(|value| value.is_empty() || value.trim() != value.as_str())
+    {
+        return false;
     }
-    Ok(())
+    if parent == "w:rPr" && grandparent == "w:pPr" {
+        return matches!(node.name.as_str(), "w:ins" | "w:del")
+            && node.children.iter().all(whitespace);
+    }
+    let text_tag = if matches!(node.name.as_str(), "w:del" | "w:moveFrom") {
+        "w:delText"
+    } else {
+        "w:t"
+    };
+    parent == "w:p"
+        && node.child_elements().next().is_some()
+        && node.children.iter().all(|child| match child {
+            XmlNode::Element(run) if run.name == "w:r" && run.attributes.is_empty() => {
+                let mut children = run.child_elements();
+                let Some(text) = children.next() else { return false };
+                text.name == text_tag
+                    && children.next().is_none()
+                    && run.children.iter().all(|child| matches!(child, XmlNode::Element(_)) || whitespace(child))
+                    && text.attributes.iter().all(|(name, value)| {
+                        name == "xml:space" && matches!(value.as_str(), "default" | "preserve")
+                    })
+                    && !text.children.is_empty()
+                    && text.children.iter().all(|child| matches!(child, XmlNode::Text(text) if !text.is_empty() && !text.contains(['\r', '\n'])))
+            }
+            _ => whitespace(child),
+        })
 }
 
 fn body_part(identities: &ParagraphIdentities) -> String {

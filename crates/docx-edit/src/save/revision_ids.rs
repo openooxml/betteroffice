@@ -12,10 +12,12 @@ use docx_parse::inline::{
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedInline};
 use docx_parse::shape::{DrawingSceneNode, Shape};
 use docx_parse::table::Table;
+use docx_parse::xml::{ParseBudget, XmlElement};
 use serde_json::Value;
 
 mod collect;
 
+use super::session::SessionSaveError;
 use collect::collect;
 
 const MAX_ID: u32 = 1 << 31;
@@ -91,8 +93,23 @@ pub(super) fn assign_projected_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
     original_parts: &[(String, Vec<u8>)],
-) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
-    assign(request, session, None, &NO_VIEWS, Some(original_parts), || {})
+    document_part: &str,
+    document: &XmlElement,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), SessionSaveError> {
+    let mut source = Collected::default();
+    source
+        .reserve_source_ids(
+            original_parts,
+            document_part,
+            document,
+            &request.relationship_entries,
+            budget,
+        )
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+    assign(request, session, None, &NO_VIEWS, Some(source), || {})
+        .map(|_| ())
+        .map_err(SessionSaveError::RevisionIds)
 }
 
 #[doc(hidden)]
@@ -137,21 +154,22 @@ fn assign(
     session: &BTreeSet<u64>,
     paths: Option<&mut Vec<(String, u64)>>,
     skipped_views: &BTreeSet<String>,
-    original_parts: Option<&[(String, Vec<u8>)]>,
+    source: Option<Collected>,
     mut pass_complete: impl FnMut(),
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     if session.is_empty() {
         return Ok(BTreeMap::new());
     }
     let mut session_ids = SessionIds::new(session);
-    session_ids.projected = original_parts.is_some();
+    session_ids.projected = source.is_some();
     let mut found = collect::<false>(request, &session_ids, skipped_views);
     pass_complete();
     if found.sites.is_empty() {
         return Ok(BTreeMap::new());
     }
-    if let Some(parts) = original_parts {
-        found.reserve_source_ids(parts);
+    if let Some(source) = source {
+        found.max = found.max.max(source.max);
+        found.used.extend(source.used);
     }
     let mut walker = SiteWalker::new(
         &session_ids,
