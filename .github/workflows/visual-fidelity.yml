@@ -1912,8 +1912,15 @@ jobs:
           else
             readme_commit=$(git rev-parse HEAD)
             for attempt in 1 2 3; do
-              git fetch origin "refs/heads/$TARGET_BRANCH"
+              if ! git fetch origin "refs/heads/$TARGET_BRANCH"; then
+                sleep $((attempt * 10))
+                continue
+              fi
               target_head=$(git rev-parse FETCH_HEAD)
+              if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json; then
+                echo "$TARGET_BRANCH already carries this benchmark README block"
+                exit 0
+              fi
               if [ "$target_head" != "$(git rev-parse HEAD^)" ]; then
                 git checkout --detach "$target_head"
                 if ! git cherry-pick "$readme_commit"; then
