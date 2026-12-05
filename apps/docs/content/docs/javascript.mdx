@@ -89,7 +89,8 @@ parts outside the editor inside `<DocxCommandProvider commands={commands}>`, wit
 `commands` captured from the ref (it may be `null` until the editor mounts).
 Controls keep their active and `'mixed'` states, shortcuts, and read-only,
 viewing and suggesting restrictions. `EditorToolbar.Review` also includes comments
-and tracked-change controls.
+and tracked-change controls, and `EditorToolbar.InsertMenu` the menu bar's Insert
+menu.
 A disabled command always states why
 (`disabledReason.code` and a localized `message`), and `execute(id, args)` checks
 availability again after preceding input, resolving to `{ ok: true, status }`
@@ -941,8 +942,7 @@ a batch against that version: every step commits in one transaction and one undo
 step, or the batch returns a typed refusal and nothing changes.
 
 ```ts
-import { repackDocx } from "@betteroffice/docx/docx";
-import { createYrsSession, yrsToDocument } from "@betteroffice/docx/yrs";
+import { createYrsSession, saveYrsDocx } from "@betteroffice/docx/yrs";
 
 const session = await createYrsSession();
 session.openDocx(bytes, true);
@@ -959,7 +959,7 @@ const result = session.applyEdits({
 });
 if (!result.ok) console.warn(result.failure.code);
 
-const saved = await repackDocx(yrsToDocument(session, session.materializeDocx()!));
+const { bytes: saved } = await saveYrsDocx(session);
 ```
 
 Offsets are UTF-16 positions in the paragraph text, where each inline atom (hard

@@ -137,7 +137,7 @@ export const PeerlessSlideMirror = memo(function PeerlessSlideMirror({ run, list
   const noData = t('a11y.chartNoData');
   const items = useMemo(() => slideMirrorItems(list, picture), [list, picture]);
   return <div role="document" tabIndex={0} aria-label={label} data-testid="pptx-slide-mirror"
-    onKeyDown={(event) => navigatePeerlessSlide(event, run)}
+    onKeyDown={(event) => navigatePeerlessSlide(event, run, false)}
     onClick={(event) => followLink(event, run)}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={{ position: 'absolute', inset: 0, pointerEvents: 'none', outline: focused ? '2px solid #2563eb' : 'none', outlineOffset: -2 }}>

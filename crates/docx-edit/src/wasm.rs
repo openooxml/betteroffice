@@ -51,6 +51,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+mod section_plan;
+
 #[wasm_bindgen(typescript_custom_section)]
 const DECODED_FONT_FACE: &str =
     r#"export interface DecodedFontFace { font: Uint8Array; payload?: Uint8Array; }"#;
@@ -102,6 +104,13 @@ fn js_err(error: impl std::fmt::Display) -> JsValue {
 impl From<EngineError> for JsValue {
     fn from(error: EngineError) -> Self {
         match error.kind {
+            EngineErrorKind::Message
+                if docx_parse::nesting::nesting_depth_part(&error.message).is_some() =>
+            {
+                let value = js_sys::Error::new(&error.message);
+                let _ = js_sys::Reflect::set(&value, &"code".into(), &"nestingDepth".into());
+                value.into()
+            }
             EngineErrorKind::PeerMetadata { code } => {
                 let value = js_sys::Error::new(&error.message);
                 value.set_name("PeerMetadataError");
@@ -775,26 +784,59 @@ impl EditSession {
     /// `{"upem":n,"cmds":[{"t":"M"|"L"|"Q"|"C"|"Z", …}]}` — commands in font
     /// units, y-up. `font_id` comes from
     /// [`EditSession::register_measure_font`] and `glyph_id` from shaping.
-    /// Errors when the glyph cannot be extracted.
-    pub fn outline_glyph_json(&self, font_id: u32, glyph_id: u32) -> Result<String, JsValue> {
+    /// `synthetic_bold` widens the contours of a regular face that has no bold
+    /// cut without changing metrics. Errors when the glyph cannot be extracted.
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String, JsValue> {
         self.core
-            .outline_glyph_json(font_id, glyph_id)
+            .outline_glyph_json_with_weight(font_id, glyph_id, synthetic_bold.unwrap_or(false))
             .map_err(JsValue::from)
+    }
+
+    /// The faces of each character of `alphabet` typed into the laid-out text run
+    /// at display position `position`: `{"faces":[[display,measured,metrics],…],
+    /// "latin","eastAsia"}`, each face null where that path would not take the
+    /// character as plain text; undefined before a region pass or off any text run.
+    pub fn echo_faces_json(
+        &self,
+        position: f64,
+        alphabet: &str,
+        line_start: f64,
+        line_end: f64,
+    ) -> Option<String> {
+        self.core
+            .echo_faces_json(position, alphabet, line_start, line_end)
     }
 
     /// Typing echo model of one font at one shaping size from this session's
     /// resident font store: `{"horizontal","glyphIds","advances","kerning",
     /// "unsafePairs"}`, indexed by the characters of `alphabet`. `kern` is the
-    /// run's kerning gate. Errors for an unknown font or a non-positive size.
+    /// run's kerning gate and `language` its BCP-47 shaping language (absent for
+    /// none). With `known`, the pairs are only those with a character from
+    /// `known` on, for a caller that holds the pairs of the first `known`.
+    /// Errors for an unknown font or a non-positive size.
     pub fn echo_glyph_set_json(
         &self,
         font_id: u32,
         size: f32,
         kern: bool,
         alphabet: &str,
+        language: Option<String>,
+        known: Option<u32>,
     ) -> Result<String, JsValue> {
         self.core
-            .echo_glyph_set_json(font_id, size, kern, alphabet)
+            .echo_glyph_set_json(
+                font_id,
+                size,
+                kern,
+                language.as_deref(),
+                alphabet,
+                known.unwrap_or(0) as usize,
+            )
             .map_err(JsValue::from)
     }
 
@@ -816,6 +858,19 @@ impl EditSession {
     ) -> Result<(), JsValue> {
         self.core
             .bootstrap_peer(state, metadata, source)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn bootstrap_peer_with_provenance(
+        &self,
+        state: &[u8],
+        metadata: &[u8],
+        source: Option<Vec<u8>>,
+        sidecar: &[u8],
+    ) -> Result<(), JsValue> {
+        self.core
+            .bootstrap_peer_with_provenance(state, metadata, source, sidecar)
             .map_err(JsValue::from)
     }
 
@@ -966,6 +1021,24 @@ impl EditSession {
         self.core.materialize_docx().map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_document_json(input_json)
+            .map_err(js_err)
+    }
+
+    /// @internal
+    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
+        self.core
+            .engine
+            .doc()
+            .project_story_json(story_id, input_json)
+            .map_err(js_err)
+    }
+
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSession::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
@@ -1000,6 +1073,17 @@ impl EditSession {
     /// [`EditSession::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
         self.core.encode_state()
+    }
+
+    /// @internal
+    pub fn encode_edit_provenance_for_transfer(
+        &self,
+        bytes: &[u8],
+        base: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, JsValue> {
+        Ok(self
+            .core
+            .encode_edit_provenance_for_transfer(bytes, base.as_deref()))
     }
 
     /// This replica's yrs v1 state vector — what a peer sends so
@@ -1085,6 +1169,17 @@ impl EditSession {
     /// the edit; remote/collaboration updates must use `apply_update` instead.
     pub fn apply_local_update(&self, update: &[u8]) -> Result<(), JsValue> {
         self.core.apply_local_update(update).map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn apply_local_update_with_provenance(
+        &self,
+        update: &[u8],
+        sidecar: &[u8],
+    ) -> Result<(), JsValue> {
+        self.core
+            .apply_local_update_with_provenance(update, sidecar)
+            .map_err(JsValue::from)
     }
 
     /// Applies an update another replica of this document committed for a host batch.
@@ -1406,6 +1501,14 @@ impl EditSession {
         self.core.list_sections_json().map_err(JsValue::from)
     }
 
+    #[doc(hidden)]
+    #[wasm_bindgen(skip_typescript)]
+    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
+        section_plan::plan_json(input_json)
+            .map_err(EngineError::message)
+            .map_err(JsValue::from)
+    }
+
     pub fn section_margins_json(&self) -> String {
         self.core.section_margins_json()
     }
@@ -1692,11 +1795,12 @@ impl EditSession {
     /// A plain local text edit that the resident lowering records, so the next
     /// [`Self::layout_document_with_regions_after_edit`] re-lowers and
     /// re-measures only its paragraph: inserts `text` at the collapsed range,
-    /// or deletes `[start, end)` without it. The document changes exactly as
-    /// through [`Self::insert_text`] or [`Self::delete_range`] without an
-    /// author, and the receipt is theirs. An empty insertion, an edit that
-    /// spans paragraphs, or one whose paragraph resident input is not ready
-    /// for goes through them instead and records nothing for the relayout.
+    /// types it over `[start, end)`, or deletes `[start, end)` without it. The
+    /// document changes exactly as through [`Self::insert_text`],
+    /// [`Self::replace_range`] or [`Self::delete_range`] without an author,
+    /// and the receipt is theirs. An empty text, an edit that spans
+    /// paragraphs, or one whose paragraph resident input is not ready for goes
+    /// through them instead and records nothing for the relayout.
     pub fn edit_text_resident(
         &self,
         story: &str,
@@ -1708,6 +1812,38 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .edit_text_resident(story, start_para, start_offset, end_para, end_offset, text)
+            .map_err(JsValue::from)
+    }
+
+    /// Internal: the worker's input-method typing path, not for hosts.
+    /// [`Self::edit_text_resident`] of `text` typed at the cursor with the
+    /// cursor formatting `delta_json` (a [`Self::format_range`] delta), as
+    /// one edit that leaves what typing it and then formatting it with the
+    /// delta would. `undefined`, changing nothing, where it cannot go so (an
+    /// empty text, a delta that sets nothing or is refused, an edit that
+    /// spans paragraphs or whose paragraph resident input is not ready): the
+    /// caller then types and formats it as two edits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit_text_resident_marked(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        text: &str,
+        delta_json: &str,
+    ) -> Result<Option<String>, JsValue> {
+        self.core
+            .edit_text_resident_marked(
+                story,
+                start_para,
+                start_offset,
+                end_para,
+                end_offset,
+                text,
+                delta_json,
+            )
             .map_err(JsValue::from)
     }
 
@@ -2785,6 +2921,18 @@ impl EditSession {
         self.core.story_segments(story).map_err(JsValue::from)
     }
 
+    /// @internal
+    pub fn paragraph_segments(&self, story: &str, para_id: &str) -> Result<String, JsValue> {
+        self.core
+            .paragraph_segments(story, para_id)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn work_counts(&self) -> String {
+        self.core.work_counts()
+    }
+
     /// `story_segments` split after each pilcrow into units, as one hex digest
     /// per unit: `["digest", …]`. Equal digests mean equal segments.
     pub fn story_segment_unit_digests(&self, story: &str) -> Result<String, JsValue> {
@@ -2947,7 +3095,16 @@ impl EditSession {
     /// whose session keys the caller resolves to the model paragraphs it marks
     /// with their ordinals.
     pub fn paragraph_save_plan(&self) -> Result<String, JsValue> {
-        self.core.paragraph_save_plan().map_err(JsValue::from)
+        self.core
+            .paragraph_save_plan_with_local_provenance(false)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn paragraph_save_plan_with_local_provenance(&self) -> Result<String, JsValue> {
+        self.core
+            .paragraph_save_plan_with_local_provenance(true)
+            .map_err(JsValue::from)
     }
 
     /// Reconciles and publishes the `[owner, paraId]` pairs a save captured,
@@ -2981,20 +3138,20 @@ impl EditSession {
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_structured_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
 /// [`export_docx_structured_json`] rendered as Markdown.
 #[wasm_bindgen]
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(js_err)
+    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::list_content_controls_json`]. No session is created.
 #[wasm_bindgen]
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(js_err)
+    crate::session::free::list_docx_content_controls_json(bytes, options).map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes that match `query` exactly.
@@ -3004,14 +3161,15 @@ pub fn find_docx_content_controls_json(
     query: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::find_docx_content_controls_json(bytes, query, options).map_err(js_err)
+    crate::session::free::find_docx_content_controls_json(bytes, query, options)
+        .map_err(JsValue::from)
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
 /// `options` is `{"maxBytes"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
@@ -3021,7 +3179,8 @@ pub fn render_docx_markdown_with_pages_json(
     content: &str,
     options: &str,
 ) -> Result<String, JsValue> {
-    crate::session::free::render_docx_markdown_with_pages_json(content, options).map_err(js_err)
+    crate::session::free::render_docx_markdown_with_pages_json(content, options)
+        .map_err(JsValue::from)
 }
 
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `undefined` when
@@ -4392,8 +4551,8 @@ mod tests {
                     .display_range_rects_region_json("body", "", 1.0, 9.0)
                     .unwrap(),
             ));
-            record(parse(session.outline_glyph_json(0, 36).unwrap()));
-            record(parse(session.outline_glyph_json(1, 36).unwrap()));
+            record(parse(session.outline_glyph_json(0, 36, None).unwrap()));
+            record(parse(session.outline_glyph_json(1, 36, None).unwrap()));
             let pages = parse(
                 session
                     .export_structured_with_pages_json(
@@ -4424,7 +4583,7 @@ mod tests {
                     .unwrap(),
             );
             record(private["content"]["layout"]["fragments"].clone());
-            record(parse(session.outline_glyph_json(0, 36).unwrap()));
+            record(parse(session.outline_glyph_json(0, 36, None).unwrap()));
             session.set_display_window(0, 0);
             session
                 .layout_document_with_regions_retained_json(&request)
@@ -4449,7 +4608,7 @@ mod tests {
             b.layout_document_with_regions_retained_json(&b_request)
                 .unwrap();
             b.build_display_list_frame("{}", 0.0).unwrap();
-            b.outline_glyph_json(1, 36).unwrap();
+            b.outline_glyph_json(1, 36, None).unwrap();
         };
         b_round();
         assert_eq!(drive(&open(83.0), [LIBERATION, CARLITO], &b_round), a_alone);
@@ -5714,7 +5873,11 @@ mod tests {
     /// A session holding two body paragraphs and a header story whose body is
     /// laid out and shown, so resident input is ready for it.
     fn shown_text_session(client_id: f64) -> EditSession {
-        let session = EditSession::new(client_id).unwrap();
+        show_text(EditSession::new(client_id).unwrap())
+    }
+
+    /// `session` with two body paragraphs and a header laid out and shown.
+    fn show_text(session: EditSession) -> EditSession {
         let doc = session.core.engine.doc();
         doc.create_story("body", "Alpha beta", "Normal", "left")
             .unwrap();
@@ -5790,6 +5953,245 @@ mod tests {
                 .unwrap(),
             generic
                 .insert_text("hf:rId1", header, 1, "y", None, None)
+                .unwrap()
+        );
+        assert!(resident.core.resident_text_edit.borrow().is_none());
+        for story in ["body", "hf:rId1"] {
+            assert_eq!(
+                resident.core.engine.doc().story_segments(story).unwrap(),
+                generic.core.engine.doc().story_segments(story).unwrap(),
+                "{story}"
+            );
+        }
+    }
+
+    /// Types `text` over `start..end` of `para` in `story` as the worker did
+    /// before: typing it, then formatting the typed range with `delta`.
+    #[allow(clippy::too_many_arguments)]
+    fn type_then_format(
+        session: &EditSession,
+        story: &str,
+        para: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        delta: &str,
+    ) -> String {
+        let receipt = if start == end {
+            session.insert_text(story, para, start, text, None, None)
+        } else {
+            session.replace_range(story, para, start, para, end, text, None, None)
+        }
+        .unwrap();
+        let range = &envelope(&receipt)["range"];
+        let loc = |end: &str| {
+            (
+                range[end]["paraId"].as_str().unwrap().to_owned(),
+                range[end]["offset"].as_u64().unwrap() as u32,
+            )
+        };
+        let ((from_para, from), (to_para, to)) = (loc("start"), loc("end"));
+        session
+            .format_range(story, &from_para, from, &to_para, to, delta, None, None)
+            .unwrap();
+        receipt
+    }
+
+    #[test]
+    fn typing_with_caret_marks_edits_resident_text_as_typing_then_formatting_does() {
+        let resident = shown_text_session(81.0);
+        let generic = shown_text_session(81.0);
+        let paragraphs = resident.core.engine.doc().paragraphs("body").unwrap();
+        let (first, second) = (&paragraphs[0].para_id, &paragraphs[1].para_id);
+        let header = &resident.core.engine.doc().paragraphs("hf:rId1").unwrap()[0].para_id;
+        for session in [&resident, &generic] {
+            session
+                .format_range("body", first, 3, first, 5, r#"{"bold":true}"#, None, None)
+                .unwrap();
+        }
+        // A first key that changes the formatting, keys that already carry it,
+        // composition steps over the step before, and typing over bold text.
+        for (start, end, text, delta) in [
+            (1, 1, "x", r#"{"bold":true}"#),
+            (2, 2, "y", r#"{"bold":true}"#),
+            (3, 3, "\u{3131}", r#"{"bold":true,"italic":true}"#),
+            (3, 4, "\u{AC00}", r#"{"bold":true,"italic":true}"#),
+            (3, 4, "\u{AC01}", r#"{"bold":true,"italic":true}"#),
+            (0, 0, "a", r#"{"fontSize":14,"color":{"rgb":"FF0000"}}"#),
+            (5, 7, "Q", r#"{"bold":false}"#),
+            (6, 6, "q", r#"{"bold":null,"underline":{"style":"double"}}"#),
+            (
+                1,
+                1,
+                "l",
+                r#"{"language":{"lang":"de-DE","eastAsia":null}}"#,
+            ),
+        ] {
+            let typed = resident
+                .edit_text_resident_marked("body", first, start, first, end, text, delta)
+                .unwrap();
+            assert_eq!(
+                typed.as_deref(),
+                Some(type_then_format(&generic, "body", first, start, end, text, delta).as_str()),
+                "{start}..{end} {delta}"
+            );
+            assert!(resident.core.resident_text_edit.borrow().is_some());
+            assert_eq!(
+                resident.core.engine.doc().story_segments("body").unwrap(),
+                generic.core.engine.doc().story_segments("body").unwrap(),
+                "{start}..{end} {delta}"
+            );
+        }
+        let segments = resident.core.engine.doc().story_segments("body").unwrap();
+        let attributes = |piece: &str| {
+            segments
+                .iter()
+                .find(|segment| matches!(&segment.content, crate::SegmentContent::Text(text) if text.contains(piece)))
+                .map(|segment| segment.attributes.clone())
+                .unwrap()
+        };
+        assert_eq!(attributes("x").get("bold"), Some(&yrs::Any::Bool(true)));
+        assert_eq!(
+            attributes("\u{AC01}").get("italic"),
+            Some(&yrs::Any::Bool(true))
+        );
+        // Where it cannot be one resident edit it changes nothing: a story
+        // without resident input, a range across paragraphs, a delta that sets
+        // nothing or that formatting refuses, empty text.
+        let before = resident.core.engine.doc().story_segments("body").unwrap();
+        for (story, start_para, start, end_para, end, text, delta) in [
+            ("hf:rId1", header, 1, header, 1, "y", r#"{"bold":true}"#),
+            ("body", first, 2, second, 1, "w", r#"{"bold":true}"#),
+            ("body", first, 1, first, 1, "w", r#"{}"#),
+            (
+                "body",
+                first,
+                1,
+                first,
+                1,
+                "w",
+                r#"{"other":{"hyperlink":"x"}}"#,
+            ),
+            ("body", first, 1, first, 1, "", r#"{"bold":true}"#),
+        ] {
+            assert_eq!(
+                resident
+                    .edit_text_resident_marked(story, start_para, start, end_para, end, text, delta)
+                    .unwrap(),
+                None,
+                "{story} {start}..{end} {delta}"
+            );
+        }
+        assert_eq!(
+            resident.core.engine.doc().story_segments("body").unwrap(),
+            before
+        );
+        assert_eq!(
+            resident
+                .core
+                .engine
+                .doc()
+                .story_segments("hf:rId1")
+                .unwrap(),
+            generic.core.engine.doc().story_segments("hf:rId1").unwrap()
+        );
+    }
+
+    #[test]
+    fn undoing_a_key_typed_with_caret_marks_removes_it_as_typing_then_formatting_does() {
+        // Undo grouping reads the host clock, which only wasm provides.
+        let deterministic = || {
+            show_text(EditSession {
+                core: EditSessionCore::new(82, crate::session::Host::deterministic()),
+                update_observer: None,
+            })
+        };
+        let (resident, generic) = (deterministic(), deterministic());
+        let first = &resident.core.engine.doc().paragraphs("body").unwrap()[0].para_id;
+        let original = resident.core.engine.doc().story_segments("body").unwrap();
+        for session in [&resident, &generic] {
+            session.track_undo();
+        }
+        resident
+            .edit_text_resident_marked("body", first, 2, first, 2, "x", r#"{"bold":true}"#)
+            .unwrap()
+            .unwrap();
+        type_then_format(&generic, "body", first, 2, 2, "x", r#"{"bold":true}"#);
+        for session in [&resident, &generic] {
+            assert!(session.undo());
+            assert_eq!(
+                session.core.engine.doc().story_segments("body").unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn typing_over_plain_text_edits_resident_text_as_replace_range_does() {
+        let resident = shown_text_session(80.0);
+        let generic = shown_text_session(80.0);
+        let paragraphs = resident.core.engine.doc().paragraphs("body").unwrap();
+        let (first, second) = (&paragraphs[0].para_id, &paragraphs[1].para_id);
+        let header = &resident.core.engine.doc().paragraphs("hf:rId1").unwrap()[0].para_id;
+        for session in [&resident, &generic] {
+            session
+                .format_range("body", first, 1, first, 3, r#"{"bold":true}"#, None, None)
+                .unwrap();
+        }
+        // The first replaced unit is bold and the one before it is not, so the
+        // typed text keeps the replaced formatting rather than inheriting.
+        for (start, end, text) in [(1, 3, "xyz"), (0, 2, "Q")] {
+            assert_eq!(
+                resident
+                    .edit_text_resident("body", first, start, first, end, Some(text.to_owned()))
+                    .unwrap(),
+                generic
+                    .replace_range("body", first, start, first, end, text, None, None)
+                    .unwrap(),
+                "{start}..{end}"
+            );
+            assert!(resident.core.resident_text_edit.borrow().is_some());
+        }
+        // A range from inside a surrogate pair types over the whole pair, as
+        // replace_range does.
+        for (at, start, end, text) in [(2, 2, 4, "v"), (3, 4, 6, "w")] {
+            resident
+                .edit_text_resident("body", first, at, first, at, Some("\u{1F600}".to_owned()))
+                .unwrap();
+            generic
+                .insert_text("body", first, at, "\u{1F600}", None, None)
+                .unwrap();
+            assert_eq!(
+                resident
+                    .edit_text_resident("body", first, start, first, end, Some(text.to_owned()))
+                    .unwrap(),
+                generic
+                    .replace_range("body", first, start, first, end, text, None, None)
+                    .unwrap(),
+                "{start}..{end}"
+            );
+            assert!(resident.core.resident_text_edit.borrow().is_some());
+        }
+        let segments = resident.core.engine.doc().story_segments("body").unwrap();
+        assert!(segments.iter().any(|segment| {
+            matches!(&segment.content, crate::SegmentContent::Text(text) if text.contains("yvw"))
+                && segment.attributes.get("bold") == Some(&yrs::Any::Bool(true))
+        }));
+        assert_eq!(
+            resident
+                .edit_text_resident("body", first, 2, second, 1, Some("w".to_owned()))
+                .unwrap(),
+            generic
+                .replace_range("body", first, 2, second, 1, "w", None, None)
+                .unwrap()
+        );
+        assert!(resident.core.resident_text_edit.borrow().is_none());
+        assert_eq!(
+            resident
+                .edit_text_resident("hf:rId1", header, 1, header, 3, Some("y".to_owned()))
+                .unwrap(),
+            generic
+                .replace_range("hf:rId1", header, 1, header, 3, "y", None, None)
                 .unwrap()
         );
         assert!(resident.core.resident_text_edit.borrow().is_none());

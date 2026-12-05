@@ -78,7 +78,7 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
   const { run, loading, error, reportError } = useSessionWorkbook(props, commands.store, focus);
   const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, props.defaultFonts,
     () => { if (run?.current) run.schedule(); },
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, props.remoteFonts);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, props.remoteFonts, props.loadFontFace);
   const latest = useRef({ run, props, zoom, selectedChart, loading, t, reportError });
   latest.current = { run, props, zoom, selectedChart, loading, t, reportError };
   const pendingSave = useRef<{ run: ViewerSession; promise: Promise<XlsxCommandResult> } | null>(null);
@@ -119,7 +119,7 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
       canvas.style.width = `${request.width}px`;
       canvas.style.height = `${request.height}px`;
       canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
-        () => paintDisplayList(context, frame.displayList, request.dpr * request.zoom)) ? 'settled' : 'pending';
+        (list) => paintDisplayList(context, list, request.dpr * request.zoom)) ? 'settled' : 'pending';
     },
   }), []);
 

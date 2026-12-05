@@ -13,7 +13,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
-use yrs::{ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
+use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
     ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
@@ -26,10 +26,10 @@ use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
 use crate::ops::text::{OverlayRun, RichRun, validate_text};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
-use crate::seed::{Restoration, SourceMetadata};
+use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
 use crate::target::{
-    EditTextView, ParagraphTarget, SearchScope, Selection, StoryView, TextRange, TextTarget, Views,
-    comment_spans, field_result_blocks,
+    EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView, TextRange,
+    TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
@@ -1041,6 +1041,7 @@ struct Staged {
     executed: Vec<Option<Executed>>,
     changed_stories: Vec<String>,
     update: Vec<u8>,
+    tracks_text_provenance: bool,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -1777,6 +1778,28 @@ fn bookmarks_balanced<'a>(
     open == closed
 }
 
+fn unlinked_toc_entry_ids<T: ReadTxn>(openers: &[ParagraphView], txn: &T) -> BTreeSet<String> {
+    let mut entries = BTreeSet::new();
+    for (kind, field) in openers.iter().flat_map(|paragraph| &paragraph.embeds) {
+        let Some(field) = field.as_ref().filter(|_| kind == "field") else {
+            continue;
+        };
+        if crate::map_string(field, txn, "spanningFieldProjection").as_deref()
+            != Some("unlinkedToc")
+        {
+            continue;
+        }
+        let Some(Out::Any(Any::Array(blocks))) = field.get(txn, "fieldSpanBlocks") else {
+            continue;
+        };
+        entries.extend(blocks.iter().filter_map(|block| match block {
+            Any::String(id) => Some(id.to_string()),
+            _ => None,
+        }));
+    }
+    entries
+}
+
 fn plan_delete_paragraphs<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1846,6 +1869,7 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             &requested,
         ));
     }
+    let mut toc_entries = None;
     for (offset, paragraph) in span.iter().enumerate() {
         if offset > 0 && paragraph.node_start > paragraph.start {
             return Err(unsupported(
@@ -1853,11 +1877,25 @@ fn plan_delete_paragraphs<T: ReadTxn>(
                 &requested,
             ));
         }
-        if let Some((kind, _)) = paragraph
-            .embeds
-            .iter()
-            .find(|(kind, _)| !matches!(kind.as_str(), "break" | "image"))
-        {
+        if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
+            if matches!(kind.as_str(), "break" | "image") {
+                return false;
+            }
+            let local_page_reference = kind == "field"
+                && paragraph.embeds.len() == 1
+                && field.as_ref().is_some_and(|field| {
+                    crate::map_string(field, views.txn(), "fieldType").as_deref() == Some("PAGEREF")
+                        && toc_entries
+                            .get_or_insert_with(|| {
+                                unlinked_toc_entry_ids(&story.paragraphs[..first], views.txn())
+                            })
+                            .contains(&paragraph.para_id)
+                        && crate::map_string(field, views.txn(), "fieldData")
+                            .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+                            .is_some_and(|data| is_closed_pageref(&data))
+                });
+            !local_page_reference
+        }) {
             return Err(unsupported(
                 format!("deleting the span would destroy a {kind:?} embed"),
                 &requested,
@@ -3212,6 +3250,7 @@ fn execute_direct(
                         Position::new(story, *at),
                         &runs,
                         FormatPolicy::Inherit,
+                        None,
                         |_| {},
                     )
                     .map_err(fail)?;
@@ -3629,6 +3668,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let valued = {
+            let _watch = (!staged.tracks_text_provenance)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = match history_mode {
                 EditHistory::Separate => self.yrs_doc().transact_mut_with(self.client_id),
                 EditHistory::None => self.yrs_doc().transact_mut_with(HOST_ORIGIN),
@@ -3642,6 +3684,9 @@ impl EditingDoc {
             let valued = valued_embeds(&txn, &plan.steps)?;
             txn.apply_update(adoption)
                 .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            if staged.tracks_text_provenance {
+                self.adopt_staged_provenance(&staged.stage);
+            }
             valued
         };
         history.add_undo_barrier();
@@ -3667,6 +3712,9 @@ impl EditingDoc {
         }
         history.add_undo_barrier();
         let (changed_stories, receipts) = {
+            let _watch = (plan.source != EditSource::Agent)
+                .then(|| self.watch_provenance(crate::provenance::WatchKind::All))
+                .flatten();
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.epoch.load(Ordering::Relaxed) != plan.epoch
                 || self.version_nonce.load(Ordering::Relaxed) != plan.nonce
@@ -3699,6 +3747,16 @@ impl EditingDoc {
     /// rehearses the resulting update against the base.
     fn stage(&self, plan: &Plan, base: Base) -> EditResult<Result<Staged, EditRefusal>> {
         let stage = self.fork(&base.update)?;
+        let tracks_text_provenance = plan.source == EditSource::Agent
+            && plan.steps.iter().all(|step| {
+                matches!(
+                    step.effect,
+                    None | Some(
+                        Effect::Insert { .. } | Effect::Replace { .. } | Effect::Delete { .. }
+                    )
+                )
+            })
+            && self.stage_text_provenance(&stage);
         let executed = execute(&stage, &plan.steps)?;
         if let Some(failure) = executed
             .iter()
@@ -3724,6 +3782,7 @@ impl EditingDoc {
             executed,
             changed_stories,
             update,
+            tracks_text_provenance,
         }))
     }
 
@@ -3785,6 +3844,7 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         history.add_undo_barrier();
         {
+            let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
             let mut txn = self.yrs_doc().transact_mut_with(HOST_ORIGIN);
             if self.version_nonce.load(Ordering::Relaxed) != nonce
                 || self.epoch.load(Ordering::Relaxed) != epoch

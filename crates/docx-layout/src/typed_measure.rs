@@ -8,8 +8,8 @@
 
 use ooxml_text::measure::{
     AttrsIn, BlockIn, CompatIn, DefaultsIn, FloatSegmentIn, FloatZoneIn, FontChains, IndentIn,
-    MeasureRequest, RotationBoundsIn, RunFontSlotsIn, RunIn, RunLanguageSlotsIn, SpacingIn,
-    TabStopIn,
+    InlineListMarker, MeasureRequest, RotationBoundsIn, RunFontSlotsIn, RunIn, RunLanguageSlotsIn,
+    SpacingIn, TabStopIn,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -163,7 +163,7 @@ fn finite(value: f64) -> Option<f32> {
     value.is_finite().then_some(value as f32)
 }
 
-fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
+pub(crate) fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
     DefaultsIn::deserialize(defaults).ok()
 }
 
@@ -201,7 +201,7 @@ fn zone_in(zone: &FloatingZone) -> Option<FloatZoneIn> {
     })
 }
 
-fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
+pub(crate) fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
     Some(AttrsIn {
         justification_mode: attrs.justification_mode.clone(),
         alignment: attrs.alignment.clone(),
@@ -271,6 +271,11 @@ fn run_in(run: &Run) -> Option<RunIn> {
         }
         Run::Unsupported => Some(bare_run("unsupported")),
     }
+}
+
+/// A text run of formatting `fmt` as measurement reads it.
+pub(crate) fn measured_text_run(fmt: &RunFormatting) -> RunIn {
+    formatted_run("text", fmt)
 }
 
 fn formatted_run(kind: &str, fmt: &RunFormatting) -> RunIn {
@@ -344,6 +349,7 @@ fn bare_run(kind: &str) -> RunIn {
         wrap_type: None,
         display_mode: None,
         position: None,
+        baseline_depth: None,
     }
 }
 
@@ -357,6 +363,7 @@ fn image_run(image: &ImageRun) -> Option<RunIn> {
     out.wrap_type = image.wrap_type.clone();
     out.display_mode = image.display_mode.clone();
     out.position = image.position.as_ref().map(|_| serde::de::IgnoredAny);
+    out.baseline_depth = image.baseline_depth.and_then(finite);
     Some(out)
 }
 
@@ -433,6 +440,11 @@ fn row_from_out(row: ooxml_text::TypesetRowOut) -> TypesetRow {
         }),
         float_skip_before: row.float_skip_before.map(normalize_output),
         marker_tab_offset: row.marker_tab_offset.map(normalize_output),
+        inline_list_marker: row.inline_list_marker.map(|marker| InlineListMarker {
+            width: normalize_output(marker.width),
+            advance: normalize_output(marker.advance),
+            shape: marker.shape,
+        }),
         run_advances: row.run_advances.map(|advances| {
             advances
                 .into_iter()

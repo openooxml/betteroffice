@@ -33,6 +33,7 @@ mod resolution;
 #[cfg(any(target_arch = "wasm32", test))]
 mod rust_zstd;
 pub mod slices;
+mod substitution;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasm;
 mod woff2t;
@@ -50,6 +51,7 @@ pub use embedded::embedded_font_definitions;
 pub use manager::*;
 #[cfg(feature = "manager")]
 pub use resolution::*;
+pub use substitution::{FontNeed, FontPolicy, FontSubstitution, SubstitutionReason};
 
 pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 

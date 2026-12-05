@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { GLIBC_FLOOR } from './glibc-floor.mjs';
 import {
   NATIVE_PACKAGES,
   NATIVE_FORMATS,
@@ -134,7 +135,7 @@ describe('native package registry', () => {
       fetchImpl: async (url: string, options: RequestInit) => {
         const name = packageName(url);
         requested.push(name);
-        expect(options.headers).toEqual({ Accept: 'application/vnd.npm.install-v1+json' });
+        expect(options.headers).toMatchObject({ Accept: 'application/vnd.npm.install-v1+json' });
         expect(options.signal).toBeInstanceOf(AbortSignal);
         return name === '@betteroffice/pptx-native' || !roots.some((root) => root.name === name)
           ? Response.json({ versions: {} })
@@ -181,16 +182,40 @@ describe('native package registry', () => {
     expect(requested.sort()).toEqual(packages.map(({ name }) => name).sort());
   });
 
-  test('registry errors stop release detection', async () => {
+  test.each(['HTTP 503', 'timeout'])('retries a transient registry %s', async (failure) => {
+    const target = '@betteroffice/docx-native';
+    let attempts = 0;
+    const pending = await pendingPublishNames({
+      fetchImpl: async (url: string) => {
+        const name = packageName(url);
+        if (name !== target) return published(name);
+        if (++attempts === 1) {
+          if (failure === 'timeout') throw new DOMException('registry timed out', 'TimeoutError');
+          return new Response('unavailable', { status: 503, headers: { 'Retry-After': '0' } });
+        }
+        return Response.json({ versions: {} });
+      }
+    });
+    expect(pending).toEqual(['docx']);
+    expect(attempts).toBe(2);
+  });
+
+  test('persistent registry errors stop release detection after five attempts', async () => {
     for (const failed of ['@betteroffice/docx-native', '@betteroffice/docx-native-linux-x64-gnu']) {
+      let attempts = 0;
       await expect(
         pendingPublishNames({
           fetchImpl: async (url: string) => {
             const name = packageName(url);
-            return name === failed ? new Response('unavailable', { status: 503 }) : published(name);
+            if (name !== failed) return published(name);
+            attempts += 1;
+            return new Response('unavailable', { status: 503, headers: { 'Retry-After': '0' } });
           }
         })
-      ).rejects.toThrow(`npm answered 503 for ${failed}`);
+      ).rejects.toThrow(
+        `cannot read npm for ${failed}: https://registry.npmjs.org/${encodeURIComponent(failed)} returned 503`
+      );
+      expect(attempts).toBe(5);
     }
   });
 });
@@ -211,6 +236,9 @@ describe('native version synchronization', () => {
 
 describe('native package release wiring', () => {
   const release = Bun.YAML.parse(readFileSync(releaseWorkflow, 'utf8')) as any;
+  const dispatchStep = release.jobs['native-npm'].steps.find(
+    (step: any) => step.name === 'Dispatch a publish per format, then wait for each'
+  );
   const publish = Bun.YAML.parse(readFileSync(publishWorkflow, 'utf8')) as any;
   const dist = Bun.YAML.parse(readFileSync(distWorkflow, 'utf8')) as any;
   const ci = Bun.YAML.parse(
@@ -219,14 +247,74 @@ describe('native package release wiring', () => {
   const packages = Bun.YAML.parse(
     readFileSync(new URL('../.github/workflows/native-packages.yml', import.meta.url), 'utf8')
   ) as any;
+  const sha = '9b3f0c1d2e4a5b6c7d8e9f0a1b2c3d4e5f607182';
+  const runIds = NATIVE_FORMATS.map((_, index) => 4200 + index);
+  const pendingCall = 'pending ["--pending"]';
+  const post = (name: string) =>
+    `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-native.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${sha} -F inputs[dry_run]=false --jq .workflow_run_id`;
+  const watchRun = (id: number) => `run watch ${id} --exit-status`;
+
+  function dispatch({
+    publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0, dispatchStatus
+  }: { publish?: string; pending?: string; pendingStatus?: number; failCheckAt?: number; dispatchStatus?: number } = {}) {
+    const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
+    try {
+      const log = join(directory, 'gh.log');
+      writeFileSync(log, '');
+      writeFileSync(
+        join(directory, 'gh'),
+        [
+          '#!/bin/sh',
+          `echo "$@" >> "${log}"`,
+          'case "$*" in',
+          ...NATIVE_FORMATS.map((name, index) => {
+            const response = index === 1 && dispatchStatus !== undefined ? `exit ${dispatchStatus}` : `echo ${runIds[index]}`;
+            return `  *"inputs[binding]=${name}"*) ${response} ;;`;
+          }),
+          'esac'
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1" = 125m ] || exit 2\nshift\nexec "$@"\n', { mode: 0o755 });
+      const check = join(directory, 'check-publisher-files.sh');
+      writeFileSync(check, [
+        `echo check-publisher-files >> "${log}"`,
+        `[ "$(grep -c '^check-publisher-files$' "${log}")" -ne ${failCheckAt} ]`
+      ].join('\n'));
+      const bindings = join(directory, 'native-bindings.mjs');
+      writeFileSync(bindings, [
+        "import { appendFileSync } from 'node:fs';",
+        `appendFileSync(${JSON.stringify(log)}, 'pending ' + JSON.stringify(process.argv.slice(2)) + '\\n');`,
+        `console.log(${JSON.stringify(pending)});`,
+        `process.exitCode = ${pendingStatus};`
+      ].join('\n'));
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', dispatchStep.run], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          GH_REPO: 'openooxml/betteroffice',
+          PUBLISH: publish,
+          SHA: sha,
+          GITHUB_SERVER_URL: 'https://github.com',
+          CHECK_PUBLISHER_FILES: check,
+          NATIVE_BINDINGS: bindings
+        }
+      });
+      return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
 
   test('keeps native publishing outside the main release job', () => {
     const job = structuredClone(release.jobs.release);
     const npmCheck = job.steps.find((step: any) => step.name === 'Check npm publish targets');
-    expect(npmCheck.env).toEqual({ RELEASE_SKIP_NATIVE: '${{ vars.RELEASE_SKIP_NATIVE }}' });
+    expect(npmCheck.env).toEqual({ RELEASE_SKIP_NATIVE: '${{ needs.plan.outputs.skip_native }}' });
     delete npmCheck.env;
-    expect(job['timeout-minutes']).toBe(90);
-    expect(JSON.stringify(job)).not.toContain('native');
+    expect(job['timeout-minutes']).toBe(180);
+    expect(job.steps.some((step: any) => step.run?.includes('publish-native.yml'))).toBe(false);
     expect(JSON.stringify(job)).not.toContain('withhold');
     expect(JSON.stringify(job)).not.toContain('RELEASE_SKIP_NATIVE');
     const steps = job.steps.map((step: any) => step.name);
@@ -238,56 +326,142 @@ describe('native package release wiring', () => {
     );
   });
 
+  test('release gates publishing on the native build matrix for this commit', () => {
+    const job = release.jobs['native-build'];
+    expect(job.needs).toBe('plan');
+    expect(job.if).toBe(
+      "needs.plan.outputs.publishing == 'true' && needs.plan.outputs.native != '[]' && needs.plan.outputs.skip_native != 'true'"
+    );
+    expect(job.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { binding: '${{ fromJSON(needs.plan.outputs.native) }}' }
+    });
+    expect(job.uses).toBe('./.github/workflows/native-dist.yml');
+    expect(job.with).toEqual({ binding: '${{ matrix.binding }}', sha: '${{ github.sha }}' });
+    expect(job.permissions).toEqual({ contents: 'read' });
+    expect(job['continue-on-error']).toBeUndefined();
+  });
+
+  test('release retries the whole native build matrix once after failure or cancellation', () => {
+    const job = release.jobs['native-build'];
+    const retry = release.jobs['native-build-retry'];
+    expect(retry.needs).toEqual(['plan', 'native-build']);
+    expect(retry.if).toBe("${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}");
+    for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
+      expect(retry[key]).toEqual(job[key]);
+    }
+    expect(retry['continue-on-error']).toBeUndefined();
+  });
+
   test('publishes held packages after the release and native publishing', () => {
     const job = release.jobs['held-npm'];
-    expect(job.needs).toEqual(['release', 'native-npm']);
+    expect(job.needs).toEqual(['plan', 'release', 'native-npm']);
     expect(job.permissions['id-token']).toBe('write');
-    expect(job.if).toContain("&& (needs.native-npm.result == 'success' || needs.native-npm.result == 'skipped')");
+    expect(job.if).toContain("(needs.native-npm.result == 'skipped' && needs.plan.outputs.skip_native == 'true')");
   });
 
-  test('release dispatches and waits for the dedicated publisher', () => {
+  test('release dispatches and waits for the dedicated publisher after the native gate passes', () => {
     const job = release.jobs['native-npm'];
-    expect(job.needs).toBe('release');
-    expect(job.if).toBe(
-      "needs.release.result == 'success' && needs.release.outputs.publishing == 'true' && vars.RELEASE_SKIP_NATIVE != 'true'"
-    );
+    expect(job.needs).toEqual(['plan', 'release', 'native-build', 'native-build-retry']);
+    expect(job.if).toBe([
+      "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
+      "needs.plan.outputs.skip_native != 'true' &&",
+      "(needs.native-build.result == 'success' ||",
+      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
+    ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(75);
+    expect(job['timeout-minutes']).toBe(135);
     expect(job.permissions).toEqual({ contents: 'read', actions: 'write' });
-    expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
-    const step = job.steps[1];
+    const step = dispatchStep;
     expect(step.env.SHA).toBe('${{ github.sha }}');
-    expect(step.run).toStartWith('set -euo pipefail\n');
-    expect(step.run).toContain('pending=$(node scripts/native-bindings.mjs --pending)');
-    expect(step.run).toContain('publish-native.yml/dispatches');
-    expect(step.run).toContain('X-GitHub-Api-Version: 2026-03-10');
-    expect(step.run).toContain('-f ref=main');
-    expect(step.run).toContain('inputs[binding]=$binding');
-    expect(step.run).toContain('inputs[sha]=$SHA');
-    expect(step.run).toContain('inputs[dry_run]=false');
-    expect(step.run).toContain("--jq '.workflow_run_id'");
-    expect(step.run).toContain('gh run watch "$run" --exit-status');
-    expect(step.run).toContain('@betteroffice/$binding-native');
-    expect(step.run).toContain('exit $status');
+    expect(step.env.PUBLISH).toBe('${{ needs.release.outputs.native }}');
+    expect(release.jobs.release.outputs.native).toBe('${{ needs.plan.outputs.native }}');
+    const watch = Number(step.run.match(/dispatch-publishers\.sh publish-native\.yml (\d+)/)?.[1]);
+    const build = Math.max(
+      ...dist.jobs.bindings.strategy.matrix.platform.map((platform: any) => platform.timeout ?? 45)
+    );
+    expect(dist.jobs.bindings['timeout-minutes']).toBe('${{ matrix.platform.timeout || 45 }}');
+    expect(watch).toBe(125);
+    const smoke = Math.max(
+      dist.jobs['musl-smoke']['timeout-minutes'],
+      dist.jobs['windows-arm64-smoke']['timeout-minutes']
+    );
+    expect(watch).toBeGreaterThanOrEqual(build + smoke + publish.jobs.publish['timeout-minutes'] + 20);
+    expect(job['timeout-minutes']).toBeGreaterThanOrEqual(watch + 10);
   });
 
-  test('a failed registry lookup fails before dispatch', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
-    try {
-      writeFileSync(join(directory, 'node'), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
-      writeFileSync(join(directory, 'gh'), '#!/bin/sh\necho unexpected-dispatch\nexit 99\n', {
-        mode: 0o755
-      });
-      const step = release.jobs['native-npm'].steps[1];
-      const result = spawnSync('bash', ['-c', step.run], {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${directory}:${process.env.PATH}` }
-      });
-      expect(result.status).toBe(42);
-      expect(result.stdout).not.toContain('unexpected-dispatch');
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
+  test('checks publisher files before each native dispatch and watches every run', () => {
+    const result = dispatch();
+    expect(result.status, result.stderr).toBe(0);
+    const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
+    expect(result.log.slice(0, calls.length)).toEqual(calls);
+    expect(result.log.slice(calls.length).sort()).toEqual(runIds.map(watchRun));
+  });
+
+  test('a native version published since the plan is not dispatched again', () => {
+    const result = dispatch({ pending: JSON.stringify(NATIVE_FORMATS.slice(1)) });
+    expect(result.status, result.stderr).toBe(0);
+    const calls = [pendingCall, ...NATIVE_FORMATS.slice(1).flatMap((name) => ['check-publisher-files', post(name)])];
+    expect(result.log.slice(0, calls.length)).toEqual(calls);
+    expect(result.log).not.toContain(post(NATIVE_FORMATS[0]!));
+  });
+
+  test('a binding the gate did not build is never dispatched', () => {
+    const result = dispatch({ publish: JSON.stringify(NATIVE_FORMATS.slice(0, 1)), pending: JSON.stringify(NATIVE_FORMATS) });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log.filter((line) => line.startsWith('api --method POST'))).toEqual([post(NATIVE_FORMATS[0]!)]);
+  });
+
+  test('an empty publish list runs no check and dispatches nothing', () => {
+    const result = dispatch({ publish: '[]' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log).toEqual([]);
+  });
+
+  test('an empty fresh pending list runs no check and dispatches nothing', () => {
+    const result = dispatch({ pending: '[]' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log).toEqual([pendingCall]);
+  });
+
+  test('a failed pending lookup fails before checking publisher files or dispatching', () => {
+    const result = dispatch({ pendingStatus: 2 });
+    expect(result.status).toBe(2);
+    expect(result.log).toEqual([pendingCall]);
+  });
+
+  test('a failed publisher file check for the first native binding dispatches and watches nothing', () => {
+    const result = dispatch({ failCheckAt: 1 });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(`::error::Dispatching the publish of @betteroffice/${NATIVE_FORMATS[0]}-native failed.`);
+    expect(result.log).toEqual([pendingCall, 'check-publisher-files']);
+  });
+
+  test('a failed publisher file check stops native dispatches and still watches the first run', () => {
+    const result = dispatch({ failCheckAt: 2 });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(`::error::Dispatching the publish of @betteroffice/${NATIVE_FORMATS[1]}-native failed.`);
+    expect(result.log).toEqual([
+      pendingCall, 'check-publisher-files', post(NATIVE_FORMATS[0]!), 'check-publisher-files', watchRun(runIds[0]!)
+    ]);
+  });
+
+  test.each([['returns an error', 1], ['returns an empty run ID', 0]] as const)(
+    'other native runs dispatch and are watched when a POST %s', (_, dispatchStatus) => {
+      const result = dispatch({ dispatchStatus });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`::error::Dispatching the publish of @betteroffice/${NATIVE_FORMATS[1]}-native failed.`);
+      const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
+      expect(result.log.slice(0, calls.length)).toEqual(calls);
+      expect(result.log.slice(calls.length).sort()).toEqual(runIds.filter((_, index) => index !== 1).map(watchRun));
     }
+  );
+
+  test('an invalid publish list fails before dispatch', () => {
+    const result = dispatch({ publish: 'invalid' });
+    expect(result.status).not.toBe(0);
+    expect(result.log).toEqual([]);
   });
 
   test('publisher is dispatch-only and uses token-free OIDC', () => {
@@ -296,6 +470,7 @@ describe('native package release wiring', () => {
     expect(publish.name).toBe('Publish a native package');
     expect(publish['run-name']).toContain('native package');
     const job = publish.jobs.publish;
+    expect(job.needs).toBe('dist');
     expect(job.permissions['id-token']).toBe('write');
     expect(job.environment).toBe('npm-${{ inputs.binding }}');
     const refusal = job.steps.find((step: any) => step.name === 'Refuse an npm token');
@@ -382,19 +557,86 @@ describe('native package release wiring', () => {
       );
       expect([...targets].sort()).toEqual([...manifest.napi.targets].sort());
     }
-    expect(job.steps[0].with.ref).toBe('${{ inputs.sha }}');
+    expect(job.steps[0]).toEqual({
+      uses: 'actions/checkout@v7.0.1',
+      with: { ref: '${{ inputs.sha }}' }
+    });
+    expect(job.steps[1]).toEqual({
+      uses: 'actions/checkout@v7.0.1',
+      if: "endsWith(matrix.platform.target, '-linux-gnu')",
+      with: {
+        ref: '${{ github.workflow_sha }}',
+        path: '.glibc-tools',
+        'sparse-checkout': 'scripts/cargo-glibc.sh\nscripts/glibc-floor.mjs\n',
+        'sparse-checkout-cone-mode': false,
+        'persist-credentials': false
+      }
+    });
+    expect(job['timeout-minutes']).toBe('${{ matrix.platform.timeout || 45 }}');
+    expect(job.strategy.matrix.platform.filter((platform: any) => platform.timeout)).toEqual([
+      { os: 'macos-15-intel', target: 'x86_64-apple-darwin', timeout: 75 }
+    ]);
     expect(publish.jobs.dist.uses).toBe('./.github/workflows/native-dist.yml');
     expect(publish.jobs.dist.with).toEqual({
       binding: '${{ inputs.binding }}',
       sha: '${{ inputs.sha }}'
     });
     expect(publish.jobs.publish.steps[0].with.ref).toBe('${{ inputs.sha }}');
-    const toolchain = job.steps.find((step: any) => step.uses === 'dtolnay/rust-toolchain@stable');
-    expect(toolchain.with.targets).toBe('${{ matrix.platform.target }}');
+    const pin = job.steps.find((step: any) => step.id === 'rust-pin');
+    expect(pin.shell).toBe('bash');
+    expect(pin.run).toContain('rust-toolchain.toml');
+    expect(pin.run).toContain('toolchain=stable');
+    const toolchain = job.steps.find((step: any) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
+    expect(toolchain.with).toEqual({
+      toolchain: '${{ steps.rust-pin.outputs.toolchain }}',
+      targets: '${{ matrix.platform.target }}'
+    });
+    const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
+    expect(cache.with).toEqual({
+      workspaces: 'bindings',
+      key:
+        "${{ inputs.binding }}-native-${{ matrix.platform.target }}${{ endsWith(matrix.platform.target, '-linux-gnu') && " +
+        "format('-zig-{0}-{1}-{2}-{3}', matrix.platform.os, env.ZIG_VERSION, env.ZIGBUILD_VERSION, " +
+        "hashFiles('.glibc-tools/scripts/cargo-glibc.sh', '.glibc-tools/scripts/glibc-floor.mjs')) || '' }}",
+      'save-if': "${{ github.ref == 'refs/heads/main' }}"
+    });
     const build = job.steps.find((step: any) => step.name === 'Build binding');
     expect(build.run).toBe(
       "bunx napi build --cwd bindings/${{ inputs.binding }}-native --platform --target ${{ matrix.platform.target }} --release ${{ matrix.platform.zig && '--cross-compile' || '' }} -- --locked"
     );
+  });
+
+  test('dist builds GNU Linux binaries with zig at the glibc floor and checks it', () => {
+    const job = dist.jobs.bindings;
+    expect(job.strategy.matrix.platform.filter((platform: any) => platform.target.endsWith('-linux-gnu'))).toEqual([
+      { os: 'ubuntu-24.04-arm', target: 'aarch64-unknown-linux-gnu', zig: true },
+      { os: 'ubuntu-24.04', target: 'x86_64-unknown-linux-gnu', zig: true }
+    ]);
+    const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
+    expect(cache.with.key).toBe(
+      "${{ inputs.binding }}-native-${{ matrix.platform.target }}${{ endsWith(matrix.platform.target, '-linux-gnu') && " +
+      "format('-zig-{0}-{1}-{2}-{3}', matrix.platform.os, env.ZIG_VERSION, env.ZIGBUILD_VERSION, " +
+      "hashFiles('.glibc-tools/scripts/cargo-glibc.sh', '.glibc-tools/scripts/glibc-floor.mjs')) || '' }}"
+    );
+    const build = job.steps.findIndex((step: any) => step.name === 'Build binding');
+    expect(job.steps[build - 1]).toEqual({
+      name: 'Pin the glibc floor',
+      if: "endsWith(matrix.platform.target, '-linux-gnu')",
+      shell: 'bash',
+      run: 'echo "CARGO=$PWD/.glibc-tools/scripts/cargo-glibc.sh" >> "$GITHUB_ENV"'
+    });
+    const wrapper = readFileSync(new URL('./cargo-glibc.sh', import.meta.url), 'utf8');
+    expect(wrapper).toContain('import { GLIBC_FLOOR }');
+    expect(wrapper).toContain('*-unknown-linux-gnu) arg="$arg.$floor"');
+    expect(wrapper).toContain('unset CARGO');
+    expect(statSync(new URL('./cargo-glibc.sh', import.meta.url)).mode & 0o111).not.toBe(0);
+    expect(job.steps[build + 1]).toEqual({
+      name: 'Check glibc floor',
+      if: "endsWith(matrix.platform.target, '-linux-gnu')",
+      shell: 'bash',
+      run: 'node .glibc-tools/scripts/glibc-floor.mjs bindings/${{ inputs.binding }}-native/betteroffice-${{ inputs.binding }}-native.*.node'
+    });
+    expect(GLIBC_FLOOR).toBe('2.17');
   });
 
   test('dist cross-compiles musl with zig and Windows arm64 with MSVC on GitHub-hosted runners', () => {
@@ -409,7 +651,11 @@ describe('native package release wiring', () => {
     const zigbuild = steps.find((step: any) => step.uses?.startsWith('taiki-e/install-action@'));
     expect(zig.if).toBe('matrix.platform.zig');
     expect(zigbuild.if).toBe('matrix.platform.zig');
-    expect(zigbuild.with.tool).toStartWith('cargo-zigbuild@');
+    const lastZig = steps.findLastIndex((step: any) => step.uses?.startsWith('mlugg/setup-zig@'));
+    expect(steps.indexOf(zigbuild)).toBeGreaterThan(lastZig);
+    expect(steps.findIndex((step: any) => step.name === 'Build binding')).toBeGreaterThan(steps.indexOf(zigbuild));
+    expect(zig.with.version).toBe('${{ env.ZIG_VERSION }}');
+    expect(zigbuild.with.tool).toBe('cargo-zigbuild@${{ env.ZIGBUILD_VERSION }}');
     const testing = steps.find((step: any) => step.name === 'Test binding');
     expect(testing.if).toBe('${{ !matrix.platform.cross }}');
     const config = readFileSync(new URL('../bindings/.cargo/config.toml', import.meta.url), 'utf8');
@@ -418,22 +664,104 @@ describe('native package release wiring', () => {
     }
   });
 
+  test('dist bounds the zig setup and tries it a second time unless the pinned zig is already installed', () => {
+    const steps = dist.jobs.bindings.steps;
+    const setups = steps.filter((step: any) => step.uses?.startsWith('mlugg/setup-zig@'));
+    expect(setups).toHaveLength(2);
+    const [first, second] = setups;
+    for (const setup of setups) {
+      expect(setup.uses).toMatch(/^mlugg\/setup-zig@[0-9a-f]{40}$/);
+      expect(setup['timeout-minutes']).toBe(8);
+      expect(setup.with).toEqual({ version: '${{ env.ZIG_VERSION }}' });
+    }
+    expect(first.id).toBe('setup-zig');
+    expect(first['continue-on-error']).toBe(true);
+    expect(second['continue-on-error']).toBeUndefined();
+    const check = steps[steps.indexOf(first) + 1];
+    expect(steps[steps.indexOf(first) + 2]).toBe(second);
+    expect(check).toEqual({
+      name: 'Check the installed Zig',
+      id: 'zig-installed',
+      if: "matrix.platform.zig && steps.setup-zig.outcome != 'success'",
+      shell: 'bash',
+      run: 'if version=$(zig version 2>/dev/null) && [ "$version" = "$ZIG_VERSION" ]; then\n  echo "usable=true" >> "$GITHUB_OUTPUT"\nfi\n'
+    });
+    expect(second.if).toBe(
+      "matrix.platform.zig && steps.setup-zig.outcome != 'success' && steps.zig-installed.outputs.usable != 'true'"
+    );
+    expect(dist.jobs.bindings.env.ZIG_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(dist.jobs.bindings['timeout-minutes']).toBe('${{ matrix.platform.timeout || 45 }}');
+  });
+
   test('dist loads each musl binary in Node on Alpine', () => {
     const job = dist.jobs['musl-smoke'];
     expect(job.needs).toBe('bindings');
+    expect(job.if).toBeUndefined();
+    expect(job['continue-on-error']).toBeUndefined();
     expect(job.strategy.matrix.include).toEqual([
       { os: 'ubuntu-latest', target: 'x86_64-unknown-linux-musl' },
       { os: 'ubuntu-24.04-arm', target: 'aarch64-unknown-linux-musl' }
     ]);
     const steps = job.steps;
+    for (const step of steps) expect(step.if).toBeUndefined();
     expect(steps[0].with.ref).toBe('${{ inputs.sha }}');
     const binary = steps.find((step: any) => step.with?.name === '${{ inputs.binding }}-native.${{ matrix.target }}');
     const loader = steps.find((step: any) => step.with?.name === '${{ inputs.binding }}-native-loader');
     expect(binary.with.path).toBe('bindings/${{ inputs.binding }}-native');
     expect(loader.with.path).toBe('bindings/${{ inputs.binding }}-native');
     const smoke = steps.find((step: any) => step.name === 'Smoke test on Alpine');
+    expect(smoke['continue-on-error']).toBeUndefined();
     expect(smoke.run).toContain('node:24-alpine');
     expect(smoke.run).toContain('node scripts/native-raw-smoke.mjs ${{ inputs.binding }}');
+  });
+
+  test('dist loads the Windows arm64 binary in Node on Windows arm64', () => {
+    const job = dist.jobs['windows-arm64-smoke'];
+    expect(job.needs).toBe('bindings');
+    expect(job.if).toBeUndefined();
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(job['runs-on']).toBe('windows-11-arm');
+    expect(job['timeout-minutes']).toBe(15);
+    expect(job.defaults.run.shell).toBe('bash');
+    expect(job.steps).toEqual([
+      { uses: 'actions/checkout@v7.0.1', with: { ref: '${{ inputs.sha }}' } },
+      {
+        uses: 'actions/download-artifact@v8',
+        with: {
+          name: '${{ inputs.binding }}-native.aarch64-pc-windows-msvc',
+          path: 'bindings/${{ inputs.binding }}-native'
+        }
+      },
+      {
+        uses: 'actions/download-artifact@v8',
+        with: {
+          name: '${{ inputs.binding }}-native-loader',
+          path: 'bindings/${{ inputs.binding }}-native'
+        }
+      },
+      { uses: 'actions/setup-node@v7.1.0', with: { 'node-version': '24', architecture: 'arm64' } },
+      { name: 'Smoke test on Windows ARM64', run: 'node scripts/native-raw-smoke.mjs ${{ inputs.binding }}' }
+    ]);
+    for (const step of job.steps) expect(step.if).toBeUndefined();
+    expect(publish.jobs.publish.needs).toBe('dist');
+  });
+
+  test('dist checks the glibc floor and loads each GNU Linux artifact on Debian 12 and Debian 11', () => {
+    expect(dist.jobs['gnu-smoke']).toBeUndefined();
+    const steps = dist.jobs.bindings.steps;
+    const entries = steps.findIndex((step: any) => step.name === 'Build the JS entries');
+    expect(steps[entries + 1]).toEqual({
+      name: 'Smoke test on Debian 12',
+      if: "endsWith(matrix.platform.target, '-linux-gnu')",
+      shell: 'bash',
+      run: `docker run --rm -v "$PWD:/work" -w /work node:24-bookworm-slim sh -c 'node .glibc-tools/scripts/glibc-floor.mjs bindings/\${{ inputs.binding }}-native/betteroffice-\${{ inputs.binding }}-native.*.node && node scripts/native-raw-smoke.mjs \${{ inputs.binding }}'`
+    });
+    expect(steps[entries + 2]).toEqual({
+      name: 'Smoke test on Debian 11',
+      if: "endsWith(matrix.platform.target, '-linux-gnu')",
+      shell: 'bash',
+      run: `docker run --rm -v "$PWD:/work" -w /work node:22-bullseye-slim sh -c 'node .glibc-tools/scripts/glibc-floor.mjs bindings/\${{ inputs.binding }}-native/betteroffice-\${{ inputs.binding }}-native.*.node && node scripts/native-raw-smoke.mjs \${{ inputs.binding }}'`
+    });
   });
 
   test('dist uploads the generated loader from GNU Linux x64 after testing', () => {
@@ -447,7 +775,8 @@ describe('native package release wiring', () => {
     expect(loader.with).toEqual({
       name: '${{ inputs.binding }}-native-loader',
       path: 'bindings/${{ inputs.binding }}-native/index.js\nbindings/${{ inputs.binding }}-native/dist\n',
-      'if-no-files-found': 'error'
+      'if-no-files-found': 'error',
+      overwrite: true
     });
     const binary = steps.find(
       (step: any) =>
@@ -456,12 +785,14 @@ describe('native package release wiring', () => {
     );
     const testing = steps.find((step: any) => step.name === 'Test binding');
     expect(testing.run).toBe("bun test bindings/${{ inputs.binding }}-native/index.test.ts ${{ inputs.binding != 'xlsx' && format('bindings/{0}-native/png.test.ts', inputs.binding) || '' }}");
+    expect(testing['continue-on-error']).toBeUndefined();
+    expect(dist.jobs.bindings['continue-on-error']).toBeUndefined();
     const entries = steps.find((step: any) => step.name === 'Build the JS entries');
     const fontPackages = steps.find((step: any) => step.name === 'Build the font packages');
     expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsup)');
     expect(steps.indexOf(fontPackages)).toBe(steps.indexOf(entries) - 1);
     expect(entries.run).toBe('bun run --cwd bindings/${{ inputs.binding }}-native --if-present build:js');
-    expect(steps.indexOf(entries)).toBe(steps.indexOf(testing) - 1);
+    expect(steps.indexOf(entries)).toBeLessThan(steps.indexOf(testing));
     const fonts = steps.find((step: any) => step.name === 'Build the font packages');
     expect(fonts.run).toContain("bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build");
     expect(fonts.run).toContain('(cd packages/fonts && bunx tsup)');
@@ -471,39 +802,61 @@ describe('native package release wiring', () => {
     expect(steps.indexOf(loader)).toBeGreaterThan(steps.indexOf(testing));
   });
 
+  test('every native dist upload can replace the first attempt artifact', () => {
+    const uploads = Object.values(dist.jobs).flatMap((job: any) =>
+      (job.steps ?? []).filter((step: any) => step.uses?.startsWith('actions/upload-artifact@'))
+    );
+    expect(uploads).toHaveLength(2);
+    for (const upload of uploads) {
+      expect(upload.uses).toBe('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
+      expect(upload.with.overwrite).toBe(true);
+    }
+  });
+
   test('CI builds every path and checks declarations and all three runtimes', () => {
     const api = ci.jobs.packages.steps.find((step: any) => step.name === 'Check API surface');
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
-    const job = ci.jobs.native;
-    expect(job.name).toBe('Native gate');
-    expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(90);
-    expect(job.strategy).toBeUndefined();
-    expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
-    const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
-    expect(bun.with['bun-version']).toBe('1.4.3');
-    const toolchain = job.steps.find((step: any) => step.uses === 'dtolnay/rust-toolchain@stable');
+    const buildJob = ci.jobs['native-build'];
+    const parityJob = ci.jobs['native-parity'];
+    const packageJob = ci.jobs['native-packages'];
+    expect(ci.jobs.native.strategy).toBeUndefined();
+    for (const job of [buildJob, parityJob, packageJob]) {
+      expect(job.strategy).toBeUndefined();
+      expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
+      const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
+      expect(bun.with['bun-version']).toBe('1.4.3');
+      const runtime = job.steps.find((step: any) => step.uses?.startsWith('actions/setup-node@'));
+      expect(runtime.with['node-version']).toBe('24');
+      expect(job.steps.some((step: any) => step.run === 'bun install --frozen-lockfile')).toBe(true);
+    }
+    expect(buildJob.steps.some((step: any) => step.uses === './.github/actions/rust-toolchain')).toBe(true);
+    const toolchain = parityJob.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
-    const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(cache.with).toEqual({ workspaces: '.\nbindings\n', key: 'native' });
-    expect(job.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
-    expect(job.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
-    const wasmCache = job.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
+    const cache = buildJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
+    expect(cache.with).toEqual({
+      workspaces: 'bindings',
+      key: 'native',
+      'save-if': "${{ github.ref == 'refs/heads/main' }}"
+    });
+    const parityCache = parityJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
+    expect(parityCache.with).toEqual({ key: 'native-parity', 'save-if': "${{ github.ref == 'refs/heads/main' }}" });
+    expect(parityJob.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
+    expect(parityJob.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
+    const wasmCache = parityJob.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
     expect(wasmCache.with.key).toBe('wasm-pack-${{ steps.wasm.outputs.key }}');
-    const runtime = job.steps.find((step: any) => step.uses?.startsWith('actions/setup-node@'));
-    expect(runtime.with['node-version']).toBe('24');
-    expect(job.env.DENO_VERSION).toBe('2.9.0');
-    const deno = job.steps.find((step: any) => step.uses === 'denoland/setup-deno@v2');
+    expect(packageJob.env.DENO_VERSION).toBe('2.9.0');
+    const deno = packageJob.steps.find((step: any) => step.uses === 'denoland/setup-deno@v2');
     expect(deno.with['deno-version']).toBe('${{ env.DENO_VERSION }}');
-    const denoCache = job.steps.find((step: any) => step.name === 'Restore the Deno binary');
+    const denoCache = packageJob.steps.find((step: any) => step.name === 'Restore the Deno binary');
     expect(denoCache.uses).toBe('actions/cache@v6.1.0');
     expect(denoCache.with).toEqual({
       path: '${{ runner.tool_cache }}/deno/${{ env.DENO_VERSION }}',
-      key: 'deno-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
+      key: 'deno-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DENO_VERSION }}',
     });
-    expect(job.steps.indexOf(denoCache)).toBe(job.steps.indexOf(deno) - 1);
-    expect(job.steps.some((step: any) => step.run === 'bun install --frozen-lockfile')).toBe(true);
-    const build = job.steps.find((step: any) => step.name === 'Build and test');
+    expect(packageJob.steps.indexOf(denoCache)).toBe(packageJob.steps.indexOf(deno) - 1);
+    const featureGuard = buildJob.steps.find((step: any) => step.name === 'Check the bundled Latin faces stay out of the native bindings');
+    expect(featureGuard.run).toBe('node scripts/native-feature-guard.mjs');
+    const build = buildJob.steps.find((step: any) => step.name === 'Build and test');
     expect(build.run).toContain('for package in $(node scripts/native-bindings.mjs --paths); do');
     expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeLessThan(build.run.indexOf('for package in'));
     expect(build.run).toContain('bunx napi build --cwd "$package" --platform --release -- --locked');
@@ -512,59 +865,69 @@ describe('native package release wiring', () => {
     expect(build.run.indexOf('build:js')).toBeLessThan(build.run.indexOf('bun test "$package/index.test.ts"'));
     expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeGreaterThan(-1);
     expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeLessThan(build.run.indexOf('bun test "$package/index.test.ts"'));
-    const nativeDeclarations = job.steps.find((step: any) => step.name === 'Check native declarations');
+    const nesting = buildJob.steps.find((step: any) => step.name === 'Test default and depth-128 DOCX native addons');
+    expect(nesting.env).toEqual({ BETTEROFFICE_REQUIRE_NESTING_128: '1' });
+    expect(nesting.run).toBe('bun test bindings/docx-native/deepNesting.test.ts\nbun scripts/build-docx-native-nesting-128.ts\nbun test bindings/docx-native/deepNesting128.test.ts\n');
+    expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(nesting));
+    const nativeDeclarations = packageJob.steps.find((step: any) => step.name === 'Check native declarations');
     expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsup)');
     expect(nativeDeclarations.run).toContain('cmp "packages/xlsx/dist/$file" "bindings/xlsx-native/dist/$file"');
     expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsup)');
     expect(nativeDeclarations.run).toContain('declarations packages/pptx/dist >');
     expect(nativeDeclarations.run).toContain('declarations bindings/pptx-native/dist >');
     expect(nativeDeclarations.run).toContain('cmp "packages/pptx/dist/$file" "bindings/pptx-native/dist/$file"');
-    expect(job.steps.indexOf(build)).toBeLessThan(job.steps.indexOf(nativeDeclarations));
-    const wasm = job.steps.find((step: any) => step.name === 'Build wasm for parity');
+    expect(packageJob.needs).toEqual(['native-build', 'native-parity']);
+    const wasm = parityJob.steps.find((step: any) => step.name === 'Build wasm for parity');
     expect(wasm.run).toContain('bun run --filter @betteroffice/xlsx build:wasm');
     expect(wasm.run).toContain('bun run --filter @betteroffice/pptx build:wasm');
     expect(wasm.run).toContain('bun run --filter @betteroffice/docx build:wasm');
-    const parity = job.steps.find((step: any) => step.name === 'Check native and wasm parity');
+    const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
     expect(parity.run).toBe(
       'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts\nbun test bindings/raw-surface.test.ts\n'
     );
-    expect(job.steps.indexOf(wasm)).toBeLessThan(job.steps.indexOf(build));
-    expect(job.steps.indexOf(build)).toBeLessThan(job.steps.indexOf(parity));
-    const crateSave = job.steps.find((step: any) => step.name === 'Check the crate save against the product save');
+    const fonts = parityJob.steps.find((step: any) => step.name === 'Build the font packages and decoder');
+    expect(fonts.run).toBe('bun run build:fonts');
+    const crateSave = parityJob.steps.find((step: any) => step.name === 'Check the crate save against the product save');
     expect(crateSave.env).toEqual({ DOCX_CRATE_PARITY_DIR: '${{ runner.temp }}/docx-crate-parity' });
     expect(crateSave.run).toBe(
       'bun test bindings/engine-parity/docx-crate-save.test.ts\ncargo test --locked -p betteroffice-docx --test wasm_parity -- --ignored\n'
     );
-    expect(job.steps.indexOf(crateSave)).toBe(job.steps.indexOf(parity) + 1);
-    const xlsx = job.steps.find(
+    expect(parityJob.steps.indexOf(wasm)).toBeLessThan(parityJob.steps.indexOf(crateSave));
+    expect(parityJob.steps.indexOf(fonts)).toBeLessThan(parityJob.steps.indexOf(crateSave));
+    const revisionIds = parityJob.steps.find((step: any) => step.name === 'Check native DOCX revision IDs against the product save');
+    expect(revisionIds.env).toEqual({ DOCX_REVISION_IDS_DIR: '${{ runner.temp }}/docx-revision-ids' });
+    expect(revisionIds.run).toContain('bun test bindings/engine-parity/docx-revision-ids.test.ts || bun_status=$?');
+    expect(revisionIds.run).toContain('cargo test --locked -p betteroffice-docx-edit --test revision_ids_parity -- --ignored || cargo_status=$?');
+    expect(revisionIds.run).toContain('exit $(( bun_status || cargo_status ))');
+    expect(parityJob.steps.indexOf(revisionIds)).toBe(parityJob.steps.indexOf(crateSave) + 1);
+    const xlsx = packageJob.steps.find(
       (step: any) => step.name === 'Test the xlsx packages on the native engine'
     );
     expect(xlsx.run).toContain(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts'
     );
-    expect(xlsx.run).toContain('bun run build:docx-wasm');
-    expect(job.steps.indexOf(xlsx)).toBeLessThan(job.steps.indexOf(parity));
-    const docx = job.steps.find(
+    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(parity));
+    const docx = packageJob.steps.find(
       (step: any) => step.name === 'Test the docx packages on the native engine'
     );
     expect(docx.run).toBe(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/'
     );
-    expect(job.steps.indexOf(xlsx)).toBeLessThan(job.steps.indexOf(docx));
-    const pptx = job.steps.find(
+    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docx));
+    const pptx = packageJob.steps.find(
       (step: any) => step.name === 'Test the pptx packages on the native engine'
     );
     expect(pptx.run).toContain(
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/pptx/ packages/pptx-i18n/ packages/pptx-react/'
     );
-    const agents = job.steps.find(
+    const agents = packageJob.steps.find(
       (step: any) => step.name === 'Test the agents package on the native engine'
     );
     expect(agents.run).toBe('bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/');
-    expect(job.steps.indexOf(docx)).toBeLessThan(job.steps.indexOf(agents));
-    const surface = job.steps.find((step: any) => step.name === 'Check engine surface');
+    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docx));
+    expect(packageJob.steps.indexOf(docx)).toBeLessThan(packageJob.steps.indexOf(agents));
+    const surface = packageJob.steps.find((step: any) => step.name === 'Check engine surface');
     expect(surface.run).toContain('bun scripts/check-engine-surface.ts pptx-metafile');
-    expect(job.steps.indexOf(build)).toBeLessThan(job.steps.indexOf(xlsx));
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     expect(root.scripts.test).not.toContain('bindings');
     expect(root.scripts.test).toContain('scripts');
@@ -575,9 +938,10 @@ describe('native package release wiring', () => {
     expect(nativeDeclarations.run).toContain("-name '*.d.ts' -o -name '*.d.mts'");
     expect(nativeDeclarations.run).toContain('cmp "$RUNNER_TEMP/docx-declarations.txt" "$RUNNER_TEMP/docx-native-declarations.txt"');
     expect(nativeDeclarations.run).toContain('cmp "packages/docx/dist/$declaration" "bindings/docx-native/dist/$declaration"');
-    const declarations = job.steps.find((step: any) => step.name === 'Check generated declarations');
+    const declarations = buildJob.steps.find((step: any) => step.name === 'Check generated declarations');
     expect(declarations.run).toBe("git diff --exit-code -- 'bindings/*-native/index.d.ts'");
-    const smoke = job.steps.find((step: any) => step.name === 'Check runtimes');
+    expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(declarations));
+    const smoke = packageJob.steps.find((step: any) => step.name === 'Check runtimes');
     expect(smoke.run).toContain('bun scripts/native-export-keys.ts > "$BETTEROFFICE_EXPORT_KEYS"');
     expect(smoke.run).toContain('if [ -d "$package/dist" ]; then cp -R "$package/dist" "$package_dir/"; fi');
     expect(smoke.run).toContain('node scripts/native-bindings-smoke.mjs');
@@ -597,20 +961,102 @@ describe('native package release wiring', () => {
     expect(smoke.run).toContain(
       'deno run --no-config --node-modules-dir=manual --allow-read --allow-env --allow-ffi "$smoke_dir/smoke.mjs" "$PWD"'
     );
-    expect(job.steps.some((step: any) => step.uses?.startsWith('actions/upload-artifact@'))).toBe(
-      false
-    );
   });
 
-  test('package assembly runs after merges to main, path-filtered, and builds every format', () => {
+  test('CI transfers the native bindings and WASM outputs from their producing attempts', () => {
+    const packageJob = ci.jobs['native-packages'];
+    const verify = packageJob.steps.find((step: any) => step.name === 'Verify the build artifacts');
+    const artifacts = [
+      {
+        producer: 'native-build', downloadId: 'native', name: 'native-bindings', ready: 'Check generated declarations',
+        paths: ['bindings/*-native/index.js', 'bindings/*-native/betteroffice-*-native.*.node', 'bindings/*-native/dist'],
+      },
+      {
+        producer: 'native-parity', downloadId: 'wasm', name: 'native-wasm', ready: 'Build the font packages and decoder',
+        paths: [
+          'packages/xlsx/src/wasm/generated', 'packages/pptx/src/wasm/generated', 'packages/docx/src/wasm/generated',
+          'packages/fonts/dist', 'packages/fonts-*/dist', 'packages/fonts/src/decoder/fontpack.wasm',
+        ],
+      },
+    ];
+    for (const { producer, downloadId, name, ready, paths } of artifacts) {
+      const { steps, outputs } = ci.jobs[producer];
+      const record = steps.find((step: any) => step.id === 'artifact');
+      expect(record.env.ARTIFACT_NAME).toBe(`${name}-\${{ github.run_id }}-\${{ github.run_attempt }}`);
+      expect(record.run).toContain(`printf '%s\\n' "$GITHUB_SHA" > ${name}.sha`);
+      expect(record.run).toContain('printf \'name=%s\\n\' "$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"');
+      expect(outputs).toEqual({ 'artifact-name': '${{ steps.artifact.outputs.name }}' });
+      const upload = steps.find((step: any) => step.uses === 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
+      expect(upload.with).toEqual({
+        name: '${{ steps.artifact.outputs.name }}',
+        path: [`${name}.sha`, ...paths, ''].join('\n'),
+        'if-no-files-found': 'error',
+        'retention-days': 1,
+      });
+      expect(steps.indexOf(record)).toBeGreaterThan(steps.findIndex((step: any) => step.name === ready));
+      expect(steps.indexOf(upload)).toBe(steps.indexOf(record) + 1);
+      const download = packageJob.steps.find((step: any) => step.id === downloadId);
+      expect(download.uses).toBe('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333');
+      expect(download['continue-on-error']).toBe(true);
+      expect(download.if).toBe(`needs.${producer}.outputs.artifact-name != ''`);
+      expect(download.with).toEqual({ name: `\${{ needs.${producer}.outputs.artifact-name }}`, path: '.' });
+      expect(packageJob.steps.indexOf(download)).toBeLessThan(packageJob.steps.indexOf(verify));
+    }
+    expect(verify.env).toEqual({ NATIVE_DOWNLOAD: '${{ steps.native.outcome }}', WASM_DOWNLOAD: '${{ steps.wasm.outcome }}' });
+    expect(verify.if).toBeUndefined();
+    expect(verify['continue-on-error']).toBeUndefined();
+    expect(packageJob.steps.indexOf(verify)).toBeLessThan(packageJob.steps.findIndex((step: any) => step.name === 'Check native declarations'));
+    for (const job of [packageJob, ci.jobs.native]) {
+      expect(job.steps.some((step: any) => step.uses?.startsWith('actions/upload-artifact@'))).toBe(false);
+    }
+  });
+
+  test.each(['native-bindings', 'native-wasm'])('CI rejects a missing or stale %s artifact', (artifact) => {
+    const { run } = ci.jobs['native-packages'].steps.find((step: any) => step.name === 'Verify the build artifacts');
+    const cwd = mkdtempSync(join(tmpdir(), 'native-ci-artifacts-'));
+    const sha = 'a'.repeat(40);
+    const marker = join(cwd, `${artifact}.sha`);
+    const other = artifact === 'native-bindings' ? 'native-wasm' : 'native-bindings';
+    try {
+      writeFileSync(join(cwd, `${other}.sha`), `${sha}\n`);
+      for (const { recorded, outcome, error } of [
+        { recorded: undefined, outcome: 'success', error: 'artifact or commit file is missing' },
+        { recorded: 'b'.repeat(40), outcome: 'success', error: 'artifact commit does not match' },
+        { recorded: sha, outcome: 'failure', error: 'artifact or commit file is missing' },
+        { recorded: sha, outcome: 'skipped', error: 'artifact or commit file is missing' },
+        { recorded: sha, outcome: 'success', error: undefined },
+      ]) {
+        if (recorded !== undefined) writeFileSync(marker, `${recorded}\n`);
+        const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
+          cwd,
+          env: {
+            ...process.env,
+            GITHUB_SHA: sha,
+            NATIVE_DOWNLOAD: artifact === 'native-bindings' ? outcome : 'success',
+            WASM_DOWNLOAD: artifact === 'native-wasm' ? outcome : 'success',
+          },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(error ? 1 : 0);
+        if (error) expect(result.stdout).toContain(`::error::${artifact} ${error}`);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test('package assembly runs on filtered pushes and toolchain pull requests and builds every format', () => {
     expect(packages.name).toBe('Native packages');
-    expect(Object.keys(packages.on).sort()).toEqual(['push', 'workflow_dispatch']);
+    expect(Object.keys(packages.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
+    expect(packages.on.pull_request.paths).toEqual(['rust-toolchain.toml']);
     expect(packages.on.push.branches).toEqual(['main']);
     expect(packages.on.push.paths).toEqual([
       'bindings/*-native/**',
       'scripts/native-bindings.mjs',
       'scripts/native-bindings-smoke.mjs',
       'scripts/native-raw-smoke.mjs',
+      'scripts/glibc-floor.mjs',
+      'scripts/cargo-glibc.sh',
       'scripts/native-engine.ts',
       'packages/xlsx/src/**',
       'packages/xlsx/package.json',
@@ -620,6 +1066,8 @@ describe('native package release wiring', () => {
       'packages/docx/package.json',
       'shared/**',
       'scripts/version-packages.mjs',
+      'scripts/workspace-ranges.mjs',
+      'rust-toolchain.toml',
       '.github/workflows/native-packages.yml',
       '.github/workflows/native-dist.yml',
       '.github/workflows/publish-native.yml'
@@ -789,12 +1237,18 @@ describe('native package public names', () => {
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBeUndefined();
     expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
-      .toEqual({ workspaces: 'bindings', key: 'native-hooks' });
+      .toEqual({
+        workspaces: 'bindings',
+        key: 'native-hooks',
+        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+      });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');
     expect(panics.run).toContain('bunx napi build --cwd "$package" --platform --profile hooks --features test-hooks -- --locked');
     expect(panics.run).toContain('bun test "$package/panic.test.ts"');
-    expect(JSON.stringify(ci.jobs.native)).not.toContain('test-hooks');
+    for (const id of ['native', 'native-build', 'native-packages', 'native-parity']) {
+      expect(JSON.stringify(ci.jobs[id])).not.toContain('test-hooks');
+    }
     const profile = Bun.TOML.parse(read('bindings/Cargo.toml')) as any;
     expect(profile.profile.hooks).toEqual({ inherits: 'release', lto: false });
     expect(profile.profile.release.panic).toBeUndefined();
@@ -808,5 +1262,279 @@ describe('native package public names', () => {
 
   test('the dist workflow collects the renamed binaries', () => {
     expect(distWorkflowText).toContain('betteroffice-${{ inputs.binding }}-native.*.node');
+  });
+});
+
+describe('native packages retry', () => {
+  const retry = Bun.YAML.parse(
+    readFileSync(new URL('../.github/workflows/native-packages-retry.yml', import.meta.url), 'utf8')
+  ) as any;
+  const packages = Bun.YAML.parse(
+    readFileSync(new URL('../.github/workflows/native-packages.yml', import.meta.url), 'utf8')
+  ) as any;
+  const job = retry.jobs.rerun;
+  const step = job.steps[0];
+  const repo = 'openooxml/betteroffice';
+  const runUrl = `https://github.com/${repo}/actions/runs/77`;
+  const sourceRun = ['.github/workflows/native-packages.yml', 'push', 'main', repo, '1', 'completed', 'cancelled'];
+  const runCall = `api repos/${repo}/actions/runs/77 --jq [.path, .event, .head_branch, .head_repository.full_name, .run_attempt, .status, .conclusion] | @tsv`;
+  const queueCall = (state: string) =>
+    `api repos/${repo}/actions/workflows/native-packages.yml/runs?branch=main&status=${state}&per_page=1 --jq .total_count`;
+  const jobsCall = `api --paginate repos/${repo}/actions/runs/77/attempts/1/jobs?per_page=100 --jq .jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | [.id, .conclusion, .name] | @tsv`;
+  const annotationsCall = (id: number) => `api --paginate repos/${repo}/check-runs/${id}/annotations?per_page=100 --jq .[].message | tojson`;
+  const rerunCall = `api --method POST repos/${repo}/actions/runs/77/rerun-failed-jobs --silent`;
+  const queueCalls = ['requested', 'queued', 'pending', 'waiting'].map(queueCall);
+
+  // GitHub's == compares strings case-insensitively and coerces a number against a string.
+  const equal = (left: unknown, right: unknown) =>
+    typeof left === 'string' && typeof right === 'string'
+      ? left.toLowerCase() === right.toLowerCase()
+      : typeof left === 'number' || typeof right === 'number'
+        ? Number(left) === Number(right)
+        : left === right;
+
+  const triggered = (run: Record<string, unknown>, helperAttempt: unknown = 1) => {
+    const event = {
+      path: '.github/workflows/native-packages.yml',
+      event: 'push',
+      head_branch: 'main',
+      head_repository: { full_name: repo },
+      run_attempt: 1,
+      conclusion: 'cancelled',
+      ...run
+    };
+    const value = (operand: string) =>
+      operand.startsWith("'")
+        ? operand.slice(1, -1)
+        : /^\d+$/.test(operand)
+          ? Number(operand)
+          : operand === 'github.repository'
+            ? repo
+            : operand === 'github.run_attempt'
+              ? helperAttempt
+              : operand.replace(/^github\.event\.workflow_run\./, '').split('.').reduce((at: any, key) => at?.[key], event);
+    const operands: unknown[] = [];
+    const condition = String(job.if).replace(
+      /([\w.]+|'[^']*')\s*==\s*([\w.]+|'[^']*')/g,
+      (_, left: string, right: string) => `equal(operands[${operands.push(value(left)) - 1}], operands[${operands.push(value(right)) - 1}])`
+    );
+    expect(condition).not.toContain('github.');
+    expect(condition).not.toContain("'");
+    return new Function('equal', 'operands', `return (${condition});`)(equal, operands) as boolean;
+  };
+
+  function rerun({
+    run = sourceRun, queue = {}, jobs = [], annotations = {}, fail = ''
+  }: {
+    run?: string[]; queue?: Record<string, number>; jobs?: [number, string, string][];
+    annotations?: Record<number, string[]>; fail?: string;
+  }) {
+    const directory = mkdtempSync(join(tmpdir(), 'native-retry-'));
+    try {
+      const log = join(directory, 'gh.log');
+      const summary = join(directory, 'summary.md');
+      writeFileSync(log, '');
+      writeFileSync(summary, '');
+      writeFileSync(join(directory, 'run'), run.join('\t'));
+      writeFileSync(join(directory, 'jobs'), jobs.map((row) => row.join('\t')).join('\n'));
+      for (const [id, messages] of Object.entries(annotations)) {
+        writeFileSync(join(directory, `annotations-${id}`), messages.map((message) => JSON.stringify(message)).join('\n'));
+      }
+      writeFileSync(
+        join(directory, 'gh'),
+        [
+          '#!/bin/sh',
+          `echo "$@" >> "${log}"`,
+          ...(fail ? [`case "$*" in *${JSON.stringify(fail)}*) exit 1 ;; esac`] : []),
+          'case "$*" in',
+          `  *"actions/runs/77 --jq"*) cat "${directory}/run" ;;`,
+          ...Object.entries(queue).map(([state, count]) => `  *"status=${state}&"*) echo ${count} ;;`),
+          '  *"&status="*) echo 0 ;;',
+          `  *"/attempts/1/jobs?"*) cat "${directory}/jobs" ;;`,
+          `  *"/check-runs/"*) id=$(echo "$*" | sed 's|.*check-runs/\\([0-9]*\\)/.*|\\1|'); cat "${directory}/annotations-$id" 2>/dev/null || true ;;`,
+          '  *rerun-failed-jobs*) ;;',
+          '  *) exit 9 ;;',
+          'esac'
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          REPO: repo,
+          RUN_ID: '77',
+          RUN_URL: runUrl,
+          GITHUB_STEP_SUMMARY: summary
+        }
+      });
+      const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+      return { ...result, calls, posted: calls.includes(rerunCall), summary: readFileSync(summary, 'utf8').trim() };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  test('follows completed Native packages runs on main only', () => {
+    expect(packages.name).toBe('Native packages');
+    expect(retry.on).toEqual({
+      workflow_run: { workflows: ['Native packages'], types: ['completed'], branches: ['main'] }
+    });
+    expect(Object.keys(retry.jobs)).toEqual(['rerun']);
+    expect(retry.concurrency).toEqual({
+      group: '${{ github.workflow }}-${{ github.event.workflow_run.id }}',
+      'cancel-in-progress': false
+    });
+  });
+
+  test('the token can re-run Actions jobs and read annotations, nothing else', () => {
+    expect(retry.permissions).toEqual({});
+    expect(job.permissions).toEqual({ actions: 'write', checks: 'read' });
+  });
+
+  test('one bash step and no action: nothing from the triggering run is checked out or executed', () => {
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['timeout-minutes']).toBe(5);
+    expect(job.steps).toHaveLength(1);
+    expect(step.uses).toBeUndefined();
+    expect(step.shell).toBe('bash');
+    expect(step.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      REPO: '${{ github.repository }}',
+      RUN_ID: '${{ github.event.workflow_run.id }}',
+      RUN_URL: '${{ github.event.workflow_run.html_url }}'
+    });
+    expect(step.run).not.toContain('${{');
+  });
+
+  test('acts only on a failed or cancelled first attempt of a push to main in this repository', () => {
+    expect(triggered({})).toBe(true);
+    expect(triggered({ conclusion: 'failure' })).toBe(true);
+    expect(triggered({ run_attempt: '1' })).toBe(true);
+    for (const conclusion of ['success', 'skipped', 'neutral', 'timed_out', 'action_required', 'startup_failure', null]) {
+      expect(triggered({ conclusion }), String(conclusion)).toBe(false);
+    }
+    for (const event of ['pull_request', 'pull_request_target', 'workflow_dispatch', 'schedule', 'workflow_run']) {
+      expect(triggered({ event }), event).toBe(false);
+    }
+    expect(triggered({ head_branch: 'release/0.4.x' })).toBe(false);
+    expect(triggered({ head_repository: { full_name: 'someone/betteroffice' } })).toBe(false);
+    expect(triggered({ path: '.github/workflows/other.yml' })).toBe(false);
+  });
+
+  test('a second attempt is never re-run, so a failure that repeats stays red', () => {
+    for (const run_attempt of [2, 3, '2']) {
+      expect(triggered({ run_attempt })).toBe(false);
+      expect(triggered({ run_attempt, conclusion: 'failure' })).toBe(false);
+    }
+  });
+
+  test('a re-run of this helper never requests another attempt', () => {
+    expect(triggered({}, 2)).toBe(false);
+    expect(triggered({ conclusion: 'failure' }, 2)).toBe(false);
+  });
+
+  test.each([
+    ['attempt 2 already exists', ['.github/workflows/native-packages.yml', 'push', 'main', repo, '2', 'completed', 'failure'], 'is on attempt 2 (completed), so it was already re-run.'],
+    ['attempt 2 is running', ['.github/workflows/native-packages.yml', 'push', 'main', repo, '2', 'in_progress', ''], 'is on attempt 2 (in_progress), so it was already re-run.'],
+    ['the branch differs in case', ['.github/workflows/native-packages.yml', 'push', 'Main', repo, '1', 'completed', 'failure'], "is not a push to main of this repository's Native packages workflow."],
+    ['the workflow file differs', ['.github/workflows/other.yml', 'push', 'main', repo, '1', 'completed', 'failure'], "is not a push to main of this repository's Native packages workflow."],
+    ['the head is a fork', ['.github/workflows/native-packages.yml', 'push', 'main', 'someone/betteroffice', '1', 'completed', 'failure'], "is not a push to main of this repository's Native packages workflow."]
+  ])('checks the live run right before re-running: not when %s', (_, run, reason) => {
+    const result = rerun({ run, jobs: [[10, 'failure', 'dist (docx) / aarch64-apple-darwin']] });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([...queueCalls, jobsCall, runCall]);
+    expect(result.summary).toBe(`Not re-run: ${runUrl} ${reason}`);
+  });
+
+  test('accepts a live path that names its ref', () => {
+    const result = rerun({
+      run: ['.github/workflows/native-packages.yml@main', 'push', 'main', repo, '1', 'completed', 'failure'],
+      jobs: [[10, 'failure', 'dist (docx) / aarch64-apple-darwin']]
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([...queueCalls, jobsCall, runCall, rerunCall]);
+  });
+
+  test.each(['requested', 'queued', 'pending', 'waiting'])('does not displace a newer %s run of the queue', (state) => {
+    const result = rerun({ queue: { [state]: 1 }, jobs: [[10, 'failure', 'dist (docx) / aarch64-apple-darwin']] });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.posted).toBe(false);
+    expect(result.summary).toBe(
+      `Not re-run: another Native packages run on main is ${state}, and a re-run would take its place in the queue.`
+    );
+  });
+
+  test('re-runs a job the provider cancelled without a reason and says so in the summary', () => {
+    const result = rerun({
+      jobs: [[10, 'cancelled', 'dist (pptx) / x86_64-apple-darwin']],
+      annotations: { 10: ['The operation was canceled.'] }
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([...queueCalls, jobsCall, annotationsCall(10), runCall, rerunCall]);
+    expect(result.summary).toBe(
+      `Requested one re-run of ${runUrl}; attempt 1 (${runUrl}/attempts/1) ended with: dist (pptx) / x86_64-apple-darwin (cancelled).`
+    );
+  });
+
+  test('re-runs failed jobs without reading their annotations', () => {
+    const result = rerun({
+      run: ['.github/workflows/native-packages.yml', 'push', 'main', repo, '1', 'completed', 'failure'],
+      jobs: [[10, 'failure', 'dist (docx) / aarch64-apple-darwin'], [11, 'cancelled', 'dist (docx) / x86_64-apple-darwin']],
+      annotations: { 11: ['The job was not acquired by Runner of type hosted even after multiple attempts'] }
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([...queueCalls, jobsCall, annotationsCall(11), runCall, rerunCall]);
+    expect(result.summary).toBe(
+      `Requested one re-run of ${runUrl}; attempt 1 (${runUrl}/attempts/1) ended with: dist (docx) / aarch64-apple-darwin (failure), dist (docx) / x86_64-apple-darwin (cancelled).`
+    );
+  });
+
+  test.each([
+    ['a person', 'The run was canceled by @octocat.'],
+    ['a bot', 'The run was canceled by @dependabot[bot].'],
+    ['a newer run', 'Canceling since a higher priority waiting request for Native packages-refs/heads/main exists'],
+    ['a newer run of a quoted group', "Canceling since a higher priority waiting request for 'native-main' exists"]
+  ])('does not re-run a run cancelled by %s', (_, message) => {
+    const result = rerun({
+      jobs: [[10, 'cancelled', 'dist (docx) / aarch64-apple-darwin'], [11, 'cancelled', 'dist (xlsx) / aarch64-apple-darwin']],
+      annotations: { 10: ['The operation was canceled.'], 11: ['The operation was canceled.', message] }
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.posted).toBe(false);
+    expect(result.summary).toBe(`Not re-run: ${runUrl} was stopped on purpose: ${message}`);
+  });
+
+  test.each([
+    'The run was canceled by octocat.',
+    'The run was canceled by @octocat. Again',
+    'Note: The run was canceled by @octocat.',
+    'The run was canceled by @octocat.\nThe operation was canceled.',
+    'Canceling since a higher priority waiting request exists'
+  ])('treats an unrecognised message as infrastructure and re-runs once: %j', (message) => {
+    const result = rerun({ jobs: [[10, 'cancelled', 'dist (docx) / aarch64-apple-darwin']], annotations: { 10: [message] } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.posted).toBe(true);
+  });
+
+  test('a run with no failed or cancelled job is not re-run', () => {
+    const result = rerun({});
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.posted).toBe(false);
+    expect(result.summary).toBe(`Not re-run: ${runUrl}/attempts/1 has no failed or cancelled job.`);
+  });
+
+  test.each([
+    ['the live run', 'actions/runs/77 --jq'],
+    ['the queue', 'status=pending&'],
+    ['the jobs', '/attempts/1/jobs?'],
+    ['the annotations', '/check-runs/10/'],
+    ['the re-run', 'rerun-failed-jobs']
+  ])('a failed API call for %s fails the job and claims no retry', (_, fail) => {
+    const result = rerun({ jobs: [[10, 'cancelled', 'dist (docx) / aarch64-apple-darwin']], fail });
+    expect(result.status).not.toBe(0);
+    expect(result.calls.at(-1)).toContain(fail);
+    expect(result.summary).toBe(`No re-run confirmed: a GitHub API call for ${runUrl} failed.`);
   });
 });

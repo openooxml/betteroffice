@@ -86,6 +86,7 @@ const CODEGEN_ENV = [
   'CARGO_ENCODED_RUSTFLAGS',
   'CARGO_BUILD_RUSTFLAGS',
   'CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS',
+  'BETTEROFFICE_DOCX_TEST_NESTING_DEPTH',
 ];
 
 /** Digest of every input the emitted wasm depends on: the crates, the workspace

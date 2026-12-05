@@ -11,6 +11,7 @@ import { documentToYrs } from './documentToYrs';
 import { createYrsSession, type YrsParagraphAttrs, type YrsSession } from './index';
 import { captureSessionSave, saveYrsDocx, writeSessionSave } from './saveYrsDocx';
 import { paragraphAttrsToFormatting } from './saveFormatting';
+import { headerFooterStoryId } from './storyAttributes';
 import { yrsToDocument } from './yrsToDocument';
 
 type Seeder = 'native' | 'projected';
@@ -19,6 +20,9 @@ type Save = 'editor' | 'repack' | 'public';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const OFFICE_DOC = 'application/vnd.openxmlformats-officedocument';
+const HEADER_FILENAME = 'HEADER1.XML';
+const HEADER_PART = `word/${HEADER_FILENAME}`;
+const HEADER_RELATIONSHIP = 'rIdHeader';
 
 beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(
   resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm')
@@ -28,7 +32,13 @@ function fixture(
   thirdProperties = '',
   normalProperties = '',
   extraStyles = '',
-  { styles, numbering }: { styles?: string; numbering?: string } = {}
+  {
+    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, headerProperties, latentStyles,
+    defaults = '<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>',
+  }: {
+    styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
+    firstProperties?: string; tableStyle?: string; headerProperties?: string; latentStyles?: string; defaults?: string;
+  } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -37,6 +47,7 @@ function fixture(
   <Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="${OFFICE_DOC}.wordprocessingml.styles+xml"/>
   ${numbering ? `<Override PartName="/word/numbering.xml" ContentType="${OFFICE_DOC}.wordprocessingml.numbering+xml"/>` : ''}
+  ${headerProperties ? `<Override PartName="/${HEADER_PART}" ContentType="${OFFICE_DOC}.wordprocessingml.header+xml"/>` : ''}
 </Types>`));
   parts.set('_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/>
@@ -44,17 +55,25 @@ function fixture(
   parts.set('word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="styles" Type="${R}/styles" Target="styles.xml"/>
   ${numbering ? `<Relationship Id="numbering" Type="${R}/numbering" Target="numbering.xml"/>` : ''}
+  ${headerProperties ? `<Relationship Id="${HEADER_RELATIONSHIP}" Type="${R}/header" Target="${HEADER_FILENAME}"/>` : ''}
 </Relationships>`));
   if (numbering) parts.set('word/numbering.xml', toBytes(`<w:numbering xmlns:w="${W}">${numbering}</w:numbering>`));
+  if (headerProperties) {
+    parts.set(HEADER_PART, toBytes(`<w:hdr xmlns:w="${W}"><w:p><w:pPr>${headerProperties}</w:pPr><w:r><w:t>Header QA</w:t></w:r></w:p></w:hdr>`));
+  }
   parts.set('word/styles.xml', toBytes(styles ?? `<w:styles xmlns:w="${W}">
-  <w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normalProperties ? `<w:pPr>${normalProperties}</w:pPr>` : ''}</w:style>
+  ${defaults ? `<w:docDefaults><w:pPrDefault><w:pPr>${defaults}</w:pPr></w:pPrDefault></w:docDefaults>` : ''}
+  ${latentStyles ?? ''}
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normalBasedOn ? `<w:basedOn w:val="${normalBasedOn}"/>` : ''}${normalProperties ? `<w:pPr>${normalProperties}</w:pPr>` : ''}</w:style>
   ${extraStyles}
 </w:styles>`));
-  parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body>
-  <w:p><w:r><w:t>Finding QA</w:t></w:r></w:p>
+  const tableProperties = tableStyle ? `<w:tblPr><w:tblStyle w:val="${tableStyle}"/></w:tblPr>` : '';
+  parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"${headerProperties ? ` xmlns:r="${R}"` : ''}><w:body>
+  <w:p>${firstProperties ? `<w:pPr>${firstProperties}</w:pPr>` : ''}<w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
+  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
+  ${headerProperties ? `<w:sectPr><w:headerReference w:type="default" r:id="${HEADER_RELATIONSHIP}"/></w:sectPr>` : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -105,8 +124,8 @@ async function saveOnce(
   }
 }
 
-function documentXml(bytes: Uint8Array): string {
-  const xml = readDocxContainer(bytes.buffer as ArrayBuffer).text('word/document.xml');
+function documentXml(bytes: Uint8Array, part = 'word/document.xml'): string {
+  const xml = readDocxContainer(bytes.buffer as ArrayBuffer).text(part);
   expect(xml).not.toBeNull();
   return xml!;
 }
@@ -276,22 +295,162 @@ test('the save projection leaves out values that only restate inherited ones', (
     .toEqual({ alignment: 'right' });
 });
 
-async function repackAfter(bytes: Uint8Array, edit: (session: YrsSession) => void): Promise<string> {
+async function repackAfter(bytes: Uint8Array, edit: (session: YrsSession) => void, part?: string): Promise<string> {
   const session = await createYrsSession({ clientId: 66103 });
   try {
     session.seedFromDocx(bytes);
     const base = session.materializeDocx()!;
     edit(session);
-    return documentXml(new Uint8Array(await repackDocx(yrsToDocument(session, base))));
+    return documentXml(new Uint8Array(await repackDocx(yrsToDocument(session, base))), part);
   } finally {
     session.destroy();
   }
 }
 
-function setFirst(session: YrsSession, attrs: YrsParagraphAttrs): void {
-  const first = session.paragraphs('body')[0]!;
+function firstRange(session: YrsSession, story = 'body') {
+  const first = session.paragraphs(story)[0]!;
   const position = { paraId: first.paraId, offset: 0 };
-  session.setParagraphAttrs({ story: 'body', start: position, end: position }, attrs);
+  return { story, start: position, end: position };
+}
+
+function setFirst(session: YrsSession, attrs: YrsParagraphAttrs, story = 'body'): void {
+  session.setParagraphAttrs(firstRange(session, story), attrs);
+}
+
+function editFirstText(session: YrsSession): void {
+  const first = session.paragraphs('body')[0]!;
+  session.insertText({ story: 'body', paraId: first.paraId, offset: 0 }, 'Edited ');
+}
+
+for (const { attribute, bidi, directBidi, side } of [
+  { attribute: 'left', bidi: false, directBidi: false, side: 'left' },
+  { attribute: 'start', bidi: false, directBidi: false, side: 'left' },
+  { attribute: 'start', bidi: true, directBidi: false, side: 'right' },
+  { attribute: 'start', bidi: true, directBidi: true, side: 'right' },
+  { attribute: 'end', bidi: true, directBidi: false, side: 'left' },
+]) {
+  const direction = directBidi ? 'direct RTL' : bidi ? 'style RTL' : 'LTR';
+  for (const [seeder, save] of [['native', 'public'], ['native', 'repack'], ['projected', 'repack']] as const) {
+    test(`${seeder} ${save} preserves the effective w:${attribute} indent in a ${direction} paragraph on rewrite`, async () => {
+      const inheritedBidi = bidi && !directBidi;
+      const bytes = fixture(
+        directBidi ? '<w:bidi/>' : '',
+        `<w:ind w:${attribute}="720"/>`,
+        inheritedBidi ? '<w:style w:type="paragraph" w:styleId="RTL"><w:pPr><w:bidi/></w:pPr></w:style>' : '',
+        { table: save === 'public', normalBasedOn: inheritedBidi ? 'RTL' : undefined }
+      );
+      const saved = await saveOnce(bytes, seeder, save, (session) => {
+        if (save === 'public') {
+          session.insertColumn({ story: 'body', tableIndex: 0, row: 0, column: 0 }, 'right');
+        } else {
+          editFirstText(session);
+        }
+      });
+      const xml = documentXml(saved);
+      const index = directBidi ? 2 : 1;
+      if (save === 'public') expect(xml.match(/<w:tc\b/g)).toHaveLength(2);
+      expect(paragraphs(xml)[0]).toContain('Edited ');
+      if (attribute === 'left' || directBidi) {
+        expect(paragraphs(xml)[index]).not.toContain('<w:ind');
+      } else if (save === 'repack') {
+        expect(paragraphs(xml)[index]).toContain(`<w:ind w:${attribute === 'start' ? 'left' : 'right'}="720"/>`);
+      }
+
+      const reopened = await createYrsSession({ clientId: 66104 });
+      try {
+        reopened.seedFromDocx(saved);
+        const properties = reopened.paragraphs('body')[index]!.properties;
+        expect(Boolean(properties.bidi)).toBe(bidi);
+        const [left, right] = properties.bidi
+          ? [properties.indentRight, properties.indentLeft]
+          : [properties.indentLeft, properties.indentRight];
+        expect(side === 'left' ? left : right).toBe(720);
+        expect((side === 'left' ? right : left) ?? null).toBeNull();
+      } finally {
+        reopened.destroy();
+      }
+    });
+  }
+}
+
+test('a direct indent that differs from its style survives a rewrite', async () => {
+  const bytes = fixture('<w:ind w:left="1440"/>', '<w:ind w:left="720"/>');
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[2]).toContain('<w:ind w:left="1440"/>');
+});
+
+test('an indent edit to zero overrides an inherited indent on rewrite', async () => {
+  const bytes = fixture('', '<w:ind w:left="720"/>');
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(paragraphs(xml)[0]).toContain('<w:ind w:left="0"/>');
+});
+
+for (const { name, style, attrs, indent } of [
+  {
+    name: 'keeps a right indent edit with inherited RTL start',
+    style: '<w:bidi/><w:ind w:start="720"/>',
+    attrs: { indentRight: 720 },
+    indent: '<w:ind w:left="720" w:right="720"/>',
+  },
+  {
+    name: 'keeps a left indent edit with inherited RTL end',
+    style: '<w:bidi/><w:ind w:end="720"/>',
+    attrs: { indentLeft: 720 },
+    indent: '<w:ind w:left="720" w:right="720"/>',
+  },
+  ...[['start', 1440], ['leftChars', 200], ['startChars', 200]].map(([attribute, value]) => ({
+    name: `keeps a left indent edit with inherited w:${attribute}`,
+    style: `<w:ind w:left="720" w:${attribute}="${value}"/>`,
+    attrs: { indentLeft: 720 },
+    indent: '<w:ind w:left="720"/>',
+  })),
+]) {
+  test(name, async () => {
+    const xml = await repackAfter(fixture('', style), (session) => setFirst(session, attrs));
+    expect(paragraphs(xml)[0]).toContain(indent);
+  });
+}
+
+test('keeps an RTL right indent override over document defaults', async () => {
+  const styles = `<w:styles xmlns:w="${W}">
+  <w:docDefaults><w:pPrDefault><w:pPr><w:ind w:right="720"/></w:pPr></w:pPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:bidi/><w:ind w:start="360"/></w:pPr></w:style>
+</w:styles>`;
+  const xml = await repackAfter(fixture('', '', '', { styles }), (session) => setFirst(session, { indentRight: 360 }));
+  expect(paragraphs(xml)[0]).toContain('<w:ind w:left="360" w:right="360"/>');
+});
+
+test('leaves an untouched cell paragraph with an inherited zero indent', async () => {
+  const bytes = fixture('', '<w:ind w:left="0"/>', '', { table: true });
+  const xml = await repackAfter(bytes, editFirstText);
+  const cell = paragraphs(xml).find((paragraph) => paragraph.includes('Cell QA'));
+  expect(cell).toBeDefined();
+  expect(cell).not.toContain('<w:ind');
+});
+
+test('writes inherited RTL start and right on rewrite (same as before)', async () => {
+  const bytes = fixture('', '<w:bidi/><w:ind w:start="720" w:right="1440"/>');
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[1]).toContain('<w:ind w:left="720" w:right="1440"/>');
+});
+
+test('a numbered paragraph keeps a direct indent equal to its style on rewrite', async () => {
+  const bytes = fixture(
+    '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720"/>',
+    '<w:ind w:left="720"/>',
+    '',
+    { numbering: AUTO_SPACE_NUMBERING }
+  );
+  const xml = await repackAfter(bytes, editFirstText);
+  expect(paragraphs(xml)[2]).toContain('<w:ind w:left="720"/>');
+});
+
+for (const attribute of ['firstLine', 'hanging']) {
+  test(`the rewrite preserves the style w:${attribute} handling`, async () => {
+    const bytes = fixture('', `<w:ind w:left="720" w:${attribute}="360"/>`);
+    const xml = await repackAfter(bytes, editFirstText);
+    expect(paragraphs(xml)[1]).toContain(`w:${attribute}="360"`);
+  });
 }
 
 test('a numbered paragraph keeps an indent edit that equals its style indent', async () => {
@@ -441,4 +600,108 @@ test('a spacing edit is kept when the resolver synthesizes the paragraph default
   const bytes = fixture('', '', '', { styles: `<w:styles xmlns:w="${W}"/>` });
   const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
   expect(paragraphs(xml)[0]).toContain('w:after="160"');
+});
+
+const DEFAULT_LEFT_INDENT = '<w:ind w:left="720"/>';
+const LATENT_HEADING = '<w:latentStyles w:count="1"><w:lsdException w:name="heading 1"/></w:latentStyles>';
+const INDENTED_TABLE_STYLE = '<w:style w:type="table" w:styleId="IndentedTable"><w:name w:val="Indented Table"/><w:pPr><w:ind w:left="1440"/></w:pPr></w:style>';
+
+function indentTags(paragraph: string): string[] {
+  return paragraph.match(/<w:ind\b[^>]*>/g) ?? [];
+}
+
+test('keeps an indent edit after applying an RTL, latent, or table style', async () => {
+  for (const { styleId, normalProperties, extraStyles, latentStyles } of [
+    {
+      styleId: 'Rtl',
+      extraStyles: '<w:style w:type="paragraph" w:styleId="Rtl"><w:basedOn w:val="Normal"/><w:pPr><w:bidi/><w:ind w:end="1440"/></w:pPr></w:style>',
+    },
+    { styleId: 'Heading1', normalProperties: '<w:ind w:start="1440"/>', latentStyles: LATENT_HEADING },
+    { styleId: 'IndentedTable', extraStyles: INDENTED_TABLE_STYLE },
+  ]) {
+    const bytes = fixture('', normalProperties, extraStyles, { defaults: DEFAULT_LEFT_INDENT, latentStyles });
+    const xml = await repackAfter(bytes, (session) => {
+      const range = firstRange(session);
+      session.applyParagraphStyle(range, styleId);
+      session.setParagraphAttrs(range, { indentLeft: 720 });
+    });
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+  }
+});
+
+test('keeps an indent edit through a case-variant or latent basedOn style', async () => {
+  const child = '<w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Middle"/></w:style>';
+  for (const { styles, latentStyles } of [
+    {
+      styles: '<w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:ind w:start="1440"/></w:pPr></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="Middle"><w:basedOn w:val="BASE"/></w:style>',
+    },
+    {
+      styles: '<w:style w:type="paragraph" w:styleId="Middle"><w:basedOn w:val="Heading1"/><w:pPr><w:ind w:start="1440"/></w:pPr></w:style>',
+      latentStyles: LATENT_HEADING,
+    },
+  ]) {
+    const bytes = fixture('', '', styles + child, {
+      defaults: DEFAULT_LEFT_INDENT, latentStyles, firstProperties: '<w:pStyle w:val="Child"/>',
+    });
+    const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 720 }));
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+  }
+});
+
+test('preserves the saved indent when a logical or character indent is edited to zero', async () => {
+  for (const { style, attrs, expected } of [
+    { style: '<w:ind w:left="0" w:start="1440"/>', attrs: { indentLeft: 0 }, expected: [] },
+    { style: '<w:ind w:left="0" w:leftChars="200"/>', attrs: { indentLeft: 0 }, expected: [] },
+    { style: '<w:bidi/><w:ind w:start="1440" w:right="0"/>', attrs: { indentRight: 0 }, expected: ['<w:ind w:left="1440"/>'] },
+  ]) {
+    const bytes = fixture('', style, '', { defaults: '' });
+    const xml = await repackAfter(bytes, (session) => setFirst(session, attrs));
+    expect(indentTags(paragraphs(xml)[0]!)).toEqual(expected);
+  }
+});
+
+function numberingLevel(level: number, left: number, styleId?: string): string {
+  return `<w:lvl w:ilvl="${level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>` +
+    `${styleId ? `<w:pStyle w:val="${styleId}"/>` : ''}<w:lvlText w:val="%${level + 1}."/>` +
+    `<w:pPr><w:ind w:left="${left}"/></w:pPr></w:lvl>`;
+}
+
+function numberingInstance(levels: string): string {
+  return `<w:abstractNum w:abstractNumId="0">${levels}</w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+}
+
+test('preserves the saved indent after zero edits in a styled cell and a numbered paragraph', async () => {
+  const table = fixture('', '', INDENTED_TABLE_STYLE, { defaults: '', table: true, tableStyle: 'IndentedTable' });
+  const tableXml = await repackAfter(table, (session) => setFirst(session, { indentLeft: 0 }, 'body:t0:r0c0'));
+  const cell = paragraphs(tableXml).find((paragraph) => paragraph.includes('Cell QA'))!;
+  expect(indentTags(cell)).toEqual([]);
+
+  const numbered = fixture('', '', '', {
+    defaults: '',
+    firstProperties: '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>',
+    numbering: numberingInstance(numberingLevel(0, 1440)),
+  });
+  const numberedXml = await repackAfter(numbered, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(indentTags(paragraphs(numberedXml)[0]!)).toEqual(['<w:ind w:left="0"/>']);
+});
+
+test('keeps the indent edit over direct startChars in an uppercase header part', async () => {
+  const bytes = fixture('', DEFAULT_LEFT_INDENT, '', { defaults: '', headerProperties: '<w:ind w:startChars="200"/>' });
+  const xml = await repackAfter(bytes, (session) => {
+    setFirst(session, { indentLeft: 720 }, headerFooterStoryId(HEADER_RELATIONSHIP));
+  }, HEADER_PART);
+  expect(indentTags(paragraphs(xml)[0]!)).toEqual([DEFAULT_LEFT_INDENT]);
+});
+
+test('keeps a zero indent on a paragraph whose style selects a numbering level', async () => {
+  const style = '<w:style w:type="paragraph" w:styleId="ListBound"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>';
+  const bytes = fixture('', '', style, {
+    defaults: '',
+    firstProperties: '<w:pStyle w:val="ListBound"/>',
+    numbering: numberingInstance(numberingLevel(0, 720) + numberingLevel(1, 1440, 'ListBound')),
+  });
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 0 }));
+  expect(indentTags(paragraphs(xml)[0]!)).toEqual(['<w:ind w:left="0"/>']);
 });

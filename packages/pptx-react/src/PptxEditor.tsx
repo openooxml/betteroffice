@@ -5,9 +5,10 @@ import type {
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
-import type { PptxCommandStore } from './commands/types';
+import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
+import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
 import type { PptxEditorPluginProps, PptxPlugin } from './plugins/types';
 import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
 import type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -17,6 +18,7 @@ import { warnPptxEngine } from './engineWarnings';
 import { PeerlessPptxEditorLoader } from './PeerlessPptxEditorLoader';
 import { PresentationFailure } from './components/PresentationFailure';
 import type { PptxBundledFont, ResolvedFontProps } from './bundledFonts';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 
 export const pptxBundledFontsLoader = {
   load: () => {
@@ -169,6 +171,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   file?: Uint8Array;
   /** Font faces; equivalent inline arrays do not reopen the presentation. */
   fonts: ReadonlyArray<PptxFontFace | PptxBundledFont>;
+  /** The font menu's families; absent, the menu lists the default families. */
+  fontFamilies?: readonly string[];
   clientId?: number;
   /** Uses the deprecated in-thread engine when set. */
   collaboration?: PptxEditorCollaborationOptions;
@@ -190,6 +194,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onSaveRequest?: () => boolean | void | Promise<boolean | void>;
   /** Blocks user edits; navigation and selection remain available. */
   readOnly?: boolean;
+  /** Whether users can select text and shapes while `readOnly`; defaults to true. */
+  readOnlySelection?: boolean;
   /**
    * Replaces the toolbar: omit it for the default controls, pass `null` for
    * none, or pass chrome composed from the toolbar parts, which also renders
@@ -199,6 +205,11 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
+  /**
+   * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
+   * @experimental
+   */
+  hiddenToolbarCommands?: readonly PptxCommandId[];
   /**
    * Remaps or disables keyboard shortcuts; menus and tooltips follow.
    * @experimental
@@ -250,8 +261,14 @@ export interface PptxAsyncPresentationProps {
    */
   defaultFonts?: boolean;
   /**
-   * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them, instead of whole, in Chromium and
-   * Firefox. Defaults to false.
+   * Called when text needs a face that `fonts` does not supply. The bytes are used for that family,
+   * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
+   * is false; changing the function does not reopen.
+   */
+  loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
+  /**
+   * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them.
+   * On by default in Chromium and Firefox with worker rendering. Pass false to load whole faces.
    * @experimental
    */
   experimentalSlicedFonts?: boolean;
@@ -308,12 +325,15 @@ export function PptxEditor(props:
   CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps): JSX.Element {
   const legacy = props[LEGACY_SYNC_API] === true;
   const descriptors = props.fonts.some((font) => 'face' in font);
+  const experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
+    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts);
+  const editorProps = { ...props, experimentalSlicedFonts };
   return (
     <LocaleProvider i18n={props.i18n}>
-      {descriptors ? <PptxBundledFontsEditor {...props} legacy={legacy} /> : legacy ? (
+      {descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
         <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
       ) : (
-        <PptxAsyncEditorRoot {...props as ResolvedFontProps<PptxAsyncEditorProps>} />
+        <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
       )}
     </LocaleProvider>
   );

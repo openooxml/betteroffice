@@ -11,7 +11,9 @@ use skrifa::raw::TableProvider;
 use skrifa::raw::tables::os2::SelectionFlags;
 use skrifa::{FontRef, MetadataProvider};
 
-use crate::family_metrics::{FamilyMetrics, family_advance, family_metrics, runs_at_own_widths};
+use crate::family_metrics::{
+    FamilyMetrics, family_advance, family_cluster_advance, family_metrics, runs_at_own_widths,
+};
 use crate::shape::ShapedGlyph;
 
 const MAX_SHAPE_CACHE_ENTRIES: usize = 4_096;
@@ -297,6 +299,10 @@ impl Deref for FontBytes {
 
 struct FontEntry {
     backstop_style: OnceLock<Option<(bool, bool)>>,
+    /// The face's own weight reaches bold (`OS/2` bold selection bit or a
+    /// weight class of 600+), so a bold request needs no synthetic
+    /// emboldening. Views and aliases inherit their face's answer.
+    declared_bold: bool,
     /// Entry owning the bytes, for a metrics-only view of another face;
     /// `None` when this entry owns its own.
     bytes_of: Option<usize>,
@@ -531,10 +537,12 @@ impl FontStore {
 
     fn register_alias(&mut self, owner: FontId) -> FontId {
         let metrics = self.fonts[owner.0 as usize].metrics;
+        let declared_bold = self.fonts[owner.0 as usize].declared_bold;
         let id = FontId(self.fonts.len() as u32);
         self.fonts.push(
             FontEntry {
                 backstop_style: OnceLock::new(),
+                declared_bold,
                 bytes_of: Some(owner.0 as usize),
                 face: None,
                 data: FontBytes::Static(&[]),
@@ -584,6 +592,8 @@ impl FontStore {
             os2_version: os2.version(),
             os2_code_page_range1: os2.ul_code_page_range_1().unwrap_or(0),
         };
+        let declared_bold =
+            os2.fs_selection().contains(SelectionFlags::BOLD) || os2.us_weight_class() >= 600;
 
         // SAFETY: see the `FontEntry` field invariants — the view borrows
         // `data`'s heap allocation, which outlives it and never moves.
@@ -595,6 +605,7 @@ impl FontStore {
 
         Ok(FontEntry {
             backstop_style: OnceLock::new(),
+            declared_bold,
             bytes_of: None,
             face,
             data,
@@ -656,6 +667,7 @@ impl FontStore {
     ) -> Result<FontId, FontError> {
         let entry = self.entry(base)?;
         let owner = entry.bytes_of.unwrap_or(base.0 as usize);
+        let declared_bold = entry.declared_bold;
         let mut metrics = entry.metrics;
         if metrics.units_per_em == 0 || requested.is_some_and(|metrics| metrics.units_per_em == 0) {
             return Ok(base);
@@ -693,6 +705,7 @@ impl FontStore {
         self.fonts.push(
             FontEntry {
                 backstop_style: OnceLock::new(),
+                declared_bold,
                 bytes_of: Some(owner),
                 face: None,
                 data: FontBytes::Static(&[]),
@@ -864,6 +877,29 @@ impl FontStore {
         first.map_or(id, |(index, _)| FontId(index as u32))
     }
 
+    /// Whether `a` and `b` shape `ch` alike: one font's bytes at one horizontal pitch,
+    /// giving `ch` the same width from whichever named width table each carries. Views of one
+    /// face that differ only in line metrics, such as a substitute for another family that
+    /// measurement reaches through a second `w:rFonts` slot, shape and paint it the same.
+    pub fn shapes_alike(&self, a: FontId, b: FontId, ch: char) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Ok(first), Ok(second)) = (self.entry(a), self.entry(b)) else {
+            return false;
+        };
+        let cluster = ch.to_string();
+        let width = |entry: &FontEntry| {
+            entry
+                .widths
+                .and_then(|widths| family_cluster_advance(widths, &cluster))
+        };
+        // a view keeps the em of the bytes it views
+        self.byte_owner(a).ok() == self.byte_owner(b).ok()
+            && first.advance_scale == second.advance_scale
+            && width(first) == width(second)
+    }
+
     /// Parsed shaping face memoized at registration. `None` when rustybuzz
     /// rejected bytes skrifa accepted.
     pub(crate) fn shaping_face(
@@ -982,6 +1018,13 @@ impl FontStore {
         italic: bool,
     ) -> Option<FontId> {
         self.resolve_with_family(chain, ch, bold, italic, "")
+    }
+
+    /// Whether the face behind `id` is itself bold, so a bold request can use
+    /// its outlines instead of synthesizing weight. Views and aliases answer
+    /// for the face whose bytes they draw.
+    pub fn face_is_bold(&self, id: FontId) -> Result<bool, FontError> {
+        self.entry(id).map(|entry| entry.declared_bold)
     }
 
     pub fn backstop_style(&self, id: FontId) -> Option<(bool, bool)> {
@@ -1364,9 +1407,90 @@ mod tests {
     }
 
     #[test]
+    fn views_of_one_face_shape_alike_where_only_line_metrics_differ() {
+        let mut store = FontStore::new();
+        let owner = store.register_slice(LIBERATION_SANS).unwrap();
+        let units_per_em = store.metrics(owner).unwrap().units_per_em;
+        let requested = |advance_scale| RequestedLineMetrics {
+            units_per_em,
+            hhea_ascender: 1900,
+            hhea_descender: -600,
+            hhea_line_gap: 0,
+            east_asian: true,
+            advance_scale,
+        };
+        let taller = store.register_substitute(owner, requested(1.0)).unwrap();
+        let wider = store.register_substitute(owner, requested(1.1)).unwrap();
+        assert!(store.metrics(taller).unwrap() != store.metrics(owner).unwrap());
+        assert!(store.shapes_alike(owner, owner, 'a'));
+        assert!(store.shapes_alike(owner, taller, 'a') && store.shapes_alike(taller, owner, 'a'));
+        assert!(!store.shapes_alike(owner, wider, 'a'));
+        // a named width table moves the characters it lists, and no others
+        let mincho = store.register_named_substitute(owner, "MS Mincho").unwrap();
+        let widths = store
+            .family_widths(mincho)
+            .unwrap()
+            .expect("MS Mincho widths");
+        assert!(family_cluster_advance(widths, "a").is_some());
+        assert!(family_cluster_advance(widths, "가").is_none());
+        assert_eq!(store.advance_scale(mincho).unwrap(), 1.0);
+        assert!(!store.shapes_alike(owner, mincho, 'a'));
+        assert!(store.shapes_alike(owner, mincho, '가'));
+        // another font's bytes, or no font, never shape alike
+        let mut padded = LIBERATION_SANS.to_vec();
+        padded.push(0);
+        let other = store.register(padded).unwrap();
+        assert!(!store.shapes_alike(owner, other, 'a'));
+        assert!(!store.shapes_alike(owner, FontId::from_u32(u32::MAX), 'a'));
+    }
+
+    #[test]
     fn shaping_face_is_memoized_at_registration() {
         let mut store = FontStore::new();
         let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
         assert!(store.shaping_face(font).unwrap().is_some());
+    }
+
+    #[test]
+    fn declared_bold_follows_the_face_and_its_views() {
+        let mut store = FontStore::new();
+        let regular = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        let bold = store
+            .register(
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Bold.ttf").to_vec(),
+            )
+            .unwrap();
+        assert!(!store.face_is_bold(regular).unwrap());
+        assert!(store.face_is_bold(bold).unwrap());
+        let alias = store.register_slice(LIBERATION_SANS).unwrap();
+        assert!(!store.face_is_bold(alias).unwrap());
+        let metrics = *store.metrics(regular).unwrap();
+        let view = store
+            .register_substitute(
+                regular,
+                RequestedLineMetrics {
+                    units_per_em: metrics.units_per_em,
+                    hhea_ascender: metrics.hhea_ascender,
+                    hhea_descender: metrics.hhea_descender,
+                    hhea_line_gap: metrics.hhea_line_gap,
+                    east_asian: false,
+                    advance_scale: 1.0,
+                },
+            )
+            .unwrap();
+        assert!(!store.face_is_bold(view).unwrap());
+        assert_eq!(
+            store.face_is_bold(FontId::from_u32(u32::MAX)),
+            Err(FontError::UnknownFont)
+        );
+        #[cfg(feature = "base-latin")]
+        {
+            assert!(store.face_is_bold(FontId::base_latin(true, false)).unwrap());
+            assert!(
+                !store
+                    .face_is_bold(FontId::base_latin(false, false))
+                    .unwrap()
+            );
+        }
     }
 }

@@ -600,6 +600,27 @@ function buildPath(
   }
 }
 
+const presetDashUnits = new Map<string, readonly number[]>([
+  ['sysDot', [1, 1]],
+  ['dot', [1, 3]],
+  ['sysDash', [3, 1]],
+  ['dash', [4, 3]],
+  ['lgDash', [8, 3]],
+  ['sysDashDot', [3, 1, 1, 1]],
+  ['dashDot', [4, 3, 1, 3]],
+  ['lgDashDot', [8, 3, 1, 3]],
+  ['sysDashDotDot', [3, 1, 1, 1, 1, 1]],
+  ['lgDashDotDot', [8, 3, 1, 3, 1, 3]],
+]);
+
+function strokeDashPattern(stroke: Stroke): number[] {
+  const { dashStyle, width: w } = stroke;
+  if (dashStyle === 'solid') return [];
+  const units = presetDashUnits.get(dashStyle === 'dashDotDot' ? 'sysDashDotDot' : dashStyle ?? '');
+  if (units) return units.map((unit) => Math.max(1, unit * w));
+  return stroke.dashed ? [Math.max(3, w * 2), Math.max(2, w)] : [];
+}
+
 function strokeCurrentPath(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -610,7 +631,7 @@ function strokeCurrentPath(
 ): void {
   ctx.strokeStyle = stroke.paint ? paintStyle(ctx, stroke.paint, x, y, width, height) : stroke.color;
   ctx.lineWidth = stroke.width;
-  ctx.setLineDash(stroke.dashed ? [Math.max(3, stroke.width * 2), Math.max(2, stroke.width)] : []);
+  ctx.setLineDash(strokeDashPattern(stroke));
   ctx.lineJoin = stroke.join ?? 'miter';
   ctx.stroke();
 }
@@ -1002,8 +1023,12 @@ function paintTextRun(
 ): void {
   const style = run.italic ? 'italic ' : '';
   const weight = run.bold ? 'bold ' : '';
-  const family = fontFamily?.({ family: run.fontFamily, bold: run.bold === true, italic: run.italic === true, id: run.fontId }) ?? families(run.fontFamily, run.bold, run.italic);
-  ctx.font = `${style}${weight}${run.fontSizePx}px ${quoteFamily(family)}`;
+  const selected = fontFamily?.({ family: run.fontFamily, bold: run.bold === true, italic: run.italic === true, id: run.fontId });
+  const family = selected ?? families(run.fontFamily, run.bold, run.italic);
+  const alias = (run as PositionedTextRun & { paintFontFamily?: string }).paintFontFamily;
+  const stack = alias && selected === undefined && family === run.fontFamily
+    ? `${quoteFamily(alias)}, ${quoteFamily(family)}` : quoteFamily(family);
+  ctx.font = `${style}${weight}${run.fontSizePx}px ${stack}`;
   ctx.fillStyle = run.color;
   const spacing = run.letterSpacingPx ?? 0;
   ctx.letterSpacing = spacing === 0 ? '0px' : `${spacing}px`;

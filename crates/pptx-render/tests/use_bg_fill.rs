@@ -429,13 +429,22 @@ fn grouped_background_clips_follow_the_group_transform() {
                 _ => None,
             })
             .unwrap();
-        assert!(transform.is_identity());
+        assert_eq!(
+            *transform,
+            Transform {
+                rotation_deg: 90.0,
+                flip_h: true,
+                flip_v: false,
+            }
+        );
+        let center_x = f64::from(x) + f64::from(w) / 2.0;
+        let center_y = f64::from(y) + f64::from(h) / 2.0;
         let points: Vec<_> = path
             .iter()
             .filter_map(|command| match command {
                 C::Move { x: px, y: py } | C::Line { x: px, y: py } => Some((
-                    f64::from(x) + px * f64::from(w),
-                    f64::from(y) + py * f64::from(h),
+                    center_x - (py - 0.5) * f64::from(h),
+                    center_y - (px - 0.5) * f64::from(w),
                 )),
                 _ => None,
             })

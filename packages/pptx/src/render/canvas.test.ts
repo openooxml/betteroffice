@@ -6,6 +6,7 @@ import type {
   ShapePrimitive,
   SlideDisplayList,
   SlidePrimitive,
+  Stroke,
   TablePrimitive,
   TextBoxPrimitive,
 } from '../types';
@@ -2899,12 +2900,85 @@ describe('font coverage before text paints', () => {
   });
 
   test('document text gets its font and is drawn only where the coverage families apply', async () => {
+    const { ctx, events } = recording();
+    const family = 'Simplified Arabic';
+    const paintFontFamily = 'bo-pptx-editor-simplified arabic';
+    const aliased = (text: string, x: number) => ({ ...run(text, family, x), paintFontFamily });
+    const slide: SlideDisplayList = { contractVersion: 1, width: 320, height: 180, primitives: [textBox([
+      aliased('plain', 0),
+      { ...aliased('bold', 100), bold: true },
+      { ...aliased('export', 180), fontId: 2 },
+    ], 1)] };
+    await paintSlide(ctx, slide, 1, 1, {
+      fontCoverage: { async prepare(name) { return `${name} r2`; }, covers: (_, bold) => !bold },
+      fontFamily: ({ id }) => id === 2 ? 'Export Family' : undefined,
+    });
+    expect(events).toEqual([
+      'draw plain 20px "Simplified Arabic r2"',
+      `draw bold bold 20px "${paintFontFamily}", "Simplified Arabic"`,
+      'draw export 20px "Export Family"',
+    ]);
     const { readFile } = await import('node:fs/promises');
     const canvas = await readFile(new URL('./canvas.ts', import.meta.url), 'utf8');
     const fonts = [...canvas.matchAll(/ctx\.font = ([^;]+);/g)].map((match) => match[1]);
     expect(canvas.includes('?? families(run.fontFamily, run.bold, run.italic);')).toBe(true);
-    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${quoteFamily(family)}`', "'12px sans-serif'"]);
+    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}`', "'12px sans-serif'"]);
     const chunks = await readFile(new URL('./textChunks.ts', import.meta.url), 'utf8');
     expect(chunks.includes('.font =')).toBe(false);
   });
+});
+
+test('scales OOXML preset dash patterns by line width', async () => {
+  const dashesFor = async (stroke: Pick<Stroke, 'width' | 'dashed' | 'dashStyle'>) => {
+    const applied: number[][] = [];
+    const ctx = new Proxy(
+      { setLineDash: (pattern: number[]) => applied.push([...pattern]) } as Record<string, unknown>,
+      {
+        get: (target, key) => target[key as string] ?? (() => undefined),
+        set: (target, key, value) => { target[key as string] = value; return true; },
+      }
+    ) as unknown as CanvasRenderingContext2D;
+    const list: SlideDisplayList = {
+      contractVersion: 1,
+      width: 240,
+      height: 80,
+      primitives: [{
+        kind: 'shape',
+        objectId: 1,
+        name: 'Line',
+        x: 20,
+        y: 40,
+        w: 200,
+        h: 0,
+        geometry: 'line',
+        path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 0 }],
+        stroke: { color: '#111827', ...stroke },
+      }],
+    };
+    await paintSlide(ctx, list, 1);
+    return applied;
+  };
+
+  const presets = {
+    sysDot: [1, 1],
+    dot: [1, 3],
+    sysDash: [3, 1],
+    dash: [4, 3],
+    lgDash: [8, 3],
+    sysDashDot: [3, 1, 1, 1],
+    dashDot: [4, 3, 1, 3],
+    lgDashDot: [8, 3, 1, 3],
+    sysDashDotDot: [3, 1, 1, 1, 1, 1],
+    lgDashDotDot: [8, 3, 1, 3, 1, 3],
+    dashDotDot: [3, 1, 1, 1, 1, 1],
+  };
+  for (const [width, legacy] of [[1, [3, 2]], [3, [6, 3]]] as const) {
+    expect(await dashesFor({ width })).toEqual([[]]);
+    expect(await dashesFor({ width, dashed: true })).toEqual([[...legacy]]);
+    expect(await dashesFor({ width, dashed: true, dashStyle: 'solid' })).toEqual([[]]);
+    for (const [dashStyle, units] of Object.entries(presets)) {
+      expect(await dashesFor({ width, dashed: true, dashStyle }), `${dashStyle} at width ${width}`)
+        .toEqual([units.map((unit) => unit * width)]);
+    }
+  }
 });
