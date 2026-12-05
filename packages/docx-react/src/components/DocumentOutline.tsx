@@ -24,8 +24,8 @@ export const OUTLINE_RESERVED_SPACE = OUTLINE_LEFT_OFFSET + OUTLINE_WIDTH + OUTL
 // under the title-bar logo (Google-Docs placement), not pushed toward the page.
 export const OUTLINE_BUTTON_LEFT_OFFSET = 12;
 const OUTLINE_BUTTON_BOX = 36;
-export const OUTLINE_BUTTON_RESERVED_SPACE =
-  OUTLINE_BUTTON_LEFT_OFFSET + OUTLINE_BUTTON_BOX + OUTLINE_PAGE_GAP;
+export const OUTLINE_BUTTON_RIGHT_EDGE = OUTLINE_BUTTON_LEFT_OFFSET + OUTLINE_BUTTON_BOX;
+export const OUTLINE_BUTTON_RESERVED_SPACE = OUTLINE_BUTTON_RIGHT_EDGE + OUTLINE_PAGE_GAP;
 
 interface DocumentOutlineProps {
   headings: HeadingInfo[];

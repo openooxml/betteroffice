@@ -1,4 +1,5 @@
-import { bentConnectorHit, containsBentConnector } from '../../../../shared/bentConnectorHit';
+import { connectorHit, containsConnector } from '../../../../shared/bentConnectorHit';
+import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
 import { caretColumnOffset, graphemeBoundaries, verticalCaretMove, wordBoundary } from '../../../../shared/textSelection';
@@ -18,7 +19,7 @@ export interface CommandGeometryIndex {
 
 type GeometryBounds = Pick<SlidePrimitive, 'x' | 'y' | 'w' | 'h' | 'transform'>;
 type CaretLine = Pick<PositionedTextLine, 'columnOffset' | 'x' | 'y' | 'height' | 'start' | 'end' | 'caretStops'>;
-type HitPrimitive = GeometryBounds & { kind: SlidePrimitive['kind']; shapeId?: string; storyId?: string; lines?: CaretLine[] };
+type HitPrimitive = GeometryBounds & { kind: SlidePrimitive['kind']; shapeId?: string; storyId?: string; placeholderType?: string; lines?: CaretLine[] };
 interface NavigationLine { line: CaretLine }
 interface NavigationIndex { lines: Map<string, NavigationLine[]> }
 
@@ -28,7 +29,7 @@ export interface CommandHitGeometryIndex extends NavigationIndex {
 }
 
 const displayLists = new WeakMap<PresentationCommandFrame, SlideDisplayList>();
-const connectorHits = new WeakMap<CommandHitGeometryIndex['hits'][number], NonNullable<ReturnType<typeof bentConnectorHit>>>();
+const connectorHits = new WeakMap<CommandHitGeometryIndex['hits'][number], NonNullable<ReturnType<typeof connectorHit>>>();
 const spillHits = new WeakMap<CommandHitGeometryIndex['hits'][number], GeometryBounds>();
 
 export function decodeCommandDisplayList(frame: PresentationCommandFrame): SlideDisplayList {
@@ -61,7 +62,7 @@ function textBoxLength(box: TextBoxPrimitive): number {
 }
 
 function cacheConnectorHit(entry: CommandHitGeometryIndex['hits'][number], source: SlidePrimitive): void {
-  const connector = source.kind === 'shape' ? bentConnectorHit(source) : undefined;
+  const connector = source.kind === 'shape' ? connectorHit(source) : undefined;
   if (connector) connectorHits.set(entry, connector);
 }
 
@@ -108,6 +109,7 @@ export function indexHitGeometry(list: SlideDisplayList): CommandHitGeometryInde
       }
       if (source.kind === 'textBox' && source.shapeId && source.storyId) {
         primitive.storyId = source.storyId;
+        if (source.placeholderType) primitive.placeholderType = source.placeholderType;
         primitive.lines = source.lines.map((line) => ({ columnOffset: line.columnOffset, x: line.x, y: line.y, height: line.height,
           start: line.start, end: line.end, caretStops: line.caretStops.map((stop) => ({ position: stop.position, x: stop.x })) }));
         const key = targetKey(source.shapeId, source.storyId);
@@ -207,7 +209,7 @@ export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point:
     if (target && (primitive.shapeId !== target.shapeId || primitive.storyId !== target.storyId)) continue;
     const connector = connectorHits.get(entry);
     const spill = spillHits.get(entry);
-    const inside = connector ? containsBentConnector(connector, local) : contains(primitive, local);
+    const inside = connector ? containsConnector(connector, local) : contains(primitive, local);
     if (!primitive.shapeId || (!target && (clipped || !(inside || spill && contains(spill, local))))) continue;
     if (!target && inside && borderScale !== undefined) {
       const band = Math.min(6 / borderScale, primitive.w / 3, primitive.h / 3);
@@ -217,7 +219,11 @@ export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point:
       }
     }
     if (primitive.kind === 'textBox' && primitive.storyId) {
-      const nearest = target || !inside || entry.clips.some((parent) => 'kind' in parent && parent.kind === 'table');
+      const nearest =
+        target ||
+        !inside ||
+        (entry.textLength === 0 && isTextPlaceholderType(primitive.placeholderType)) ||
+        entry.clips.some((parent) => 'kind' in parent && parent.kind === 'table');
       const columns = primitive.lines?.some((line, index, lines) => index > 0 &&
         (line.columnOffset ?? 0) !== (lines[index - 1].columnOffset ?? 0));
       let nearestDistance = Number.POSITIVE_INFINITY;

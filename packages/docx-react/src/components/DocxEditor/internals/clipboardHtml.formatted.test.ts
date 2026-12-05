@@ -181,6 +181,28 @@ function fastestPair(first: string, second: string): [number, number] {
   return [Math.max(a, 1), Math.max(b, 1)];
 }
 
+function parseMsPerCall(html: string): number {
+  const start = performance.now();
+  let iterations = 0;
+  let elapsed: number;
+  do {
+    parseClipboardHtml(html, formatted);
+    iterations++;
+    elapsed = performance.now() - start;
+  } while (elapsed < 10);
+  return elapsed / iterations;
+}
+
+function fastestPerCall(first: string, second: string): [number, number] {
+  let a = Infinity;
+  let b = Infinity;
+  for (let round = 0; round < 5; round++) {
+    a = Math.min(a, parseMsPerCall(first));
+    b = Math.min(b, parseMsPerCall(second));
+  }
+  return [a, b];
+}
+
 function growth(html: (size: number) => string, size: number): number {
   const [small, large] = fastestPair(html(size), html(size * 4));
   const ratio = large / small;
@@ -209,8 +231,8 @@ test('the paragraph budget counts blank lines', () => {
   expect(parseClipboardHtml(html(MAX_FORMATTED_HTML_PARAGRAPHS), formatted)).toBeNull();
   imported(html(MAX_FORMATTED_HTML_PARAGRAPHS - 1), ['A', ...Array(MAX_FORMATTED_HTML_PARAGRAPHS - 2).fill(''), 'B']);
   expect(parseClipboardHtml(html(1_900_000), formatted)).toBeNull();
-  const [blank, control] = fastestPair(html(1_900_000), '<pre><b>A' + 'x'.repeat(1_900_000) + 'B</b></pre>');
-  console.log(`PARSE_VS_CONTROL ratio=${(blank / control).toFixed(2)}`);
+  const [blank, control] = fastestPerCall(html(1_900_000), '<pre><b>A' + 'x'.repeat(1_900_000) + 'B</b></pre>');
+  console.log(`PARSE_VS_CONTROL ratio=${(blank / control).toFixed(2)} blank=${blank.toFixed(2)}ms control=${control.toFixed(2)}ms`);
   expect(blank / control).toBeLessThan(5);
 }, 120_000);
 

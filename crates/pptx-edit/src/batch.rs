@@ -15,8 +15,8 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    normalized_background, shape_fill, stroked_outline, validate_adjustments, validate_background,
-    validate_rect,
+    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -1255,7 +1255,8 @@ fn plan_rect(
             &requested,
         ));
     }
-    validate_rect(rect).map_err(|error| invalid(error, &requested))?;
+    validate_shape_rect(rect, is_connector_geometry(&shape.geometry))
+        .map_err(|error| invalid(error, &requested))?;
     let effect = (current != rect).then_some(Effect::Rect(rect));
     Ok(Planned::property(
         index,

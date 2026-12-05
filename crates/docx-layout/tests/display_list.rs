@@ -93,6 +93,126 @@ fn demo_fixture_round_trips_through_serde_types() {
 }
 
 #[test]
+fn list_free_display_list_matches_body_line_boxes() {
+    use docx_layout::display_list::build_display_list_value_from_resident_with_fonts;
+    use docx_layout::measure_blocks::{MeasurementConfig, measure_blocks};
+    use docx_layout::types::{BlockExtent, Input, LayoutBlock, MeasuredBlock};
+    use ooxml_text::{
+        CompatFlags, FontStore, LineSpacingRule, apply_spacing_rule, single_line_box,
+    };
+    use serde_json::json;
+
+    let mut fonts = FontStore::new();
+    let sans = fonts
+        .register_slice(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+    let serif = fonts
+        .register_slice(include_bytes!(
+            "../../../packages/fonts/assets/LiberationSerif-Regular.ttf"
+        ))
+        .unwrap();
+    let config = MeasurementConfig {
+        font_chains: serde_json::from_value(json!({
+            "liberation sans|0|0": [sans.to_u32()], "liberation serif|0|0": [serif.to_u32()]
+        }))
+        .unwrap(),
+        defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
+        authoritative_shaping: true,
+        ..Default::default()
+    };
+    let paragraph = |id, start, spacing| {
+        json!({
+            "kind": "paragraph", "id": id, "attrs": {"spacing": spacing},
+            "pmStart": start, "pmEnd": start + 5,
+            "runs": [
+                {"kind": "text", "text": "Ab", "fontFamily": "Liberation Sans", "fontSize": 10,
+                 "pmStart": start, "pmEnd": start + 2},
+                {"kind": "text", "text": "Cd", "fontFamily": "Liberation Serif", "fontSize": 14,
+                 "pmStart": start + 2, "pmEnd": start + 4}
+            ]
+        })
+    };
+    let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
+        paragraph("single", 1, json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1})),
+        paragraph(
+            "multiple",
+            6,
+            json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15}),
+        ),
+        {"kind": "table", "id": "table", "layoutMode": "fixed", "columnWidths": [120],
+         "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [
+             paragraph(
+                 "cell-text",
+                 11,
+                 json!({"lineRule": "atLeast", "lineUnit": "px", "line": 26}),
+             )
+         ]}]}]},
+        paragraph("exact", 16, json!({"lineRule": "exact", "lineUnit": "px", "line": 24}))
+    ]))
+    .unwrap();
+    let measures = docx_layout::with_measure_font_store(&mut fonts, || {
+        measure_blocks(&mut blocks, 220.0, &config)
+    })
+    .unwrap();
+    let input = Input {
+        measured: blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect(),
+        options: serde_json::from_value(json!({
+            "pageSize": {"w": 320, "h": 300},
+            "margins": {"top": 50, "right": 50, "bottom": 50, "left": 50}
+        }))
+        .unwrap(),
+    };
+    let mut expected = input.clone();
+    let compat = CompatFlags::default();
+    let sans_box = single_line_box(fonts.metrics(sans).unwrap(), 10.0 * 96.0 / 72.0, &compat);
+    let serif_box = single_line_box(fonts.metrics(serif).unwrap(), 14.0 * 96.0 / 72.0, &compat);
+    let content = ooxml_text::LineBox {
+        ascent: sans_box.ascent.max(serif_box.ascent),
+        descent: sans_box.descent.max(serif_box.descent),
+        leading: 0.0,
+    };
+    let rules = [
+        LineSpacingRule::Auto { line_240ths: 240 },
+        LineSpacingRule::Auto { line_240ths: 276 },
+        LineSpacingRule::AtLeast { px: 26.0 },
+        LineSpacingRule::Exact { px: 24.0 },
+    ];
+    for (block, rule) in expected.measured.iter_mut().zip(rules) {
+        let extent = match &mut block.measure {
+            BlockExtent::Table(table) => &mut table.rows[0].cells[0].blocks[0],
+            extent => extent,
+        };
+        let BlockExtent::Paragraph(paragraph) = extent else {
+            panic!("expected a paragraph extent");
+        };
+        let [line] = paragraph.lines.as_mut_slice() else {
+            panic!("expected a single line");
+        };
+        assert!(line.glyph_runs.is_some());
+        let ruled = apply_spacing_rule(content, &rule);
+        line.ascent = f64::from(ruled.ascent);
+        line.descent = f64::from(ruled.descent);
+        line.line_height = f64::from(ruled.height());
+        paragraph.total_height = line.line_height;
+    }
+    let extras = json!({"fontChains": config.font_chains}).to_string();
+    let render = |mut input: Input| {
+        let layout = docx_layout::compute_layout_input(&mut input).unwrap();
+        let list =
+            build_display_list_value_from_resident_with_fonts(&input, &layout, &extras, &fonts)
+                .unwrap();
+        serde_json::to_string(&list).unwrap()
+    };
+    assert_eq!(render(input), render(expected));
+}
+
+#[test]
 fn paragraph_scenarios_snapshot_and_determinism() {
     let update = std::env::var("DL_SNAPSHOT_UPDATE").as_deref() == Ok("1");
 

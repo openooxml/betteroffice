@@ -22,6 +22,7 @@ import {
 import { createPptxCommandController } from '../../commands/createPptxCommandStore';
 import { formatChord } from '../../commands/descriptors';
 import { testBinding } from '../../commands/testing';
+import { HiddenToolbarCommandsContext } from '../EditorToolbarContext';
 
 const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
 
@@ -143,6 +144,39 @@ describe('host-composed PPTX toolbar', () => {
       { id: 'save', args: null },
       { id: 'tool', args: { value: 'textBox' } },
     ]);
+  });
+
+  test.each(['bold', 'fontFamily'] as const)('returns focus to the editor when a standalone %s control is hidden', (id) => {
+    const controller = createPptxCommandController();
+    controller.attach({
+      ...testBinding().binding,
+      focusEditor: () => screen().getByRole('textbox', { name: 'Editor input' }).focus(),
+    });
+    const ui = (hide: boolean) => (
+      <PptxCommandProvider commands={controller.store}>
+        <textarea aria-label="Editor input" />
+        <HiddenToolbarCommandsContext.Provider value={new Set(hide ? [id] : [])}>
+          <EditorToolbar mode="commands">
+            {id === 'bold' ? <ToolbarCommandButton id="bold" /> : <ToolbarCommandSelect id="fontFamily" />}
+          </EditorToolbar>
+        </HiddenToolbarCommandsContext.Provider>
+      </PptxCommandProvider>
+    );
+    const view = render(ui(false));
+    const trigger = view.getByRole('button', { name: id === 'bold' ? 'Bold' : 'Font family' });
+    act(() => trigger.focus());
+    if (id === 'fontFamily') {
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const menu = screen().getByRole('menu', { name: 'Font family' });
+      expect(menu.contains(document.activeElement)).toBe(true);
+    } else {
+      expect(document.activeElement).toBe(trigger);
+    }
+
+    view.rerender(ui(true));
+    expect(trigger.isConnected).toBe(false);
+    expect(screen().queryByRole('menu', { name: 'Font family' })).toBeNull();
+    expect(document.activeElement).toBe(view.getByRole('textbox', { name: 'Editor input' }));
   });
 
   test('refuses legacy state and callbacks in command mode', () => {

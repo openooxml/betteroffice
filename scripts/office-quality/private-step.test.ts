@@ -118,6 +118,17 @@ test('a private step rejects bad labels and missing commands without running any
   expect((await run(['probe', '--', 'node', '-e', ''], { QUALITY_PRIVATE: 'maybe' })).code).toBe(2);
 });
 
+test('a private bundle step prints a fixed line if opening its log fails', async () => {
+  await withTemp(async (root) => {
+    const path = join(root, 'CANARY-7f3a');
+    await writeFile(path, 'not a directory');
+    const result = await run(['fetch-plan', '--', 'node', script('private-store.mjs'), 'get', 'visual-fidelity-plan', root], {
+      QUALITY_PRIVATE: 'true', QUALITY_PRIVATE_LOGS: path,
+    });
+    expect(result).toEqual({ code: 2, output: 'fetch-plan: exit 2\n' });
+  });
+});
+
 test('a planning failure on a fixture corpus names its samples publicly but not in private mode', async () => {
   const ids = ['leakprobe-docx-a1', 'leakprobe-pptx-b2'];
   await withOrigin({

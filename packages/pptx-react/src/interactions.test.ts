@@ -307,6 +307,23 @@ describe('pptx interactions', () => {
     expect(hoverTargetAtPoint(connector, { x: 150, y: 150 })).toBeNull();
   });
 
+  it('hits a horizontal connector two pixels off its axis', () => {
+    const connector: SlideDisplayList = {
+      ...frame,
+      primitives: [{
+        kind: 'shape', objectId: 4, shapeId: 'connector', name: 'Connector',
+        x: 100, y: 100, w: 100, h: 0,
+        geometry: 'line',
+        stroke: { color: '#000000', width: 2 },
+        path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 1 }],
+      }],
+    };
+    for (const targetAtPoint of [hoverTargetAtPoint, pointerTargetAtPoint]) {
+      expect(targetAtPoint(connector, { x: 150, y: 102 })).toBe('shape');
+      expect(targetAtPoint(connector, { x: 150, y: 110 })).toBeNull();
+    }
+  });
+
   it('treats a text box with nowhere to put a caret as a movable shape', () => {
     const textBox = frame.primitives[2] as TextBoxPrimitive;
     const only = (patch: Partial<TextBoxPrimitive>): SlideDisplayList => ({
@@ -522,5 +539,164 @@ describe('pptx resize commit', () => {
 
   it('falls back to the tracked delta when the release resolves nowhere', () => {
     expect(resizeCommitDelta(start, tracked, null)).toEqual(tracked);
+  });
+});
+
+describe('zero-axis connector lines', () => {
+  const connectorGeometries = [
+    'line',
+    'straightConnector1',
+    'bentConnector2',
+    'bentConnector3',
+    'bentConnector4',
+    'bentConnector5',
+    'curvedConnector2',
+    'curvedConnector3',
+    'curvedConnector4',
+    'curvedConnector5',
+  ] as const;
+
+  it('allows effectiveShapeRect, canMoveShape, canResizeShape, and movedShapeRect for horizontal and vertical connectors', () => {
+    for (const geometry of connectorGeometries) {
+      const horizontal = { ...shape('hline', 1_000_000, 2_000_000, 3_000_000, 0), geometry };
+      const vertical = { ...shape('vline', 1_000_000, 2_000_000, 0, 2_500_000), geometry };
+      expect(effectiveShapeRect(horizontal)).toEqual({ x: 1_000_000, y: 2_000_000, width: 3_000_000, height: 0 });
+      expect(effectiveShapeRect(vertical)).toEqual({ x: 1_000_000, y: 2_000_000, width: 0, height: 2_500_000 });
+      expect(canMoveShape(horizontal)).toBe(true);
+      expect(canResizeShape(horizontal)).toBe(true);
+      expect(canMoveShape(vertical)).toBe(true);
+      expect(canResizeShape(vertical)).toBe(true);
+      expect(movedShapeRect(deck, frame, horizontal, { x: 128, y: 72 })).toEqual({
+        x: 2_219_200,
+        y: 2_685_800,
+        width: 3_000_000,
+        height: 0,
+      });
+      expect(movedShapeRect(deck, frame, vertical, { x: 128, y: 72 })).toEqual({
+        x: 2_219_200,
+        y: 2_685_800,
+        width: 0,
+        height: 2_500_000,
+      });
+    }
+
+    const flippedLine = { ...shape('flipped', 1_000_000, 2_000_000, 3_000_000, 0), geometry: 'line', flipH: true };
+    expect(canMoveShape(flippedLine)).toBe(true);
+    expect(canResizeShape(flippedLine)).toBe(false);
+    expect(frameBoundsForShape(deck, { ...frame, primitives: [] }, flippedLine)).toEqual({
+      x: (1_000_000 * frame.width) / deck.widthEmu,
+      y: (2_000_000 * frame.height) / deck.heightEmu,
+      width: (3_000_000 * frame.width) / deck.widthEmu,
+      height: 0,
+    });
+  });
+
+  it('rejects degenerate zero-by-zero connectors, negative connector dims, and non-connector zero-axis shapes', () => {
+    const emptyLine = { ...shape('empty', 1_000_000, 2_000_000, 0, 0), geometry: 'line' };
+    const negativeLine = { ...shape('neg', 1_000_000, 2_000_000, -100_000, 200_000), geometry: 'line' };
+    const flatRect = { ...shape('flat-rect', 1_000_000, 2_000_000, 3_000_000, 0), geometry: 'rect' };
+    const tallEllipse = { ...shape('tall-ellipse', 1_000_000, 2_000_000, 0, 2_000_000), geometry: 'ellipse' };
+
+    for (const invalid of [emptyLine, negativeLine, flatRect, tallEllipse]) {
+      expect(effectiveShapeRect(invalid)).toBeNull();
+      expect(canMoveShape(invalid)).toBe(false);
+      expect(canResizeShape(invalid)).toBe(false);
+      expect(movedShapeRect(deck, frame, invalid, { x: 10, y: 10 })).toBeNull();
+      expect(resizedShapeBox(deck, frame, invalid, 'e', { x: 10, y: 0 })).toBeNull();
+    }
+  });
+
+  it('resizes horizontal and vertical connectors while preserving the zero axis or expanding diagonally', () => {
+    const horizontal = { ...shape('hline', 1_000_000, 2_000_000, 3_000_000, 0), geometry: 'line' };
+    // Horizontal handles keep height === 0 and enforce MIN_SHAPE_SIZE_EMU on width
+    expect(resizedShapeBox(deck, frame, horizontal, 'e', { x: 128, y: 0 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 4_219_200,
+      height: 0,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 'e', { x: -1_000, y: 0 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: MIN_SHAPE_SIZE_EMU,
+      height: 0,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 'w', { x: 1_000, y: 0 })).toEqual({
+      x: 4_000_000 - MIN_SHAPE_SIZE_EMU,
+      y: 2_000_000,
+      width: MIN_SHAPE_SIZE_EMU,
+      height: 0,
+    });
+    // Vertical and corner handles keep height === 0 when not expanding outward, and enforce MIN_SHAPE_SIZE_EMU when expanding
+    expect(resizedShapeBox(deck, frame, horizontal, 'se', { x: 128, y: 0 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 4_219_200,
+      height: 0,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 's', { x: 0, y: -20 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 3_000_000,
+      height: 0,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 's', { x: 0, y: 1 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 3_000_000,
+      height: MIN_SHAPE_SIZE_EMU,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 'n', { x: 0, y: -72 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000 - 685_800,
+      width: 3_000_000,
+      height: 685_800,
+    });
+    expect(resizedShapeBox(deck, frame, horizontal, 'n', { x: 0, y: 20 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 3_000_000,
+      height: 0,
+    });
+
+    const vertical = { ...shape('vline', 1_000_000, 2_000_000, 0, 2_500_000), geometry: 'straightConnector1' };
+    // Vertical handles keep width === 0 and enforce MIN_SHAPE_SIZE_EMU on height
+    expect(resizedShapeBox(deck, frame, vertical, 's', { x: 0, y: 72 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 0,
+      height: 3_185_800,
+    });
+    expect(resizedShapeBox(deck, frame, vertical, 's', { x: 0, y: -1_000 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 0,
+      height: MIN_SHAPE_SIZE_EMU,
+    });
+    // Horizontal and corner handles keep width === 0 when not expanding outward, and open diagonally when expanding
+    expect(resizedShapeBox(deck, frame, vertical, 'nw', { x: 0, y: -72 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000 - 685_800,
+      width: 0,
+      height: 3_185_800,
+    });
+    expect(resizedShapeBox(deck, frame, vertical, 'e', { x: -20, y: 0 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: 0,
+      height: 2_500_000,
+    });
+    expect(resizedShapeBox(deck, frame, vertical, 'e', { x: 1, y: 0 })).toEqual({
+      x: 1_000_000,
+      y: 2_000_000,
+      width: MIN_SHAPE_SIZE_EMU,
+      height: 2_500_000,
+    });
+    expect(resizedShapeBox(deck, frame, vertical, 'w', { x: -128, y: 0 })).toEqual({
+      x: 1_000_000 - 1_219_200,
+      y: 2_000_000,
+      width: 1_219_200,
+      height: 2_500_000,
+    });
   });
 });

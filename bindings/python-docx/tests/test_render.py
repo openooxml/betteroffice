@@ -155,6 +155,13 @@ def test_rendering_text_needs_the_family_registered(
     assert png.skipped_images == 0
 
 
+@pytest.mark.without_font_packs
+def test_render_png_needs_the_family_registered(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    with pytest.raises(RenderError, match="missing font chain"):
+        document.render_png({"page": 0})
+
+
 def test_a_rendered_page_can_be_written(
     minimal_bytes: bytes,
     layout_input: "dict[str, Any]",

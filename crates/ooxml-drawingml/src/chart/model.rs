@@ -27,6 +27,91 @@ pub struct ChartSpace {
     /// `c:plotArea/c:layout/c:manualLayout`, when it places the inner plot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_layout: Option<ChartManualLayout>,
+    /// The shapes of the `c:userShapes` part, which the chart part does not
+    /// hold: the host reads that part and fills this in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_shapes: Vec<ChartUserShape>,
+}
+
+/// One shape a `c:userShapes` part lays over its chart, in paint order. A
+/// group is flattened into the shapes it holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartUserShape {
+    pub anchor: ChartUserShapeAnchor,
+    /// Where a grouped shape sits in its anchor's box, as fractions of it;
+    /// absent when the shape fills the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<ChartManualLayout>,
+    /// `a:prstGeom/@prst`; absent draws a rectangle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<String>,
+    /// Absent paints nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<ChartFill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<ChartLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ChartShapeText>,
+}
+
+/// `cdr:relSizeAnchor` or `cdr:absSizeAnchor`. Positions are fractions of the
+/// chart's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChartUserShapeAnchor {
+    Relative {
+        x: f64,
+        y: f64,
+        to_x: f64,
+        to_y: f64,
+    },
+    Absolute {
+        x: f64,
+        y: f64,
+        cx_emu: f64,
+        cy_emu: f64,
+    },
+}
+
+/// A shape's `txBody`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartShapeText {
+    pub paragraphs: Vec<ChartShapeParagraph>,
+    /// `a:bodyPr/@anchor`: `t`, `ctr` or `b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// `a:bodyPr` left, top, right and bottom insets, in EMU.
+    pub insets_emu: [f64; 4],
+    /// `a:bodyPr/@wrap` is not `none`.
+    pub wrap: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartShapeParagraph {
+    /// `a:pPr/@algn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// What an empty paragraph keeps its line height from.
+    #[serde(default, skip_serializing_if = "ChartTextProperties::is_empty")]
+    pub style: ChartTextProperties,
+    pub runs: Vec<ChartShapeRun>,
+}
+
+/// An `a:r` or `a:fld` with its cached text, or an `a:br` as `"\n"`. The style
+/// already carries the paragraph and list defaults it inherits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartShapeRun {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "ChartTextProperties::is_empty")]
+    pub style: ChartTextProperties,
 }
 
 /// A `c:manualLayout` that places a chart part as fractions of the frame.

@@ -136,7 +136,9 @@ fn is_true(value: &bool) -> bool {
 pub struct LineEnd {
     #[serde(rename = "type")]
     pub end_type: String,
+    #[serde(default)]
     pub width: Option<String>,
+    #[serde(default)]
     pub length: Option<String>,
 }
 

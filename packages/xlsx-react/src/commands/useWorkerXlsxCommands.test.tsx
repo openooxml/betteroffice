@@ -8,7 +8,7 @@ import type {
 import { WorkbookEditPeerFailedError } from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { createXlsxCommandController } from './createXlsxCommandStore';
-import type { XlsxCommandEnvironment } from './evaluate';
+import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
 import type { InputDraft } from './inputCoordinator';
 import { PLAIN_FORMATTING } from './testing';
@@ -335,6 +335,16 @@ describe('peerless worker XLSX commands', () => {
     expect(await capturing).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
     expect(bridge.formatToken()).toBeNull();
     expect(errors).toHaveLength(1);
+  });
+
+  test('the font menu lists the fontFamilies prop, or the default families without it', () => {
+    const { controller, store, bridge } = peerlessCommands(false);
+    const hook = renderHook(({ fontFamilies }: { fontFamilies?: readonly string[] }) =>
+      usePeerlessWorkerXlsxCommands(controller, { ...bridge, fontFamilies }), { initialProps: {} });
+    const families = () => store.getState('fontFamily').options?.map((option) => option.args.family);
+    expect(families()).toEqual([...DEFAULT_FONT_FAMILIES]);
+    hook.rerender({ fontFamilies: ['Brand Sans', 'Brand Serif'] });
+    expect(families()).toEqual(['Brand Sans', 'Brand Serif']);
   });
 
   test('uses pushed toolbar state', async () => {

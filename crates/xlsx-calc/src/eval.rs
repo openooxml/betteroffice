@@ -16,8 +16,8 @@ use crate::array::{Binding, evaluate_array};
 use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_workbook};
 use crate::fmath;
 use crate::functions::criteria_index::CriteriaCache;
-use crate::graph::DepGraph;
-use crate::lexer::SheetSpan;
+use crate::graph::{DepGraph, formula_source};
+use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
 use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
 use crate::reference::table_rect;
 
@@ -887,6 +887,63 @@ pub(crate) fn boolean(value: bool) -> CellValue {
     CellValue::Bool { value }
 }
 
+fn is_grouped_formula(source: &str, ctx: &EvalContext<'_>) -> bool {
+    let source = formula_source(source.trim()).trim();
+    if !source.starts_with('(') || !source.ends_with(')') {
+        return false;
+    }
+    let is_span = |first: &str, last: &str| ctx.is_sheet_span(ctx.sheet, first, last);
+    let Ok(tokens) = lex_for_evaluation(source, Some(&is_span)) else {
+        return false;
+    };
+    let mut depth = 0;
+    for token in tokens {
+        match token.kind {
+            TokKind::LParen => depth += 1,
+            TokKind::RParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return token.end == source.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn evaluate_cell_formula(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    source: Option<&str>,
+) -> CellValue {
+    let Expr::Binary {
+        op: op @ (BinaryOp::Add | BinaryOp::Sub),
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return evaluate(expr, ctx);
+    };
+
+    const RELATIVE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
+    eval_binary(lhs, rhs, ctx, |lv, rv| {
+        apply_arithmetic(lv, rv, ctx, |a, b| {
+            let result = arithmetic(*op, a, b);
+            if let CellValue::Number { value } = result
+                && a.is_finite()
+                && b.is_finite()
+                && value != 0.0
+                && value.abs() <= RELATIVE_TOLERANCE * a.abs().max(b.abs())
+                && source.is_some_and(|s| !is_grouped_formula(s, ctx))
+            {
+                return num(0.0);
+            }
+            result
+        })
+    })
+}
+
 /// evaluate an expression against a cell provider.
 pub fn evaluate(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
     match expr {
@@ -914,7 +971,9 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext<'_>) -> CellValue {
             None => evaluate_defined_name(scope, name, ctx),
         },
         Expr::Unary { op, expr } => coerced(&evaluate(expr, ctx), ctx, |v| apply_unary(*op, v)),
-        Expr::Binary { op, lhs, rhs } => eval_binary(*op, lhs, rhs, ctx),
+        Expr::Binary { op, lhs, rhs } => {
+            eval_binary(lhs, rhs, ctx, |lv, rv| apply_binary(*op, lv, rv, ctx))
+        }
         Expr::Percent(inner) => coerced(&evaluate(inner, ctx), ctx, apply_percent),
         Expr::Literal(value) => kept(ctx, normalize_provider_value(value.clone())),
         Expr::ArrayLiteral { .. } => crate::array::evaluate_array(expr, ctx).into_scalar(),
@@ -1170,7 +1229,12 @@ pub(crate) fn apply_percent(v: &CellValue) -> CellValue {
     }
 }
 
-fn eval_binary(op: BinaryOp, lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> CellValue {
+fn eval_binary(
+    lhs: &Expr,
+    rhs: &Expr,
+    ctx: &EvalContext<'_>,
+    apply: impl FnOnce(&CellValue, &CellValue) -> CellValue,
+) -> CellValue {
     let lv = evaluate(lhs, ctx);
     if let CellValue::Error { value } = lv {
         return err(value);
@@ -1179,7 +1243,7 @@ fn eval_binary(op: BinaryOp, lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> C
     if let CellValue::Error { value } = rv {
         return err(value);
     }
-    apply_binary(op, &lv, &rv, ctx)
+    apply(&lv, &rv)
 }
 
 /// the operator itself, over values already evaluated; errors propagate
@@ -1198,15 +1262,7 @@ pub(crate) fn apply_binary(
     }
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
-            let a = match operand(lv, ctx) {
-                Ok(n) => n,
-                Err(e) => return err(e),
-            };
-            let b = match operand(rv, ctx) {
-                Ok(n) => n,
-                Err(e) => return err(e),
-            };
-            arithmetic(op, a, b)
+            apply_arithmetic(lv, rv, ctx, |a, b| arithmetic(op, a, b))
         }
         BinaryOp::Concat => {
             let a = match to_text(lv) {
@@ -1224,6 +1280,23 @@ pub(crate) fn apply_binary(
         }
         _ => compare(op, lv, rv),
     }
+}
+
+fn apply_arithmetic(
+    lv: &CellValue,
+    rv: &CellValue,
+    ctx: &EvalContext<'_>,
+    apply: impl FnOnce(f64, f64) -> CellValue,
+) -> CellValue {
+    let a = match operand(lv, ctx) {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    let b = match operand(rv, ctx) {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    apply(a, b)
 }
 
 /// excel reads date text as a number through the author's locale, which the

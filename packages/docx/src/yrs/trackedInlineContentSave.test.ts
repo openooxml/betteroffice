@@ -245,25 +245,18 @@ describe('a line break and a comment reference inside a tracked change', () => {
     expectCommentResolves(second);
   });
 
-  for (const [change, tag, side] of [[MOVE_FROM, 'del', 'deletion'], [MOVE_TO, 'ins', 'insertion']] as const) {
-    it(`a comment reference inside a tracked ${change.tag} is saved inside the same ${side} as its text`, async () => {
+  for (const change of [MOVE_FROM, MOVE_TO]) {
+    it(`a comment reference inside a tracked ${change.tag} stays with its text`, async () => {
       const text = textFor(change);
       const source = paragraph(`${COMMENTED}${tracked(change, `${text('left')}${COMMENT_REFERENCE}${text('right')}`)}`);
       const saved = await typedAndSaved(docx(source), 'X');
       const xml = part(saved, 'word/document.xml');
-      const wrappers = [...xml.matchAll(new RegExp(`<w:${tag}\\b([^>]*[^/])>([\\s\\S]*?)</w:${tag}>`, 'g'))]
-        .map(([, attributes, inner]) => ({
-          revision: ['id', 'author', 'date'].map(name => attributes!.match(new RegExp(`w:${name}="([^"]*)"`))?.[1]),
-          inner: inner!,
-        }));
-      expect(wrappers.length).toBeGreaterThan(0);
-      expect(wrappers[0]!.revision.every(value => value !== undefined)).toBe(true);
-      for (const { revision } of wrappers) expect(revision).toEqual(wrappers[0]!.revision);
-      const inner = wrappers.map(wrapper => wrapper.inner).join('');
-      expect(render(inner)).toBe('left[ref 5]right');
-      expect(count(inner, /<w:commentReference\b/g)).toBe(1);
+      const wrapper = trackedContent(xml, change);
+      expect(wrapper.wrappers).toBeGreaterThan(0);
+      expect(wrapper.content).toBe('left[ref 5]right');
+      expect(count(wrapper.raw, /<w:commentReference\b/g)).toBe(1);
       expect(count(xml, /<w:commentReference\b/g)).toBe(1);
-      expect(count(xml, /<w:(moveFrom|moveTo)\b/g)).toBe(0);
+      expect(count(xml, /<w:(ins|del)\b/g)).toBe(0);
       expect(render(body(xml))).toBe(`X${render(source)}`);
       expectCommentResolves(saved);
     });
@@ -295,7 +288,8 @@ describe('a line break and a comment reference inside a tracked change', () => {
       expect(String(revision.id)).toBe(change.id);
       expect(revision.author).toBe(change.author);
       expect(revision.date).toBe(change.date);
-      expect('isMovePair' in revision).toBe(false);
+      if (change === MOVE_FROM || change === MOVE_TO) expect(revision.isMovePair).toBe(true);
+      else expect('isMovePair' in revision).toBe(false);
       expect(reference(engine)).toEqual(attributes);
     }
   });

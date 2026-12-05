@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use xlsx_model::workbook::ColumnDefaults;
 use xlsx_model::{CellRange, CellRef, CellValue, MAX_COLS, MAX_ROWS, Sheet, SheetId};
+use xlsx_ops::Op;
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, SourceSheetKind, display_formula};
 use xlsx_render::display_text;
 
@@ -594,6 +595,41 @@ impl Workbook {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Refuses inserting or deleting rows or columns of a protected sheet whose protection does
+    /// not allow it, as Excel does. `staged` and `origins` are the workbook as the ops before
+    /// this one in the batch leave it.
+    pub(super) fn ensure_structure_allowed(
+        &self,
+        staged: &xlsx_model::Workbook,
+        origins: &[Option<usize>],
+        op: &Op,
+    ) -> Result<()> {
+        let (sheet, allowed_by, action) = match *op {
+            Op::InsertRows { sheet, .. } => (sheet, "insertRows", "inserting rows"),
+            Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
+            Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
+            Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
+            _ => return Ok(()),
+        };
+        let (Some(origin), Some(slot)) = (
+            origins.get(sheet.0 as usize).copied().flatten(),
+            self.source_package.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        if !slot.facts().source_sheet_is_protected(origin)
+            || slot
+                .materialize()?
+                .source_sheet_protection_allows(origin, allowed_by)
+        {
+            return Ok(());
+        }
+        let name = staged.sheet(sheet).map_or("", |sheet| sheet.name.as_str());
+        Err(Error::LockedTarget(format!(
+            "sheet {name:?} is protected against {action}"
+        )))
     }
 
     fn protected_sheet(&self, sheet: SheetId) -> Error {

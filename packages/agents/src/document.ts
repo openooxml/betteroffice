@@ -1,8 +1,8 @@
 import { engines } from '#agents-engines';
-import type { DocxDroppedStructure, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { DocxDroppedStructure, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import { readCommentPart, readSavedCommentIdentities, verifyCommentOutput, type CommentSource } from './comment-output';
-import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
-import { createDocxBatchSchema, type DocxAgentBatch, type DocxAgentEdit, type DocxEditOutcome } from './docx-schema';
+import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, insertTable, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
+import { createDocxBatchSchema, type DocxAgentBatchInput, type DocxAgentEdit, type DocxAgentEditInput, type DocxEditOutcome } from './docx-schema';
 import { compareDocxStructure, docxModelCounts, type DocxModelCounts } from './docx-structure';
 import { editLimit } from './edit-limits';
 import { cleanupGuard } from './cleanup';
@@ -209,7 +209,7 @@ export class DocxAgentDocument {
       stories: entries,
       nextOffset: offset + entries.length < stories.size ? offset + entries.length : null,
       capabilities: { grep: 'literal', proposals: true, atomicEdits: true, render: !!this.options.renderer, export: !!this.session.materializeDocx()?.originalBuffer },
-      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
+      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, tables, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
     };
   }
 
@@ -375,7 +375,7 @@ export class DocxAgentDocument {
     return { version: this.epoch, paragraphs, formats, nextOffset: next < entries.length ? next : null, total: entries.length };
   }
 
-  async edit(input: DocxAgentBatch) {
+  async edit(input: DocxAgentBatchInput) {
     this.index();
     if (Array.isArray(input?.edits) && input.edits.some(edit => edit?.op === 'delete_comment')
       && input.edits.some(edit => ['add_comment', 'reply_comment', 'resolve_comment', 'replace_comment_text'].includes(edit?.op))) {
@@ -1502,7 +1502,7 @@ export class DocxAgentDocument {
     return raw;
   }
 
-  private async commit(version: number, edits: DocxAgentEdit[]) {
+  private async commit(version: number, edits: DocxAgentEditInput[]) {
     let failed: number | undefined;
     try {
       const steps: EditStep[] = [];
@@ -1594,7 +1594,7 @@ export class DocxAgentDocument {
     }
   }
 
-  private async plan(edit: DocxAgentEdit): Promise<EditStep> {
+  private async plan(edit: DocxAgentEditInput): Promise<EditStep> {
     if (edit.op === 'set_runs') {
       const p = this.get(edit.paragraph);
       if (this.runRevision(p) !== edit.revision) throw new DocumentToolError('STALE_TARGET', 'The paragraph changed. Read its runs again.', { refs: [p.ref] });
@@ -1729,7 +1729,7 @@ export class DocxAgentDocument {
         return { result: { ref: p.ref, start, end, ...(Object.keys(keptUnchanged).length > 0 ? { keptUnchanged } : {}) } };
       };
     }
-    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
+    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'insert_table' ? edit.after : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
     const target = { story: p.story, paraId: p.paraId };
     switch (edit.op) {
       case 'set_paragraph_style': {
@@ -1751,10 +1751,26 @@ export class DocxAgentDocument {
         if (edit.list && edit.paragraphs.some(({ style }) => style)) {
           throw new DocumentToolError('INVALID_ARGUMENT', 'list: continue takes the style of the anchor list item. Omit style.');
         }
-        const paragraphs = edit.paragraphs.map(({ text, style }) => {
-          lineText(text);
-          const resolved = style ? resolveStyle(this.styles(), style) : undefined;
-          return edit.before !== undefined ? (resolved ? { text, styleId: resolved } : { text }) : { text, styleId: resolved ?? fallback };
+        const paragraphs = edit.paragraphs.map((paragraph): DocxParagraphInput => {
+          const resolved = paragraph.style ? resolveStyle(this.styles(), paragraph.style) : undefined;
+          const styleId = edit.before !== undefined ? resolved : resolved ?? fallback;
+          if (paragraph.runs) {
+            paragraph.runs.forEach(run => lineText(run.text));
+            if (paragraph.runs.length === 1 && paragraph.runs[0].text === '') {
+              return styleId ? { text: '', styleId } : { text: '' };
+            }
+            const runs = paragraph.runs.map(({ text, bold, italic, underline }): DocxTextRun => {
+              const marks: DocxTextMarks = {
+                ...(bold !== undefined && { bold }),
+                ...(italic !== undefined && { italic }),
+                ...(underline !== undefined && { underline }),
+              };
+              return Object.keys(marks).length ? { text, marks } : { text };
+            });
+            return styleId ? { runs, styleId } : { runs };
+          }
+          lineText(paragraph.text);
+          return styleId ? { text: paragraph.text, styleId } : { text: paragraph.text };
         });
         if (edit.list) {
           const stories = new Map(this.session.listStories().stories.map(story => [story.story, story]));
@@ -1764,10 +1780,11 @@ export class DocxAgentDocument {
         }
         return draft => {
           requireParagraph(draft, target);
-          if (edit.before !== undefined) return { result: {}, created: insertParagraphsBefore(draft, target, paragraphs, edit.runFormat) };
-          if (edit.list) return { result: {}, created: continueList(draft, target, paragraphs) };
-          if (edit.runFormat === 'anchor') return { result: {}, created: insertParagraphsWithAnchorFormat(draft, target, paragraphs) };
-          return { result: {}, created: hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs };
+          const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
+            : edit.list ? continueList(draft, target, paragraphs)
+              : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)
+                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+          return { result: {}, created };
         };
       }
       case 'delete_paragraph':
@@ -1776,6 +1793,21 @@ export class DocxAgentDocument {
           deleteParagraph(draft, target);
           return { result: { ref: p.ref } };
         };
+      case 'insert_table': {
+        if (p.story !== 'body') throw new DocumentToolError('UNSUPPORTED_TARGET', 'Tables are inserted after a main body paragraph, not inside tables, content controls, headers, footers, notes or text boxes.');
+        edit.rows.forEach(row => row.forEach(text => lineText(text)));
+        const styleId = edit.style ? resolveStyle(this.tableStyles(), edit.style, 'Table') : undefined;
+        const segments = this.session.storySegments(p.story);
+        const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === p.paraId);
+        const next = segments[mark + 1];
+        if (next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak')) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'Cannot insert a table at a page or column break. Choose another anchor paragraph.');
+        }
+        return draft => {
+          requireParagraph(draft, target);
+          return { result: {}, created: insertTable(draft, target, edit.rows, styleId) };
+        };
+      }
       case 'insert_table_row': {
         const table = p.table ?? notInTable();
         if (edit.cells.length !== table.columns) {
@@ -1822,6 +1854,12 @@ export class DocxAgentDocument {
       this.commentPackageBaseline = { version, deletion, bytes: deletion ? this.exportBytes(undefined, false) : this.export() };
     }
     return this.commentPackageBaseline.bytes;
+  }
+
+  private tableStyles(): ParagraphStyle[] {
+    return (this.session.materializeDocx()?.package.styles?.styles ?? [])
+      .filter(style => style.type === 'table')
+      .map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
   }
 
   private languageStyles(): ParagraphStyle[] {

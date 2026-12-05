@@ -5,7 +5,7 @@ export { PptxAgentPresentation, openPptx, attachPptx, type SlideTextChange } fro
 export type { AgentProposal, PrototypeOptions } from './prototype';
 export type { XlsxProtectionOptions, XlsxScalar, XlsxWriteEdit, XlsxGridEdit, XlsxSheetEdit, XlsxDefinedNameEdit, XlsxFormatEdit } from './xlsx-operations';
 export type { PptxAgentEdit, PptxAgentBatch, PptxProposalSlideEdit, PptxProposalShapeEdit, PptxProposalEdit } from './pptx-schema';
-export type { DocxAgentEdit, DocxAgentBatch, DocxEditOutcome } from './docx-schema';
+export type { DocxAgentEdit, DocxAgentBatch, DocxAgentEditInput, DocxAgentBatchInput, DocxEditOutcome } from './docx-schema';
 export { renderPptxSlide } from './pptx-render';
 
 export type { XlsxChartEdit, XlsxChartTextField, XlsxChartTextRead } from './xlsx-charts';

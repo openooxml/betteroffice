@@ -612,6 +612,52 @@ test('a family mapped to a sliced face registers it progressively once, shared w
   expect(views).toEqual(['MS Gothic']);
 });
 
+test('preloading reuses the document’s sliced script slot even with fresh loader wrappers', async () => {
+  const slices = {} as SliceLocation;
+  const registerFont = mock((_bytes: Uint8Array) => 7);
+  const open = mock(async () => ({ bytes: () => new ArrayBuffer(24) }));
+  const registry = new TextMeasureFontRegistry({ registerFont }, {
+    progressive: open,
+    bundled: { resolve: () => undefined,
+      resolveScriptFallback: () => Object.assign(async () => new ArrayBuffer(32), { slices }) },
+  });
+  expect(await registry.getScriptFallbackIds(['cjk-kr'], 'Calibri')).toEqual([7]);
+  expect(await registry.getSlicedScriptFallbackIds(['cjk-kr'])).toEqual([7]);
+  expect(await registry.getSlicedScriptFallbackIds(['cjk-kr'])).toEqual([7]);
+  expect(registerFont).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test.each([false, true])('slice-only requests stay independent of whole-face fallback (whole first: %s)', async (wholeFirst) => {
+  const opening = Promise.withResolvers<{ bytes(): ArrayBuffer }>();
+  const started = Promise.withResolvers<void>();
+  const loader = Object.assign(mock(async () => new ArrayBuffer(32)), { slices: {} as SliceLocation });
+  const registry = new TextMeasureFontRegistry({ registerFont: bytes => bytes.byteLength }, {
+    progressive: () => { started.resolve(); return opening.promise; },
+    bundled: { resolve: () => undefined, resolveScriptFallback: () => loader },
+  });
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  const sliced = () => registry.getSlicedScriptFallbackIds(['cjk-kr']);
+  const whole = () => registry.getScriptFallbackIds(['cjk-kr']);
+  try {
+    if (wholeFirst) {
+      const pending = whole();
+      await started.promise;
+      opening.reject(new Error('index unavailable'));
+      expect(await pending).toEqual([32]);
+      expect(await sliced()).toEqual([]);
+    } else {
+      const pending = sliced();
+      await started.promise;
+      const fallback = whole();
+      opening.reject(new Error('index unavailable'));
+      expect(await pending).toEqual([]);
+      expect(await fallback).toEqual([32]);
+    }
+    expect(loader).toHaveBeenCalledTimes(1);
+  } finally { warn.mockRestore(); }
+});
+
 test('script fallbacks resolve and cache per requested family', async () => {
   const families: Array<string | undefined> = [];
   const naskh = async () => new ArrayBuffer(8);

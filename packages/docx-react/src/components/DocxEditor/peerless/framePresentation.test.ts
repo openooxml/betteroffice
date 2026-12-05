@@ -109,7 +109,7 @@ function setup(realPainter = false, makeCanvas?: (item: typeof page) => HTMLCanv
     requestFullFrame(settled?: () => void) { events.push('full'); if (holdRequests) held.push(settled!); else settled?.(); },
     prepareGeometry(candidate): PeerlessFrameGeometry { return { identity: snapshot.identity,
       coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
-      layoutRevision: candidate.payload.layoutRevision, pages: geometryPages.map((page) => ({ page,
+      layoutRevision: candidate.payload.layoutRevision, rasterScale: 1, pages: geometryPages.map((page) => ({ page,
         bounds: { x: 0, y: 0, width: 100, height: 20 }, transform: [1, 0, 0, 1, 0, 0] as const })),
       caret: null, selectionRects: [] }; },
   });
@@ -189,6 +189,23 @@ test('scaled bitmaps install atomically and partial frames retain other page pix
     expect(canvas.width).toBe(100 * scale);
     expect(canvases.get('2')!.width).toBe(100 * scale);
   }
+});
+
+test('image-rendering follows the installed bitmap without a store notification', () => {
+  const { presentation, canvases, track } = setup();
+  const styles = new Map<string, string>();
+  Object.assign(canvases.get(page.pageId)!, { style: {
+    setProperty(name: string, value: string) { styles.set(name, value); },
+    removeProperty(name: string) { styles.delete(name); },
+  } });
+  const scaled = frame(1, 0);
+  scaled.payload.stagedPresentation!.pages[0]!.bitmap = track(200, 40);
+  expect(present(presentation, scaled, [], [])).toBe(true);
+  expect(styles.get('image-rendering')).toBeUndefined();
+
+  expect(present(presentation, frame(2, 0), [], [])).toBe(true);
+  expect(styles.get('image-rendering')).toBe('pixelated');
+  presentation.dispose();
 });
 
 test('d2c_bare_ack_retains_echo_until_covering_frame', async () => {

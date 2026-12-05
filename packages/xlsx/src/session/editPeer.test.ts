@@ -988,6 +988,14 @@ describe('workbook edit peers', () => {
           rows: 1, columns: 1, formats: [new Map()],
         }] } },
       ];
+      for (const patch of [{ bold: true, underlin: true }, { border: { preset: 'all', colour: '#000000' } }]) {
+        malformedEnvelopes.push(
+          { ...envelope, sequence: 2, op: { method: 'patchRangeStyle', args: [0, 'B3', patch] } },
+          { ...envelope, sequence: 2, op: { method: 'applyEdits', args: [{ expectVersion: initialVersion, steps: [{
+            op: 'patchStyle', target: target('B3'), patch,
+          }] }] } },
+        );
+      }
       for (const entry of [null, 42, {}]) {
         const operations = [
           { method: 'editCells', args: [0, [entry]] },

@@ -212,7 +212,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
       borderColor: view.borderColor ?? state.formatting?.borderColor ?? null,
       pngExport: session?.pngExport === true,
       proposals: view.proposalsAvailable ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId })) : null,
-      proposalsPanelOpen: view.proposalsPanelOpen, fontFamilies: DEFAULT_FONT_FAMILIES,
+      proposalsPanelOpen: view.proposalsPanelOpen, fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
       fontSizes: DEFAULT_FONT_SIZES, translate: current.translate,
       workbook: current.menu && state.sheets ? {
         sheets: [...state.sheets].sort((a, b) => a.index - b.index).map((entry) => entry.name),

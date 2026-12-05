@@ -101,6 +101,8 @@ export interface MoveTo {
 export interface MoveFromRangeStart {
     type: 'moveFromRangeStart';
     id: number;
+    author?: string;
+    date?: string;
     name: string;
 }
 /**
@@ -117,6 +119,8 @@ export interface MoveFromRangeEnd {
 export interface MoveToRangeStart {
     type: 'moveToRangeStart';
     id: number;
+    author?: string;
+    date?: string;
     name: string;
 }
 /**

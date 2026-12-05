@@ -24,11 +24,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
+use yrs::types::text::YChange;
+use yrs::types::{Attrs, Delta};
+use yrs::{
+    Any, Assoc, ID, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
+    TextRef, Transact, TransactionMut,
+};
 
 use crate::format::{PROTECTED_ATTRS, Patch};
-use crate::identity::{self, IdAllocator, PARA_ORIGIN, SOURCE_PARA_ID};
+use crate::identity::{
+    self, IdAllocator, OOXML_PARA_ID, PARA_ORIGIN, PARAGRAPH_IDS, SOURCE_PARA_ID,
+};
 use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bounds};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
@@ -1185,7 +1191,10 @@ fn run_signature(attrs: &BTreeMap<String, Any>) -> BTreeMap<String, Any> {
     }
     attrs
         .iter()
-        .filter(|(key, _)| !PROTECTED_ATTRS.contains(&key.as_str()))
+        .filter(|(key, _)| {
+            !PROTECTED_ATTRS.contains(&key.as_str())
+                && !matches!(key.as_str(), "boldCs" | "italicCs")
+        })
         .filter_map(|(key, value)| normalized(value).map(|value| (key.clone(), value)))
         .collect()
 }
@@ -1224,6 +1233,332 @@ fn rebased_run_attr(
     rebase_style_attr(effective, previous, next, direct)
 }
 
+fn marks_key_live_cs(boundary: &HashMap<String, Any>) -> [Option<bool>; 2] {
+    let mut expected = [None, None];
+    let Some(Any::String(marks_key)) = boundary.get("marksKey") else {
+        return expected;
+    };
+    for part in marks_key.split('|') {
+        let Some((name, rest)) = part.split_once(':') else {
+            continue;
+        };
+        let slot = match name {
+            "boldCs" => &mut expected[0],
+            "italicCs" => &mut expected[1],
+            _ => continue,
+        };
+        *slot = serde_json::from_str::<serde_json::Value>(rest)
+            .ok()
+            .and_then(|value| value.get("value").and_then(serde_json::Value::as_bool));
+    }
+    expected
+}
+
+fn cs_matches(
+    attrs: &BTreeMap<String, Any>,
+    direct: &BTreeMap<String, Any>,
+    previous: &BTreeMap<String, Any>,
+    expected_live: [Option<bool>; 2],
+) -> bool {
+    [("boldCs", expected_live[0]), ("italicCs", expected_live[1])]
+        .into_iter()
+        .all(|(key, expected)| {
+            let current = present(attrs.get(key));
+            if let Some(flag) = expected {
+                return current == Some(&Any::Bool(flag));
+            }
+            let Some(current) = current else {
+                return true;
+            };
+            present(direct.get(key)).or_else(|| present(previous.get(key))) == Some(current)
+        })
+}
+
+fn is_authored_paragraph<T: ReadTxn>(
+    chunks: &[Chunk],
+    txn: &T,
+    para_id: &str,
+    pilcrow: u32,
+) -> bool {
+    let Some(ChunkKind::Pilcrow(map)) = chunks
+        .iter()
+        .find(|chunk| chunk.start == pilcrow)
+        .map(|chunk| &chunk.kind)
+    else {
+        return false;
+    };
+    if crate::map_string(map, txn, SOURCE_PARA_ID).is_some() {
+        return false;
+    }
+    let Some(ooxml_id) = crate::map_string(map, txn, OOXML_PARA_ID) else {
+        return false;
+    };
+    let Some(claims) = txn.get_map(PARAGRAPH_IDS) else {
+        return false;
+    };
+    let key = format!("{ooxml_id}/{para_id}");
+    let authored = ParagraphIdOrigin::Authored.as_str();
+    matches!(
+        claims.get(txn, key.as_str()),
+        Some(Out::Any(Any::Map(claim)))
+            if matches!(
+                claim.get("origin"),
+                Some(Any::String(origin)) if origin.as_ref() == authored
+            )
+    )
+}
+
+fn authored_content_unchanged<T: ReadTxn>(
+    txn: &T,
+    story: &TextRef,
+    start: u32,
+    pilcrow: u32,
+) -> bool {
+    let Some(mark) = story
+        .sticky_index(txn, pilcrow, Assoc::After)
+        .and_then(|index| index.id().copied())
+    else {
+        return false;
+    };
+    let Some(len) = pilcrow.checked_sub(start) else {
+        return false;
+    };
+    let Some(first) = mark.clock.checked_sub(len) else {
+        return false;
+    };
+    let snapshot = txn.snapshot();
+    if snapshot.state_map.get(&mark.client) <= mark.clock
+        || snapshot
+            .delete_set
+            .get(&mark.client)
+            .is_some_and(|deleted| {
+                deleted
+                    .ranges()
+                    .any(|range| range.start <= mark.clock && first < range.end)
+            })
+    {
+        return false;
+    }
+    if !StickyIndex::from_id(ID::new(mark.client, first), Assoc::After)
+        .get_offset(txn)
+        .is_some_and(|offset| {
+            offset.index == start
+                && offset.branch.id() == AsRef::<yrs::branch::Branch>::as_ref(story).id()
+        })
+    {
+        return false;
+    }
+    if len == 0 {
+        return true;
+    }
+    let first_id = ID::new(mark.client, first);
+    let last_id = ID::new(mark.client, mark.clock - 1);
+    story
+        .sticky_index(txn, start, Assoc::After)
+        .and_then(|index| index.id().copied())
+        == Some(first_id)
+        && story
+            .sticky_index(txn, pilcrow - 1, Assoc::After)
+            .and_then(|index| index.id().copied())
+            == Some(last_id)
+}
+
+fn aligned_run_formatting<T: ReadTxn>(
+    chunks: &[Chunk],
+    boundaries: Option<&Any>,
+    source: &crate::seed::SourceMetadata,
+    story: &str,
+    previous_style: Option<&str>,
+    node_start: u32,
+    pilcrow: u32,
+    txn: &T,
+) -> Option<Result<Vec<DirectRunFormatting>, &'static str>> {
+    let Any::Array(boundaries) = boundaries? else {
+        return None;
+    };
+    let mut expected_text = String::new();
+    let mut entries = Vec::new();
+    let mut offset = node_start;
+    for boundary in boundaries.iter() {
+        let Any::Map(boundary) = boundary else {
+            return None;
+        };
+        let Any::String(text) = boundary.get("storyText").or_else(|| boundary.get("text"))? else {
+            return None;
+        };
+        let start = offset;
+        expected_text.push_str(text);
+        offset += text.encode_utf16().count() as u32;
+        if start == offset {
+            continue;
+        }
+        let formats_run = boundary.get("formatsRun") != Some(&Any::Bool(false));
+        let formatting = boundary.get("formatting");
+        let signature = if formats_run {
+            let seeded: BTreeMap<_, _> = source
+                .seeded_run_attrs(story, previous_style, formatting)
+                .ok()?
+                .into_iter()
+                .collect();
+            Some(run_signature(&seeded))
+        } else {
+            None
+        };
+        entries.push((
+            DirectRunFormatting {
+                start,
+                end: offset,
+                attrs: formatting.map(direct_run_attrs).unwrap_or_default(),
+            },
+            signature,
+            marks_key_live_cs(boundary),
+        ));
+    }
+    let mut live = String::new();
+    for chunk in chunks {
+        if chunk.start < node_start || chunk.start >= pilcrow {
+            continue;
+        }
+        match &chunk.kind {
+            ChunkKind::Text(text) => live.push_str(text),
+            _ => live.push('\u{fffc}'),
+        }
+    }
+    if expected_text != live {
+        return None;
+    }
+    let mut inherited_cache: HashMap<Option<&str>, BTreeMap<String, Any>> = HashMap::new();
+    let mut matches = true;
+    for chunk in chunks {
+        let formats_run = matches!(chunk.kind, ChunkKind::Text(_)) || is_note_reference(chunk, txn);
+        if !formats_run || chunk.start < node_start || chunk.end() > pilcrow {
+            continue;
+        }
+        let run_style = match chunk.attrs.get("runStyle") {
+            Some(Any::Map(style)) => match style.get("styleId") {
+                Some(Any::String(style)) => Some(style.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let previous = inherited_cache.entry(run_style).or_insert_with(|| {
+            crate::seed::payload(source.patch_inheritance(story, previous_style, run_style).1)
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        });
+        let signature = run_signature(&chunk.attrs);
+        let first = entries.partition_point(|(run, _, _)| run.end <= chunk.start);
+        let last = entries.partition_point(|(run, _, _)| run.start < chunk.end());
+        if first == last {
+            return None;
+        }
+        for (run, expected_sig, marks_key_cs) in &entries[first..last] {
+            if ["boldCs", "italicCs"]
+                .into_iter()
+                .zip(marks_key_cs)
+                .any(|(key, expected)| {
+                    expected.is_some() && present(chunk.attrs.get(key)).is_none()
+                })
+            {
+                return Some(Err(EDITED_NUMBERED_PARAGRAPH));
+            }
+            matches &= expected_sig.as_ref() == Some(&signature)
+                && cs_matches(&chunk.attrs, &run.attrs, previous, *marks_key_cs);
+        }
+    }
+    matches.then(|| Ok(entries.into_iter().map(|(run, _, _)| run).collect()))
+}
+
+fn verify_edited_run_marks<T: ReadTxn>(
+    chunks: &[Chunk],
+    boundaries: Option<&Any>,
+    story: &TextRef,
+    node_start: u32,
+    pilcrow: u32,
+    txn: &T,
+) -> Result<(), &'static str> {
+    let Some(Any::Array(boundaries)) = boundaries else {
+        return Ok(());
+    };
+    let mut recorded = Vec::new();
+    let mut len = 0;
+    for boundary in boundaries.iter() {
+        let Any::Map(boundary) = boundary else {
+            return Err(MISSING_RUN_PROVENANCE);
+        };
+        let Some(Any::String(text)) = boundary.get("storyText").or_else(|| boundary.get("text"))
+        else {
+            return Err(MISSING_RUN_PROVENANCE);
+        };
+        let start = len;
+        len += crate::ops::utf16_len(text);
+        let expected = marks_key_live_cs(boundary);
+        if start != len && expected.iter().any(Option::is_some) {
+            recorded.push((start, text, expected));
+        }
+    }
+    if recorded.is_empty() {
+        return Ok(());
+    }
+    let mark = story
+        .sticky_index(txn, pilcrow, Assoc::After)
+        .and_then(|index| index.id().copied())
+        .ok_or(EDITED_NUMBERED_PARAGRAPH)?;
+    let first = mark
+        .clock
+        .checked_sub(len)
+        .ok_or(EDITED_NUMBERED_PARAGRAPH)?;
+    let snapshot = txn.snapshot();
+    let mut deleted = snapshot
+        .delete_set
+        .get(&mark.client)
+        .into_iter()
+        .flat_map(|deleted| deleted.ranges())
+        .peekable();
+    let branch = AsRef::<yrs::branch::Branch>::as_ref(story).id();
+    for (start, text, expected) in recorded {
+        let mut clock = first + start;
+        for ch in text.chars() {
+            let id = ID::new(mark.client, clock);
+            clock += ch.len_utf16() as u32;
+            while deleted.next_if(|range| range.end <= id.clock).is_some() {}
+            if deleted
+                .peek()
+                .is_some_and(|range| range.contains(&id.clock))
+            {
+                continue;
+            }
+            let live = StickyIndex::from_id(id, Assoc::After)
+                .get_offset(txn)
+                .filter(|live| {
+                    live.branch.id() == branch
+                        && (node_start..pilcrow).contains(&live.index)
+                        && story
+                            .sticky_index(txn, live.index, Assoc::After)
+                            .and_then(|index| index.id().copied())
+                            == Some(id)
+                })
+                .ok_or(EDITED_NUMBERED_PARAGRAPH)?;
+            let index = chunks.partition_point(|chunk| chunk.end() <= live.index);
+            let chunk = chunks.get(index).ok_or(EDITED_NUMBERED_PARAGRAPH)?;
+            if !matches!(chunk.kind, ChunkKind::Text(_))
+                || ["boldCs", "italicCs"]
+                    .into_iter()
+                    .zip(expected)
+                    .any(|(key, flag)| {
+                        flag.is_some_and(|flag| {
+                            present(chunk.attrs.get(key)) != Some(&Any::Bool(flag))
+                        })
+                    })
+            {
+                return Err(EDITED_NUMBERED_PARAGRAPH);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn edited_run_formatting<T: ReadTxn>(
     chunks: &[Chunk],
     boundaries: Option<&Any>,
@@ -1256,6 +1591,7 @@ fn edited_run_formatting<T: ReadTxn>(
         originals.push((
             run_signature(&seeded),
             formatting.map(direct_run_attrs).unwrap_or_default(),
+            marks_key_live_cs(boundary),
         ));
     }
     let mut runs = Vec::new();
@@ -1264,11 +1600,6 @@ fn edited_run_formatting<T: ReadTxn>(
         if !formats_run || chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let signature = run_signature(&chunk.attrs);
-        let mut matches = originals.iter().filter(|(attrs, _)| *attrs == signature);
-        let Some((_, direct)) = matches.next() else {
-            return Err(EDITED_NUMBERED_PARAGRAPH);
-        };
         let run_style = match chunk.attrs.get("runStyle") {
             Some(Any::Map(style)) => match style.get("styleId") {
                 Some(Any::String(style)) => Some(style.as_ref()),
@@ -1284,8 +1615,15 @@ fn edited_run_formatting<T: ReadTxn>(
         };
         let previous = inherited(previous_style);
         let next = inherited(Some(next_style));
+        let signature = run_signature(&chunk.attrs);
+        let mut matches = originals.iter().filter(|(attrs, direct, marks_key_cs)| {
+            *attrs == signature && cs_matches(&chunk.attrs, direct, &previous, *marks_key_cs)
+        });
+        let Some((_, direct, _)) = matches.next() else {
+            return Err(EDITED_NUMBERED_PARAGRAPH);
+        };
         let keys = restyle_run_keys(keys, &previous, &next, true);
-        for (_, candidate) in matches {
+        for (_, candidate, _) in matches {
             if candidate == direct {
                 continue;
             }
@@ -1652,25 +1990,56 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         Some(Any::String(style)) => Some(style.as_ref()),
         _ => None,
     };
+    let authored = !source.is_seeded_paragraph(txn, story, story_id, pilcrow)
+        && is_authored_paragraph(chunks, txn, para_id, pilcrow);
     let direct_runs = if direct_numbering {
+        let boundaries = properties
+            .get("_originalRunBoundaries")
+            .or(retained.as_ref());
         Some(
             if source.paragraph_content_unchanged(txn, story, story_id, node_start, pilcrow) {
                 original_run_formatting(chunks, properties, retained.as_ref(), node_start, pilcrow)?
             } else {
-                edited_run_formatting(
-                    chunks,
-                    properties
-                        .get("_originalRunBoundaries")
-                        .or(retained.as_ref()),
-                    source,
-                    story_id,
-                    previous_style,
-                    style_id,
-                    &keys,
-                    node_start,
-                    pilcrow,
-                    txn,
-                )?
+                let aligned = if authored
+                    && properties.contains_key("_originalRunBoundaries")
+                    && authored_content_unchanged(txn, story, node_start, pilcrow)
+                {
+                    aligned_run_formatting(
+                        chunks,
+                        boundaries,
+                        source,
+                        story_id,
+                        previous_style,
+                        node_start,
+                        pilcrow,
+                        txn,
+                    )
+                    .transpose()?
+                } else {
+                    None
+                };
+                match aligned {
+                    Some(runs) => runs,
+                    None => {
+                        if authored {
+                            verify_edited_run_marks(
+                                chunks, boundaries, story, node_start, pilcrow, txn,
+                            )?;
+                        }
+                        edited_run_formatting(
+                            chunks,
+                            boundaries,
+                            source,
+                            story_id,
+                            previous_style,
+                            style_id,
+                            &keys,
+                            node_start,
+                            pilcrow,
+                            txn,
+                        )?
+                    }
+                }
             },
         )
     } else {
@@ -1802,9 +2171,17 @@ impl EditingDoc {
         if at + 1 >= story.len(&txn) {
             identity::promote_story(self, &mut txn, story_id);
         }
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut allocator = IdAllocator::new(self, &txn);
+        let mut deltas: Vec<Delta<In>> = Vec::new();
+        if at > 0 {
+            deltas.push(Delta::Retain(at, None));
+        }
         let mut index = at;
-        let mut ids = Vec::with_capacity(records.len());
+        let mut pilcrow_indices = Vec::with_capacity(records.len());
+        let mut formats: Vec<(u32, u32, Attrs)> = Vec::new();
         for record in records {
             let plain = [crate::ops::text::RunSlice::plain(&record.text)];
             let runs: Vec<_> = if record.runs.is_empty() {
@@ -1812,23 +2189,57 @@ impl EditingDoc {
             } else {
                 record.runs.iter().map(|run| run.slice()).collect()
             };
+            let mut full_text = String::new();
             for run in runs.iter().filter(|run| !run.text.is_empty()) {
+                let len = crate::ops::utf16_len(run.text);
                 let mut attrs: Attrs = crate::ops::text::overlaid(&record.run, *run)
                     .into_iter()
                     .filter(|(key, _)| !PROTECTED_ATTRS.contains(&key.as_str()))
                     .map(|(key, value)| (Arc::from(key.as_str()), value))
                     .collect();
                 attrs.extend(insertion_attrs(None, None));
-                story.insert_with_attributes(&mut txn, index, run.text, attrs);
-                index += crate::ops::utf16_len(run.text);
+                formats.push((index, len, attrs));
+                full_text.push_str(run.text);
+                index += len;
             }
+            if !full_text.is_empty() {
+                deltas.push(Delta::Inserted(
+                    In::Any(Any::String(Arc::from(full_text))),
+                    None,
+                ));
+            }
+            deltas.push(Delta::Inserted(In::Map(MapPrelim::default()), None));
+            pilcrow_indices.push(index);
+            formats.push((index, 1, insertion_attrs(None, None)));
+            index += 1;
+        }
+        story.apply_delta(&mut txn, deltas);
+        let mut pilcrows = Vec::with_capacity(records.len());
+        let mut next = 0;
+        let mut offset = 0;
+        for diff in story.diff(&txn, YChange::identity) {
+            let len = crate::out_len(&diff.insert);
+            if next < pilcrow_indices.len() && offset == pilcrow_indices[next] {
+                let Out::YMap(map) = diff.insert else {
+                    return Err(OpError::ExpectedPilcrow {
+                        story: story_id.to_owned(),
+                        index: offset,
+                    });
+                };
+                pilcrows.push(map);
+                next += 1;
+            }
+            offset += len;
+        }
+        if pilcrows.len() != records.len() {
+            return Err(OpError::ExpectedPilcrow {
+                story: story_id.to_owned(),
+                index: pilcrow_indices[pilcrows.len()],
+            });
+        }
+        let mut ids = Vec::with_capacity(records.len());
+        for (pilcrow, record) in pilcrows.into_iter().zip(records) {
             let para_id = allocator.session_key(self, &txn);
-            let pilcrow = story.insert_embed_with_attributes(
-                &mut txn,
-                index,
-                MapPrelim::default(),
-                insertion_attrs(None, None),
-            );
             pilcrow.insert(&mut txn, KIND_KEY, crate::PILCROW_KIND);
             pilcrow.insert(&mut txn, PARA_ID, para_id.as_str());
             for (key, value) in &record.properties {
@@ -1837,8 +2248,10 @@ impl EditingDoc {
                 }
             }
             allocator.bind(&mut txn, &pilcrow, &para_id, ParagraphIdOrigin::Authored);
-            index += 1;
             ids.push(para_id);
+        }
+        for (start, len, attrs) in formats {
+            story.format(&mut txn, start, len, attrs);
         }
         Ok(ids)
     }
@@ -2157,5 +2570,576 @@ fn number_prop<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> Option<f64> {
         Some(Out::Any(Any::Number(value))) => Some(value),
         Some(Out::Any(Any::BigInt(value))) => Some(value as f64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EditFailureCode, EditHistory, EditOperation, EditRequest, EditSource, EditStep,
+        EditTextView, FormatPolicy, OnUnsupported, ParagraphInput, ParagraphTarget, SearchScope,
+        SegmentContent, TargetEdge, TextRun, TextTarget, UndoSession, seed_from_docx,
+    };
+    use serde_json::{Map as JsonMap, Value as JsonValue};
+    use yrs::Transact;
+
+    fn numbered_doc(body: &str) -> EditingDoc {
+        let styles = concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="HeadingCs"><w:name w:val="Heading Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:rPr><w:i/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="QuoteCs"><w:name w:val="Quote Cs"/><w:basedOn w:val="Normal"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Small"><w:name w:val="Small"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Large"><w:name w:val="Large"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="32"/></w:rPr></w:style>"#,
+            "</w:styles>",
+        );
+        let numbering = concat!(
+            r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+            r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#,
+            "</w:numbering>",
+        );
+        let bytes = ooxml_opc::rezip_parts(&[
+            (
+                "[Content_Types].xml".to_owned(),
+                concat!(
+                    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+                    r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+                    r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+                    r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+                    r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
+                    "</Types>",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            (
+                "_rels/.rels".to_owned(),
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+            ),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                concat!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                    r#"<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+                    r#"<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
+                    "</Relationships>",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            ("word/styles.xml".to_owned(), styles.as_bytes().to_vec()),
+            ("word/numbering.xml".to_owned(), numbering.as_bytes().to_vec()),
+            (
+                "word/document.xml".to_owned(),
+                format!(
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+                )
+                .into_bytes(),
+            ),
+        ])
+        .unwrap();
+        let doc = EditingDoc::new(9401);
+        seed_from_docx(&doc, &bytes).unwrap();
+        doc
+    }
+
+    fn apply_step(
+        doc: &EditingDoc,
+        operation: EditOperation,
+    ) -> Result<crate::EditApplication, crate::EditRefusal> {
+        doc.apply_edits(
+            &EditRequest {
+                expect_version: doc.version(),
+                source: EditSource::Agent,
+                history: EditHistory::None,
+                steps: vec![EditStep::new(operation)],
+            },
+            &UndoSession::new(),
+        )
+        .unwrap()
+    }
+
+    fn set_style(
+        doc: &EditingDoc,
+        para_id: &str,
+        style_id: &str,
+    ) -> Result<crate::EditApplication, crate::EditRefusal> {
+        apply_step(
+            doc,
+            EditOperation::SetParagraphStyle {
+                target: ParagraphTarget {
+                    story: "body".to_owned(),
+                    para_id: para_id.to_owned(),
+                },
+                style_id: style_id.to_owned(),
+            },
+        )
+    }
+
+    fn paragraph_runs(doc: &EditingDoc, para_id: &str) -> Vec<(String, BTreeMap<String, Any>)> {
+        let mut current = Vec::new();
+        for segment in doc.story_segments("body").unwrap() {
+            match segment.content {
+                SegmentContent::Text(text) => current.push((text, segment.attributes)),
+                SegmentContent::Pilcrow(props) if props.para_id == para_id => return current,
+                SegmentContent::Pilcrow(_) => current.clear(),
+                SegmentContent::OtherEmbed { .. } => {}
+            }
+        }
+        panic!("paragraph {para_id} not found");
+    }
+
+    fn insert_authored_numbered_quote(style: &str, with_cs: bool) -> (EditingDoc, String) {
+        let doc = numbered_doc(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#
+        ));
+        let seed_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        apply_step(
+            &doc,
+            EditOperation::InsertParagraphs {
+                target: ParagraphTarget {
+                    story: "body".to_owned(),
+                    para_id: seed_id,
+                },
+                at: TargetEdge::End,
+                paragraphs: vec![ParagraphInput {
+                    text: String::new(),
+                    runs: Some(vec![
+                        TextRun {
+                            text: "Keep ".to_owned(),
+                            marks: Some(JsonMap::from_iter([(
+                                "italic".to_owned(),
+                                JsonValue::Bool(true),
+                            )])),
+                        },
+                        TextRun {
+                            text: "follow".to_owned(),
+                            marks: None,
+                        },
+                    ]),
+                    style_id: Some(style.to_owned()),
+                }],
+            },
+        )
+        .unwrap();
+        let id = doc.paragraphs("body").unwrap()[1].para_id.clone();
+        doc.set_paragraph_attr(
+            &id,
+            "numPr",
+            Any::from_json(r#"{"ilvl":0,"numId":2}"#).unwrap(),
+        )
+        .unwrap();
+        let original = serde_json::json!({
+            "styleId": style,
+            "numPr": { "ilvl": 0, "numId": 2 },
+        })
+        .to_string();
+        doc.set_paragraph_attr(
+            &id,
+            "_originalFormatting",
+            Any::from_json(&original).unwrap(),
+        )
+        .unwrap();
+        {
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            let mut txn = doc.yrs_doc().transact_mut();
+            let story = story_ref(&txn, "body").unwrap();
+            let attrs = Attrs::from([(Arc::from("italicCs"), Any::Bool(true))]);
+            story.format(&mut txn, end - 11, 5, attrs.clone());
+            if with_cs {
+                story.format(&mut txn, end - 6, 6, attrs);
+            }
+        }
+        let follow_key = if with_cs {
+            r#"italic:{}|italicCs:{"value":true}"#
+        } else {
+            "italic:{}"
+        };
+        let boundaries = serde_json::json!([
+            {
+                "text": "Keep ",
+                "formatting": { "italic": true, "italicCs": true },
+                "marksKey": r#"italic:{}|italicCs:{"value":true}"#,
+            },
+            {
+                "text": "follow",
+                "formatting": {},
+                "marksKey": follow_key,
+            },
+        ])
+        .to_string();
+        doc.set_paragraph_attr(
+            &id,
+            "_originalRunBoundaries",
+            Any::from_json(&boundaries).unwrap(),
+        )
+        .unwrap();
+        (doc, id)
+    }
+
+    fn text_runs(doc: &EditingDoc) -> Vec<(String, BTreeMap<String, Any>)> {
+        doc.story_segments("body")
+            .unwrap()
+            .into_iter()
+            .filter_map(|segment| match segment.content {
+                SegmentContent::Text(text) => Some((text, segment.attributes)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_edited_seeded_numbered_paragraph_with_complex_script_bold_still_restyles() {
+        let doc = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="HeadingCs"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Style</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>Direct</w:t></w:r></w:p>"#,
+        ));
+        assert!(
+            text_runs(&doc)
+                .iter()
+                .all(|(_, attrs)| !attrs.contains_key("boldCs"))
+        );
+        let paragraphs = doc.paragraphs("body").unwrap();
+        for paragraph in &paragraphs {
+            doc.insert_text(
+                &EditCtx::local("", ""),
+                doc.paragraph_mark_position(&paragraph.para_id).unwrap(),
+                "!",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+        }
+        set_style(&doc, &paragraphs[0].para_id, "Normal").unwrap();
+        set_style(&doc, &paragraphs[1].para_id, "Quote").unwrap();
+        let runs = text_runs(&doc);
+        assert_eq!(runs[0].0, "Style!");
+        assert_eq!(runs[0].1.get("bold"), None);
+        assert_eq!(runs[0].1.get("boldCs"), None);
+        assert_eq!(runs[1].0, "Direct!");
+        assert_eq!(runs[1].1.get("bold"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].1.get("boldCs"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].1.get("italic"), Some(&Any::Bool(true)));
+    }
+
+    #[test]
+    fn restyle_refuses_live_complex_script_mutation_or_clear_on_numbered_paragraph() {
+        let cases = [
+            ("", "", true),
+            ("", "", false),
+            (r#"<w:pStyle w:val="HeadingCs"/>"#, "", false),
+            ("", "<w:rPr><w:b/><w:bCs/></w:rPr>", false),
+        ];
+        for (p_style, r_pr, live_bold_cs) in cases {
+            for mode in ["unchanged", "aligned", "edited"] {
+                let doc = numbered_doc(&format!(
+                    r#"<w:p><w:pPr>{p_style}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r>{r_pr}<w:t>Word</w:t></w:r></w:p>"#
+                ));
+                let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+                match mode {
+                    "unchanged" => {}
+                    "aligned" => {
+                        doc.replace_range(
+                            &EditCtx::local("", ""),
+                            StoryRange::new("body", 0, 4),
+                            "Word",
+                        )
+                        .unwrap();
+                    }
+                    "edited" => {
+                        doc.insert_text(
+                            &EditCtx::local("", ""),
+                            doc.paragraph_mark_position(&id).unwrap(),
+                            "!",
+                            FormatPolicy::Inherit,
+                        )
+                        .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                let len = if mode == "edited" { 5 } else { 4 };
+                {
+                    let mut txn = doc.yrs_doc().transact_mut();
+                    let story = story_ref(&txn, "body").unwrap();
+                    story.format(
+                        &mut txn,
+                        0,
+                        len,
+                        Attrs::from([(Arc::from("boldCs"), Any::Bool(live_bold_cs))]),
+                    );
+                }
+                if mode == "unchanged" {
+                    set_style(&doc, &id, "Quote").unwrap();
+                    let runs = text_runs(&doc);
+                    let expected_bold = (!r_pr.is_empty()).then_some(Any::Bool(true));
+                    assert_eq!(runs.len(), 1);
+                    assert_eq!(runs[0].0, "Word");
+                    assert_eq!(runs[0].1.get("boldCs"), Some(&Any::Bool(live_bold_cs)));
+                    assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+                    assert_eq!(runs[0].1.get("bold"), expected_bold.as_ref());
+                } else {
+                    let result = set_style(&doc, &id, "Quote");
+                    assert!(
+                        result.is_err(),
+                        "mode {mode}, pStyle {p_style:?}, rPr {r_pr:?}, boldCs {live_bold_cs}"
+                    );
+                    let refusal = result.unwrap_err();
+                    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+                    assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aligned_run_boundaries_preserve_explicit_override_matching_old_style_on_restyle() {
+        for (style, with_cs) in [("Quote", false), ("QuoteCs", true)] {
+            let (doc, id) = insert_authored_numbered_quote(style, with_cs);
+            set_style(&doc, &id, "Normal").unwrap();
+            let runs = paragraph_runs(&doc, &id);
+            assert_eq!(runs.len(), 2, "style {style}");
+            assert_eq!(runs[0].0, "Keep ");
+            assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+            assert_eq!(runs[0].1.get("italicCs"), Some(&Any::Bool(true)));
+            assert_eq!(runs[1].0, "follow");
+            assert_eq!(runs[1].1.get("italic"), None);
+            assert_eq!(runs[1].1.get("italicCs"), None);
+        }
+    }
+
+    #[test]
+    fn restyle_refuses_equal_text_replacement_with_ambiguous_direct_runs() {
+        let seeded = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Small"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r></w:p>"#,
+        ));
+        let seeded_id = seeded.paragraphs("body").unwrap()[0].para_id.clone();
+        seeded
+            .replace_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 2), "AB")
+            .unwrap();
+        let refusal = set_style(&seeded, &seeded_id, "Large").unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+
+        let (authored, authored_id) = insert_authored_numbered_quote("QuoteCs", true);
+        let end = authored
+            .paragraph_mark_position(&authored_id)
+            .unwrap()
+            .index;
+        authored
+            .replace_range(
+                &EditCtx::local("", ""),
+                StoryRange::new("body", end - 11, end),
+                "Keep follow",
+            )
+            .unwrap();
+        let refusal = set_style(&authored, &authored_id, "Normal").unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+    }
+
+    #[test]
+    fn restyle_refuses_cleared_complex_script_mark_on_inserted_numbered_paragraph() {
+        for edited in [false, true] {
+            let doc = numbered_doc(
+                r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p>"#,
+            );
+            let seed_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            apply_step(
+                &doc,
+                EditOperation::InsertParagraphs {
+                    target: ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id: seed_id,
+                    },
+                    at: TargetEdge::End,
+                    paragraphs: vec![ParagraphInput {
+                        text: String::new(),
+                        runs: Some(vec![TextRun {
+                            text: "Bold".to_owned(),
+                            marks: Some(JsonMap::from_iter([(
+                                "bold".to_owned(),
+                                JsonValue::Bool(true),
+                            )])),
+                        }]),
+                        style_id: Some("Normal".to_owned()),
+                    }],
+                },
+            )
+            .unwrap();
+            let id = doc.paragraphs("body").unwrap()[1].para_id.clone();
+            doc.set_paragraph_attr(
+                &id,
+                "numPr",
+                Any::from_json(r#"{"ilvl":0,"numId":2}"#).unwrap(),
+            )
+            .unwrap();
+            doc.set_paragraph_attr(
+                &id,
+                "_originalFormatting",
+                Any::from_json(r#"{"styleId":"Normal","numPr":{"ilvl":0,"numId":2}}"#).unwrap(),
+            )
+            .unwrap();
+            let boundaries = serde_json::json!([{
+                "text": "Bold",
+                "formatting": { "bold": true, "boldCs": true },
+                "marksKey": r#"bold:{}|boldCs:{"value":true}"#,
+            }])
+            .to_string();
+            doc.set_paragraph_attr(
+                &id,
+                "_originalRunBoundaries",
+                Any::from_json(&boundaries).unwrap(),
+            )
+            .unwrap();
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.format(
+                    &mut txn,
+                    end - 4,
+                    4,
+                    Attrs::from([(Arc::from("boldCs"), Any::Bool(true))]),
+                );
+            }
+            if edited {
+                doc.insert_text(
+                    &EditCtx::local("", ""),
+                    doc.paragraph_mark_position(&id).unwrap(),
+                    "!",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            let len = if edited { 5 } else { 4 };
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.format(
+                    &mut txn,
+                    end - len,
+                    len,
+                    Attrs::from([(Arc::from("boldCs"), Any::Null)]),
+                );
+            }
+            let refusal = set_style(&doc, &id, "Quote").unwrap_err();
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+        }
+    }
+
+    #[test]
+    fn format_text_omits_cs_when_non_cs_mark_is_unchanged_so_restyle_succeeds() {
+        let doc = numbered_doc(concat!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r><w:r><w:t xml:space="preserve"> plain</w:t></w:r></w:p>"#,
+        ));
+        let id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            doc.paragraph_mark_position(&id).unwrap(),
+            "!",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        for (text, bold) in [("Bold", true), ("plain", false)] {
+            apply_step(
+                &doc,
+                EditOperation::FormatText {
+                    target: TextTarget::Search {
+                        text: text.to_owned(),
+                        within: SearchScope::Paragraph(ParagraphTarget {
+                            story: "body".to_owned(),
+                            para_id: id.clone(),
+                        }),
+                        view: EditTextView::Accepted,
+                    },
+                    set: Some(JsonMap::from_iter([(
+                        "bold".to_owned(),
+                        JsonValue::Bool(bold),
+                    )])),
+                    clear: None,
+                    on_unsupported: OnUnsupported::Refuse,
+                },
+            )
+            .unwrap();
+        }
+        assert!(
+            paragraph_runs(&doc, &id)
+                .iter()
+                .all(|(_, attrs)| !attrs.contains_key("boldCs"))
+        );
+        set_style(&doc, &id, "Quote").unwrap();
+        let runs = paragraph_runs(&doc, &id);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0, "Bold");
+        assert_eq!(runs[0].1.get("bold"), Some(&Any::Bool(true)));
+        assert_eq!(runs[0].1.get("boldCs"), None);
+        assert_eq!(runs[0].1.get("italic"), Some(&Any::Bool(true)));
+        assert_eq!(runs[1].0, " plain!");
+        assert_eq!(runs[1].1.get("bold"), None);
+        assert_eq!(runs[1].1.get("boldCs"), None);
+        assert_eq!(runs[1].1.get("italic"), Some(&Any::Bool(true)));
+    }
+
+    #[test]
+    fn restyle_refuses_clear_of_recorded_italic_cs_when_another_run_matches() {
+        for append in ["", "!"] {
+            let (doc, id) = insert_authored_numbered_quote("Quote", false);
+            let runs = paragraph_runs(&doc, &id);
+            assert_eq!(runs[0].1.get("italicCs"), Some(&Any::Bool(true)));
+            assert_eq!(runs[1].1.get("italicCs"), None);
+            let end = doc.paragraph_mark_position(&id).unwrap().index;
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.format(
+                    &mut txn,
+                    end - 11,
+                    5,
+                    Attrs::from([(Arc::from("italicCs"), Any::Null)]),
+                );
+            }
+            let cleared = paragraph_runs(&doc, &id);
+            assert_eq!(cleared[0].1.get("italic"), Some(&Any::Bool(true)));
+            assert_eq!(cleared[0].1.get("italicCs"), None);
+            if !append.is_empty() {
+                doc.insert_text(
+                    &EditCtx::local("", ""),
+                    doc.paragraph_mark_position(&id).unwrap(),
+                    append,
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            let result = set_style(&doc, &id, "Normal");
+            assert!(result.is_err(), "appended {append:?}");
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, EDITED_NUMBERED_PARAGRAPH);
+        }
+    }
+
+    #[test]
+    fn restyle_keeps_recorded_complex_script_marks_after_deleting_a_run_edge() {
+        for (offset, surviving) in [(11, "eep "), (7, "Keep")] {
+            let (doc, id) = insert_authored_numbered_quote("Quote", false);
+            let at = doc.paragraph_mark_position(&id).unwrap().index - offset;
+            doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", at, at + 1))
+                .unwrap();
+
+            let result = set_style(&doc, &id, "Normal");
+            assert!(result.is_ok(), "deleted at {at}: {result:?}");
+            let runs = paragraph_runs(&doc, &id);
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].0, surviving);
+            assert_eq!(runs[0].1.get("italicCs"), Some(&Any::Bool(true)));
+            assert_eq!(runs[1].0, "follow");
+            assert_eq!(runs[1].1.get("italicCs"), None);
+        }
     }
 }

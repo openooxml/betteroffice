@@ -1535,6 +1535,32 @@ fn shared_ends_keep_their_run_or_revision() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn move_range_starts_round_trip_author_and_date() -> Result<(), Box<dyn Error>> {
+    let stamp = r#"w:author="Ann &amp; Bob" w:date="2000-01-01T00:00:00Z""#;
+    let from = format!(r#"<w:moveFromRangeStart w:id="1" {stamp} w:name="move"/>"#);
+    let to = format!(r#"<w:moveToRangeStart w:id="2" {stamp} w:name="move"/>"#);
+    let source = [
+        paragraph(
+            0,
+            &format!(
+                r#"{from}{}<w:moveFromRangeEnd w:id="1"/>"#,
+                text_run("From")
+            ),
+        ),
+        paragraph(
+            1,
+            &format!(r#"{to}{}<w:moveToRangeEnd w:id="2"/>"#, text_run("To")),
+        ),
+        paragraph(2, &text_run(BODY_NEXT)),
+    ]
+    .concat();
+    let saved = save(&package(&source)?, Edit::Text(BODY_NEXT), WriteRoute::Whole)?;
+    let xml = document_xml(&saved)?;
+    assert!(xml.contains(&from) && xml.contains(&to), "{xml}");
+    Ok(())
+}
+
+#[test]
 fn tracked_opener_keeps_the_main_save_behavior() -> Result<(), Box<dyn Error>> {
     let empty = r#"<w:ins w:id="17" w:author="Reviewer" w:date="2000-01-01T00:00:00Z">"#;
     let revision = format!(

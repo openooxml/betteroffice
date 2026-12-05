@@ -1468,9 +1468,14 @@ fn serialize_range_start(marker: &RangeStart) -> Result<String, ParseError> {
     let mut writer = XmlWriter::with_capacity(80);
     writer
         .start_element(element)
-        .attribute("w:id", &js_number(marker.id))
-        .attribute("w:name", &marker.name)
-        .end_element();
+        .attribute("w:id", &js_number(marker.id));
+    if let Some(author) = &marker.author {
+        writer.attribute("w:author", author);
+    }
+    if let Some(date) = &marker.date {
+        writer.attribute("w:date", date);
+    }
+    writer.attribute("w:name", &marker.name).end_element();
     Ok(writer.finish())
 }
 

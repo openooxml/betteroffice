@@ -246,7 +246,7 @@ export async function preparePlan(environment, dependencies) {
   });
   const [source_sha, commit, ...published] = await Promise.all([
     command('git', ['rev-parse', 'HEAD']),
-    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md']),
+    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md', ':!scripts/office-quality/large-set.json']),
     ...FORMATS.map((format) => registry(`@betteroffice/${format}`)),
     registry('@betteroffice/docx-react'),
   ]);

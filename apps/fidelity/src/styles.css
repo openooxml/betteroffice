@@ -78,6 +78,16 @@
   }
 }
 
+#large-set > .grid {
+  @variant lg {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+#large-set :is(th, td):not(:first-child) {
+  padding-left: calc(var(--spacing) * 3);
+}
+
 @layer components {
   .c-commit { --c: var(--ours); }
   .c-ours { --c: var(--ours); }

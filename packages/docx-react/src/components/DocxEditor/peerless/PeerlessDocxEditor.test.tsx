@@ -1647,6 +1647,37 @@ test('font callbacks follow worker readiness and a reverted provider is reapplie
   expect(coreSession).not.toHaveBeenCalled();
 });
 
+test('changing preloadFontScripts refreshes the open worker font environment', async () => {
+  const spec = { slot: 0, fill: true, source: {
+    ref: { format: 1, index: 'slices.json', indexSha256: '0'.repeat(64) },
+    urls: { 'slices.json': 'https://fonts.example/slices.json' },
+  } };
+  const measure = spyOn(measurement, 'createRustMeasureSource').mockImplementation(({ engine, fill }) => {
+    const preload = fill?.includes('cjk-kr') === true;
+    return {
+      setCompat() {}, setEmbeddedFaces() {}, coverageCheck: () => () => true, clear() {},
+      async prepareFontRequirements() {
+        if (preload) engine.registerFont(Uint8Array.of(1, 2));
+        return preload;
+      },
+      measurementConfigForRequirements: () => ({ fontChains: {}, defaults: { fontFamily: 'Calibri', fontSize: 11 },
+        compat: { noLeading: false, doNotExpandShiftReturn: false }, authoritativeShaping: true }),
+      progressiveFonts: async () => preload ? [spec] : [],
+    };
+  });
+  restorers.push(() => measure.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const environments = () => requests.flatMap(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment'
+    ? [(request.command.payload as yrs.DocxCommandPayloads['setFontEnvironment']).progressive] : []);
+  expect(environments()).toEqual([]);
+  view.rerender(<DocxEditor {...peerlessProps} preloadFontScripts={['cjk-kr']} />);
+  await waitFor(() => expect(environments()).toEqual([[spec]]));
+  view.rerender(<DocxEditor {...peerlessProps} />);
+  await waitFor(() => expect(environments()).toEqual([[spec], undefined]));
+  expect(requests.filter(request => request.type === 'commandInit')).toHaveLength(1);
+});
+
 test('a 404 URL font reports a recoverable error after the peerless editor opens', async () => {
   const fetchFont = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
   restorers.push(() => fetchFont.mockRestore());

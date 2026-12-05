@@ -1642,7 +1642,10 @@ impl PyDocument {
         let target = betteroffice_docx::PngTarget {
             page: png_target_index(target)?,
         };
-        let options = betteroffice_docx::RenderOptions { scale };
+        let options = betteroffice_docx::RenderOptions {
+            scale,
+            fonts: betteroffice_docx::FontPolicy::Strict,
+        };
         let rendered = py
             .detach(|| self.inner.render_png(target, &options))
             .map_err(map_error)?;
@@ -1661,8 +1664,15 @@ impl PyDocument {
         #[pyo3(from_py_with = extract_page_index)] page: usize,
     ) -> PyResult<PyPng> {
         let list = &display_list.inner;
+        let options = betteroffice_docx::RenderOptions {
+            fonts: betteroffice_docx::FontPolicy::Strict,
+            ..Default::default()
+        };
         let rendered = py
-            .detach(|| self.inner.render_display_list_png(list, page))
+            .detach(|| {
+                self.inner
+                    .render_display_list_png_with_options(list, page, &options)
+            })
             .map_err(map_error)?;
         Ok(PyPng {
             data: rendered.bytes,

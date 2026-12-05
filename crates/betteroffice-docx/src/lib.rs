@@ -2,6 +2,7 @@
 
 /// The font pack decoder shared by every engine.
 pub use betteroffice_fonts as fonts;
+pub use betteroffice_fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
@@ -13,6 +14,7 @@ mod error;
 mod font;
 #[cfg(feature = "raster")]
 mod render;
+mod requirements;
 mod types;
 
 pub use document::{Document, render_docx_markdown};

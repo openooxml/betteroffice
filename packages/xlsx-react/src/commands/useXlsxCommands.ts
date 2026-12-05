@@ -59,6 +59,8 @@ export interface XlsxEditorBridge {
   coordinator: InputCoordinator;
   i18n(): Translations | undefined;
   translate: TFunction;
+  /** The font menu's families; the defaults when absent. */
+  fontFamilies?: readonly string[];
   apply(result: EditResult): void;
   fail(error: unknown): void;
   /** Shows why the engine refused an edit, such as a write to a protected sheet. */
@@ -228,7 +230,7 @@ export function useXlsxCommandBinding(
           ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId }))
           : null,
         proposalsPanelOpen: view.proposalsPanelOpen,
-        fontFamilies: DEFAULT_FONT_FAMILIES,
+        fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         fontSizes: DEFAULT_FONT_SIZES,
         translate: current.translate,
       };

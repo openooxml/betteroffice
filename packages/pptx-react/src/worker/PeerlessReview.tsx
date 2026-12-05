@@ -84,7 +84,7 @@ function Diff({ run, id, slideId, onPreview, onError, onTarget }: { run: Peerles
 
 export function PeerlessReview({ run, diffHost, state, proposals, commands, onError, exit }: {
   run: PeerlessPresentation; diffHost: RefObject<HTMLElement | null>; state: PeerlessReviewState; proposals: Proposal[]; commands: PptxCommandStore;
-  onError(error: Error): void; exit(): void;
+  onError(error: Error): void; exit(focusStage: boolean): void;
 }) {
   const { t, lang } = useProposalTranslation();
   const [previewError, setPreviewError] = useState<string | null>(null);

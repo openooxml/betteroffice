@@ -40,6 +40,7 @@ enum PreparedAuthority {
 }
 
 impl PreparedCommit {
+    /// Whether the ops rewrote formulas or names that refer to a table.
     pub(super) fn table_references_rewritten(&self) -> bool {
         self.inverse.iter().any(|op| {
             matches!(
@@ -154,6 +155,13 @@ impl Workbook {
                 let mut model = std::mem::take(&mut authority.model);
                 retain_formula_caches(&self.model, &mut model);
                 retain_array_formulas(&self.model, &mut model);
+                if self.needs_alternate_preview() {
+                    self.preview_replica_hidden_sizes(
+                        &mut model,
+                        &authority.structure,
+                        Some(std::mem::take(&mut authority.hidden_sizes)),
+                    );
+                }
                 model
             }
             WorkbookMode::Standalone => staged.model,
@@ -203,6 +211,7 @@ impl Workbook {
             }
             _ => None,
         };
+        let alternate_preview = self.validate_prepared_alternate_preview(&model, &ops)?;
         let recorded = history == CommitHistory::Separate;
         let hidden_sizes = match &mut authority {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
@@ -255,7 +264,7 @@ impl Workbook {
         if self.authority.built.get().is_some() {
             self.authority.deferred = None;
         }
-        if let Some(structure) = &new_structure {
+        if !alternate_preview && let Some(structure) = &new_structure {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
         self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;

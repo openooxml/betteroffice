@@ -186,6 +186,7 @@ test('dispatches_worker_sessions_and_explicit_local_fallbacks', async () => {
 
 test('starts_readOnly_with_plugins_and_refuses_every_write_path', async () => {
   const value = session();
+  value.snapshot.slides[0].notes = 'Speaker notes';
   open(value);
   let api!: PptxWorkerEditorApi;
   let context!: PptxPluginContext<null>;
@@ -228,6 +229,7 @@ test('preparing_state_disables_every_edit_entry', async () => {
 
 test('readOnly_toggles_keep_edits_and_live_api_guards_in_the_same_session', async () => {
   const value = session();
+  value.snapshot.slides[0].notes = 'Speaker notes';
   const worker = open(value);
   const viewer = spyOn(presentationSessionOpener, 'open').mockRejectedValue(new Error('viewer sentinel'));
   restorers.push(() => viewer.mockRestore());

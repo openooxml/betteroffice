@@ -13,6 +13,7 @@ import {
   tipCard,
   waffle,
 } from './charts';
+import { renderLargeSet } from './large-set';
 import { FRAME_MS, type Latency, e2eUrl, parseLatestE2e, percentile, summarizeLatency } from './latency';
 import { sameOrigin } from './origin';
 import { parseLatest, reportUrl } from './report';
@@ -1322,6 +1323,14 @@ async function boot(): Promise<void> {
   const method = methodSection(loaded?.summary ?? null, loaded?.href ?? null, latency, published, sectionTotal, sectionTotal);
   find('method').replaceWith(method);
   document.body.classList.add('ready');
+  try {
+    const response = await fetch('./large-set.json');
+    if (response.status !== 200) return;
+    const section = renderLargeSet(await response.json());
+    if (section) method.insertAdjacentHTML('afterend', section);
+  } catch {
+    return;
+  }
 }
 
 void boot();

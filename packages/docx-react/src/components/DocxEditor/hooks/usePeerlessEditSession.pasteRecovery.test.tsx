@@ -27,7 +27,7 @@ afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 type Resume = Parameters<NonNullable<UsePeerlessEditSessionOptions['recovery']>['reopen']>[0];
 
-async function open() {
+async function openWorkerSession() {
   const bytes = new Uint8Array(await pagedDocx(1));
   const workers: InProcessResidentWorker[] = [];
   const checkpoints: ReturnType<DocxCommandConnection['client']['call']['checkpoint']>[] = [];
@@ -76,6 +76,11 @@ async function open() {
   }
   const outcomes = await Promise.all(prefix.map(ticket => ticket.ack));
   expect(outcomes.filter(outcome => outcome.status !== 'applied')).toEqual([]);
+  return { binding, workers, checkpoints, events, phases, resumes };
+}
+
+async function open() {
+  const { binding, workers, checkpoints, events, phases, resumes } = await openWorkerSession();
   const { session, admission, viewStore } = binding;
   const recorder: { current: PeerlessPasteRecorder | null } = { current: null };
   const view = render(<PeerlessInput admission={admission} viewStore={viewStore} pasteRecorder={recorder}
@@ -115,6 +120,31 @@ async function open() {
   expect(checkpoints).toHaveLength(0);
   return { session, view, control, checkpoint, checkpoints, choose, present, paste, edit, dismiss, phases, workers, events, resumes };
 }
+
+test('a due checkpoint waits for preedit and recovery can still cancel over a selection', async () => {
+  const { binding: { session, admission }, workers, checkpoints, phases } = await openWorkerSession();
+  const engine = workers[0]!.sessions[0]!;
+  const { paraId, text } = engine.paragraphs('body')[0]!;
+  const anchor = { story: 'body', paraId, offset: 5 };
+  const focus = { ...anchor, offset: 6 };
+  expect((await session.submit('select', { selection: { anchor, focus } }).ack).status).toBe('noop');
+  const { slot } = admission.reserveComposition(100);
+  const stage = admission.composeText(slot, 'ㄱ', 110);
+  if (stage?.status !== 'submitted') throw new Error('preedit was not submitted');
+  expect((await stage.ticket.ack).status).toBe('applied');
+  await session.flush();
+  expect(checkpoints).toHaveLength(0);
+  expect(engine.paragraphs('body')[0]!.text).toBe(text.replace('1', 'ㄱ'));
+
+  act(() => workers[0]!.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
+  await waitFor(() => expect(phases).toEqual(['recovering', 'recovered']), { timeout: 10_000 });
+  const cancel = admission.settleComposition(slot, null, 120);
+  if (cancel.status !== 'ignored' || !cancel.removal) throw new Error('cancel was not submitted');
+  expect((await cancel.removal.ack).status).toBe('applied');
+  expect(workers[1]!.sessions[0]!.paragraphs('body')[0]!.text).toBe(text);
+  await waitFor(() => expect(checkpoints).toHaveLength(1));
+  expect((await checkpoints[0]!).throughSeq).toBe(cancel.removal.seq!);
+}, 30_000);
 
 for (const clear of ['edit', 'dismiss'] as const) {
   test(`a due checkpoint waits through both choices and runs on ${clear}`, async () => {

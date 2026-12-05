@@ -1,5 +1,6 @@
 export type { BundledFontFace } from '@betteroffice/fonts';
 export type { PptxBundledFont } from './bundledFonts';
+export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 export { PptxEditor, PptxWorkerEditorChunkLoadError } from './PptxEditor';
 export type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 export type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -57,6 +58,7 @@ export { LocaleProvider, useTranslation, type LocaleProviderProps } from './i18n
 
 export { PptxCommandProvider, type PptxCommandProviderProps } from './commands/PptxCommandProvider';
 export { PptxCommandAdmissionError, type PptxCommandAdmissionCode } from './commands/createPptxCommandStore';
+export { PptxCommandRefusedError } from './commands/PptxCommandRefusedError';
 // Keyboard shortcuts a host can remap or disable
 export type {
   PptxShortcutId,

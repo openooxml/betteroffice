@@ -1,4 +1,4 @@
-import type { CSSProperties, RefObject } from 'react';
+import type { CSSProperties, Ref } from 'react';
 import { toolbarFocusStyle, toolbarTheme, useFocusRing } from '../../../../shared/react-toolbar/theme';
 import { usePptxCommands, usePptxCommandState } from '../commands/hooks';
 import { useTranslation } from '../i18n';
@@ -8,7 +8,7 @@ export function ProposalsButton({
   buttonRef,
   count,
 }: {
-  buttonRef?: RefObject<HTMLButtonElement | null>;
+  buttonRef: Ref<HTMLButtonElement>;
   count: number;
 }) {
   const store = usePptxCommands();

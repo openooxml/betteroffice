@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
@@ -34,6 +35,7 @@ import type {
   DocxCommandConnection,
   DocxCommandHooksFactory,
   DocxCommandInitRequest,
+  DocxCommandPayloads,
 } from './residentCommandProtocol';
 import type { ResidentScheduler, SchedulerMessage } from './residentScheduler';
 import type { DecodedFrameDelta, FramePageOperation } from '../layout/render/frameDelta';
@@ -56,6 +58,7 @@ import {
   type ResidentProposalOperation,
 } from './residentEngineWorkerProtocol';
 import type { EchoGlyphProvider } from './residentCommandViewProjection';
+import type { SharedOutlineFaces } from './residentProgressiveFonts';
 import { saveWarmupPolicy } from './saveWarmupPolicy';
 import {
   SAVE_SEED_MAX_GROWTH,
@@ -179,7 +182,8 @@ beforeAll(async () => {
             loader: 'js',
           }));
           build.onLoad({ filter: /\/residentEngineWorker\.ts$/ }, ({ path }) => ({
-            contents: `${readFileSync(path, 'utf8')}\ntestHarness.installCommands = setResidentCommandHooksFactory; testHarness.pendingPages = pendingOffscreenPageIds; testHarness.saveWarmupState = () => ({ attempts: typeof saveWarmupAttempts === 'undefined' ? 0 : saveWarmupAttempts, active: typeof saveWarmup !== 'undefined' && saveWarmup !== null, finished: typeof saveWarmupFinished !== 'undefined' && saveWarmupFinished, record: editorSaves, saveDelayMs: typeof saveWarmupStats === 'undefined' ? null : saveWarmupStats.saveDelayMs }); testHarness.editCaches = () => ({ fontRequirements, completedLayout }); testHarness.seedEditCaches = (caches) => { fontRequirements = caches.fontRequirements; completedLayout = caches.completedLayout; };`,
+            contents: `${readFileSync(path, 'utf8')}\ntestHarness.installCommands = setResidentCommandHooksFactory; testHarness.pendingPages = pendingOffscreenPageIds; testHarness.saveWarmupState = () => ({ attempts: typeof saveWarmupAttempts === 'undefined' ? 0 : saveWarmupAttempts, active: typeof saveWarmup !== 'undefined' && saveWarmup !== null, finished: typeof saveWarmupFinished !== 'undefined' && saveWarmupFinished, record: editorSaves, saveDelayMs: typeof saveWarmupStats === 'undefined' ? null : saveWarmupStats.saveDelayMs }); testHarness.editCaches = () => ({ fontRequirements, completedLayout }); testHarness.seedEditCaches = (caches) => { fontRequirements = caches.fontRequirements; completedLayout = caches.completedLayout; };
+              testHarness.outlineFaces = () => sharedOutlineFaces;`,
             loader: 'ts',
           }));
           build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
@@ -291,6 +295,7 @@ function worker() {
     saveWarmupState: null as (() => { attempts: number; active: boolean; finished: boolean; record: ResidentSaveRecord; saveDelayMs: number | null }) | null,
     editCaches: null as (() => WorkerEditCaches) | null,
     seedEditCaches: null as ((caches: WorkerEditCaches) => void) | null,
+    outlineFaces: null as (() => SharedOutlineFaces) | null,
     async preloadFrom(source: Promise<WebAssembly.Module | null>): Promise<void> {
       await harness.preload((await source) ?? undefined);
     },
@@ -651,6 +656,12 @@ async function commandWorker(options: { heapLimitBytes?: number } = {}) {
     };
     return {
       preflight(command) {
+        if (command.kind === 'setFontEnvironment') {
+          return { status: 'ready', prepared: {
+            command: { ...command, kind: 'setFontEnvironment', payload: command.payload as DocxCommandPayloads['setFontEnvironment'] },
+            selection, range: null,
+          } };
+        }
         if (command.kind !== 'insertText' || !('text' in command.payload)) {
           return { status: 'refused', reason: 'invalid-payload' };
         }
@@ -662,6 +673,7 @@ async function commandWorker(options: { heapLimitBytes?: number } = {}) {
         };
       },
       apply({ command }) {
+        if (command.kind === 'setFontEnvironment') return { status: 'noop' };
         if (command.kind !== 'insertText') throw new Error('Unexpected test command');
         if (command.payload.text === 'throw') throw new Error('command apply failed');
         w.harness.commandText += command.payload.text;
@@ -692,6 +704,64 @@ function commandEnvelope(seq: number, text = '!'): DocxCommandEnvelope {
     basis: { epoch: COMMAND_INIT.epoch, version: 0 }, seq, kind: 'insertText', payload: { text },
   };
 }
+
+test('replacing worker fonts with no sliced faces releases decoded outlines', async () => {
+  const { client, w } = await commandWorker();
+  try {
+    const source = { ref: { format: 1, index: 'index.json', indexSha256: '0'.repeat(64) }, urls: {} };
+    await client.commandInit({ ...COMMAND_INIT, layoutInput: '{}', fonts: [Uint8Array.of(1, 2)],
+      fontRegistrationSlots: { fontChains: {} }, progressiveFonts: [{ slot: 0, source }] });
+    const cached = w.harness.outlineFaces!();
+    cached.set('decoded face', Promise.resolve({ revision: 2,
+      bytes: () => Uint8Array.of(1, 2, 3).buffer, ensureGlyphs: async () => 2, complete: () => false }));
+    const ack = await client.edit({ ...commandEnvelope(1), kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } });
+    expect(ack.outcomes).toMatchObject([{ status: 'noop' }]);
+    expect(cached.size).toBe(0);
+    expect(w.harness.outlineFaces!().size).toBe(0);
+  } finally { client.destroy(); }
+});
+
+test('a decode trap after replacing fonts is terminal even when another slice failed first', async () => {
+  const { client, w, replies } = await commandWorker();
+  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  const skeleton = Uint8Array.of(1);
+  const core = Uint8Array.of(2);
+  const entry = (file: string, bytes: Uint8Array) => ({ file, encodedLength: 1, byteLength: 1, sha256: hash(bytes) });
+  const index = new TextEncoder().encode(JSON.stringify({ format: 1, skeleton: entry('skeleton.bin', skeleton),
+    core: entry('core.bin', core), chunks: [] }));
+  const assets = new Map([['index.json', index], ['skeleton.bin', skeleton], ['core.bin', core]]);
+  const source = { ref: { format: 1, index: 'index.json', indexSha256: hash(index) },
+    urls: Object.fromEntries([...assets.keys()].map(file => [file, `https://worker-fill-trap.example/${file}`])) };
+  let skeletonFailed!: () => void;
+  let coreDecoded!: () => void;
+  let releaseCore!: () => void;
+  const failed = new Promise<void>(resolve => { skeletonFailed = resolve; });
+  const decoded = new Promise<void>(resolve => { coreDecoded = resolve; });
+  const release = new Promise<void>(resolve => { releaseCore = resolve; });
+  w.harness.fetchImage = async (input) => {
+    const file = new URL(input).pathname.slice(1);
+    if (file === 'core.bin') await release;
+    return new Response(assets.get(file));
+  };
+  w.harness.decodePackedFontFace.mockImplementation(bytes => {
+    if (bytes[0] === 1) {
+      skeletonFailed();
+      throw new Error('invalid skeleton');
+    }
+    coreDecoded();
+    throw new WebAssembly.RuntimeError('unreachable');
+  });
+  try {
+    await client.commandInit({ ...COMMAND_INIT, layoutInput: '{}', fonts: [Uint8Array.of(1, 2)],
+      fontRegistrationSlots: { fontChains: {} }, progressiveFonts: [{ slot: 0, source, fill: true }] });
+    await failed;
+    await client.edit({ ...commandEnvelope(1), kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } });
+    releaseCore();
+    await decoded;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(replies).toContainEqual(expect.objectContaining({ id: 0, ok: false, terminal: true }));
+  } finally { releaseCore(); client.destroy(); }
+});
 
 test('font decoding initializes the resident engine before open and transfers font and payload', async () => {
   const w = worker();

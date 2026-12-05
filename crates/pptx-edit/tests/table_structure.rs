@@ -1058,3 +1058,128 @@ fn table_edit_checks_change_nothing_and_refuse_like_the_edit() {
         Err(EditError::InvalidTable(_))
     ));
 }
+
+#[test]
+fn splitting_a_cell_paragraph_after_a_row_insert_keeps_its_properties_on_both_halves() {
+    let deck = DeckSession::open(&source(false), 58).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let margins = |bytes: &[u8]| {
+        let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+        let (_, slide) = parts
+            .iter()
+            .find(|(name, _)| name == "ppt/slides/slide1.xml")
+            .unwrap();
+        String::from_utf8(slide.clone())
+            .unwrap()
+            .matches(r#"marL="3000""#)
+            .count()
+    };
+    let before = margins(&deck.save().unwrap());
+    // The first original cell, now in the second row, under a new public story id.
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3].clone();
+    assert_eq!(story.plain_text(), "R0C0");
+
+    deck.insert_paragraph_break(&ctx, &story.id, 2).unwrap();
+
+    assert_eq!(margins(&deck.save().unwrap()), before + 1);
+}
+
+#[test]
+fn splitting_a_joined_cell_paragraph_uses_the_first_source_margin() {
+    let mut parts = ooxml_opc::unzip_parts(&source(false)).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replacen(
+            "</a:p>",
+            r#"</a:p><a:p><a:pPr marL="6000"/><a:r><a:t>Second</a:t></a:r></a:p>"#,
+            1,
+        )
+        .into_bytes();
+    let deck = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 109).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3].clone();
+    assert_eq!(story.plain_text(), "R0C0\nSecond");
+    deck.delete_paragraph_break(&ctx, &story.id, 4).unwrap();
+    deck.insert_paragraph_break(&ctx, &story.id, 6).unwrap();
+    let split = deck.story(&story.id).unwrap();
+    assert_eq!(split.plain_text(), "R0C0Se\ncond");
+    let trailing = &split.paragraphs[1];
+    assert_eq!(trailing.id, story.paragraphs[1].id);
+    assert!(trailing.preserved_xml.is_none());
+    assert_eq!(trailing.source_paragraphs[0].id, story.paragraphs[0].id);
+    assert!(trailing.source_paragraphs[0].xml.is_none());
+
+    deck.insert_paragraph_break(&ctx, &story.id, 10).unwrap();
+
+    let reopened = DeckSession::open(&deck.save().unwrap(), 110).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let table = table(&reopened);
+    assert_eq!(
+        snapshot.slides[0].shapes[0].text_stories[3].plain_text(),
+        "R0C0Se\ncon\nd"
+    );
+    assert_eq!(
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
+        Some(3000)
+    );
+}
+
+#[test]
+fn splitting_a_joined_cell_paragraph_on_a_duplicate_skips_the_absorbed_margin() {
+    let mut parts = ooxml_opc::unzip_parts(&source(false)).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replacen(
+            "</a:p>",
+            r#"</a:p><a:p><a:pPr marL="6000"/><a:r><a:t>Second</a:t></a:r></a:p>"#,
+            1,
+        )
+        .into_bytes();
+    let deck = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 111).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3]
+        .id
+        .clone();
+    deck.delete_paragraph_break(&ctx, &story, 4).unwrap();
+    deck.insert_paragraph_break(&ctx, &story, 6).unwrap();
+    deck.duplicate_slide(&ctx, &slide, 1).unwrap();
+    let snapshot = deck.snapshot().unwrap();
+    let copied_story = &snapshot.slides[1].shapes[0].text_stories[3];
+    assert_eq!(copied_story.plain_text(), "R0C0Se\ncond");
+
+    deck.insert_paragraph_break(&ctx, &copied_story.id, 9)
+        .unwrap();
+
+    let reopened = DeckSession::open(&deck.save().unwrap(), 112).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let copied_shape = &snapshot.slides[1].shapes[0];
+    assert_eq!(copied_shape.text_stories[3].plain_text(), "R0C0Se\nco\nnd");
+    let Some(GraphicFrameData::Table(table)) = &copied_shape.graphic else {
+        panic!("table")
+    };
+    assert_ne!(
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
+        Some(6000)
+    );
+}

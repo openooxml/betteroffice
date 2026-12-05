@@ -1,0 +1,253 @@
+import { spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'bun:test';
+import { DETAIL, numberReport, numberedSummary, validateNumberedRow, writeNumbered } from './numbered.mjs';
+import { aggregateReport, FORMATS, renderLargeSection, renderSection, workflowRun } from './readme.mjs';
+import { METHOD, ROUNDS, SAMPLE_SIZE, summarizeTiming } from './timing.mjs';
+
+const marker = 'CANARY-7f3a';
+const commit = 'd'.repeat(40);
+const date = '2026-11-17';
+const credential = 'synthetic-private-read-credential';
+const dedicated = 'synthetic-dedicated-numberingkey';
+const shortKey = dedicated.slice(1);
+const derive = (secret: string) => createHmac('sha256', secret).update('betteroffice-benchmark-numbering-v1').digest('hex');
+const github = {
+  GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'openooxml/betteroffice',
+  GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2',
+};
+const run = workflowRun(github);
+const row = { n: 1, similarity: 0.1234, status: 'scored', pages: 2, reference_pages: 3, timing_ms: 20 };
+
+function fixture() {
+  const document = (format: string, index: number, comparison: object) => ({
+    id: `${marker}-${format}-${index}`, format,
+    path: `private/${marker}.${format}`, metadata: { name: `${marker}.${format}` },
+    metadata_url: `https://private.example/${marker}/metadata.json`, source_sha256: 'a'.repeat(64),
+    comparisons: [{ channel: 'commit', renderer_source_commit: commit, ...comparison }],
+  });
+  const score = {
+    source_verified: true, reference: { status: 'ok', sha256: 'a'.repeat(64) },
+    actual: { status: 'ok', sha256: 'a'.repeat(64) }, penalized_ssim: 0.12344,
+  };
+  const docs = Array.from({ length: 12 }, (_, index) => document('docx', index, {
+    ...score, penalized_ssim: score.penalized_ssim + index / 100, actual_pages: index + 2, reference_pages: index + 3,
+  }));
+  const samples = [...docs,
+    document('docx', 12, { status: 'failed', stage: 'capture', error: `${marker} failed to open` }),
+    document('pptx', 0, score), document('xlsx', 0, score)];
+  const timed = { status: 'ok', elapsed_ms: [10, 20, 33] };
+  const timingSamples = [
+    { id: docs[0].id, timings: { published: timed, commit: timed, libreoffice: timed } },
+    { id: docs[1].id, timings: { published: timed, commit: timed, libreoffice: { status: 'failed', error: marker } } },
+  ];
+  const timing = { method: METHOD, rounds: ROUNDS, sample_size: SAMPLE_SIZE, runner: { processors: 2 },
+    samples: timingSamples, summary: summarizeTiming('docx', timingSamples) };
+  return { commit, versions: { docx: '0.1.0', pptx: '0.1.0', xlsx: '0.1.0' }, samples,
+    timing_benchmark: { docx: timing }, run_kind: 'private' };
+}
+
+test('validates exactly the numbered columns and formats', () => {
+  expect(validateNumberedRow(row)).toEqual(row);
+  expect(validateNumberedRow({ ...row, similarity: null, status: 'render/capture' }).status).toBe('render/capture');
+  expect(validateNumberedRow({ ...row, similarity: null, status: 'other', pages: null, reference_pages: null, timing_ms: null }).status).toBe('other');
+  for (const fields of [
+    { name: 'Quarterly Report.docx' }, { path: 'a/b.docx' }, { extra: null },
+    { status: 'a/b.docx' }, { status: 'failed: Quarterly Report.docx' }, { status: 'render/missing' }, { status: 'render/capture' },
+    { status: '6e017984-4960-4bdb-9158-c47db7866104' }, { status: 'a'.repeat(40) }, { status: 'private-folder-id' },
+    { n: 0 }, { n: 1.5 }, { n: '1' }, { similarity: 0.12345 }, { similarity: Infinity }, { similarity: null },
+    { similarity: '0.1234' }, { pages: 1.5 }, { reference_pages: '3' },
+    { timing_ms: Infinity }, { timing_ms: '20' }, { timing_ms: 0 }, { timing_ms: -1 },
+  ]) expect(() => validateNumberedRow({ ...row, ...fields })).toThrow('Invalid numbered row');
+  const { n, ...missing } = row;
+  expect(() => validateNumberedRow(missing)).toThrow('Invalid numbered row');
+});
+
+test('rejects hidden properties, accessors and serialization hooks', () => {
+  const toJSON = () => ({ marker });
+  const getter = Object.defineProperty({ ...row }, 'pages', { get: () => { throw new Error(marker); } });
+  for (const candidate of [
+    Object.defineProperty({ ...row }, 'extra', { value: marker }),
+    { ...row, [Symbol('extra')]: marker },
+    Object.defineProperty({ ...row }, 'toJSON', { value: toJSON }),
+    Object.assign(Object.create({ toJSON }), row),
+    getter,
+  ]) expect(() => validateNumberedRow(candidate)).toThrow('Invalid numbered row');
+});
+
+test('ranks by format and HMAC, independent of input order, and uses the commit and paired timing values', () => {
+  const report = fixture();
+  const numbered = numberReport(report, dedicated, run, 'full');
+  expect(numbered).toEqual({ schema: 1, commit, run_url: `${run.runUrl}/attempts/2`, formats: numbered.formats });
+  const rows = numbered.formats.docx;
+  const ranked = report.samples.filter((sample) => sample.format === 'docx').map((sample) => ({
+    id: sample.id, rank: createHmac('sha256', dedicated).update(`docx\0${sample.id}`).digest('hex'),
+  })).sort((a, b) => a.rank.localeCompare(b.rank));
+  expect(rows.map((entry) => entry.n)).toEqual(ranked.map((_, index) => index + 1));
+  const at = (index: number) => rows[ranked.findIndex(({ id }) => id === report.samples[index].id)];
+  expect(at(0)).toEqual({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms });
+  expect(at(1).timing_ms).toBeNull();
+  expect(at(2).timing_ms).toBeNull();
+  const failureRank = at(12).n;
+  expect(at(12)).toEqual({ n: failureRank, similarity: null, status: 'render/capture', pages: null, reference_pages: null, timing_ms: null });
+  for (const format of ['pptx', 'xlsx']) expect(numbered.formats[format]).toEqual([
+    { n: 1, similarity: 0.1234, status: 'scored', pages: null, reference_pages: null, timing_ms: null },
+  ]);
+  report.samples.reverse();
+  report.timing_benchmark.docx.samples.reverse();
+  expect(numberReport(report, dedicated, run, 'full')).toEqual(numbered);
+  expect(numberReport(report, 'another-key', run, 'full').formats.docx).not.toEqual(rows);
+  report.samples.find((sample) => sample.id === `${marker}-docx-12`)!.comparisons[0] = {
+    channel: 'commit', renderer_source_commit: commit, status: 'failed', stage: marker, error: marker,
+  } as any;
+  expect(numberReport(report, dedicated, run).formats.docx[failureRank - 1].status).toBe('other');
+});
+
+test('coarse results round similarity and omit page counts with the same schema and ranks', () => {
+  const report = fixture();
+  const full = numberReport(report, dedicated, run, 'full');
+  const coarse = numberReport(report, dedicated, run, 'coarse');
+  const formats = Object.fromEntries(FORMATS.map((format) => {
+    const rows = full.formats[format].map((entry) => ({ ...entry, pages: null, reference_pages: null,
+      similarity: entry.similarity === null ? null : Number(entry.similarity.toFixed(2)) }));
+    return [format, rows];
+  }));
+  expect(coarse).toEqual({ ...full, formats });
+  expect(numberReport(report, dedicated, run)).toEqual(DETAIL === 'coarse' ? coarse : full);
+});
+
+test('invalid page counts become null while zero remains a count', () => {
+  const report = fixture();
+  const comparison = report.samples.find((sample) => sample.format === 'xlsx')!.comparisons[0];
+  for (const invalid of [-1, 1.5, '2', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    Object.assign(comparison, { actual_pages: invalid, reference_pages: invalid });
+    expect(numberReport(report, dedicated, run, 'full').formats.xlsx[0]).toMatchObject({ pages: null, reference_pages: null });
+  }
+  Object.assign(comparison, { actual_pages: 0, reference_pages: 0 });
+  expect(numberReport(report, dedicated, run, 'full').formats.xlsx[0]).toMatchObject({ pages: 0, reference_pages: 0 });
+});
+
+test('the numbered and README writers expose no private inputs or key material, including on failure', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchmarks-numbered-'));
+  try {
+    const report = fixture();
+    const aggregate = { ...aggregateReport(report), run_kind: 'private' };
+    const reportPath = join(root, 'report.json');
+    const aggregatePath = join(root, 'aggregate.json');
+    const otherCredential = 'other-private-read-credential';
+    const leaks = [marker, credential, dedicated, shortKey, derive(credential), otherCredential, derive(otherCredential)];
+    const safe = (output: string) => {
+      for (const [index, leak] of leaks.entries()) expect({ index, leaked: output.includes(leak) }).toEqual({ index, leaked: false });
+    };
+    const invoke = async (directory: string, env: Record<string, string>) => {
+      const output = join(root, directory);
+      let stdout = '';
+      let stderr = '';
+      const code = await writeNumbered({ ...github, QUALITY_REPORT: reportPath, QUALITY_AGGREGATE: aggregatePath,
+        QUALITY_OUTPUT: output, ...env }, { stdout: { write: (text: string) => { stdout += text; } },
+        stderr: { write: (text: string) => { stderr += text; } } });
+      safe(stdout + stderr);
+      return { code, stdout, stderr, output };
+    };
+    const skipped = await invoke('skipped', { BENCHMARK_NUMBERING_KEY: '', PRIVATE_R2_READ_SECRET: '' });
+    expect([skipped.code, skipped.stdout, skipped.stderr]).toEqual([0, 'numbered rows skipped: no numbering key\n', '']);
+    expect(await readdir(root)).toEqual([]);
+
+    await writeFile(reportPath, JSON.stringify(report));
+    await writeFile(aggregatePath, JSON.stringify(aggregate));
+    const short = await invoke('short', { BENCHMARK_NUMBERING_KEY: `  ${shortKey}  `, PRIVATE_R2_READ_SECRET: credential });
+    expect([short.code, short.stdout, short.stderr]).toEqual([0, 'numbered rows skipped: numbering key too short\n', '']);
+    expect((await readdir(root)).sort()).toEqual(['aggregate.json', 'report.json']);
+
+    const outputs = [];
+    for (const [directory, env] of [
+      ['derived', { PRIVATE_R2_READ_SECRET: credential }],
+      ['explicit-derived', { BENCHMARK_NUMBERING_KEY: derive(credential) }],
+      ['other-credential', { PRIVATE_R2_READ_SECRET: otherCredential }],
+      ['dedicated', { BENCHMARK_NUMBERING_KEY: dedicated }],
+      ['both', { PRIVATE_R2_READ_SECRET: credential, BENCHMARK_NUMBERING_KEY: `  ${dedicated}\n` }],
+      ['blank', { PRIVATE_R2_READ_SECRET: credential, BENCHMARK_NUMBERING_KEY: '  \t\n' }],
+    ] as const) {
+      const result = await invoke(directory, env);
+      expect([result.code, result.stdout, result.stderr]).toEqual([0, 'numbered rows written\n', '']);
+      expect((await readdir(result.output)).sort()).toEqual(['docx.md', 'numbered.json', 'pptx.md', 'xlsx.md']);
+      const json = await readFile(join(result.output, 'numbered.json'), 'utf8');
+      safe(json);
+      outputs.push(JSON.parse(json));
+      for (const format of FORMATS) {
+        const fragment = await readFile(join(result.output, `${format}.md`), 'utf8');
+        safe(fragment);
+        expect(fragment).toContain('| # | similarity | status | pages / reference | timing ms |');
+      }
+    }
+    const [derived, explicit, other, onlyDedicated, both, blank] = outputs;
+    expect(derived.formats.docx).toHaveLength(13);
+    expect(derived).toEqual(explicit);
+    expect(other).not.toEqual(derived);
+    expect(both).toEqual(onlyDedicated);
+    expect(both).not.toEqual(derived);
+    expect(blank).toEqual(derived);
+
+    const readmePath = join(root, 'README.md');
+    const storedPath = join(root, 'large-set.json');
+    await writeFile(readmePath, renderSection(report));
+    const writer = spawnSync(process.execPath, [join(import.meta.dir, 'readme.mjs'), '--as', 'large', aggregatePath,
+      '--date', date, '--run-url', run.runUrl, '--run-attempt', run.runAttempt, readmePath], {
+      encoding: 'utf8', env: { QUALITY_PRIVATE: 'true', QUALITY_LARGE_SET_SUMMARY: storedPath },
+    });
+    safe(writer.stdout + writer.stderr);
+    expect(writer.status).toBe(0);
+    const readme = await readFile(readmePath, 'utf8');
+    const stored = await readFile(storedPath, 'utf8');
+    for (const output of [readme, stored, renderSection(report, { privateCorpus: true, date, ...run })]) safe(output);
+    expect(readme).toContain(renderLargeSection(JSON.parse(stored)));
+    expect(readme).toContain(`by [run 123](${run.runUrl}/attempts/2) on ${date}; documents are not public`);
+
+    const before = (await readdir(root)).sort();
+    const oversizedName = `${marker}-${credential}-${dedicated}-${'x'.repeat(4096)}`;
+    const renameFailure = await invoke(oversizedName, { BENCHMARK_NUMBERING_KEY: dedicated });
+    expect([renameFailure.code, renameFailure.stdout, renameFailure.stderr]).toEqual([1, '', 'numbered rows failed\n']);
+    expect((await readdir(root)).sort()).toEqual(before);
+
+    const errorEnvironments: Record<string, string>[] = [{ PRIVATE_R2_READ_SECRET: credential }, { BENCHMARK_NUMBERING_KEY: dedicated }];
+    for (const env of errorEnvironments) {
+      const bad = JSON.parse(JSON.stringify(report));
+      bad.samples[0].comparisons[0].penalized_ssim = `private/${marker}-${credential}-${dedicated}-${derive(credential)}.docx`;
+      await writeFile(reportPath, JSON.stringify(bad));
+      const failed = await invoke('failed', env);
+      expect([failed.code, failed.stdout, failed.stderr]).toEqual([1, '', 'numbered rows failed\n']);
+      expect(await readdir(root)).not.toContain('failed');
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the byte budget omits a multibyte row and includes the artifact pointer', () => {
+  const failed = { ...row, status: 'render/capture', similarity: null, pages: null, reference_pages: null, timing_ms: null };
+  const rows = [failed, { ...failed, n: 2 }];
+  const aggregate = { fidelity: { commit: { ssim: null, scored: 0, total: rows.length } } };
+  const pointer = '\nSee the `visual-fidelity-numbered` artifact for all rows.\n';
+  const allRows = numberedSummary('docx', rows, aggregate);
+  const budget = Buffer.byteLength(allRows + pointer) - 1;
+  expect((allRows + pointer).length).toBeLessThan(budget);
+  const summary = numberedSummary('docx', rows, aggregate, budget);
+  expect(summary).toBe(numberedSummary('docx', [failed], aggregate) + pointer);
+  expect(Buffer.byteLength(summary)).toBeLessThan(budget);
+});
+
+test('six thousand rows fit the summary budget with an artifact pointer for the omitted rows', () => {
+  const rows = Array.from({ length: 6000 }, (_, index) => ({ ...row, n: index + 1 }));
+  const aggregate = { fidelity: { commit: { ssim: row.similarity, scored: rows.length, total: rows.length } } };
+  for (const format of FORMATS) {
+    const summary = numberedSummary(format, rows, aggregate);
+    expect(Buffer.byteLength(summary)).toBeLessThan(900 * 1024);
+    expect(summary).toContain('Commit SSIM 0.1234 · 6000/6000 scored');
+    expect(summary).toContain('| 1 | 0.1234 | scored | 2 / 3 | 20 |');
+    expect(summary).not.toContain('| 6000 |');
+    expect(summary.endsWith('See the `visual-fidelity-numbered` artifact for all rows.\n')).toBe(true);
+  }
+});

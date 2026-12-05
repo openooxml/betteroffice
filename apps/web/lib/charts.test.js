@@ -13,6 +13,21 @@ const COMPLEX = parseAgentEvals(README, ["complex"]);
 const FORMATS = parseFidelity(README);
 
 const altOf = (name) => README.match(new RegExp(`<img src="https://betteroffice\\.dev/api/charts/${name}\\.svg" alt="([^"]+)" width="\\d+%">`))?.[1];
+const LARGE_CHART_URL = "https://betteroffice.dev/api/charts/benchmarks-large.svg";
+
+function expectChartPictures(readme) {
+  const pictures = readme.match(/<picture>[\s\S]*?<\/picture>/g);
+  const large = readme.match(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/)?.[0];
+  const hasLargeChart = readme.includes(LARGE_CHART_URL);
+  expect(pictures).toHaveLength(hasLargeChart ? 3 : 2);
+  if (hasLargeChart) {
+    const largePictures = pictures.filter((picture) => picture.includes(LARGE_CHART_URL));
+    expect(largePictures).toHaveLength(1);
+    expect(large).toContain(largePictures[0]);
+  }
+  expect(readme.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(large ? 3 : 2);
+  expect(readme.match(/<\/details>/g)).toHaveLength(large ? 3 : 2);
+}
 
 const SVGS = () => {
   const out = [];
@@ -41,12 +56,17 @@ describe("README chart embeds", () => {
       expect(alt).not.toMatch(/[–—]/);
       expect(README).toContain(`<img src="https://betteroffice.dev/api/charts/${name}.svg" alt="${alt}" width="100%">`);
     }
-    const pictures = README.match(/<picture>[\s\S]*?<\/picture>/g);
-    expect(pictures).toHaveLength(2);
+    expectChartPictures(README);
     expect(README).not.toContain("perf.svg");
     expect(README).not.toMatch(/<p align="center">\s*<picture>/);
-    expect(README.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(2);
-    expect(README.match(/<\/details>/g)).toHaveLength(2);
+  });
+
+  test("accepts the optional third picture inside the generated large set block", () => {
+    const publicReadme = README.replace(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/, "");
+    const picture = `<picture><img src="${LARGE_CHART_URL}"></picture>`;
+    const block = `<!-- BEGIN GENERATED LARGE SET -->\n${picture}\n<details>\n<summary>Data</summary>\n</details>\n<!-- END GENERATED LARGE SET -->`;
+    expectChartPictures(`${publicReadme}\n${block}`);
+    expect(() => expectChartPictures(`${publicReadme}\n${block.replace(picture, "")}\n${picture}`)).toThrow();
   });
 
   test("alt text carries the numbers of the tables next to it", () => {
@@ -57,6 +77,14 @@ describe("README chart embeds", () => {
 
 describe("chart SVGs", () => {
   const evals = (theme) => evalsChartSvg(BASIC, COMPLEX, theme, MODEL);
+
+  test("the public benchmarks SVG omits an unspecified caption", () => {
+    for (const theme of ["light", "dark"]) {
+      const svg = benchmarksChartSvg(FORMATS, theme);
+      expect(svg).toBe(benchmarksChartSvg(FORMATS, theme, undefined));
+      expect(svg).not.toMatch(/Large set|<a /);
+    }
+  });
 
   test("are well-formed, sized, transparent and free of invalid values", () => {
     for (const [, svg] of SVGS()) {
@@ -208,6 +236,16 @@ describe("chart SVGs", () => {
     const group = svg.slice(start, svg.indexOf("</g>", start));
     expect(group.match(/<rect /g)).toHaveLength(3);
     expect(group).toContain(">—<");
+  });
+
+  test("a lone SSIM value keeps the fixed scale on either side", () => {
+    const rows = [{ label: "SSIM", ours: "0.8", theirs: "—" }];
+    const [row] = tableRows([{ ...FORMATS[0], rows }]);
+    expect(row.ours.share).toBe(0.8);
+    expect(row.theirs.share).toBeNull();
+    const [reversed] = tableRows([{ ...FORMATS[0], rows: [{ label: "SSIM", ours: "—", theirs: "0.8" }] }]);
+    expect(reversed.ours.share).toBeNull();
+    expect(reversed.theirs.share).toBe(0.8);
   });
 
   test("the theme changes the palette and anything unknown is light", () => {

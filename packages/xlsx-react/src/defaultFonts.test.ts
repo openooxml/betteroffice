@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../fonts/src/fontFetch.test-support';
 import type { FontDecoder } from '../../../shared/office-session/fontDecoder';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../shared/office-session/fontCdn';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
 import * as scripts from '../../../shared/office-session/textScripts';
@@ -641,6 +642,138 @@ test('a family without a bundled face loads its look-alike from the remote provi
   expect(repaint).toHaveBeenCalledTimes(1);
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'google' }).load(display({ family: 'Tahoma', bold: true }));
   expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
+});
+
+test('a font face loader serves a cell family ahead of bundled faces, under the cell\'s own name, and repaints', async () => {
+  const { added } = browser();
+  const source = provider();
+  const repaint = mock(() => {});
+  const hosted = Uint8Array.of(9).buffer;
+  const loadFontFace = mock(async (request: FontFaceRequest) => request.family === 'Calibri' ? hosted : null);
+  await createDefaultFontPainter(decoder(), repaint, { loadFontFace })
+    .load(display({ family: 'Calibri', bold: true }, { family: 'Brand Sans', italic: true }));
+  expect(loadFontFace.mock.calls).toEqual([
+    [{ family: 'Calibri', bold: true, italic: false }], [{ family: 'Brand Sans', bold: false, italic: true }]]);
+  expect(added.map(({ family, bytes, descriptors }) => ({ family, bytes, ...descriptors }))).toEqual([
+    { family: 'Calibri', bytes: hosted, weight: '700', style: 'normal' }]);
+  expect(source.metric.mock.calls.map(([family]) => family)).toEqual(['Brand Sans']);
+  expect(repaint).toHaveBeenCalledTimes(1);
+});
+
+test('with a font face loader, preloading leaves the face to the loader when the frame is painted', async () => {
+  const { added } = browser();
+  provider();
+  const hosted = Uint8Array.of(9).buffer;
+  const loadFontFace = mock(async (_request: FontFaceRequest) => hosted);
+  const fonts = createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace });
+  const neighbour = display({ family: 'Calibri' });
+  fonts.preload(neighbour, () => true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(added).toEqual([]);
+  await fonts.load(neighbour);
+  expect(loadFontFace).toHaveBeenCalledTimes(1);
+  expect(added.map(({ family, bytes }) => ({ family, bytes }))).toEqual([{ family: 'Calibri', bytes: hosted }]);
+  fonts.dispose();
+});
+
+test('only a painter with a font face loader requests rich-text run faces', async () => {
+  const { added } = browser();
+  const { metric, bundled, remoteImported } = provider();
+  const list = cells(cellText('Plain brand', {
+    runs: [{ start: 6, end: 11, fontFamily: 'Tahoma', bold: true }],
+  }));
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(list);
+  expect(metric).not.toHaveBeenCalledWith('Tahoma', true, false);
+  expect(bundled).not.toHaveBeenCalled();
+  expect(remoteImported).not.toHaveBeenCalled();
+  expect(added.map(({ family }) => family)).toEqual(['Calibri']);
+
+  const hosted = Uint8Array.of(9).buffer;
+  const loadFontFace = mock(async (request: FontFaceRequest) => request.family === 'Tahoma' ? hosted : null);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace }).load(list);
+  expect(loadFontFace.mock.calls).toContainEqual([{ family: 'Tahoma', bold: true, italic: false }]);
+  expect(added.map(({ family, descriptors }) => ({ family, ...descriptors }))).toContainEqual(
+    { family: 'Tahoma', weight: '700', style: 'normal' });
+});
+
+test('a null from the font face loader falls back to bundled and remote faces', async () => {
+  const { added } = browser();
+  const { remoteLoads } = provider();
+  const repaint = mock(() => {});
+  const loadFontFace = mock(async (_request: FontFaceRequest) => null);
+  await createDefaultFontPainter(decoder(), repaint, { loadFontFace })
+    .load(display({ family: 'Calibri' }, { family: 'Tahoma', bold: true }));
+  expect(loadFontFace).toHaveBeenCalledTimes(2);
+  expect(added).toHaveLength(2);
+  expect(added).toEqual(expect.arrayContaining([
+    expect.objectContaining({ family: 'Calibri', descriptors: { weight: '400', style: 'normal' } }),
+    expect.objectContaining({ family: 'Tahoma', remote: 'Open Sans', weight: 700 }),
+  ]));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(repaint).toHaveBeenCalledTimes(1);
+});
+
+test('a font face loader that never settles falls back to a bundled face after 5000 ms', async () => {
+  const { added } = browser();
+  const bundled = new ArrayBuffer(4);
+  provider(async () => bundled);
+  const original = globalThis.setTimeout;
+  let expire: (() => void) | undefined;
+  const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) => {
+    if (delay === 5000) { expire = callback; return original(() => {}, 0); }
+    return original(callback, delay);
+  }) as typeof setTimeout);
+  restorers.push(() => timer.mockRestore());
+  const pending = deferred<ArrayBuffer>();
+  const loadFontFace = mock(() => pending.promise);
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace });
+  try {
+    const loading = painter.load(display({ family: 'Calibri' }));
+    await Promise.resolve();
+    expect(loadFontFace).toHaveBeenCalledTimes(1);
+    expect(added).toHaveLength(0);
+    expect(expire).toBeDefined();
+    expire!();
+    await loading;
+    expect(added).toHaveLength(1);
+    expect(added[0]?.bytes).toBe(bundled);
+  } finally { painter.dispose(); }
+});
+
+test('an oversized host face falls back to a bundled face', async () => {
+  const { added } = browser();
+  const bundled = new ArrayBuffer(4);
+  provider(async () => bundled);
+  const loadFontFace = async () => new ArrayBuffer(64 * 1024 * 1024 + 1);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace }).load(display({ family: 'Calibri' }));
+  expect(added).toHaveLength(1);
+  expect(added[0]?.bytes.byteLength).toBe(bundled.byteLength);
+});
+
+test('a live painter retries with its own host loader when the shared loader stops on disposal', async () => {
+  const { added } = browser();
+  const source = provider();
+  const gate = deferred<void>();
+  const stoppedLoad = mock(async () => { await gate.promise; throw new Error('Host disposed'); });
+  const hosted = Uint8Array.of(9).buffer;
+  const liveLoad = mock(async () => hosted);
+  const first = createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace: stoppedLoad });
+  const second = createDefaultFontPainter(decoder(), mock(() => {}), { loadFontFace: liveLoad });
+  const list = display({ family: 'Calibri' });
+  try {
+    const firstLoading = first.load(list);
+    const secondLoading = second.load(list);
+    await Promise.resolve();
+    expect(stoppedLoad).toHaveBeenCalledTimes(1);
+    expect(liveLoad).not.toHaveBeenCalled();
+    first.dispose();
+    gate.resolve();
+    await Promise.all([firstLoading, secondLoading]);
+    expect(liveLoad).toHaveBeenCalledTimes(1);
+    expect(source.metric).not.toHaveBeenCalled();
+    expect(added).toHaveLength(1);
+    expect(added[0]?.bytes).toBe(hosted);
+  } finally { first.dispose(); second.dispose(); }
 });
 
 test('remote look-alikes load for the painted characters and again only for newly painted ones', async () => {
