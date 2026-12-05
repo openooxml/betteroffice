@@ -75,6 +75,17 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(report['pages'][0]['actual_size'], (48, 32))
             self.assertTrue((root / 'resized/page_0001.diff.png').exists())
 
+    def test_undersized_pages_fail_before_size_mismatch_scoring(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tiny = self.pages(root, 'tiny', 1, (2, 32))
+            valid = self.pages(root, 'valid', 1)
+            for reference, actual, resize in [(tiny, valid, False), (valid, tiny, False), (tiny, valid, True)]:
+                with self.subTest(reference_size=reference.page(0).size, resize=resize):
+                    with self.assertRaisesRegex(ValueError, 'SSIM needs images at least 3 pixels wide and high'):
+                        compare(reference, actual, root / 'diff', resize=resize)
+            self.assertEqual(compare(valid, tiny, root / 'resized', resize=True)['penalized_ssim'], 1.0)
+
     def test_matching_extents_keep_exact_scores_and_one_pixel_edges_are_adjusted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

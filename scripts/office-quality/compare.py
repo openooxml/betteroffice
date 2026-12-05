@@ -54,6 +54,9 @@ def compare(reference, actual, output, resize=False, gallery=True, progress=None
         score = None
         original_size = rendered.size if rendered else None
         if expected is not None and rendered is not None:
+            smallest = min(expected.size)
+            if smallest < 3 or (not resize and min(rendered.size) < 3):
+                raise ValueError('SSIM needs images at least 3 pixels wide and high')
             if expected.size != rendered.size:
                 if resize:
                     rendered = rendered.resize(expected.size, Image.Resampling.LANCZOS)
@@ -62,9 +65,6 @@ def compare(reference, actual, output, resize=False, gallery=True, progress=None
                     adjusted.paste(rendered, (0, 0))
                     rendered = adjusted
             if expected.size == rendered.size:
-                smallest = min(expected.size)
-                if smallest < 3:
-                    raise ValueError('SSIM needs images at least 3 pixels wide and high')
                 window = min(7, smallest if smallest % 2 else smallest - 1)
                 score = float(structural_similarity(np.asarray(expected.convert('L')), np.asarray(rendered.convert('L')), data_range=255, win_size=window))
             else:
