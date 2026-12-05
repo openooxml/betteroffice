@@ -1501,7 +1501,9 @@ pub fn attach_note_areas_with(
     }
 }
 
-#[cfg(test)] #[path = "footnotes/anchor_work_tests.rs"] mod anchor_work_tests;
+#[cfg(test)]
+#[path = "footnotes/anchor_work_tests.rs"]
+mod anchor_work_tests;
 
 #[cfg(test)]
 mod tests {

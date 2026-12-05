@@ -150,7 +150,13 @@ fn shuffled_positions_match_plain_scan() {
         page(2, 0, vec![paragraph_fragment(0.0, 256.0)]),
     ];
     let refs: Vec<_> = (0..256)
-        .map(|id| text_ref(i64::from(id), NoteKind::Footnote, f64::from((id * 97) % 256)))
+        .map(|id| {
+            text_ref(
+                i64::from(id),
+                NoteKind::Footnote,
+                f64::from((id * 97) % 256),
+            )
+        })
         .collect();
     assert_eq!(
         map_note_anchors_to_pages(&pages, &refs),

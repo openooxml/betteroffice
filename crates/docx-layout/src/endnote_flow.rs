@@ -218,8 +218,9 @@ pub fn flow_endnotes(
         if reference.note_kind != NoteKind::Endnote {
             continue;
         }
-        let anchors = anchors
-            .get_or_insert_with(|| AnchorPages::new(pages, &map_note_anchors_to_pages(pages, refs)));
+        let anchors = anchors.get_or_insert_with(|| {
+            AnchorPages::new(pages, &map_note_anchors_to_pages(pages, refs))
+        });
         let map_id = reference.map_id();
         let Some(anchor) = anchors.page(map_id) else {
             continue;
