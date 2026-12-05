@@ -44,7 +44,7 @@ function releaseFetch(fontPlan: object, corrupt = '') {
       }
       const release = args[1];
       if (program === 'npm' && args[0] === 'pack') {
-        const archive = `${release.split('/')[1]}.tgz`;
+        const archive = `${release.slice(1).replace('/', '-').replace('@', '-')}.tgz`;
         files.set(resolve(args.at(-1)!, archive), Buffer.from(release));
         packed.push(release);
         return JSON.stringify([{ filename: archive }]);
