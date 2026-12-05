@@ -200,7 +200,7 @@ pub fn flow_endnotes(
     separator_heights: &NoteSeparatorHeights,
     regions: &DocumentRegions,
 ) -> EndnoteFlow {
-    let anchors = AnchorPages::new(pages, &map_note_anchors_to_pages(pages, refs));
+    let mut anchors = None;
     let contents = content_map(contents);
     let mut sections = HashMap::new();
     let mut section = 0;
@@ -218,6 +218,8 @@ pub fn flow_endnotes(
         if reference.note_kind != NoteKind::Endnote {
             continue;
         }
+        let anchors = anchors
+            .get_or_insert_with(|| AnchorPages::new(pages, &map_note_anchors_to_pages(pages, refs)));
         let map_id = reference.map_id();
         let Some(anchor) = anchors.page(map_id) else {
             continue;

@@ -348,6 +348,22 @@ fn record_anchor_visit() {
     ANCHOR_VISITS.with(|visits| visits.set(visits.get() + 1));
 }
 
+#[derive(Eq, Hash, PartialEq)]
+enum TableAnchorKey<'a> {
+    Num(u64),
+    Str(&'a str),
+}
+
+impl<'a> TableAnchorKey<'a> {
+    fn new(id: &'a BlockId) -> Option<Self> {
+        match id {
+            BlockId::Num(value) if value.is_nan() => None,
+            BlockId::Num(value) => Some(Self::Num(if *value == 0.0 { 0 } else { value.to_bits() })),
+            BlockId::Str(value) => Some(Self::Str(value)),
+        }
+    }
+}
+
 /// The pages each reference's note is anchored on: the first page holding a fragment that
 /// [`fragment_matches_ref`] matches with the reference, keyed by page number in reference order.
 ///
@@ -358,22 +374,25 @@ pub fn map_note_anchors_to_pages(
     pages: &[Page],
     refs: &[NoteRefLocation],
 ) -> OrderedMap<u32, Vec<i64>> {
+    if pages.is_empty() {
+        return OrderedMap::new();
+    }
     let mut anchored: Vec<Option<usize>> = vec![None; refs.len()];
-    // references by table: those [`fragment_matches_ref`] matches by table row alone
-    let mut tables: Vec<(&BlockId, Vec<usize>)> = Vec::new();
+    let mut tables: HashMap<TableAnchorKey<'_>, Vec<usize>> = HashMap::new();
     // the other references with a position some range can hold, by position
     let mut positioned: Vec<(f64, usize)> = Vec::new();
     for (index, reference) in refs.iter().enumerate() {
         match (&reference.table_block_id, reference.row_index) {
-            (Some(table), Some(_)) => match tables.iter_mut().find(|(id, _)| {
-                #[cfg(test)]
-                record_anchor_visit();
-                *id == table
-            }) {
-                Some((_, members)) => members.push(index),
-                None => tables.push((table, vec![index])),
-            },
-            _ if !reference.pm_pos.is_nan() => positioned.push((reference.pm_pos, index)),
+            (Some(table), Some(_)) => {
+                if let Some(key) = TableAnchorKey::new(table) {
+                    #[cfg(test)]
+                    record_anchor_visit();
+                    tables.entry(key).or_default().push(index);
+                }
+            }
+            _ if reference.pm_pos.is_finite() && reference.pm_pos >= 0.0 => {
+                positioned.push((reference.pm_pos.abs(), index));
+            }
             _ => {}
         }
     }
@@ -391,33 +410,40 @@ pub fn map_note_anchors_to_pages(
         }
         root
     }
-    let mut left = positioned.len()
-        + tables
-            .iter()
-            .map(|(_, members)| members.len())
-            .sum::<usize>();
-    for (page_index, page) in pages.iter().enumerate() {
+    let mut positioned_left = positioned.len();
+    let mut left = positioned_left + tables.values().map(Vec::len).sum::<usize>();
+    'pages: for (page_index, page) in pages.iter().enumerate() {
         if left == 0 {
             break;
         }
         for fragment in &page.fragments {
+            if left == 0 {
+                break 'pages;
+            }
             #[cfg(test)]
             record_anchor_visit();
-            if let Fragment::Table(table) = fragment
-                && let Some((_, members)) = tables.iter_mut().find(|(id, _)| {
-                    #[cfg(test)]
-                    record_anchor_visit();
-                    **id == table.block_id
-                })
+            if !tables.is_empty()
+                && let Fragment::Table(table) = fragment
+                && let Some(key) = TableAnchorKey::new(&table.block_id)
             {
-                members.retain(|&index| {
-                    let matched = fragment_matches_ref(fragment, &refs[index]);
-                    if matched {
-                        anchored[index] = Some(page_index);
-                        left -= 1;
+                #[cfg(test)]
+                record_anchor_visit();
+                if let std::collections::hash_map::Entry::Occupied(mut group) = tables.entry(key) {
+                    group.get_mut().retain(|&index| {
+                        let matched = fragment_matches_ref(fragment, &refs[index]);
+                        if matched {
+                            anchored[index] = Some(page_index);
+                            left -= 1;
+                        }
+                        !matched
+                    });
+                    if group.get().is_empty() {
+                        group.remove();
                     }
-                    !matched
-                });
+                }
+            }
+            if positioned.is_empty() {
+                continue;
             }
             let (Some(start), Some(end)) = fragment_pm_range(fragment) else {
                 continue;
@@ -435,8 +461,14 @@ pub fn map_note_anchors_to_pages(
                 ANCHOR_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 anchored[index] = Some(page_index);
                 left -= 1;
+                positioned_left -= 1;
                 skip[slot] = slot + 1;
                 slot = unanchored(&mut skip, slot + 1);
+            }
+            if positioned_left <= positioned.len() / 2 {
+                positioned.retain(|&(_, index)| anchored[index].is_none());
+                skip.clear();
+                skip.extend(0..=positioned.len());
             }
         }
     }
@@ -468,26 +500,34 @@ pub(crate) struct AnchorPages<'a> {
 
 impl<'a> AnchorPages<'a> {
     pub(crate) fn new(pages: &'a [Page], anchors: &OrderedMap<u32, Vec<i64>>) -> Self {
-        if anchors.is_empty() {
-            return Self {
-                pages,
-                by_note: HashMap::new(),
-            };
-        }
         let mut by_number = HashMap::new();
-        for (index, page) in pages.iter().enumerate() {
-            #[cfg(test)]
-            record_anchor_visit();
-            by_number.entry(page.number).or_insert(index);
-        }
-        let mut by_note = HashMap::new();
+        let mut note_numbers = HashMap::new();
         for (page_number, ids) in anchors.iter() {
             for id in ids {
-                by_note
-                    .entry(*id)
-                    .or_insert_with(|| by_number.get(page_number).copied());
+                note_numbers.entry(*id).or_insert_with(|| {
+                    by_number.entry(*page_number).or_insert(None);
+                    *page_number
+                });
             }
         }
+        let mut missing = by_number.len();
+        for (index, page) in pages.iter().enumerate() {
+            if missing == 0 {
+                break;
+            }
+            #[cfg(test)]
+            record_anchor_visit();
+            if let Some(slot) = by_number.get_mut(&page.number)
+                && slot.is_none()
+            {
+                *slot = Some(index);
+                missing -= 1;
+            }
+        }
+        let by_note = note_numbers
+            .into_iter()
+            .map(|(id, number)| (id, by_number[&number]))
+            .collect();
         Self { pages, by_note }
     }
 
