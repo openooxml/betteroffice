@@ -67,6 +67,10 @@ pub struct RangeStart {
     #[serde(rename = "type")]
     pub node_type: String,
     pub id: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     pub name: String,
 }
 
@@ -795,6 +799,8 @@ fn parse_paragraph_contents(
                     output.push(ParagraphContent::RangeStart(RangeStart {
                         node_type: child.local_name().to_owned(),
                         id,
+                        author: child.attribute(Some("w"), "author").map(str::to_owned),
+                        date: child.attribute(Some("w"), "date").map(str::to_owned),
                         name: child
                             .attribute(Some("w"), "name")
                             .unwrap_or_default()

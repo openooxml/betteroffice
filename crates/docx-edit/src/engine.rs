@@ -29,6 +29,7 @@ use docx_layout::measure_blocks::{
     ColumnWidthBand, FloatFlowReplay, FloatFlowStep, FloatSegmentFlow, FloatWidthPolicy,
     TableMeasurementFrame,
 };
+use docx_layout::paragraph_spacing::PlacementSpacing;
 use docx_layout::paragraph_spacing::resolve_doc_grid_pitch;
 use docx_layout::paragraph_spacing::resolve_line_unit_spacing;
 use docx_layout::place::LayoutCheckpoint;
@@ -40,8 +41,8 @@ use docx_layout::regions::{
 };
 use docx_layout::types::{
     BlockExtent, BlockId, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput, Layout,
-    LayoutBlock, MeasuredBlock, NoteAreaContract, ParagraphExtent, Run, SectionBreakType,
-    SectionPageMargins,
+    LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent, Run,
+    SectionBreakType, SectionPageMargins,
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
@@ -245,6 +246,9 @@ struct PlainWorkerMeasurement {
 
 #[derive(Debug)]
 struct ResidentRegionState {
+    /// The measurement configuration of `request_json`, which the typing echo resolves the
+    /// faces of typed characters through.
+    measurement: Rc<docx_layout::measure_blocks::MeasurementConfig>,
     request_json: String,
     /// [`layout_options_fingerprint`] of `request_json`.
     request_fingerprint: String,
@@ -607,7 +611,7 @@ impl Drop for MovedArenaGuard<'_> {
         if !pagination.moved_blocks.is_empty() {
             pagination.input = None;
             pagination.measured_spacing.clear();
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.retain_matches.clear();
@@ -1143,6 +1147,7 @@ fn cut_exact_prefix(pagination: &mut PaginationState, pages: usize) -> bool {
         .display_rebuilt_pages
         .retain(|&page| page < pages);
     pagination.note_changed_pages.retain(|&page| page < pages);
+    pagination.note_anchor_pages.retain(|&page| page < pages);
     if let Some(restamped) = &mut pagination.restamped_pages {
         restamped.retain(|&page| page < pages);
     }
@@ -1458,8 +1463,9 @@ type NoteItemContent = (Vec<serde_json::Value>, Vec<serde_json::Value>);
 
 /// [`attach_note_areas`] for a layout whose pages carry no note areas yet, which takes each
 /// item's blocks and measures from `previous` when they were made from the content of the
-/// same serial, `serials` giving each of `contents`' own. Returns the pages whose note areas
-/// differ from those `previous` held at the same index, and the serials the items now carry.
+/// same serial, `serials` giving each of `contents`' own. Returns, against the note areas
+/// `previous` held at the same index, the pages whose note areas differ and those whose notes'
+/// references alone moved (see [`note_area_changes`]), and the serials the items now carry.
 fn attach_note_areas_reusing(
     layout: &mut Layout,
     page_note_map: &OrderedMap<u32, Vec<i64>>,
@@ -1468,7 +1474,7 @@ fn attach_note_areas_reusing(
     separator_heights: &NoteSeparatorHeights,
     regions: &DocumentRegions,
     previous: PreviousNoteAreas,
-) -> (Vec<usize>, HashMap<i64, u64>) {
+) -> ((Vec<usize>, Vec<usize>), HashMap<i64, u64>) {
     let PreviousNoteAreas {
         pages: mut previous_pages,
         serials: previous_serials,
@@ -1534,6 +1540,7 @@ fn attach_note_areas_reusing(
         }
     };
     let mut changed = Vec::new();
+    let mut moved_anchors = Vec::new();
     let mut occurrences: HashMap<i64, usize> = HashMap::new();
     for (index, page) in layout.pages.iter().enumerate() {
         let new_items = page
@@ -1544,11 +1551,16 @@ fn attach_note_areas_reusing(
         for map_id in new_items.flatten() {
             *occurrences.entry(map_id).or_default() += 1;
         }
-        let same =
-            previous_pages.get(index).is_some_and(|areas| {
-                *areas == page.note_areas
-                    && page
-                        .note_areas
+        // The outlines carry no content: compare them, then the content apart.
+        let outlines = previous_pages
+            .get(index)
+            .map_or(NoteAreasChange::Changed, |areas| {
+                note_areas_change(areas, &page.note_areas)
+            });
+        let same_content =
+            outlines != NoteAreasChange::Changed
+                && previous_pages.get(index).is_some_and(|_| {
+                    page.note_areas
                         .iter()
                         .flatten()
                         .zip(&previous_content[index])
@@ -1565,9 +1577,12 @@ fn attach_note_areas_reusing(
                                 },
                             )
                         })
-            });
-        if !same {
-            changed.push(index);
+                });
+        match outlines {
+            _ if !same_content => changed.push(index),
+            NoteAreasChange::Same => {}
+            NoteAreasChange::AnchorsMoved => moved_anchors.push(index),
+            NoteAreasChange::Changed => changed.push(index),
         }
     }
     let mut previous_by_id: HashMap<i64, NoteItemContent> = HashMap::new();
@@ -1610,7 +1625,147 @@ fn attach_note_areas_reusing(
         item.blocks = Some(blocks);
         item.measures = Some(measures);
     }
-    (changed, current)
+    ((changed, moved_anchors), current)
+}
+
+/// How a page's note areas changed between two layouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteAreasChange {
+    Same,
+    /// Only where the notes' references sit: the same areas, notes, content, labels,
+    /// windows and heights, each anchor present in both or neither. The display builds such
+    /// areas alike but for the backlink anchors, which
+    /// [`docx_layout::display_list::refresh_note_region_anchors`] rewrites in place.
+    AnchorsMoved,
+    Changed,
+}
+
+fn note_areas_change(
+    previous: &Option<Vec<NoteAreaContract>>,
+    next: &Option<Vec<NoteAreaContract>>,
+) -> NoteAreasChange {
+    /// Whether two notes match but for their anchors, and if so whether those moved.
+    fn note_change(
+        previous: &NoteLayoutItemContract,
+        next: &NoteLayoutItemContract,
+    ) -> Option<bool> {
+        let NoteLayoutItemContract {
+            kind,
+            id,
+            display_label,
+            blocks,
+            measures,
+            height,
+            anchor_doc_start,
+            anchor_doc_end,
+            custom_mark_follows,
+            block_start,
+            line_start,
+            block_end,
+            line_end,
+        } = previous;
+        (*kind == next.kind
+            && *id == next.id
+            && *display_label == next.display_label
+            && *height == next.height
+            && anchor_doc_start.is_some() == next.anchor_doc_start.is_some()
+            && anchor_doc_end.is_some() == next.anchor_doc_end.is_some()
+            && *custom_mark_follows == next.custom_mark_follows
+            && *block_start == next.block_start
+            && *line_start == next.line_start
+            && *block_end == next.block_end
+            && *line_end == next.line_end
+            && *blocks == next.blocks
+            && *measures == next.measures)
+            .then(|| {
+                *anchor_doc_start != next.anchor_doc_start || *anchor_doc_end != next.anchor_doc_end
+            })
+    }
+    fn area_change(previous: &NoteAreaContract, next: &NoteAreaContract) -> Option<bool> {
+        let NoteAreaContract {
+            page_index,
+            section_id,
+            kind,
+            placement,
+            y,
+            height,
+            columns,
+            separator,
+            notes,
+            continuation,
+            x,
+            width,
+        } = previous;
+        let same_frame = *page_index == next.page_index
+            && *section_id == next.section_id
+            && *kind == next.kind
+            && *placement == next.placement
+            && *y == next.y
+            && *height == next.height
+            && *columns == next.columns
+            && *continuation == next.continuation
+            && *x == next.x
+            && *width == next.width
+            && *separator == next.separator;
+        match (notes, &next.notes) {
+            _ if !same_frame => None,
+            (Some(previous), Some(next)) if previous.len() == next.len() => previous
+                .iter()
+                .zip(next)
+                .try_fold(false, |moved, (previous, next)| {
+                    Some(note_change(previous, next)? | moved)
+                }),
+            (None, None) => Some(false),
+            _ => None,
+        }
+    }
+    let moved = match (previous, next) {
+        (None, None) => Some(false),
+        (Some(previous), Some(next)) if previous.len() == next.len() => previous
+            .iter()
+            .zip(next)
+            .try_fold(false, |moved, (previous, next)| {
+                Some(area_change(previous, next)? | moved)
+            }),
+        _ => None,
+    };
+    match moved {
+        Some(false) => NoteAreasChange::Same,
+        Some(true) => NoteAreasChange::AnchorsMoved,
+        None => NoteAreasChange::Changed,
+    }
+}
+
+/// Of `pages` pages, given how each one's note areas changed, those the display rebuilds,
+/// and those whose notes' references alone moved, whose regions take the new anchors in place.
+fn note_area_changes(
+    pages: usize,
+    change: impl Fn(usize) -> NoteAreasChange,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut changed = Vec::new();
+    let mut moved_anchors = Vec::new();
+    for index in 0..pages {
+        match change(index) {
+            NoteAreasChange::Same => {}
+            NoteAreasChange::AnchorsMoved => moved_anchors.push(index),
+            NoteAreasChange::Changed => changed.push(index),
+        }
+    }
+    (changed, moved_anchors)
+}
+
+/// [`note_area_changes`] between two pages' lists of note areas, by index.
+fn note_area_changes_between(
+    previous: &[Option<Vec<NoteAreaContract>>],
+    next: &[Option<Vec<NoteAreaContract>>],
+) -> (Vec<usize>, Vec<usize>) {
+    note_area_changes(next.len(), |index| {
+        previous
+            .get(index)
+            .map_or(NoteAreasChange::Changed, |areas| {
+                note_areas_change(areas, &next[index])
+            })
+    })
 }
 
 fn note_page_keys(layout: Option<&Layout>) -> Vec<(f64, Option<Vec<NoteAreaContract>>)> {
@@ -1835,20 +1990,242 @@ fn continuous_pictures<'a>(
                     if section.break_type == Some(SectionBreakType::Continuous)
             )
         });
-    has_continuous
-        && blocks.any(|block| {
-            matches!(
-                block,
-                LayoutBlock::Paragraph(paragraph)
-                    if paragraph.runs.iter().any(|run| matches!(run, Run::Image(_)))
-            )
-        })
+    has_continuous && blocks.any(|block| picture_paragraph(block).is_some())
 }
 
+/// The id of `block` when it is a paragraph holding a picture.
+fn picture_paragraph(block: &LayoutBlock) -> Option<Cow<'_, str>> {
+    match block {
+        LayoutBlock::Paragraph(paragraph)
+            if paragraph
+                .runs
+                .iter()
+                .any(|run| matches!(run, Run::Image(_))) =>
+        {
+            Some(block_key(&paragraph.id))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a picture paragraph of `blocks` lies where `side_margin_changes`
+/// marks a continuous section that moved a side margin or changed the page
+/// width: only there does a picture take the frame it lands in.
+fn feeds_back_pictures<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    side_margin_changes: &[bool],
+) -> bool {
+    blocks
+        .into_iter()
+        .zip(side_margin_changes)
+        .any(|(block, &changed)| changed && picture_paragraph(block).is_some())
+}
+
+/// The frame and page width each picture paragraph of a body with continuous
+/// sections was measured in, by block id. A picture without an entry measured in
+/// no frame, as [`region_table_measurement_frames`] leaves every block.
+type PictureFrames = HashMap<String, (docx_layout::types::HorizontalFrame, f64)>;
+
+/// Gives each picture paragraph in `frames` that `side_margin_changes` marks the
+/// frame `pictures` records for it, or no frame when it records none.
+fn seed_picture_frames<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    frames: &mut [TableMeasurementFrame],
+    pictures: &PictureFrames,
+    side_margin_changes: &[bool],
+) {
+    for ((block, frame), &changed) in blocks.into_iter().zip(frames).zip(side_margin_changes) {
+        if !changed {
+            continue;
+        }
+        if let Some(id) = picture_paragraph(block) {
+            let placed = pictures.get(id.as_ref());
+            frame.horizontal_frame = placed.map(|(frame, _)| *frame);
+            frame.page_width = placed.map(|(_, width)| *width);
+        }
+    }
+}
+
+/// The frame and page width the first fragment of each picture paragraph that
+/// `side_margin_changes` marks lands in on `layout`.
+fn placed_pictures(
+    input: &LayoutInput,
+    layout: &Layout,
+    side_margin_changes: &[bool],
+) -> PictureFrames {
+    let ids: HashSet<_> = input
+        .measured
+        .iter()
+        .zip(side_margin_changes)
+        .filter(|(_, changed)| **changed)
+        .filter_map(|(measured, _)| picture_paragraph(&measured.block))
+        .collect();
+    let mut first = HashMap::new();
+    for page in &layout.pages {
+        for fragment in &page.fragments {
+            if let docx_layout::types::Fragment::Paragraph(fragment) = fragment {
+                let id = block_key(&fragment.block_id);
+                if ids.contains(&id) && !first.contains_key(id.as_ref()) {
+                    first.insert(id.into_owned(), (fragment.horizontal_frame, page.size.w));
+                }
+            }
+        }
+    }
+    first
+        .into_iter()
+        .filter_map(|(id, (frame, width))| Some((id, (frame?, width))))
+        .collect()
+}
+
+fn can_seed_picture_frames<'a>(
+    blocks: impl Iterator<Item = &'a LayoutBlock> + Clone,
+    options: &docx_layout::types::LayoutOptions,
+    regions: &DocumentRegions,
+    side_margin_changes: &[bool],
+) -> bool {
+    continuous_pictures(blocks.clone(), options)
+        && feeds_back_pictures(blocks.clone(), side_margin_changes)
+        && !blocks.clone().any(|block| {
+            matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
+                || couples_picture_flow(block)
+                || !collect_note_refs(std::slice::from_ref(block)).is_empty()
+        })
+        && !unequal_column_blocks(blocks, options, regions).contains(&true)
+}
+
+fn couples_picture_flow(block: &LayoutBlock) -> bool {
+    let LayoutBlock::Paragraph(paragraph) = block else {
+        return false;
+    };
+    paragraph.runs.iter().any(|run| {
+        let Run::Image(image) = run else {
+            return false;
+        };
+        image
+            .position
+            .as_ref()
+            .and_then(|position| position.vertical.as_ref())
+            .is_some_and(|vertical| {
+                matches!(vertical.relative_to.as_deref(), Some("margin" | "page"))
+            })
+    })
+}
+
+/// `frames`, with the frame and page width each picture paragraph that
+/// `side_margin_changes` marks lands in on `layout`.
+fn placed_picture_frames(
+    input: &LayoutInput,
+    layout: &Layout,
+    frames: &[TableMeasurementFrame],
+    side_margin_changes: &[bool],
+) -> Vec<TableMeasurementFrame> {
+    let mut placed_frames = frames.to_vec();
+    seed_picture_frames(
+        input.measured.iter().map(|measured| &measured.block),
+        &mut placed_frames,
+        &placed_pictures(input, layout, side_margin_changes),
+        side_margin_changes,
+    );
+    placed_frames
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Continuous-section picture checks against a pass's pagination: those
+    /// that settled, and those that settled and paginated again.
+    pub(crate) static PICTURE_SETTLES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// The frames `frames` gives the picture paragraphs of `blocks`, by block id.
+fn picture_frames_of<'a>(
+    blocks: impl IntoIterator<Item = &'a LayoutBlock>,
+    frames: &[TableMeasurementFrame],
+) -> PictureFrames {
+    blocks
+        .into_iter()
+        .zip(frames)
+        .filter_map(|(block, frame)| {
+            let id = picture_paragraph(block)?;
+            Some((
+                id.into_owned(),
+                (frame.horizontal_frame?, frame.page_width?),
+            ))
+        })
+        .collect()
+}
+
+struct UnframedPictureProbe {
+    input: LayoutInput,
+    matches_seed: bool,
+    side_margin_changes: Vec<bool>,
+}
+
+/// Measures and places the first pass of a cold layout.
+fn probe_unframed_pictures(
+    input: &LayoutInput,
+    measured_spacing: &[BlockSpacing],
+    regions: &DocumentRegions,
+    measurement: &docx_layout::measure_blocks::MeasurementConfig,
+    pictures: &PictureFrames,
+) -> Result<UnframedPictureProbe, String> {
+    let (widths, frames, side_margin_changes) = region_frames_with_side_margin_changes(
+        input.measured.iter().map(|measured| &measured.block),
+        input,
+        regions,
+    );
+    let mut blocks: Vec<_> = input
+        .measured
+        .iter()
+        .enumerate()
+        .map(|(index, measured)| {
+            let mut block = measured.block.clone();
+            measured_spacing[index].restore(&mut block);
+            block
+        })
+        .collect();
+    let measures = docx_layout::measure_blocks::measure_blocks_with_column_frames(
+        &mut blocks,
+        &widths,
+        &frames,
+        measurement,
+        Some(&initial_float_page_geometry(input, regions)),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )?;
+    let spacing = PlacementSpacing::record(&blocks);
+    let mut unframed = LayoutInput {
+        measured: blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect(),
+        options: input.options.clone(),
+    };
+    let layout =
+        docx_layout::place::layout_document(&mut unframed).map_err(layout_error_message)?;
+    let matches_seed = placed_pictures(&unframed, &layout, &side_margin_changes) == *pictures;
+    spacing.restore(
+        unframed
+            .measured
+            .iter_mut()
+            .map(|measured| &mut measured.block),
+    );
+    Ok(UnframedPictureProbe {
+        input: unframed,
+        matches_seed,
+        side_margin_changes,
+    })
+}
+
+/// Re-measures the body until page-side shape offsets, unequal column widths
+/// and the frames of pictures in continuous sections are those its blocks were
+/// measured in. `pictures` holds the frames the pictures were measured in, and
+/// on return the frames they settled in.
 fn stabilize_flow_wrapping<F>(
     input: &mut LayoutInput,
     regions: &DocumentRegions,
     measurement: &docx_layout::measure_blocks::MeasurementConfig,
+    pictures: &mut PictureFrames,
     mut place: F,
 ) -> Result<bool, docx_layout::LayoutError>
 where
@@ -1870,40 +2247,52 @@ where
     let has_unequal = unequal.iter().any(|unequal| *unequal);
     let has_continuous_pictures = continuous_pictures(blocks, &input.options);
     if shapes.is_empty() && !has_unequal && !has_continuous_pictures {
+        pictures.clear();
         return Ok(false);
     }
-    let mut blocks = input
-        .measured
-        .iter()
-        .map(|measured| measured.block.clone())
-        .collect::<Vec<_>>();
+    // Re-measurement starts from the blocks as they were before placement, which
+    // zeroes paragraph spacing in place. Most calls settle on the first placement,
+    // so only that spacing is kept up front, and the blocks are copied when a
+    // phase first re-measures.
+    let spacing = PlacementSpacing::record(input.measured.iter().map(|measured| &measured.block));
+    let mut blocks: Option<Vec<LayoutBlock>> = None;
     let (mut widths, mut table_wrap_frames, side_margin_changes) =
-        region_frames_with_side_margin_changes(blocks.iter(), input, regions);
-    let pictures = if has_continuous_pictures {
-        input
-            .measured
-            .iter()
-            .enumerate()
-            .filter_map(|(index, measured)| match &measured.block {
-                LayoutBlock::Paragraph(paragraph)
-                    if side_margin_changes[index]
-                        && paragraph
-                            .runs
-                            .iter()
-                            .any(|run| matches!(run, Run::Image(_))) =>
-                {
-                    Some(index)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let has_continuous_floats = !pictures.is_empty();
+        region_frames_with_side_margin_changes(
+            input.measured.iter().map(|measured| &measured.block),
+            input,
+            regions,
+        );
+    // Only pictures in a continuous section that moved a side margin or changed
+    // the page width take the frame they land in; elsewhere they lay out as placed.
+    let has_continuous_floats = has_continuous_pictures
+        && feeds_back_pictures(
+            input.measured.iter().map(|measured| &measured.block),
+            &side_margin_changes,
+        );
+    if !has_continuous_floats {
+        pictures.clear();
+    }
     if shapes.is_empty() && !has_unequal && !has_continuous_floats {
         return Ok(false);
     }
+    if has_continuous_floats {
+        seed_picture_frames(
+            input.measured.iter().map(|measured| &measured.block),
+            &mut table_wrap_frames,
+            pictures,
+            &side_margin_changes,
+        );
+    }
+    let settled = |input: &LayoutInput, frames: &[TableMeasurementFrame]| {
+        if has_continuous_floats {
+            picture_frames_of(
+                input.measured.iter().map(|measured| &measured.block),
+                frames,
+            )
+        } else {
+            PictureFrames::new()
+        }
+    };
     let geometry = initial_float_page_geometry(input, regions);
     let mut previous_offsets = BTreeMap::new();
     let mut previous_bands = BTreeMap::new();
@@ -1917,7 +2306,18 @@ where
     } else {
         Vec::new()
     };
-    let mut pinned = BTreeSet::new();
+    let picture_indices = if has_continuous_floats {
+        input
+            .measured
+            .iter()
+            .enumerate()
+            .filter_map(|(index, measured)| picture_paragraph(&measured.block).map(|_| index))
+            .filter(|&index| side_margin_changes[index])
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let mut pinned = BTreeSet::<usize>::new();
     let mut touched = false;
     let max_phases = if has_unequal || has_continuous_floats {
         32 + input.measured.len()
@@ -1957,36 +2357,13 @@ where
                     })
             })
             .collect::<BTreeMap<_, _>>();
-        let mut next_wrap_frames = table_wrap_frames.clone();
-        if has_continuous_floats {
-            for (index, measured) in input.measured.iter().enumerate() {
-                let LayoutBlock::Paragraph(paragraph) = &measured.block else {
-                    continue;
-                };
-                if pinned.contains(&index) || !side_margin_changes[index] {
-                    continue;
-                }
-                if !paragraph
-                    .runs
-                    .iter()
-                    .any(|run| matches!(run, Run::Image(_)))
-                {
-                    continue;
-                }
-                let placed = layout.pages.iter().find_map(|page| {
-                    page.fragments.iter().find_map(|fragment| match fragment {
-                        docx_layout::types::Fragment::Paragraph(fragment)
-                            if fragment.block_id == paragraph.id =>
-                        {
-                            Some((fragment.horizontal_frame, page.size.w))
-                        }
-                        _ => None,
-                    })
-                });
-                next_wrap_frames[index].horizontal_frame = placed.and_then(|(frame, _)| frame);
-                next_wrap_frames[index].page_width =
-                    placed.and_then(|(frame, width)| frame.map(|_| width));
-            }
+        let mut next_wrap_frames = if has_continuous_floats {
+            placed_picture_frames(input, &layout, &table_wrap_frames, &side_margin_changes)
+        } else {
+            table_wrap_frames.clone()
+        };
+        for &index in &pinned {
+            next_wrap_frames[index] = table_wrap_frames[index];
         }
         let frames_changed = next_wrap_frames != table_wrap_frames;
         if offsets == previous_offsets
@@ -1994,6 +2371,7 @@ where
             && bands == previous_bands
             && !frames_changed
         {
+            *pictures = settled(input, &table_wrap_frames);
             return Ok(touched);
         }
         let repeated =
@@ -2008,7 +2386,7 @@ where
         let accept =
             has_unequal && !frames_changed && (repeated.is_some() || phase + 1 == max_phases);
         if let Some(first) = repeated.filter(|_| has_continuous_floats && !has_unequal) {
-            let cycling = pictures
+            let cycling = picture_indices
                 .iter()
                 .copied()
                 .filter(|index| {
@@ -2063,8 +2441,17 @@ where
         }
         widths = next_widths;
         table_wrap_frames = next_wrap_frames;
+        let blocks = blocks.get_or_insert_with(|| {
+            let mut blocks = input
+                .measured
+                .iter()
+                .map(|measured| measured.block.clone())
+                .collect::<Vec<_>>();
+            spacing.restore(&mut blocks);
+            blocks
+        });
         let measures = docx_layout::measure_blocks::measure_blocks_with_column_frames(
-            &mut blocks,
+            blocks,
             &widths,
             &table_wrap_frames,
             measurement,
@@ -2081,6 +2468,7 @@ where
         }
         touched = true;
         if accept {
+            *pictures = settled(input, &table_wrap_frames);
             return Ok(touched);
         }
         previous_offsets = offsets;
@@ -2097,12 +2485,13 @@ fn header_footer_descriptors(
     refs: HeaderFooterRefs,
 ) -> [(HeaderFooterKind, HeaderFooterType, Option<String>); 6] {
     let title_page = section.title_pg;
+    let first_fallback = section.header_footer_refs.as_ref().filter(|_| !title_page);
     [
         (
             HeaderFooterKind::Header,
             HeaderFooterType::Default,
             refs.header_default
-                .or_else(|| (!title_page).then_some(refs.header_first.clone()).flatten()),
+                .or_else(|| first_fallback?.header_first.clone()),
         ),
         (
             HeaderFooterKind::Header,
@@ -2118,7 +2507,7 @@ fn header_footer_descriptors(
             HeaderFooterKind::Footer,
             HeaderFooterType::Default,
             refs.footer_default
-                .or_else(|| (!title_page).then_some(refs.footer_first.clone()).flatten()),
+                .or_else(|| first_fallback?.footer_first.clone()),
         ),
         (
             HeaderFooterKind::Footer,
@@ -2655,11 +3044,18 @@ struct PaginationState {
     measured_float_width_policy: Option<FloatWidthPolicy>,
     measured_with_floats: bool,
     float_flow: FloatFlowSteps,
+    /// The frames the arena's continuous-section pictures were measured and
+    /// settled in, which the next pass measures its edited pictures in and settles
+    /// them against.
+    settled_picture_frames: PictureFrames,
     /// Pages whose note areas changed since the last display build.
     note_changed_pages: Vec<usize>,
     /// The serial of the measured content each note's item in the retained layout carries, by
     /// note map id, and the layout epoch they describe.
     note_item_serials: Option<(u64, HashMap<i64, u64>)>,
+    /// Pages whose note areas, since the last display build, changed only in where their
+    /// notes' references sit; the display rewrites their backlink anchors in place.
+    note_anchor_pages: Vec<usize>,
     layout: Option<Layout>,
     checkpoints: Vec<LayoutCheckpoint>,
     region_placements: Vec<RegionPlacementState>,
@@ -2680,6 +3076,7 @@ struct PaginationState {
     rebuilt_page_ranges: Vec<std::ops::Range<usize>>,
     display_rebuilt_pages: BTreeSet<usize>,
     display_layout_pending: bool,
+    display_reuse_pending: bool,
     display_uses_region_path: bool,
     display_full_rebuild: bool,
     position_deltas: HashMap<String, i64>,
@@ -2702,6 +3099,12 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn invalidate_measured_reuse(&mut self) {
+        self.measured_with = None;
+        self.measured_table_wrap_frames.clear();
+        self.settled_picture_frames.clear();
+    }
+
     /// Takes the flowed endnote blocks out of the retained arena, so the next edit walks and
     /// measures the body alone; [`Self::restore_flowed_tail`] puts them back before that edit
     /// places, so placement still resumes from this pass.
@@ -2831,6 +3234,7 @@ impl PaginationState {
             || !self.display_rebuilt_pages.is_empty()
             || !self.position_deltas.is_empty()
             || !self.note_changed_pages.is_empty()
+            || !self.note_anchor_pages.is_empty()
             || self
                 .restamped_pages
                 .as_ref()
@@ -2851,8 +3255,10 @@ impl PaginationState {
         self.position_deltas.clear();
         self.display_rebuilt_pages.clear();
         self.display_layout_pending = false;
+        self.display_reuse_pending = false;
         self.display_full_rebuild = false;
         self.note_changed_pages.clear();
+        self.note_anchor_pages.clear();
         self.restamped_pages = Some(BTreeSet::new());
     }
 }
@@ -2984,6 +3390,8 @@ pub struct EngineSession {
     #[cfg(test)]
     force_legacy_lowering: Cell<bool>,
     certified_measurement_epoch: Cell<Option<u64>>,
+    /// Whether the last pass verified its picture seeds against both placements.
+    pictures_settled: Cell<bool>,
     measurement_patch_invalidated: Rc<Cell<bool>>,
     relayout_trigger: Rc<Cell<RelayoutTrigger>>,
     interactive_pending: Rc<Cell<bool>>,
@@ -3303,6 +3711,87 @@ fn window_build_pages(
     Some(pages)
 }
 
+/// Rewrites the note backlink anchors of the retained display pages in `anchor_pages`
+/// that are neither in `first` nor in `note_pages`, from `layout`, and returns, ascending,
+/// those whose anchors changed. A page whose regions do not list its layout page's notes
+/// joins `note_pages` to be rebuilt instead.
+fn refresh_moved_note_anchors(
+    list: Option<&mut docx_layout::display_list::DisplayList>,
+    layout: &Layout,
+    anchor_pages: &[usize],
+    first: &std::ops::Range<usize>,
+    note_pages: &mut Vec<usize>,
+) -> Vec<usize> {
+    // A list of another length is rebuilt whole.
+    let Some(list) = list.filter(|list| list.pages.len() == layout.pages.len()) else {
+        return Vec::new();
+    };
+    let mut moved = Vec::new();
+    let mut unmatched = false;
+    for &index in anchor_pages {
+        if index >= layout.pages.len()
+            || first.contains(&index)
+            || note_pages.binary_search(&index).is_ok()
+        {
+            continue;
+        }
+        match docx_layout::display_list::refresh_note_region_anchors(
+            &mut list.pages[index],
+            &layout.pages[index],
+        ) {
+            Some(true) => moved.push(index),
+            Some(false) => {}
+            None => {
+                note_pages.push(index);
+                unmatched = true;
+            }
+        }
+    }
+    if unmatched {
+        note_pages.sort_unstable();
+    }
+    moved.sort_unstable();
+    moved
+}
+
+/// Takes `pages` (ascending) out of the uniform shift runs and into the pages compared
+/// position by position: a uniform shift carries no note anchors.
+fn compare_pages_by_position(
+    shifts: &mut docx_layout::display_list::IncrementalDisplayShifts,
+    pages: &[usize],
+) {
+    if pages.is_empty() {
+        return;
+    }
+    let mut runs = Vec::with_capacity(shifts.runs.len() + pages.len());
+    for run in shifts.runs.drain(..) {
+        let mut start = run.start;
+        let inside = pages.partition_point(|&page| page < run.start)
+            ..pages.partition_point(|&page| page < run.end);
+        for &page in &pages[inside] {
+            if start < page {
+                runs.push(docx_layout::display_list::DisplayShiftRun {
+                    start,
+                    end: page,
+                    delta: run.delta,
+                });
+            }
+            start = page + 1;
+        }
+        if start < run.end {
+            runs.push(docx_layout::display_list::DisplayShiftRun {
+                start,
+                end: run.end,
+                delta: run.delta,
+            });
+        }
+    }
+    shifts.runs = runs;
+    shifts.mixed.extend_from_slice(pages);
+    shifts.mixed.sort_unstable();
+    shifts.mixed.dedup();
+}
+
 /// With windowed builds on, compile the window and a mapped caret's page,
 /// or every built page while retained; otherwise use [`full_build_pages`].
 fn windowed_full_build_pages(
@@ -3318,12 +3807,74 @@ fn windowed_full_build_pages(
     )
 }
 
+/// The display position of `offset` in the paragraph `para_id`, in table cells too. The body's
+/// own blocks come first: a caret in a long, table-heavy body would otherwise walk every cell of
+/// the tables before its paragraph on each key.
 fn resident_paragraph_position(input: &LayoutInput, para_id: &str, offset: u32) -> Option<i64> {
-    let start = input.measured.iter().find_map(|measured| {
-        let (id, start) = paragraph_identity(&measured.block)?;
+    fn own(block: &LayoutBlock, para_id: &str) -> Option<f64> {
+        let (id, start) = paragraph_identity(block)?;
         (block_key(id) == para_id).then_some(start?)
-    })?;
+    }
+    fn in_cells(block: &LayoutBlock, para_id: &str) -> Option<f64> {
+        let LayoutBlock::Table(table) = block else {
+            return None;
+        };
+        table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks)
+            .find_map(|nested| {
+                #[cfg(test)]
+                CELL_BLOCKS_WALKED.with(|walked| walked.set(walked.get() + 1));
+                own(nested, para_id).or_else(|| in_cells(nested, para_id))
+            })
+    }
+    let start = input
+        .measured
+        .iter()
+        .find_map(|measured| own(&measured.block, para_id))
+        .or_else(|| {
+            input
+                .measured
+                .iter()
+                .find_map(|measured| in_cells(&measured.block, para_id))
+        })?;
     paragraph_offset_position(start, offset)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Table cell blocks the resident caret looked through for its paragraph.
+    static CELL_BLOCKS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `story` is the body or a table cell in it, however deeply nested
+/// (`body:t0:r1c2:t0:r0c0`), a cell an edit minted with its client suffix too (`body:t0:r0c1~1`):
+/// the stories whose paragraphs take the body's display positions.
+pub(crate) fn body_or_body_cell_story(story: &str) -> bool {
+    fn number(rest: &str) -> Option<&str> {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then(|| &rest[digits..])
+    }
+    let Some(mut rest) = story.strip_prefix("body") else {
+        return false;
+    };
+    while !rest.is_empty() {
+        for tag in [":t", ":r", "c"] {
+            let Some(after) = rest.strip_prefix(tag).and_then(number) else {
+                return false;
+            };
+            rest = after;
+        }
+        if let Some(client) = rest.strip_prefix('~') {
+            let Some(after) = number(client) else {
+                return false;
+            };
+            rest = after;
+        }
+    }
+    true
 }
 
 /// The display positions every block lowered from the paragraph `para_id` spans,
@@ -3815,6 +4366,33 @@ enum BlockSpacing {
 }
 
 impl BlockSpacing {
+    fn restore(&self, block: &mut LayoutBlock) {
+        match (self, block) {
+            (Self::Paragraph(before, after), LayoutBlock::Paragraph(paragraph)) => {
+                if let Some(spacing) = paragraph
+                    .attrs
+                    .as_mut()
+                    .and_then(|attrs| attrs.spacing.as_mut())
+                {
+                    spacing.before = before.map(f64::from_bits);
+                    spacing.after = after.map(f64::from_bits);
+                }
+            }
+            (Self::Table(entries), LayoutBlock::Table(table)) => {
+                for (spacing, block) in entries.iter().zip(
+                    table
+                        .rows
+                        .iter_mut()
+                        .flat_map(|row| &mut row.cells)
+                        .flat_map(|cell| &mut cell.blocks),
+                ) {
+                    spacing.restore(block);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn capture_blocks<'a>(
         blocks: impl IntoIterator<Item = &'a LayoutBlock>,
         regions: Option<&DocumentRegions>,
@@ -4864,6 +5442,7 @@ fn resident_float_kinds(
     blocks: &SharedBlocks,
     widths: &[f64],
     float_width_policy: FloatWidthPolicy,
+    frames: &[TableMeasurementFrame],
     measurement: &docx_layout::measure_blocks::MeasurementConfig,
     geometry: &docx_layout::measure_blocks::FloatPageGeometry,
 ) -> Result<(bool, bool), String> {
@@ -4871,11 +5450,16 @@ fn resident_float_kinds(
     let default_width = widths.first().copied().unwrap_or(0.0);
     for (index, block) in blocks.iter().enumerate() {
         let width = widths.get(index).copied().unwrap_or(default_width);
-        let next = docx_layout::measure_blocks::floating_zone_kinds_with_width_policy(
+        let picture_frame = frames
+            .get(index)
+            .filter(|frame| frame.horizontal_frame.is_some())
+            .map_or(&[][..], std::slice::from_ref);
+        let next = docx_layout::measure_blocks::floating_zone_kinds_with_column_frames(
             std::slice::from_ref(block),
             default_width,
             &[width],
             float_width_policy,
+            picture_frame,
             measurement,
             Some(geometry),
         )?;
@@ -5766,6 +6350,7 @@ impl EngineSession {
             #[cfg(test)]
             force_legacy_lowering: Cell::new(false),
             certified_measurement_epoch: Cell::new(None),
+            pictures_settled: Cell::new(false),
             measurement_patch_invalidated,
             relayout_trigger,
             interactive_pending,
@@ -5893,7 +6478,7 @@ impl EngineSession {
         if !preserve_moved && !pagination.moved_blocks.is_empty() {
             pagination.measurement_patch = None;
             pagination.input = None;
-            pagination.measured_with = None;
+            pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
             pagination.checkpoints.clear();
@@ -5949,7 +6534,7 @@ impl EngineSession {
             return;
         }
         pagination.input = None;
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.lowered_from = None;
         pagination.lowered_generation = None;
         pagination.measurement_patch = None;
@@ -5960,7 +6545,6 @@ impl EngineSession {
         pagination.measured_widths = Vec::new();
         pagination.measured_grid_pitches = Vec::new();
         pagination.set_font_dependencies(Vec::new(), None);
-        pagination.measured_table_wrap_frames = Vec::new();
         pagination.measured_side_margin_changes = Vec::new();
         pagination.measured_float_geometry = None;
         pagination.measured_float_width_policy = None;
@@ -6119,12 +6703,29 @@ impl EngineSession {
         Ok(receipt)
     }
 
+    /// Inserts `text` at a collapsed `range`, types it over `range` as
+    /// [`crate::EditingDoc::replace_range`] does, or deletes `range` when
+    /// `text` is `None`, as one edit the next layout can take resident.
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     pub(crate) fn edit_resident_text(
         &self,
         range: crate::StoryRange,
         text: Option<&str>,
         lower_locally: bool,
+    ) -> crate::OpResult<crate::Receipt> {
+        self.edit_resident_text_marked(range, text, lower_locally, None)
+    }
+
+    /// [`Self::edit_resident_text`], the typed text also taking the cursor's
+    /// `marks`: one edit that leaves what typing it and then
+    /// [`crate::EditingDoc::format_range`] of it with the marks' delta would.
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+    pub(crate) fn edit_resident_text_marked(
+        &self,
+        range: crate::StoryRange,
+        text: Option<&str>,
+        lower_locally: bool,
+        marks: Option<&crate::format::CaretMarks>,
     ) -> crate::OpResult<crate::Receipt> {
         let range = match text {
             Some(_) if range.start == range.end => {
@@ -6158,9 +6759,7 @@ impl EngineSession {
             && seed_epoch_valid
             && range.story == "body"
             && self.pagination.borrow().measured_with_floats
-            && text.is_some()
-            && range.start == range.end
-            && text.is_none_or(|text| !text.chars().any(|ch| matches!(ch, '\r' | '\n')))
+            && text.is_some_and(|text| !text.chars().any(|ch| matches!(ch, '\r' | '\n')))
         {
             let pending_env = {
                 let render = self.render.borrow();
@@ -6181,16 +6780,16 @@ impl EngineSession {
                 let _ = self.patch_lowered_body(before, &env);
             }
         }
+        let replace = text.is_some() && range.start != range.end;
         let preview_plain = text
-            .is_some_and(|text| !text.chars().any(|ch| matches!(ch, '\r' | '\n')))
-            || (text.is_none()
-                && self
+            .is_none_or(|text| !text.chars().any(|ch| matches!(ch, '\r' | '\n')))
+            && ((text.is_some() && !replace)
+                || self
                     .doc
                     .segment_index(&range.story)?
                     .is_text_range(range.start, range.end));
-        let index_epoch = (self.local_lowering.get()
-            && (text.is_none() || range.start == range.end))
-            .then(|| self.doc.committed_epoch());
+        let index_epoch =
+            (self.local_lowering.get() && !replace).then(|| self.doc.committed_epoch());
         let plain_text_delete = if index_epoch.is_some() && text.is_none() {
             let segments = self.doc.segment_index(&range.story)?;
             segments.is_text_range(range.start, range.end)
@@ -6215,13 +6814,41 @@ impl EngineSession {
         let measurement_patch = self.measurement_patch().take();
         let ctx = crate::EditCtx::local("", "");
         let receipt = match text {
-            Some(text) => self.doc.insert_text_observed(
-                &ctx,
-                crate::Position::new(&range.story, range.start),
-                text,
-                crate::FormatPolicy::Inherit,
-                |effective| attrs = Some(effective.clone()),
-            )?,
+            Some(text) if replace => {
+                let observe = |effective: &yrs::types::Attrs| attrs = Some(effective.clone());
+                match marks {
+                    Some(marks) => self.doc.replace_range_marked_observed(
+                        &ctx,
+                        range.clone(),
+                        text,
+                        marks,
+                        observe,
+                    )?,
+                    None => self.doc.replace_range_placed_observed(
+                        &ctx,
+                        range.clone(),
+                        text,
+                        observe,
+                    )?,
+                }
+                .0
+            }
+            Some(text) => {
+                let at = crate::Position::new(&range.story, range.start);
+                let observe = |effective: &yrs::types::Attrs| attrs = Some(effective.clone());
+                match marks {
+                    Some(marks) => self
+                        .doc
+                        .insert_text_marked_observed(&ctx, at, text, marks, observe)?,
+                    None => self.doc.insert_text_observed(
+                        &ctx,
+                        at,
+                        text,
+                        crate::FormatPolicy::Inherit,
+                        observe,
+                    )?,
+                }
+            }
             None => self
                 .doc
                 .delete_range_observed(&ctx, range.clone(), |single| single_delete = single)?,
@@ -6277,7 +6904,6 @@ impl EngineSession {
         let mut render = self.render.borrow_mut();
         let eligible = lower_locally
             && self.local_lowering.get()
-            && (text.is_none() || range.start == range.end)
             && preview_plain
             && receipt.new_para_ids.is_empty()
             && receipt.revision_ids.is_empty();
@@ -7503,6 +8129,9 @@ impl EngineSession {
                 return serde_json::to_string(self.pagination.borrow().layout.as_ref().unwrap())
                     .map_err(|error| format!("serialize: {error}"));
             }
+            if story == "body" {
+                self.remove_inherited_first_ref_copies(&mut regions);
+            }
             headers_footers = self.measure_header_footer_payload(
                 &mut input,
                 &regions,
@@ -8508,6 +9137,9 @@ impl EngineSession {
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let cached_page_totals = request.cached_page_totals;
         let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
+        if body_story.as_deref() == Some("body") {
+            self.remove_inherited_first_ref_copies(&mut regions);
+        }
         let request_options = input.options.clone();
         let mut parsed_render_env = if render_env.is_null() {
             None
@@ -8604,8 +9236,17 @@ impl EngineSession {
                         measured_spacing =
                             BlockSpacing::capture_blocks(blocks.iter(), Some(&regions));
                         apply_section_geometry(&mut input, &regions);
-                        let (widths, table_wrap_frames, side_margin_changes) =
+                        let (widths, mut table_wrap_frames, side_margin_changes) =
                             region_frames_with_side_margin_changes(blocks.iter(), &input, &regions);
+                        if !trigger.uses_region_path() && prefix.is_none() {
+                            self.seed_settled_pictures(
+                                &input.options,
+                                blocks.shared().iter().map(Rc::as_ref),
+                                &mut table_wrap_frames,
+                                &side_margin_changes,
+                                &regions,
+                            );
+                        }
                         let geometry = initial_float_page_geometry(&input, &regions);
                         measured_widths.clone_from(&widths);
                         measured_table_wrap_frames.clone_from(&table_wrap_frames);
@@ -8616,10 +9257,12 @@ impl EngineSession {
                             blocks,
                             &widths,
                             float_width_policy,
+                            &table_wrap_frames,
                             &measurement,
                             &geometry,
                         )?;
-                        has_floats = floats;
+                        has_floats = floats
+                            || table_wrap_frames.iter().any(|frame| frame.horizontal_frame.is_some());
                         // margin-relative zones couple the whole flow; re-measure all
                         if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
                             return Ok(Arena::Full(blocks.to_vec(), true));
@@ -8638,7 +9281,7 @@ impl EngineSession {
                             &regions,
                             &measurement,
                             measurement_fingerprint,
-                            floats.then_some(&geometry),
+                            has_floats.then_some(&geometry),
                             trigger,
                         )? {
                             Some(measured) => Ok(Arena::Reused(measured)),
@@ -8693,8 +9336,19 @@ impl EngineSession {
                         }
                     }
                     apply_section_geometry_to_blocks(&mut blocks, &mut input.options, &regions);
-                    let (widths, table_wrap_frames) =
-                        region_table_measurement_frames(blocks.iter(), &input, &regions);
+                    let (widths, mut table_wrap_frames, side_margin_changes) =
+                        region_frames_with_side_margin_changes(blocks.iter(), &input, &regions);
+                    if !trigger.uses_region_path() && prefix.is_none() {
+                        self.seed_settled_pictures(
+                            &input.options,
+                            blocks.iter(),
+                            &mut table_wrap_frames,
+                            &side_margin_changes,
+                            &regions,
+                        );
+                        measured_table_wrap_frames.clone_from(&table_wrap_frames);
+                        measured_side_margin_changes.clone_from(&side_margin_changes);
+                    }
                     let geometry = initial_float_page_geometry(&input, &regions);
                     match prefix {
                         // Floats whose zones only settle later, such as shapes that page-side
@@ -8860,6 +9514,31 @@ impl EngineSession {
         })
     }
 
+    /// Gives the pictures of a body with continuous sections the frames the last
+    /// pass settled them in, which the arena's retained pictures were measured in.
+    fn seed_settled_pictures<'a>(
+        &self,
+        options: &docx_layout::types::LayoutOptions,
+        blocks: impl Iterator<Item = &'a LayoutBlock> + Clone,
+        frames: &mut [TableMeasurementFrame],
+        side_margin_changes: &[bool],
+        regions: &DocumentRegions,
+    ) {
+        let pagination = self.pagination.borrow();
+        let pictures = &pagination.settled_picture_frames;
+        if !pictures.is_empty()
+            && pagination.input.as_ref().is_some_and(|input| {
+                input
+                    .measured
+                    .iter()
+                    .all(|measured| !couples_picture_flow(&measured.block))
+            })
+            && can_seed_picture_frames(blocks.clone(), options, regions, side_margin_changes)
+        {
+            seed_picture_frames(blocks, frames, pictures, side_margin_changes);
+        }
+    }
+
     fn stabilize_region_flow(
         &self,
         input: &mut LayoutInput,
@@ -8869,12 +9548,14 @@ impl EngineSession {
         passes: &mut RegionPlacementPasses,
         trigger: RelayoutTrigger,
     ) -> Result<bool, docx_layout::LayoutError> {
+        // The region path measures its pictures in no frame and settles them afresh.
+        let pictures = &mut PictureFrames::new();
         if !trigger.uses_region_path() {
-            return stabilize_flow_wrapping(input, regions, measurement, |input, _| {
+            return stabilize_flow_wrapping(input, regions, measurement, pictures, |input, _| {
                 docx_layout::place::layout_document(input)
             });
         }
-        stabilize_flow_wrapping(input, regions, measurement, |input, phase| {
+        stabilize_flow_wrapping(input, regions, measurement, pictures, |input, phase| {
             let mut fingerprints =
                 measured_fingerprints(input).map_err(docx_layout::LayoutError::Invalid)?;
             self.prepare_placement_fingerprints(
@@ -8894,6 +9575,66 @@ impl EngineSession {
                 &self.pagination.borrow(),
             )
         })
+    }
+
+    /// Checks that both placements agree on the seed, or settles from the cold arena.
+    fn settle_continuous_pictures(
+        &self,
+        mut probe: UnframedPictureProbe,
+        pictures: &mut PictureFrames,
+        regions: &DocumentRegions,
+        measurement: &docx_layout::measure_blocks::MeasurementConfig,
+        revision_preview: Option<(u64, &BTreeMap<String, RevisionPreview>, bool)>,
+        cached_page_totals: bool,
+    ) -> Result<(), String> {
+        let measured_spacing = {
+            let mut pagination = self.pagination.borrow_mut();
+            let input = pagination
+                .input
+                .as_ref()
+                .expect("input retained after successful pagination");
+            let layout = pagination
+                .layout
+                .as_ref()
+                .expect("layout retained after successful pagination");
+            let settled = probe.matches_seed
+                && placed_pictures(input, layout, &probe.side_margin_changes) == *pictures;
+            #[cfg(test)]
+            PICTURE_SETTLES.with(|count| {
+                let (settled_count, again) = count.get();
+                count.set(if settled {
+                    (settled_count + 1, again)
+                } else {
+                    (settled_count, again + 1)
+                });
+            });
+            self.pictures_settled.set(settled);
+            if settled {
+                return Ok(());
+            }
+            // Without a retained input the next pagination is a full one.
+            pagination.input = None;
+            pagination.invalidate_measured_reuse();
+            std::mem::take(&mut pagination.measured_spacing)
+        };
+        pictures.clear();
+        stabilize_flow_wrapping(
+            &mut probe.input,
+            regions,
+            measurement,
+            pictures,
+            |input, _| docx_layout::place::layout_document(input),
+        )
+        .map_err(layout_error_message)?;
+        let fingerprints = measured_fingerprints(&probe.input)?;
+        self.layout_document_value_with_fingerprints(
+            probe.input,
+            fingerprints,
+            measured_spacing,
+            revision_preview,
+            cached_page_totals,
+            RelayoutTrigger::Interactive,
+        )
     }
 
     /// Everything a region layout pass does after body measurement: header and
@@ -8955,13 +9696,52 @@ impl EngineSession {
         } else {
             None
         };
-        if resident_body
-            && stabilize_flow_wrapping(&mut input, &regions, &measurement, |input, _| {
-                docx_layout::place::layout_document(input)
+        let mut pictures = picture_frames_of(
+            input.measured.iter().map(|measured| &measured.block),
+            &measured_table_wrap_frames,
+        );
+        let seeded = !pictures.is_empty();
+        let mut probe = seeded
+            .then(|| {
+                probe_unframed_pictures(
+                    &input,
+                    &measured_spacing,
+                    &regions,
+                    &measurement,
+                    &pictures,
+                )
             })
-            .map_err(layout_error_message)?
-        {
-            block_fingerprints = None;
+            .transpose()?;
+        if probe.is_some() && self.pictures_settled.get() {
+            docx_layout::paragraph_spacing::apply_contextual_spacing_measured(&mut input.measured);
+        } else if resident_body {
+            let mut settled = false;
+            if let Some(probe) = probe.take() {
+                if probe.matches_seed {
+                    let layout = docx_layout::place::layout_document(&mut input)
+                        .map_err(layout_error_message)?;
+                    settled =
+                        placed_pictures(&input, &layout, &probe.side_margin_changes) == pictures;
+                }
+                if !settled {
+                    input = probe.input;
+                    pictures.clear();
+                    block_fingerprints = None;
+                }
+            }
+            self.pictures_settled.set(settled);
+            if !settled
+                && stabilize_flow_wrapping(
+                    &mut input,
+                    &regions,
+                    &measurement,
+                    &mut pictures,
+                    |input, _| docx_layout::place::layout_document(input),
+                )
+                .map_err(layout_error_message)?
+            {
+                block_fingerprints = None;
+            }
         }
         let mut block_fingerprints = match block_fingerprints {
             // Header and footer extents widen the section breaks' margins after the
@@ -9009,6 +9789,11 @@ impl EngineSession {
                 matches!(&measured.block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
             }))
         .then(|| input.clone());
+        // what the copy's pictures were measured in
+        let base_pictures = base_input
+            .as_ref()
+            .map(|_| pictures.clone())
+            .unwrap_or_default();
         let mut restamped_pages = Vec::new();
         self.pagination.borrow_mut().restore_flowed_tail();
         let (mut initial_layout, mut arena) = if refs.is_empty() {
@@ -9020,6 +9805,16 @@ impl EngineSession {
                 cached_page_totals,
                 RelayoutTrigger::Interactive,
             )?;
+            if let Some(probe) = probe {
+                self.settle_continuous_pictures(
+                    probe,
+                    &mut pictures,
+                    &regions,
+                    &measurement,
+                    Some((revision_preview_key, &revision_preview, main_body)),
+                    cached_page_totals,
+                )?;
+            }
             let layout = self
                 .pagination
                 .borrow_mut()
@@ -9086,15 +9881,18 @@ impl EngineSession {
             base_input.as_ref().or(arena.as_ref()),
             &flow,
         )?;
+        let mut note_pass_reshaped = false;
         let stabilized = stabilize_note_layout(
             |reserved| {
                 let mut copy;
-                let pass = match (&base_input, arena.as_mut()) {
+                let mut copied_pictures;
+                let (pass, pass_pictures) = match (&base_input, arena.as_mut()) {
                     (Some(base), _) => {
                         copy = base.clone();
-                        &mut copy
+                        copied_pictures = base_pictures.clone();
+                        (&mut copy, &mut copied_pictures)
                     }
-                    (None, Some(arena)) => arena,
+                    (None, Some(arena)) => (arena, &mut pictures),
                     (None, None) => {
                         return Err(docx_layout::LayoutError::Invalid(
                             "note passes without a body arena".to_owned(),
@@ -9102,11 +9900,15 @@ impl EngineSession {
                     }
                 };
                 pass.options.footnote_reserved_heights = reservation_options(reserved);
-                if resident_body {
-                    stabilize_flow_wrapping(pass, &regions, &measurement, |input, _| {
-                        docx_layout::place::layout_document(input)
-                    })?;
-                }
+                let reshaped = resident_body
+                    && stabilize_flow_wrapping(
+                        pass,
+                        &regions,
+                        &measurement,
+                        pass_pictures,
+                        |input, _| docx_layout::place::layout_document(input),
+                    )?;
+                note_pass_reshaped |= base_input.is_none() && reshaped;
                 let mut layout = docx_layout::place::layout_document(pass)?;
                 apply_document_regions_tracked(&mut layout, &regions, &mut restamped_pages);
                 Ok(layout)
@@ -9119,15 +9921,22 @@ impl EngineSession {
         )
         .map_err(layout_error_message)?;
         let notes_converged = stabilized.converged;
+        if base_input.is_some() {
+            pictures = base_pictures;
+        }
         if let Some(mut final_input) = base_input.or(arena) {
             final_input.options.footnote_reserved_heights =
                 reservation_options(&stabilized.reserved_heights);
             let reshaped = resident_body
-                && stabilize_flow_wrapping(&mut final_input, &regions, &measurement, |input, _| {
-                    docx_layout::place::layout_document(input)
-                })
+                && stabilize_flow_wrapping(
+                    &mut final_input,
+                    &regions,
+                    &measurement,
+                    &mut pictures,
+                    |input, _| docx_layout::place::layout_document(input),
+                )
                 .map_err(layout_error_message)?;
-            let fingerprints = if reshaped {
+            let fingerprints = if reshaped || note_pass_reshaped {
                 measured_fingerprints(&final_input)?
             } else {
                 block_fingerprints
@@ -9177,7 +9986,7 @@ impl EngineSession {
             && flow.is_empty()
             && note_serials.len() == notes.contents.len();
         let mut note_item_serials = None;
-        let note_changed_pages: Vec<usize> = if reuse_note_content {
+        let (note_changed_pages, note_anchor_pages) = if reuse_note_content {
             let (changed, serials) = attach_note_areas_reusing(
                 layout,
                 &page_note_map,
@@ -9198,12 +10007,7 @@ impl EngineSession {
                 &regions,
             );
             attach_flowed_endnote_areas(layout, &flow, &notes.contents, &separator_heights);
-            note_page_keys_plain(Some(layout))
-                .iter()
-                .enumerate()
-                .filter(|(index, keys)| previous_notes.pages.get(*index) != Some(*keys))
-                .map(|(index, _)| index)
-                .collect()
+            note_area_changes_between(&previous_notes.pages, &note_page_keys_plain(Some(layout)))
         };
         let flowed_fragments = take_flowed_fragments(layout, &flow);
         let note_settlement = if notes_converged {
@@ -9244,9 +10048,16 @@ impl EngineSession {
                     })
             })
             .transpose()?;
-        pagination.note_changed_pages = note_changed_pages;
         pagination.note_item_serials =
             note_item_serials.map(|serials| (pagination.layout_epoch, serials));
+        // Both accumulate until the display is built: a page whose notes changed in an
+        // earlier pass and whose anchors alone moved in this one must still be rebuilt.
+        pagination.note_changed_pages.extend(note_changed_pages);
+        pagination.note_changed_pages.sort_unstable();
+        pagination.note_changed_pages.dedup();
+        pagination.note_anchor_pages.extend(note_anchor_pages);
+        pagination.note_anchor_pages.sort_unstable();
+        pagination.note_anchor_pages.dedup();
         pagination.keep_flowed_fragments(flowed_fragments);
         let page_count = certified.map_or(usize::MAX, |cut| cut.pages);
         restamped_pages.retain(|&page| page < page_count);
@@ -9285,7 +10096,9 @@ impl EngineSession {
             resident_body.then_some(&measurement.font_chains),
         );
         let measured_grid_pitches = section_grid_pitches(&regions);
+        let measurement = Rc::new(measurement);
         self.regions.replace(Some(ResidentRegionState {
+            measurement: Rc::clone(&measurement),
             request_json: input_json,
             request_fingerprint,
             region_request_fingerprint: None,
@@ -9296,7 +10109,7 @@ impl EngineSession {
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
                 regions: Rc::new(regions),
-                measurement: Rc::new(measurement),
+                measurement,
                 measurement_fingerprint,
                 fonts,
                 regional,
@@ -9306,15 +10119,29 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         let mut pagination = self.pagination.borrow_mut();
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
+        let mut measured_table_wrap_frames = measured_table_wrap_frames;
+        if seeded || !pictures.is_empty() {
+            // The pictures measured in the frames they settled in.
+            if let Some(input) = pagination.input.as_ref() {
+                seed_picture_frames(
+                    input.measured.iter().map(|measured| &measured.block),
+                    &mut measured_table_wrap_frames,
+                    &pictures,
+                    &measured_side_margin_changes,
+                );
+            }
+        }
+        if resident_body && !provisional {
+            pagination.settled_picture_frames = pictures;
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+            pagination.measured_with = Some(measurement_fingerprint);
+        }
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
@@ -9424,7 +10251,7 @@ impl EngineSession {
             next: Vec::new(),
             placed_blocks: 0,
         };
-        if resident_body
+        let mut arena_reshaped = resident_body
             && self
                 .stabilize_region_flow(
                     &mut input,
@@ -9434,8 +10261,8 @@ impl EngineSession {
                     &mut placement_passes,
                     trigger,
                 )
-                .map_err(layout_error_message)?
-        {
+                .map_err(layout_error_message)?;
+        if arena_reshaped {
             block_fingerprints = None;
         }
         let mut block_fingerprints = match block_fingerprints {
@@ -9595,6 +10422,7 @@ impl EngineSession {
                         &mut placement_passes,
                         trigger,
                     )?;
+                arena_reshaped |= reshaped;
                 let mut layout = if !uses_region_path {
                     docx_layout::place::layout_document(pass)?
                 } else {
@@ -9660,6 +10488,7 @@ impl EngineSession {
                             trigger,
                         )
                         .map_err(layout_error_message)?;
+                arena_reshaped |= reshaped;
                 let fingerprints = if reshaped {
                     measured_fingerprints(&final_input)?
                 } else {
@@ -9814,12 +10643,15 @@ impl EngineSession {
                 None => NoteSettlement::Unsettled,
             }
         };
-        let note_changed_pages: Vec<usize> = note_page_keys(Some(layout))
-            .iter()
-            .enumerate()
-            .filter(|(index, keys)| previous_notes.get(*index) != Some(*keys))
-            .map(|(index, _)| index)
-            .collect();
+        let (note_changed_pages, note_anchor_pages) = {
+            let next = note_page_keys(Some(layout));
+            note_area_changes(next.len(), |index| match previous_notes.get(index) {
+                Some((reserved, areas)) if *reserved == next[index].0 => {
+                    note_areas_change(areas, &next[index].1)
+                }
+                _ => NoteAreasChange::Changed,
+            })
+        };
         let measured_value = measured_headers_footers
             .as_mut()
             .map(|payload| {
@@ -9840,6 +10672,9 @@ impl EngineSession {
         pagination.note_changed_pages.extend(note_changed_pages);
         pagination.note_changed_pages.sort_unstable();
         pagination.note_changed_pages.dedup();
+        pagination.note_anchor_pages.extend(note_anchor_pages);
+        pagination.note_anchor_pages.sort_unstable();
+        pagination.note_anchor_pages.dedup();
         if let Some(pages) = &mut pagination.restamped_pages {
             pages.extend(restamped_pages);
         }
@@ -9890,7 +10725,9 @@ impl EngineSession {
             resident_body.then_some(&measurement.font_chains),
         );
         let measured_grid_pitches = section_grid_pitches(&regions);
+        let measurement = Rc::new(measurement);
         self.regions.replace(Some(ResidentRegionState {
+            measurement: Rc::clone(&measurement),
             request_json: input_json,
             request_fingerprint,
             region_request_fingerprint,
@@ -9901,7 +10738,7 @@ impl EngineSession {
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
                 regions: Rc::new(regions),
-                measurement: Rc::new(measurement),
+                measurement,
                 measurement_fingerprint,
                 fonts,
                 regional,
@@ -9911,8 +10748,12 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         let mut pagination = self.pagination.borrow_mut();
-        pagination.measured_with =
-            (resident_body && !provisional).then_some(measurement_fingerprint);
+        if arena_reshaped {
+            pagination.invalidate_measured_reuse();
+        } else if resident_body && !provisional {
+            pagination.measured_with = Some(measurement_fingerprint);
+            pagination.measured_table_wrap_frames = measured_table_wrap_frames;
+        }
         pagination.lowered_from = lowered_from;
         pagination.lowered_generation = lowered_generation;
         pagination.measurement_patch = None;
@@ -9920,7 +10761,6 @@ impl EngineSession {
         pagination.input_lowering = input_lowering;
         pagination.measured_widths = measured_widths;
         pagination.measured_grid_pitches = measured_grid_pitches;
-        pagination.measured_table_wrap_frames = measured_table_wrap_frames;
         pagination.measured_side_margin_changes = measured_side_margin_changes;
         pagination.measured_float_geometry = measured_float_geometry;
         pagination.float_flow = float_flow;
@@ -10372,6 +11212,67 @@ impl EngineSession {
             content.measures = measures;
         }
         Ok(separator_heights)
+    }
+
+    fn remove_inherited_first_ref_copies(&self, regions: &mut DocumentRegions) {
+        let count = regions.sections.len();
+        let mut resident_sections = None;
+        for index in (1..count).rev() {
+            let (prior, following) = regions.sections.split_at_mut(index);
+            let section = &mut following[0];
+            if section.title_pg || section.properties.is_none() {
+                continue;
+            }
+            let (Some(previous), Some(refs)) = (
+                prior[index - 1].header_footer_refs.as_ref(),
+                section.header_footer_refs.as_mut(),
+            ) else {
+                continue;
+            };
+            for (reference, previous, default, key) in [
+                (
+                    &mut refs.header_first,
+                    &previous.header_first,
+                    &refs.header_default,
+                    "headerReferences",
+                ),
+                (
+                    &mut refs.footer_first,
+                    &previous.footer_first,
+                    &refs.footer_default,
+                    "footerReferences",
+                ),
+            ] {
+                let Some(r_id) = reference
+                    .as_ref()
+                    .filter(|r_id| default.is_none() && Some(*r_id) == previous.as_ref())
+                else {
+                    continue;
+                };
+                let sections =
+                    resident_sections.get_or_insert_with(|| self.doc.list_sections().ok());
+                let Some(sections) = sections
+                    .as_ref()
+                    .filter(|sections| (sections.len()..=sections.len() + 1).contains(&count))
+                else {
+                    return;
+                };
+                let Some(section) = sections.get(index).or_else(|| sections.last()) else {
+                    return;
+                };
+                let contains_first = |properties: &serde_json::Value| {
+                    properties[key].as_array().is_some_and(|references| {
+                        references.iter().any(|reference| {
+                            reference["type"] == "first"
+                                && reference["rId"].as_str() == Some(r_id.as_str())
+                        })
+                    })
+                };
+                if contains_first(&section.resolved) && !contains_first(&section.authored) {
+                    *reference = None;
+                }
+            }
+        }
     }
 
     /// Whether a section from `from` on shows a header or footer, as measuring
@@ -10928,11 +11829,25 @@ impl EngineSession {
                         }))
             {
                 let previous = &mut *previous;
-                deltas = position_deltas(
-                    previous.input.as_ref().expect("eligibility checked input"),
-                    &input,
-                );
-                let attempted = docx_layout::place::layout_document_incremental_ranges(
+                let previous_input = previous.input.as_ref().expect("eligibility checked input");
+                deltas = position_deltas(previous_input, &input);
+                let reuse_display = {
+                    let display = self.display.borrow();
+                    display.window.is_none()
+                        && previous_input
+                            .options
+                            .footnote_reserved_heights
+                            .as_ref()
+                            .is_none_or(|heights| heights.is_empty())
+                        && display.list.as_ref().is_some_and(|list| {
+                            previous_page_count == Some(list.pages.len())
+                                && list
+                                    .pages
+                                    .iter()
+                                    .all(|page| !page.unbuilt && page.note_areas.is_empty())
+                        })
+                };
+                let attempted = docx_layout::place::layout_document_incremental_with_display_reuse(
                     &mut input,
                     previous
                         .layout
@@ -10942,10 +11857,12 @@ impl EngineSession {
                     &previous.block_fingerprints,
                     &block_fingerprints,
                     dirty_index,
+                    reuse_display,
                 );
                 match attempted {
                     Ok(run) => {
                         incremental = true;
+                        previous.display_reuse_pending |= reuse_display;
                         run
                     }
                     Err(docx_layout::LayoutError::Unsupported(_)) => full_pass(&mut input)?,
@@ -11001,7 +11918,7 @@ impl EngineSession {
         if trigger.uses_region_path() {
             pagination.retain_matches.clear();
         }
-        pagination.measured_with = None;
+        pagination.invalidate_measured_reuse();
         pagination.measured_float_width_policy = None;
         pagination.set_font_dependencies(Vec::new(), None);
         pagination.lowered_from = None;
@@ -11058,6 +11975,7 @@ impl EngineSession {
             pagination.display_full_rebuild |= pagination.display_layout_pending;
             pagination.position_deltas = deltas;
             pagination.note_changed_pages.clear();
+            pagination.note_anchor_pages.clear();
             pagination.display_rebuilt_pages.clear();
             pagination.limit_display_damage();
         }
@@ -11461,9 +12379,10 @@ impl EngineSession {
         let measurement_patch =
             measurement_patch.filter(|_| floats.is_some() && lowered_from.is_none());
         if side_margin_changes != pagination.measured_side_margin_changes.as_slice()
+            || ((floats.is_some() || !pagination.settled_picture_frames.is_empty())
+                && table_wrap_frames != pagination.measured_table_wrap_frames.as_slice())
             || floats.is_some_and(|geometry| {
                 widths.first() != previous_widths.first()
-                    || table_wrap_frames != pagination.measured_table_wrap_frames.as_slice()
                     || pagination.measured_float_geometry != Some(float_geometry_key(geometry))
             })
         {
@@ -11928,9 +12847,10 @@ impl EngineSession {
         let measurement_patch =
             measurement_patch.filter(|_| floats.is_some() && lowered_from.is_none());
         if side_margin_changes != pagination.measured_side_margin_changes.as_slice()
+            || ((floats.is_some() || !pagination.settled_picture_frames.is_empty())
+                && table_wrap_frames != pagination.measured_table_wrap_frames.as_slice())
             || floats.is_some_and(|geometry| {
                 widths.first() != previous_widths.first()
-                    || table_wrap_frames != pagination.measured_table_wrap_frames.as_slice()
                     || pagination.measured_float_geometry != Some(float_geometry_key(geometry))
             })
         {
@@ -12478,6 +13398,7 @@ impl EngineSession {
                             blocks,
                             &widths,
                             float_width_policy,
+                            &[],
                             measurement.as_ref(),
                             &geometry,
                         )?
@@ -12532,7 +13453,7 @@ impl EngineSession {
                 // the walk moved the retained extents out
                 let mut pagination = self.pagination.borrow_mut();
                 pagination.block_fingerprints.clear();
-                pagination.measured_with = None;
+                pagination.invalidate_measured_reuse();
                 pagination.measured_float_width_policy = None;
                 pagination.measurement_patch = None;
                 pagination.set_font_dependencies(Vec::new(), None);
@@ -12820,10 +13741,15 @@ impl EngineSession {
                         })
                         .unwrap_or_default(),
                 };
-                let note_pages: Vec<usize> = if pagination.display_uses_region_path {
+                let note_changed = pagination
+                    .note_changed_pages
+                    .iter()
+                    .copied()
+                    .filter(|&index| index < layout.pages.len());
+                let mut note_pages: Vec<usize> = if pagination.display_uses_region_path {
                     pagination
                         .pending_display_pages()
-                        .chain(pagination.note_changed_pages.iter().copied())
+                        .chain(note_changed)
                         .chain(restamped)
                         .filter(|&index| !first.contains(&index))
                         .collect::<BTreeSet<_>>()
@@ -12836,13 +13762,23 @@ impl EngineSession {
                         .filter(|_| pagination.display_layout_pending)
                         .skip(1)
                         .flat_map(Clone::clone)
-                        .chain(pagination.note_changed_pages.iter().copied())
+                        .chain(note_changed)
                         .chain(restamped)
                         .filter(|&index| !first.contains(&index))
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect()
                 };
+                // A page whose notes' references alone moved keeps its display page: its
+                // regions take the new anchors, and the frame compares it position by
+                // position. One whose regions do not match its notes is rebuilt.
+                let moved_anchor_pages = refresh_moved_note_anchors(
+                    display.list.as_mut(),
+                    layout,
+                    &pagination.note_anchor_pages,
+                    &first,
+                    &mut note_pages,
+                );
                 let rebuilt_pages: HashSet<usize> =
                     first.clone().chain(note_pages.iter().copied()).collect();
                 let mut build =
@@ -12878,6 +13814,10 @@ impl EngineSession {
                 } else {
                     None
                 };
+                let mut shifts = shifts;
+                if let Some(shifts) = &mut shifts {
+                    compare_pages_by_position(shifts, &moved_anchor_pages);
+                }
                 let incremental = shifts.is_some();
                 if !incremental {
                     let mut build = windowed_full_build_pages(&display, layout, caret);
@@ -13035,7 +13975,12 @@ impl EngineSession {
 
     /// Limit full builds to `window` and previously built pages; `None` builds all.
     pub fn set_display_window(&self, window: Option<std::ops::Range<usize>>) {
-        self.display.borrow_mut().window = window;
+        let mut display = self.display.borrow_mut();
+        if display.window.is_none() && window.is_some() {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.display_full_rebuild |= pagination.display_reuse_pending;
+        }
+        display.window = window;
     }
 
     /// While set, windowed builds keep every page the previous list had built,
@@ -13339,6 +14284,124 @@ impl EngineSession {
             &mut || {},
         )
         .map(|(resident, list)| (list, resident.unreadable().to_vec()))
+    }
+
+    /// The faces the typing echo needs for the line from display position `line_start` to
+    /// `line_end` of the paragraph whose laid-out text run holds `position` (a glyph's
+    /// `docStart`, table cells included), as [`docx_layout::echo_character_faces`] gives them:
+    /// `faces` for each character of `alphabet` typed into that run, with the run's display
+    /// positions (`run`) and shaping languages, and `line` for each character the paragraph's
+    /// text runs hold from `line_start` to `line_end`, in their own runs (`null` for a position
+    /// no text run holds): `{"faces":[[display,measured,metrics,eastAsian],…],"line":[…],
+    /// "run":[start,end],"latin":…,"eastAsia":…}`.
+    /// `None` before a region pass or where no text run holds `position`.
+    pub fn echo_faces_json(
+        &self,
+        position: f64,
+        alphabet: &str,
+        line_start: f64,
+        line_end: f64,
+    ) -> Option<String> {
+        fn paragraph(
+            block: &LayoutBlock,
+            position: f64,
+        ) -> Option<&docx_layout::types::ParagraphBlock> {
+            match block {
+                LayoutBlock::Table(table) => table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .flat_map(|cell| &cell.blocks)
+                    .find_map(|nested| paragraph(nested, position)),
+                LayoutBlock::Paragraph(paragraph)
+                    if paragraph.runs.iter().any(|run| holds(run, position)) =>
+                {
+                    Some(paragraph)
+                }
+                _ => None,
+            }
+        }
+        fn holds(run: &docx_layout::types::Run, position: f64) -> bool {
+            matches!(run, docx_layout::types::Run::Text(text)
+                if text.pm_start.is_some_and(|start| start <= position)
+                    && text.pm_end.is_some_and(|end| position < end))
+        }
+        let measurement = Rc::clone(&self.regions.borrow().as_ref()?.measurement);
+        let pagination = self.pagination.borrow();
+        let paragraph = pagination
+            .input
+            .as_ref()?
+            .measured
+            .iter()
+            .find_map(|measured| paragraph(&measured.block, position))?;
+        let display = self.display.borrow();
+        let chains = display.resident_input.as_ref()?.font_chains();
+        let span = (line_end - line_start).max(0.0);
+        if !span.is_finite() || span > f64::from(u16::MAX) {
+            return None;
+        }
+        let mut line = vec![None; span as usize];
+        let mut typed = None;
+        docx_layout::with_measure_fonts_ref(|store| {
+            for run in &paragraph.runs {
+                let docx_layout::types::Run::Text(text) = run else {
+                    continue;
+                };
+                let Some(start) = text.pm_start else { continue };
+                if holds(run, position) {
+                    typed = Some((
+                        docx_layout::echo_character_faces(
+                            store,
+                            chains,
+                            &measurement,
+                            &text.fmt,
+                            alphabet,
+                        ),
+                        text.fmt.language.as_ref(),
+                        [start, text.pm_end.unwrap_or(start)],
+                    ));
+                }
+                // text runs hold one position per UTF-16 unit
+                let mut at = start;
+                let chars: String = text
+                    .text
+                    .chars()
+                    .filter(|ch| {
+                        let inside = at >= line_start && at < line_end;
+                        at += ch.len_utf16() as f64;
+                        inside
+                    })
+                    .collect();
+                if chars.is_empty() {
+                    continue;
+                }
+                let faces = docx_layout::echo_character_faces(
+                    store,
+                    chains,
+                    &measurement,
+                    &text.fmt,
+                    &chars,
+                );
+                let mut at = start.max(line_start);
+                for (ch, face) in chars.chars().zip(faces) {
+                    if let Some(slot) = line.get_mut((at - line_start) as usize) {
+                        *slot = Some(face);
+                    }
+                    at += ch.len_utf16() as f64;
+                }
+            }
+        });
+        let (faces, language, typed_run) = typed?;
+        Some(
+            serde_json::json!({
+                "faces": faces,
+                "line": line,
+                "run": typed_run,
+                "latin": language.and_then(|language| language.latin.as_deref()),
+                "eastAsia": language.and_then(|language| language.east_asia.as_deref()),
+            })
+            .to_string(),
+        )
     }
 
     pub fn resident_caret_snapshot(
@@ -14030,6 +15093,7 @@ mod tests {
 
     mod command_relayout_tests;
 
+    mod note_anchor_tests;
     mod note_keystroke_tests;
 
     #[test]
@@ -16182,6 +17246,107 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         }
     }
 
+    #[test]
+    fn resident_text_replace_takes_the_region_fast_path_and_matches_the_full_pass() {
+        const FONT: &[u8] =
+            include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        for local_lowering in [false, true] {
+            docx_layout::clear_measure_fonts();
+            let font_id = docx_layout::register_measure_font(FONT).unwrap();
+            let engine = EngineSession::new(139);
+            engine.set_local_lowering(local_lowering);
+            engine
+                .doc()
+                .create_story("body", "AlphaBravo", "Normal", "left")
+                .unwrap();
+            engine
+                .doc()
+                .split_paragraph(
+                    &crate::EditCtx::local("", ""),
+                    crate::Position::new("body", 5),
+                    None,
+                )
+                .unwrap();
+            let request = small_page_request(font_id);
+            engine
+                .layout_document_with_regions_retained(&request)
+                .unwrap();
+            engine
+                .build_display_list_frame(
+                    &serde_json::json!({"fontChains": {"calibri|0|0": [font_id]}}).to_string(),
+                    0,
+                )
+                .unwrap();
+            // A composition as the worker runs it: each step's command, then
+            // the relayout after it. The first step inserts; the next two type
+            // over the step before as one edit, which the relayout takes on
+            // the region fast path, lowering the paragraph locally.
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", 2, 2),
+                    Some("x"),
+                    local_lowering,
+                )
+                .unwrap();
+            engine
+                .layout_document_with_regions_after_edit(&request, Some("body"))
+                .unwrap();
+            for (end, text) in [(3, "y"), (3, "zw")] {
+                let receipt = engine
+                    .edit_resident_text(
+                        crate::StoryRange::new("body", 2, end),
+                        Some(text),
+                        local_lowering,
+                    )
+                    .unwrap();
+                assert!(receipt.range.is_some());
+                let stats_before = engine.stats();
+                engine
+                    .layout_document_with_regions_after_edit(&request, Some("body"))
+                    .unwrap();
+                let stats_after = engine.stats();
+                assert_eq!(
+                    (
+                        stats_after.resident_measure_calls - stats_before.resident_measure_calls,
+                        stats_after.resident_reused_blocks - stats_before.resident_reused_blocks,
+                    ),
+                    (1, 1),
+                    "local lowering {local_lowering}, {text}: only the replaced paragraph re-measures"
+                );
+                if local_lowering {
+                    assert_eq!(
+                        stats_after.lower_cache_misses, stats_before.lower_cache_misses,
+                        "{text}: the replace patches the lowered paragraph"
+                    );
+                }
+            }
+            let fast_json = {
+                let pagination = engine.pagination.borrow();
+                let regions_state = engine.regions.borrow();
+                serialize_region_layout(
+                    pagination.input.as_ref().unwrap(),
+                    pagination.layout.as_ref().unwrap(),
+                    regions_state.as_ref().unwrap().headers_footers.as_ref(),
+                    true,
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                fast_json,
+                engine.layout_document_with_regions_json(&request).unwrap(),
+                "local lowering {local_lowering}: byte-identical to a full pass"
+            );
+            let texts: Vec<String> = engine
+                .doc()
+                .paragraphs("body")
+                .unwrap()
+                .into_iter()
+                .map(|paragraph| paragraph.text)
+                .collect();
+            assert_eq!(texts, ["Alzwpha", "Bravo"]);
+        }
+    }
+
     fn resident_region_fast_path_matches_the_full_pass_in(
         repeated_final: bool,
         local_lowering: bool,
@@ -17109,7 +18274,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 })
                 .unwrap_or_default(),
         };
-        let extra_pages: Vec<_> = pagination
+        let mut extra_pages: Vec<_> = pagination
             .rebuilt_page_ranges
             .iter()
             .skip(1)
@@ -17124,7 +18289,14 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let shifts = if pagination.last_incremental {
+        let moved_anchor_pages = refresh_moved_note_anchors(
+            display.list.as_mut(),
+            layout,
+            &pagination.note_anchor_pages,
+            &first,
+            &mut extra_pages,
+        );
+        let mut shifts = if pagination.last_incremental {
             docx_layout::update_resident_display_list_incremental_partial_shifts_observed(
                 input,
                 layout,
@@ -17141,6 +18313,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         } else {
             None
         };
+        if let Some(shifts) = &mut shifts {
+            compare_pages_by_position(shifts, &moved_anchor_pages);
+        }
         let rebuilt_pages: BTreeSet<_> = first.chain(extra_pages).collect();
         let rebuilt_count = if pagination.last_incremental {
             rebuilt_pages.len()
@@ -22050,6 +23225,67 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 );
             }
         }
+    }
+
+    #[test]
+    fn resident_certified_float_composition_outpacing_layout_lowers_locally() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let (engine, request) = certified_float_engine(
+            font,
+            40,
+            &[0, 2, 4],
+            false,
+            false,
+            RelayoutTrigger::Interactive,
+        );
+        let mut retained = HashMap::new();
+        assert_certified_float_cold(&engine, &request, &mut retained);
+        assert!(engine.pagination.borrow().measured_with_floats);
+        let at = certified_float_offset(&engine, 17);
+        let paragraph = engine
+            .doc()
+            .paragraph_index("body")
+            .unwrap()
+            .para_at(at)
+            .unwrap()
+            .para_id
+            .to_string();
+        let text_of = |engine: &EngineSession| {
+            engine
+                .doc()
+                .paragraphs("body")
+                .unwrap()
+                .into_iter()
+                .find(|candidate| candidate.para_id == paragraph)
+                .unwrap()
+                .text
+        };
+        let counts = |text: &str| ['x', 'y', 'z'].map(|ch| text.matches(ch).count());
+        let original = text_of(&engine);
+        let before = engine.stats();
+        // A composition whose steps outpace layout: the first inserts, each
+        // next types over the step before, and one layout takes them all.
+        engine
+            .edit_resident_text(crate::StoryRange::new("body", at, at), Some("x"), true)
+            .unwrap();
+        for text in ["y", "z"] {
+            engine
+                .edit_resident_text(crate::StoryRange::new("body", at, at + 1), Some(text), true)
+                .unwrap();
+        }
+        certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+        assert_eq!(
+            engine.stats().lower_cache_misses,
+            before.lower_cache_misses,
+            "every step patches the lowered paragraph"
+        );
+        let text = text_of(&engine);
+        let [x, y, z] = counts(&original);
+        assert_eq!(counts(&text), [x, y, z + 1], "only the last step stays");
+        assert_eq!(text.chars().count(), original.chars().count() + 1);
+        assert_certified_float_cold(&engine, &request, &mut retained);
     }
 
     #[test]
@@ -30256,6 +31492,352 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ("word/document.xml".to_owned(), document.into_bytes()),
         ])
         .expect("zip the fixture")
+    }
+
+    #[test]
+    fn body_cell_stories_are_the_body_and_its_table_cells_however_nested() {
+        for story in [
+            "body",
+            "body:t0:r1c2",
+            "body:t0:r0c0:t3:r12c4",
+            "body:t0:r0c1~1",
+            "body:t0:r1c0~12:t0:r0c0~12",
+        ] {
+            assert!(body_or_body_cell_story(story), "{story}");
+        }
+        for story in [
+            "",
+            "bodyx",
+            "body:",
+            "body:t0",
+            "body:t0:r1",
+            "body:t0:r1c",
+            "body:tx:r0c0",
+            "body:t0:r0c0:sdt1",
+            "body~1",
+            "body:t0~1:r0c0",
+            "body:t0:r0c0~",
+            "body:t0:r0c0~x",
+            "body:t0:r0c0~1~2",
+            "fn:1:t0:r0c0",
+            "header1:t0:r0c0",
+        ] {
+            assert!(!body_or_body_cell_story(story), "{story}");
+        }
+    }
+
+    #[test]
+    fn the_resident_caret_finds_a_paragraph_in_a_table_cell() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let latin = docx_layout::register_measure_font_bytes(LIBERATION).unwrap();
+        let body = r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>ABCDE</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>After</w:t></w:r></w:p>"#;
+        let engine = EngineSession::new(9492);
+        crate::seed::seed_from_docx(engine.doc(), &docx_bytes("", body)).unwrap();
+        let mut request = json!({
+            "bodyStory": "body",
+            "regions": {"sections": [{
+                "sectionId": "main",
+                "pageSize": {"w": 600, "h": 800},
+                "margins": {"top": 40, "right": 40, "bottom": 40, "left": 40,
+                    "header": 10, "footer": 10}
+            }]},
+            "renderEnv": {}
+        });
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(&request.to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        let chains: serde_json::Map<String, serde_json::Value> = requirements
+            .iter()
+            .map(|requirement| {
+                (
+                    requirement["key"].as_str().unwrap().to_owned(),
+                    json!([latin]),
+                )
+            })
+            .collect();
+        request["measurement"] = json!({
+            "fontChains": chains,
+            "defaults": {"fontSize": 11, "fontFamily": "Liberation Sans"},
+            "authoritativeShaping": true,
+        });
+        engine
+            .layout_document_with_regions_retained(&request.to_string())
+            .unwrap();
+        engine
+            .build_display_list_frame(&json!({"fontChains": chains}).to_string(), 0)
+            .unwrap();
+        let (para_id, before, after) = {
+            let pagination = engine.pagination.borrow();
+            let measured = &pagination.input.as_ref().unwrap().measured;
+            let cell = measured
+                .iter()
+                .find_map(|measured| match &measured.block {
+                    LayoutBlock::Table(table) => {
+                        paragraph_identity(&table.rows[0].cells[0].blocks[0])
+                            .map(|(id, _)| block_key(id).into_owned())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let id = |block: &LayoutBlock| {
+                paragraph_identity(block).map(|(id, _)| block_key(id).into_owned())
+            };
+            let after = id(&measured.last().unwrap().block).unwrap();
+            (cell, id(&measured[0].block).unwrap(), after)
+        };
+        // how many table cell blocks the caret looked through
+        let caret = |para_id: &str, offset| {
+            let walked = CELL_BLOCKS_WALKED.with(std::cell::Cell::get);
+            let rect = engine
+                .resident_caret_snapshot(Some((para_id, offset)))
+                .unwrap()
+                .caret_rect
+                .expect("a caret rect");
+            (rect, CELL_BLOCKS_WALKED.with(std::cell::Cell::get) - walked)
+        };
+        let ((start, walked), (inside, _)) = (caret(&para_id, 0), caret(&para_id, 2));
+        let ((above, above_walked), (below, below_walked)) = (caret(&before, 0), caret(&after, 0));
+        assert_eq!((start.page_index, inside.page_index), (0, 0));
+        assert_eq!(inside.y, start.y);
+        assert!(inside.x > start.x + 1.0, "{} after {}", inside.x, start.x);
+        assert!(
+            start.y > above.y && below.y > start.y,
+            "the cell line {} sits between the body lines {} and {}",
+            start.y,
+            above.y,
+            below.y
+        );
+        assert!(walked > 0);
+        // a body paragraph past a table does not look through its cells
+        assert_eq!((above_walked, below_walked), (0, 0));
+    }
+
+    #[test]
+    fn echo_faces_name_the_face_each_painted_glyph_run_was_drawn_with() {
+        const NOTO_KR: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let latin = docx_layout::register_measure_font_bytes(LIBERATION).unwrap();
+        let hangul = docx_layout::register_measure_font_bytes(NOTO_KR).unwrap();
+        // a substitute for Dotum: the Hangul face with Dotum's line metrics, at its own pitch
+        let dotum = docx_layout::register_substitute_measure_font_id(hangul, "돋움").unwrap();
+        assert_ne!(dotum, hangul);
+        let run = |properties: &str, text: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr>{properties}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+            )
+        };
+        let korean = r#"<w:rFonts w:eastAsia="Noto Sans KR"/>"#;
+        let cell = run(
+            &format!(r#"{korean}<w:spacing w:val="-4"/>"#),
+            "Cell 표 시간",
+        );
+        let body = [
+            run(korean, "Hello 가나다 world"),
+            run(
+                r#"<w:rFonts w:ascii="Noto Sans KR" w:hAnsi="Noto Sans KR" w:eastAsia="Noto Sans KR"/>"#,
+                "한국 Korea",
+            ),
+            format!(
+                r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl>"#
+            ),
+            run(&format!("<w:b/>{korean}"), "강 Bold"),
+            // the measured East Asian chain cannot draw Hangul; the display chain falls back
+            run(r#"<w:rFonts w:eastAsia="Latin Only"/>"#, "Plain 문"),
+            // measured through the Dotum view, drawn with the face it views
+            run(r#"<w:rFonts w:eastAsia="돋움"/>"#, "Wide 가"),
+            r#"<w:p><w:pPr><w:autoSpaceDE w:val="0"/></w:pPr><w:r><w:t>Off</w:t></w:r></w:p>"#
+                .to_owned(),
+        ]
+        .concat();
+        // run languages reach layout through styles; a run's own w:lang is not seeded
+        let bytes = docx_bytes(
+            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:lang w:val="en-US" w:eastAsia="ko-KR"/></w:rPr></w:style>"#,
+            &body,
+        );
+        let engine = EngineSession::new(9491);
+        crate::seed::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let mut request = json!({
+            "bodyStory": "body",
+            "regions": {"sections": [{
+                "sectionId": "main",
+                "pageSize": {"w": 600, "h": 800},
+                "margins": {"top": 40, "right": 40, "bottom": 40, "left": 40,
+                    "header": 10, "footer": 10}
+            }]},
+            "renderEnv": {}
+        });
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(&request.to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        let chains: serde_json::Map<String, serde_json::Value> = requirements
+            .iter()
+            .map(|requirement| {
+                let key = requirement["key"].as_str().unwrap();
+                // bold Liberation Sans draws with the Hangul face, which also covers ASCII
+                let chain = match key {
+                    "liberation sans|1|0" => json!([hangul, latin]),
+                    _ if key.starts_with("noto sans kr|") => json!([hangul, latin]),
+                    _ if key.starts_with("latin only|") => json!([latin]),
+                    _ if key.starts_with("돋움|") => json!([dotum, latin]),
+                    _ => json!([latin, hangul]),
+                };
+                (key.to_owned(), chain)
+            })
+            .collect();
+        assert!(
+            chains.contains_key("latin only|0|0")
+                && chains.contains_key("liberation sans|1|0")
+                && chains.contains_key("돋움|0|0"),
+            "{chains:?}"
+        );
+        request["measurement"] = json!({
+            "fontChains": chains,
+            "defaults": {"fontSize": 11, "fontFamily": "Liberation Sans"},
+            "authoritativeShaping": true,
+        });
+        engine
+            .layout_document_with_regions_retained(&request.to_string())
+            .unwrap();
+        engine
+            .build_display_list_frame(&json!({"fontChains": chains}).to_string(), 0)
+            .unwrap();
+        let mut auto_space_off = Vec::new();
+        let runs: Vec<(String, u32, i64, bool)> = engine
+            .with_display_list(|list| {
+                list.pages
+                    .iter()
+                    .flat_map(|page| &page.primitives)
+                    .filter_map(|primitive| match primitive {
+                        docx_layout::display_list::Primitive::GlyphRun(run) => {
+                            auto_space_off
+                                .push((run.text.clone(), run.echo.as_ref()?.auto_space_off));
+                            Some((
+                                run.text.clone(),
+                                run.font_id,
+                                run.attrs.doc_start?,
+                                run.attrs.cell.is_some(),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap();
+        // the echo spaces East Asian text against Latin letters only where the paragraph does
+        let off: Vec<_> = auto_space_off
+            .iter()
+            .filter(|(_, bits)| *bits != 0)
+            .collect();
+        assert_eq!(
+            off.iter()
+                .map(|(text, bits)| (text.as_str(), *bits))
+                .collect::<Vec<_>>(),
+            [("O", 1), ("f", 1), ("f", 1)]
+        );
+        let mut seen = String::new();
+        let mut differing = 0;
+        let mut viewed = 0;
+        for (text, font, start, in_cell) in &runs {
+            let end = *start as f64 + text.encode_utf16().count() as f64;
+            let answer: serde_json::Value = serde_json::from_str(
+                &engine
+                    .echo_faces_json(*start as f64, text, *start as f64, end)
+                    .unwrap(),
+            )
+            .unwrap();
+            let faces = answer["faces"].as_array().unwrap();
+            assert_eq!(faces.len(), text.chars().count(), "{text:?}");
+            // a run's own characters have the faces they would take typed into it
+            assert_eq!(&answer["line"], &answer["faces"], "{text:?}");
+            for (ch, face) in text.chars().zip(faces) {
+                assert_eq!(face[0], json!(font), "display face of {ch:?} in {text:?}");
+                // the view shapes as the face it views, so it is named by it; its line metrics stay
+                if face[2] == json!(dotum) {
+                    viewed += 1;
+                    assert_eq!(
+                        (ch, face),
+                        ('가', &json!([hangul, hangul, dotum, 1])),
+                        "{text:?}"
+                    );
+                }
+                assert!(
+                    face[1].is_u64() && face[2].is_u64(),
+                    "{ch:?} in {text:?}: {face}"
+                );
+                if face[0] != face[1] {
+                    differing += 1;
+                    assert_eq!(
+                        (ch, face[1].clone()),
+                        ('문', json!(latin)),
+                        "only the Latin Only run's Hangul measures with another face"
+                    );
+                }
+            }
+            // letter spacing places the cell's line cluster by cluster, one run per character
+            if *in_cell {
+                assert!("Cell 표 시간".contains(text.as_str()), "{text:?}");
+            }
+            seen.push_str(text);
+        }
+        assert_eq!((differing, viewed), (1, 1));
+        for expected in [
+            "Hello",
+            "가나다",
+            "한국",
+            "Korea",
+            "표",
+            "시간",
+            "강",
+            "Bold",
+            "문",
+        ] {
+            assert!(
+                seen.contains(expected),
+                "{expected} was not painted as glyphs"
+            );
+        }
+        assert!(runs.iter().any(|(_, _, _, in_cell)| *in_cell));
+        assert!(
+            runs.iter()
+                .any(|(text, font, ..)| text == "B" && *font == hangul),
+            "bold Latin draws through the bold chain"
+        );
+        let hello = runs
+            .iter()
+            .find(|(text, ..)| text.starts_with('H'))
+            .unwrap();
+        let first: serde_json::Value = serde_json::from_str(
+            &engine
+                .echo_faces_json(hello.2 as f64, "a가", hello.2 as f64, hello.2 as f64 + 17.0)
+                .unwrap(),
+        )
+        .unwrap();
+        // the whole first paragraph, then two positions past its mark
+        let line = first["line"].as_array().unwrap();
+        assert_eq!(line.len(), 17);
+        assert!(line[..15].iter().all(serde_json::Value::is_array));
+        assert!(line[15..].iter().all(serde_json::Value::is_null));
+        assert_eq!(line[6], json!([hangul, hangul, hangul, 1]));
+        assert_eq!(line[5], json!([latin, latin, latin, 0]));
+        assert_eq!(first["run"], json!([hello.2 as f64, hello.2 as f64 + 15.0]));
+        assert_eq!(
+            (&first["latin"], &first["eastAsia"]),
+            (&json!("en-US"), &json!("ko-KR"))
+        );
+        assert_eq!(
+            first["faces"],
+            json!([[latin, latin, latin, 0], [hangul, hangul, hangul, 1]]),
+            "typed Hangul measures, and takes line metrics, from the East Asian chain"
+        );
+        assert!(engine.echo_faces_json(-1.0, "a", 0.0, 1.0).is_none());
     }
 
     #[test]

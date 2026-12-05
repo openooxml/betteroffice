@@ -79,9 +79,12 @@ pub(super) struct FillParams<'a> {
     /// The paragraph mark's own face and size, used for a line that ends up
     /// carrying no font-bearing run. `None` falls back to a synthetic box.
     pub mark_font: Option<(FontId, f32)>,
+    pub(super) marker_ascent: Option<f32>,
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
     pub tabs: &'a [TabStopIn],
+    /// Default tab stop interval (`w:defaultTabStop`) in twips.
+    pub default_tab_twips: f32,
     /// `indent.left` in px — tab stops are content-area-relative, so the
     /// indent is added back when converting line x to grid coordinates.
     pub indent_left_px: f32,
@@ -121,6 +124,8 @@ struct LineState {
     max_below_baseline: f32,
     /// Tallest inline-image footprint on the line.
     max_image_height_px: f32,
+    math_ascent_px: f32,
+    math_depth_px: f32,
     available: f32,
     /// Float margin from the content left edge.
     left_offset: f32,
@@ -267,6 +272,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             max_descent: 0.0,
             max_below_baseline: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available: first_available,
             left_offset: first_margins.text_left(),
             right_offset: first_margins.right,
@@ -299,25 +306,50 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
+fn center_grid_line(mut line: wm::LineBox, grid_surplus: f32) -> wm::LineBox {
+    let shift = (grid_surplus / 2.0).min(line.leading).max(0.0);
+    line.ascent += shift;
+    line.leading -= shift;
+    line
+}
+
+fn marker_ascent_raise(
+    marker_ascent: Option<f32>,
+    content: wm::LineBox,
+    rule: wm::LineSpacingRule,
+    line_height: f32,
+) -> f32 {
+    let Some(ascent) = marker_ascent.filter(|&ascent| ascent > content.ascent) else {
+        return 0.0;
+    };
+    match rule {
+        wm::LineSpacingRule::Auto { .. } => ascent - content.ascent,
+        wm::LineSpacingRule::AtLeast { .. } => {
+            (wm::LineBox { ascent, ..content }.height() - line_height).max(0.0)
+        }
+        wm::LineSpacingRule::Exact { .. } => 0.0,
+    }
+}
+
 /// Measures an empty or whitespace-only paragraph as one zero-width line at
 /// the ruled height of `font` at `size_pt`, floored at
 /// [`WORD_SINGLE_LINE_FLOOR`] × the font size under every rule but `exact`.
 /// When `snap_pitch_px` is set and the rule is `auto`, the content box is
 /// first rounded up to a whole number of grid rows, so the rule's multiple
 /// scales the quantized pitch (a pinned `exact`/`atLeast` height never
-/// snaps).
+/// snaps). After spacing, the baseline shifts by up to half the grid surplus.
 ///
 /// `floats` carries the zone list and the paragraph's absolute Y. The line has
 /// no width to narrow, so only a `fullWidthBlock` band moves it, and it drops
 /// below any band its box reaches.
 pub(super) fn empty_paragraph_extent(
     store: &crate::font_store::FontStore,
-    font: FontId,
-    size_pt: f32,
+    (font, size_pt): (FontId, f32),
     spacing: Option<&SpacingIn>,
     compat: &CompatIn,
     snap_pitch_px: Option<f32>,
     floats: (&[FloatZoneIn], f32),
+    marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
     let metrics = store
         .metrics(font)
@@ -327,15 +359,24 @@ pub(super) fn empty_paragraph_extent(
     let rule = rule_from_spacing(spacing);
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
-    let auto_rule = matches!(rule, wm::LineSpacingRule::Auto { .. });
-    let content = match snap_pitch_px.filter(|_| auto_rule) {
+    let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
+    let snapped = match snap_pitch_px {
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
-    let ruled = wm::apply_spacing_rule(content, &rule);
-    let mut line_height = ruled.height();
-    if floor_applies(&rule) {
-        line_height = line_height.max(size_px * WORD_SINGLE_LINE_FLOOR);
+    let mut ruled = wm::apply_spacing_rule(snapped, &rule);
+    let ruled_height = ruled.height();
+    let mut line_height = if floor_applies(&rule) {
+        ruled_height.max(size_px * WORD_SINGLE_LINE_FLOOR)
+    } else {
+        ruled_height
+    };
+    ruled.leading += line_height - ruled_height;
+    let mut ruled = center_grid_line(ruled, snapped.height() - content.height());
+    if snap_pitch_px.is_none() {
+        let raise = marker_ascent_raise(marker_ascent, content, rule, ruled_height);
+        ruled.ascent += raise;
+        line_height = line_height.max(ruled_height + raise);
     }
 
     let (zones, paragraph_y_offset) = floats;
@@ -416,7 +457,10 @@ impl Filler<'_> {
         if self.cur.width > 0.0 && self.cur.width + img.width > self.cur.available + WRAP_SLACK_PX {
             self.start_new_line(ri, 0)?;
         }
-        if img.height > self.cur.max_image_height_px {
+        if let Some(depth) = img.depth {
+            self.cur.math_ascent_px = self.cur.math_ascent_px.max(img.height - depth);
+            self.cur.math_depth_px = self.cur.math_depth_px.max(depth);
+        } else if img.height > self.cur.max_image_height_px {
             self.cur.max_image_height_px = img.height;
         }
         self.record_atomic(ri, 0, 1, img.width, img.bidi_level);
@@ -536,12 +580,25 @@ impl Filler<'_> {
                 0.0
             }
             + line_x;
-        tabs::calculate_tab_width(
+        let full_width = if is_first_line {
+            self.p.first_line_width
+        } else {
+            self.p.body_width
+        };
+        let line_edge_is_paragraph_edge = self.cur.left_offset == 0.0
+            && self.cur.right_offset == 0.0
+            && self.cur.available == full_width
+            && self.cur.segment_zones.as_deref().is_none_or(
+                |segments| matches!(segments, [segment] if segment.available_width == full_width),
+            );
+        tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
+            line_edge_is_paragraph_edge,
+            self.p.default_tab_twips,
         )
     }
 
@@ -857,7 +914,7 @@ impl Filler<'_> {
             )));
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
-        let content = match self.cur.max_font {
+        let mut content = match self.cur.max_font {
             Some(_) => wm::LineBox {
                 ascent: self.cur.max_ascent,
                 descent: self.cur.max_descent,
@@ -865,11 +922,18 @@ impl Filler<'_> {
             },
             None => self.markless_box(size_px),
         };
-        let content = self.snap_content_box(content);
-        let ruled = wm::apply_spacing_rule(content, &self.rule);
+        if self.cur.math_ascent_px > content.ascent {
+            content.ascent = self.cur.math_ascent_px;
+        }
+        if self.cur.math_depth_px > content.descent {
+            content.descent = self.cur.math_depth_px;
+        }
+        let snapped = self.snap_content_box(content);
+        let ruled = wm::apply_spacing_rule(snapped, &self.rule);
+        let mut text_line_height = ruled.height();
+        let ruled = center_grid_line(ruled, snapped.height() - content.height());
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
-        let text_line_height = ruled.height();
         let mut line_height = text_line_height;
 
         // An image dictates the whole box, so it buffers from the content
@@ -892,22 +956,35 @@ impl Filler<'_> {
                 // image: the paragraph mark buys no descent under it, only the
                 // room a multiple (`auto`) rule adds to the mark's line, below.
                 let added = if matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
-                    (text_line_height - content.height()).max(0.0)
+                    (text_line_height - snapped.height()).max(0.0)
                 } else {
                     0.0
                 };
-                descent = 0.0;
-                line_height = image_h + added;
+                descent = self.cur.math_depth_px;
+                line_height = image_h + descent + added;
                 ascent = image_h;
             } else {
                 line_height = image_h + buffer;
                 ascent = image_h;
             }
+            content.ascent = content.ascent.max(ascent);
+            content.descent = descent;
+            content.leading = 0.0;
             // The grid snaps the final box of an `auto`-ruled line,
             // whatever grew it (`line_may_snap` still gates pinned rules
             // out). Ascent/descent stay put so the extra lands below the
             // descent.
             line_height = self.snap_line_height(line_height);
+        }
+
+        if self.lines.is_empty() && !self.line_may_snap() {
+            content.ascent = content.ascent.max(self.cur.max_image_height_px);
+            let raise = marker_ascent_raise(self.p.marker_ascent, content, self.rule, line_height);
+            if raise > 0.0 {
+                ascent += raise;
+                line_height += raise;
+                text_line_height += raise;
+            }
         }
 
         self.clear_full_width_bands(line_height);
@@ -1095,6 +1172,8 @@ impl Filler<'_> {
             max_descent: 0.0,
             max_below_baseline: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available,
             left_offset: margins.text_left(),
             right_offset: margins.right,
@@ -1584,8 +1663,10 @@ mod tests {
             first_line_width: width,
             default_font_size_pt: 12.0,
             mark_font: None,
+            marker_ascent: None,
             compat: &compat,
             tabs: &[],
+            default_tab_twips: tabs::DEFAULT_TAB_INTERVAL_TWIPS,
             indent_left_px: 0.0,
             first_line_offset_px: 0.0,
             zones: &[],
@@ -1748,5 +1829,32 @@ mod tests {
         let lines = fill_at(5.0, std::slice::from_ref(&run));
         let spans: Vec<(u32, u32)> = lines.iter().map(|l| (l.head_char, l.tail_char)).collect();
         assert_eq!(spans, vec![(0, 1), (1, 3), (3, 4)]);
+    }
+
+    #[test]
+    fn inline_math_and_taller_picture_preserves_equation_depth() {
+        let runs = [
+            PreparedRun::InlineImage(PreparedImage {
+                width: 30.0,
+                height: 30.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: Some(12.0),
+                bidi_level: 0,
+            }),
+            PreparedRun::InlineImage(PreparedImage {
+                width: 40.0,
+                height: 80.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: None,
+                bidi_level: 0,
+            }),
+        ];
+        let lines = fill_at(200.0, &runs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ascent, 80.0);
+        assert_eq!(lines[0].descent, 12.0);
+        assert!(lines[0].line_height >= 92.0);
     }
 }

@@ -580,6 +580,33 @@ def test_listed_proposals_name_their_stale_targets(sample_bytes):
     assert caught.value.cells == wb.list_proposals()[0].stale_targets
 
 
+def test_a_preview_shows_the_outcome_without_applying_it(sample_bytes):
+    wb = bo.Workbook.open(sample_bytes)
+    wb["Budget"]["H1"] = 10
+    wb["Budget"]["H2"] = "=H1*2"
+    proposal = wb.propose("copilot", [("Budget", "H1", 7)])
+    version = wb.version()
+
+    preview = wb.preview_proposal(proposal.id)
+    assert preview.proposal.id == proposal.id
+    [edited] = preview.cells
+    assert (edited.address, edited.input_before, edited.input_after) == ("H1", "10", "7")
+    assert (edited.before, edited.after) == (pytest.approx(10.0), pytest.approx(7.0))
+    [dependent] = preview.recalculated
+    assert (dependent.address, dependent.input_before) == ("H2", None)
+    assert (dependent.before, dependent.after) == (pytest.approx(20.0), pytest.approx(14.0))
+
+    png = wb.render_proposal(proposal.id, "Budget")
+    assert png.bytes != wb.render_sheet("Budget").bytes
+    assert wb.version() == version
+    assert wb["Budget"]["H2"] == pytest.approx(20.0)
+    assert [listed.id for listed in wb.proposals()] == [proposal.id]
+
+    wb["Budget"]["H1"] = 11
+    with pytest.raises(bo.StaleProposalError):
+        wb.preview_proposal(proposal.id)
+
+
 def test_missing_proposal_raises_key_error(sample_bytes):
     with pytest.raises(KeyError, match="missing"):
         bo.Workbook.open(sample_bytes).accept_proposal("missing")
@@ -820,6 +847,24 @@ def _full_calculation_book(cells: str) -> bytes:
         for name, xml in parts.items():
             archive.writestr(name, xml)
     return out.getvalue()
+
+
+@pytest.mark.without_font_packs
+@pytest.mark.parametrize(
+    "method, target",
+    [
+        ("render_png", {"sheet": 0, "range": "used"}),
+        ("render_png", {"sheet": 0, "viewport": {"x": 0, "y": 0, "width": 128, "height": 64}}),
+        ("render_sheet", 0),
+    ],
+)
+def test_png_renders_need_the_requested_family(method, target):
+    source = _full_calculation_book(
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Text</t></is></c></row>'
+    )
+    workbook = bo.Workbook.open(source)
+    with pytest.raises(bo.XlsxError, match="png-font-unavailable"):
+        getattr(workbook, method)(target)
 
 
 def test_a_no_edit_save_returns_the_source_bytes(tmp_path):

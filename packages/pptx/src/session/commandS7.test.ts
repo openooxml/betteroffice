@@ -367,10 +367,57 @@ test('insertion_preflight_refuses_without_mutation', async () => {
       expect(state.outcomes[0]).toMatchObject({ status: 'refused', committed: false });
       expect(state.version).toBe(session.state.version);
     }
+    for (const draft of [
+      { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: 1_000_000_000_000_001 } },
+      { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: -1 } },
+      { name: 'box', rect, text: 'hi', style: {}, autofit: 'invalid' as never },
+    ]) {
+      state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId, draft } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+      expect(state.version).toBe(session.state.version);
+    }
+    state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
+      draft: { name: 'box', rect, text: 'ok', style: {}, autofit: 'normal', textInsets: { left: 0, top: 0, right: 0, bottom: 0 } } } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
     state = await session.command(state, ++seq, { kind: 'setReadOnly', payload: { ...input, readOnly: true } });
     state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
       draft: { name: 'box', rect, text: '', style: {} } } });
     expect(state.outcomes[0]).toMatchObject({ reason: 'read-only', committed: false });
+  } finally { await session.dispose(); }
+});
+
+test('text box insertion treats null autofit and insets as omitted', async () => {
+  const session = await open();
+  try {
+    let state: PresentationCommandAck = session.state;
+    let seq = 0;
+    for (const fields of [{ autofit: null }, { textInsets: null }, { textInsets: { left: null, right: 0 } }]) {
+      state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: {
+        ...input, slideId: session.story.slideId, draft: { name: 'Box', rect, text: 'Hi', style: {}, ...fields },
+      } });
+      expect(state.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      const shapes = session.handle().snapshot().slides[0]!.shapes;
+      const shape = shapes[shapes.length - 1]!;
+      expect(shape.autofit).toBeUndefined();
+      expect(shape.textInsets).toEqual(seq === 3 ? { right: 0 } : undefined);
+    }
+  } finally { await session.dispose(); }
+});
+
+test('text box insertion refuses non-record insets and stays writable', async () => {
+  const session = await open();
+  try {
+    const payload = { ...input, slideId: session.story.slideId, draft: { name: 'Box', rect, text: 'Hi', style: {} } };
+    const result = session.command(session.state, 1, { kind: 'insertTextBox', payload: {
+      ...payload, draft: { ...payload.draft, textInsets: new Date(0) },
+    } });
+    await expect(result).resolves.toMatchObject({
+      outcomes: [{ seq: 1, status: 'refused', reason: 'invalid-payload', committed: false }],
+      version: session.state.version,
+      editState: { readOnly: false },
+    });
+    const next = await session.command(await result, 2, { kind: 'insertTextBox', payload });
+    expect(next.outcomes).toEqual([{ seq: 2, status: 'applied', committed: true }]);
   } finally { await session.dispose(); }
 });
 

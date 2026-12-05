@@ -389,23 +389,45 @@ export class EditSession {
      */
     drain_update_event(): Uint8Array;
     /**
+     * The faces of each character of `alphabet` typed into the laid-out text run
+     * at display position `position`: `{"faces":[[display,measured,metrics],…],
+     * "latin","eastAsia"}`, each face null where that path would not take the
+     * character as plain text; undefined before a region pass or off any text run.
+     */
+    echo_faces_json(position: number, alphabet: string, line_start: number, line_end: number): string | undefined;
+    /**
      * Typing echo model of one font at one shaping size from this session's
      * resident font store: `{"horizontal","glyphIds","advances","kerning",
      * "unsafePairs"}`, indexed by the characters of `alphabet`. `kern` is the
-     * run's kerning gate. Errors for an unknown font or a non-positive size.
+     * run's kerning gate and `language` its BCP-47 shaping language (absent for
+     * none). With `known`, the pairs are only those with a character from
+     * `known` on, for a caller that holds the pairs of the first `known`.
+     * Errors for an unknown font or a non-positive size.
      */
-    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string): string;
+    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string, language?: string | null, known?: number | null): string;
     /**
      * A plain local text edit that the resident lowering records, so the next
      * [`Self::layout_document_with_regions_after_edit`] re-lowers and
      * re-measures only its paragraph: inserts `text` at the collapsed range,
-     * or deletes `[start, end)` without it. The document changes exactly as
-     * through [`Self::insert_text`] or [`Self::delete_range`] without an
-     * author, and the receipt is theirs. An empty insertion, an edit that
-     * spans paragraphs, or one whose paragraph resident input is not ready
-     * for goes through them instead and records nothing for the relayout.
+     * types it over `[start, end)`, or deletes `[start, end)` without it. The
+     * document changes exactly as through [`Self::insert_text`],
+     * [`Self::replace_range`] or [`Self::delete_range`] without an author,
+     * and the receipt is theirs. An empty text, an edit that spans
+     * paragraphs, or one whose paragraph resident input is not ready for goes
+     * through them instead and records nothing for the relayout.
      */
     edit_text_resident(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, text?: string | null): string;
+    /**
+     * Internal: the worker's input-method typing path, not for hosts.
+     * [`Self::edit_text_resident`] of `text` typed at the cursor with the
+     * cursor formatting `delta_json` (a [`Self::format_range`] delta), as
+     * one edit that leaves what typing it and then formatting it with the
+     * delta would. `undefined`, changing nothing, where it cannot go so (an
+     * empty text, a delta that sets nothing or is refused, an edit that
+     * spans paragraphs or whose paragraph resident input is not ready): the
+     * caller then types and formats it as two edits.
+     */
+    edit_text_resident_marked(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, text: string, delta_json: string): string | undefined;
     /**
      * The yrs v1 update carrying everything this replica has that the peer
      * described by `remote_state_vector` does not. Errors on a malformed
@@ -850,9 +872,10 @@ export class EditSession {
      * `{"upem":n,"cmds":[{"t":"M"|"L"|"Q"|"C"|"Z", …}]}` — commands in font
      * units, y-up. `font_id` comes from
      * [`EditSession::register_measure_font`] and `glyph_id` from shaping.
-     * Errors when the glyph cannot be extracted.
+     * `synthetic_bold` widens the contours of a regular face that has no bold
+     * cut without changing metrics. Errors when the glyph cannot be extracted.
      */
-    outline_glyph_json(font_id: number, glyph_id: number): string;
+    outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
     /**
      * The text each of `pages` shows in the retained layout, built or not, as
      * `[{"pageIndex","paragraphs":[{"text","level"?,"inTable"?}]}]`: body
@@ -1669,10 +1692,12 @@ export function open_display_list(display_list: string): number;
  * `{"upem":2048,"cmds":[{"t":"M","x":..,"y":..},{"t":"L","x":..,"y":..},
  * {"t":"Q","cx":..,"cy":..,"x":..,"y":..},
  * {"t":"C","c1x":..,"c1y":..,"c2x":..,"c2y":..,"x":..,"y":..},{"t":"Z"}]}`.
- * The canvas caches this per `(fontId, glyphId)` and scales by `size/upem`,
- * flipping y at draw time. `cmds` is empty for a blank glyph (space).
+ * The canvas caches normal and synthetic-bold outlines separately and scales
+ * them by `size/upem`, flipping y at draw time. Blank glyphs have no commands.
+ * `synthetic_bold` widens the contours of a regular face that has no bold cut
+ * (it does not change metrics); the widened path is lines only.
  */
-export function outline_glyph_json(font_id: number, glyph_id: number): string;
+export function outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
 
 export function paragraphPatchWriterVersion(): number;
 
@@ -1969,8 +1994,10 @@ export interface InitOutput {
     readonly editsession_display_vertical_move_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_document_properties_json: (a: number) => [number, number];
     readonly editsession_drain_update_event: (a: number) => [number, number];
-    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly editsession_echo_faces_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_edit_text_resident: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+    readonly editsession_edit_text_resident_marked: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_encode_diff: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_encode_diff_chunks: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly editsession_encode_edit_provenance_for_transfer: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -2043,7 +2070,7 @@ export interface InitOutput {
     readonly editsession_open_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly editsession_open_docx_preview: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_open_docx_preview_with_budget: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly editsession_outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_outline_glyph_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_identities: (a: number) => [number, number, number, number];
@@ -2175,7 +2202,7 @@ export interface InitOutput {
     readonly measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;
     readonly open_display_list: (a: number, b: number) => [number, number, number];
-    readonly outline_glyph_json: (a: number, b: number) => [number, number, number, number];
+    readonly outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly paragraphPatchWriterVersion: () => number;
     readonly parse_docx_relationships: (a: number, b: number) => [number, number, number, number];
     readonly parse_docx_s2: (a: number, b: number) => [number, number, number, number];

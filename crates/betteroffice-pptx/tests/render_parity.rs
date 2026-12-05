@@ -229,7 +229,8 @@ fn proposal_diff_matches_the_typescript_preview_and_render_paths() {
 fn invalid_targets_and_fonts_keep_engine_errors() {
     let mut pair = Pair::new(false);
     assert!(matches!(
-        pair.facade.render_slide(0),
+        pair.facade
+            .render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(Error::Render(RenderError::NoFont))
     ));
     assert!(matches!(
@@ -278,4 +279,25 @@ fn backstop_options() -> betteroffice_pptx::OpenOptions {
         ..options
     };
     options
+}
+
+#[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
+#[test]
+fn a_proposal_render_with_no_fonts_falls_back_unless_strict() {
+    use betteroffice_pptx::{FontPolicy, font_substitutions};
+    let pair = Pair::new(false);
+    let id = pair.propose();
+    assert!(matches!(
+        pair.facade
+            .render_proposal_with_fonts(&id, 0, FontPolicy::Strict),
+        Err(Error::Render(RenderError::NoFont))
+    ));
+    let rendered = pair.facade.render_proposal(&id, 0).unwrap();
+    assert!(rendered.display_list.has_glyphs());
+    assert!(!font_substitutions(&rendered).is_empty());
+    assert!(matches!(
+        pair.facade
+            .render_proposal_with_fonts(&id, 0, FontPolicy::Strict),
+        Err(Error::Render(RenderError::NoFont))
+    ));
 }

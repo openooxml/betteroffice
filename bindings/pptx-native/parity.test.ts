@@ -46,6 +46,7 @@ describe('pptx native/wasm package parity', () => {
       const textBox = presentation.addTextBox(slideId, {
         name: 'Parity text', rect: { x: 100000, y: 200000, width: 3000000, height: 1000000 },
         text: 'Initial', style: { fontFamily: 'Arial', fontSizePt: 18, color: '#123456' },
+        autofit: 'normal', textInsets: { left: 0, top: 0, right: 0, bottom: 0 },
       });
       const shape = presentation.snapshot().slides[0].shapes.find((candidate) => candidate.id === textBox.shapeId)!;
       const storyId = shape.textStories[0].id;
@@ -69,6 +70,44 @@ describe('pptx native/wasm package parity', () => {
         length: story.length,
         paragraphs: story.paragraphs.map(({ alignment, level, bulletJson, runs }) => ({ alignment, level, bulletJson, runs })),
       };
+    });
+  });
+
+  test('lines and dashed/arrowed strokes match wasm', async () => {
+    await compare((presentation) => {
+      const slideId = presentation.snapshot().slides[0].id;
+      const straight = presentation.addLine(slideId, {
+        name: 'Parity arrow',
+        from: { x: 4_500_000, y: 1_800_000 },
+        to: { x: 1_200_000, y: 900_000 },
+        stroke: {
+          color: '#1D4ED8',
+          widthPt: 2.25,
+          dash: 'dashDot',
+          headEnd: { type: 'oval', width: 'sm', length: 'sm' },
+          tailEnd: { type: 'stealth', width: 'med', length: 'lg' },
+        },
+      });
+      const bent = presentation.addLine(slideId, {
+        name: 'Parity elbow',
+        from: { x: 1_000_000, y: 2_500_000 },
+        to: { x: 3_500_000, y: 3_500_000 },
+        geometry: 'bentConnector3',
+        stroke: { color: '#059669', widthPt: 1.5, dash: 'dot', tailEnd: { type: 'triangle' } },
+      });
+      presentation.setShapeStroke(slideId, bent.shapeId, {
+        dash: 'lgDash',
+        headEnd: { type: 'diamond', width: 'sm', length: 'sm' },
+      });
+      const shapes = presentation.snapshot().slides[0].shapes.filter(
+        (shape) => shape.id === straight.shapeId || shape.id === bent.shapeId
+      );
+      const primitives = presentation.layoutSlide(0).primitives.filter(
+        (primitive) => primitive.kind === 'shape' && (
+          primitive.shapeId === straight.shapeId || primitive.shapeId === bent.shapeId
+        )
+      );
+      return { shapes, primitives };
     });
   });
 

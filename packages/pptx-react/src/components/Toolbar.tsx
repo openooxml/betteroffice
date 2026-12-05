@@ -1,11 +1,13 @@
-import { useContext } from 'react';
+import { Fragment, useContext } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
+import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { PptxCommandContext } from '../commands/PptxCommandProvider';
 import { useTranslation } from '../i18n';
 import { PptxPluginToolbar } from '../plugins/PptxPluginToolbar';
-import { EditorToolbarContext, ToolbarModeContext } from './EditorToolbarContext';
+import type { PptxCommandId } from '../commands/types';
+import { EditorToolbarContext, HiddenToolbarCommandsContext, ToolbarModeContext } from './EditorToolbarContext';
 import { useLegacyToolbarStore } from './toolbar/legacyCommands';
-import { ShapeToolMenu, ToolbarCommand, ToolbarCommandButton } from './toolbar/ToolbarCommand';
+import { ShapeToolMenu, ToolbarCommand, ToolbarCommandButton, type ToolbarCommandProps } from './toolbar/ToolbarCommand';
 import { LegacyToolbarContent, ToolbarRail } from './toolbar/ToolbarOverflow';
 import type {
   FormattingAction,
@@ -126,61 +128,64 @@ export function rejectLegacyState(props: object, component: string): void {
   }
 }
 
-/** The default arrangement of built-in controls. */
+type DefaultCommandId = {
+  [K in PptxCommandId]: {} extends Omit<ToolbarCommandProps<K>, 'id'> ? K : never;
+}[PptxCommandId];
+type DefaultControl = DefaultCommandId | readonly [PptxCommandId, ReactNode];
+type DefaultGroup = readonly [
+  id: Extract<TranslationKey, `toolbar.groups.${string}`>,
+  ...controls: DefaultControl[],
+];
+type DefaultSection = readonly [DefaultGroup, ...DefaultGroup[]];
+
+/** The default arrangement of built-in controls, less any the editor hides. */
 function DefaultToolbarItems() {
   const { t } = useTranslation();
+  const hidden = useContext(HiddenToolbarCommandsContext);
+  const sections: readonly DefaultSection[] = [
+    [['toolbar.groups.history', 'undo', 'redo']],
+    [
+      ['toolbar.groups.file', 'save', 'exportPng'],
+      ['toolbar.groups.slides', 'insertSlide'],
+    ],
+    [['toolbar.groups.zoom', 'zoom']],
+    [['toolbar.groups.tools',
+      ['tool', <ToolbarCommandButton key="select" id="tool" args={{ value: 'select' }} />],
+      ['tool', <ToolbarCommandButton key="textBox" id="tool" args={{ value: 'textBox' }} />],
+      'insertImage',
+      ['tool', <ShapeToolMenu key="shape" />],
+    ]],
+    [['toolbar.groups.font',
+      'fontFamily',
+      ['fontSizeStep', <ToolbarCommandButton key="decrease" id="fontSizeStep" args={{ direction: 'decrease' }} />],
+      'fontSize',
+      ['fontSizeStep', <ToolbarCommandButton key="increase" id="fontSizeStep" args={{ direction: 'increase' }} />],
+    ]],
+    [['toolbar.groups.text', 'bold', 'italic', 'underline', 'strikethrough', 'textColor']],
+    [['toolbar.groups.alignment', 'alignment']],
+    [['toolbar.groups.shape', 'shapeFill', 'shapeStrokeColor', 'shapeStrokeWidth', 'shapeAdjustment', 'zOrder']],
+  ];
+  const visible: ReactNode[] = [];
+  for (const section of sections) {
+    const groups = section.flatMap(([id, ...controls]) => {
+      const items = controls.flatMap<ReactNode>((control) => {
+        const command = typeof control === 'string' ? control : control[0];
+        if (hidden.has(command)) return [];
+        return [typeof control === 'string' ? <ToolbarCommand key={control} id={control} /> : control[1]];
+      });
+      return items.length ? [<ToolbarGroup key={id} label={t(id)}>{items}</ToolbarGroup>] : [];
+    });
+    if (groups.length === 0) continue;
+    visible.push(
+      <Fragment key={section[0][0]}>
+        {visible.length > 0 && <ToolbarSeparator />}
+        {groups}
+      </Fragment>
+    );
+  }
   return (
     <>
-      <ToolbarGroup label={t('toolbar.groups.history')}>
-        <ToolbarCommandButton id="undo" />
-        <ToolbarCommandButton id="redo" />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.file')}>
-        <ToolbarCommandButton id="save" />
-        <ToolbarCommandButton id="exportPng" />
-      </ToolbarGroup>
-      <ToolbarGroup label={t('toolbar.groups.slides')}>
-        <ToolbarCommand id="insertSlide" />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.zoom')}>
-        <ToolbarCommand id="zoom" />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.tools')}>
-        <ToolbarCommandButton id="tool" args={{ value: 'select' }} />
-        <ToolbarCommandButton id="tool" args={{ value: 'textBox' }} />
-        <ToolbarCommandButton id="insertImage" />
-        <ShapeToolMenu />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.font')}>
-        <ToolbarCommand id="fontFamily" />
-        <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'decrease' }} />
-        <ToolbarCommand id="fontSize" />
-        <ToolbarCommandButton id="fontSizeStep" args={{ direction: 'increase' }} />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.text')}>
-        <ToolbarCommandButton id="bold" />
-        <ToolbarCommandButton id="italic" />
-        <ToolbarCommandButton id="underline" />
-        <ToolbarCommandButton id="strikethrough" />
-        <ToolbarCommand id="textColor" />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.alignment')}>
-        <ToolbarCommand id="alignment" />
-      </ToolbarGroup>
-      <ToolbarSeparator />
-      <ToolbarGroup label={t('toolbar.groups.shape')}>
-        <ToolbarCommand id="shapeFill" />
-        <ToolbarCommand id="shapeStrokeColor" />
-        <ToolbarCommand id="shapeStrokeWidth" />
-        <ToolbarCommand id="shapeAdjustment" />
-        <ToolbarCommand id="zOrder" />
-      </ToolbarGroup>
+      {visible}
       <PptxPluginToolbar />
     </>
   );
