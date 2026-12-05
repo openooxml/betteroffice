@@ -1,20 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
-    EditFailureCode, EditRefusal, EditRequest, EditValidation, EditingDoc, ParagraphIdentities,
-    ParagraphIdentity, ParagraphRef, Receipt, UndoSession,
-    seed_from_docx_with_generation_and_limits,
+    EditFailureCode, EditOperation, EditRefusal, EditRequest, EditValidation, EditingDoc,
+    ParagraphIdentities, ParagraphIdentity, ParagraphRef, Receipt, SearchScope, TextTarget,
+    UndoSession, seed_from_docx_with_generation_and_limits,
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::serializer::S13ParagraphIds;
+use docx_parse::paragraph::Paragraph;
+use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds};
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    part_path, plain_run_template, story_paragraph_range,
+    collect_paragraphs, part_path, plain_run_template, story_paragraph_range, visit_paragraphs_mut,
 };
 use crate::{Error, Result};
 
@@ -46,16 +48,63 @@ struct Replica {
     undo: UndoSession,
     /// The state vector of the seeded source, which checkpoints are taken against.
     base: Vec<u8>,
+    aliases: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Replica {
+    fn request(&self, request: &EditRequest) -> EditRequest {
+        let mut request = request.clone();
+        request.expect_version = self.doc.version();
+        if self.aliases.is_empty() {
+            return request;
+        }
+        let translate = |story: &str, id: &mut String| {
+            if let Some(key) = self.aliases.get(story).and_then(|keys| keys.get(id.as_str())) {
+                id.clone_from(key);
+            }
+        };
+        for step in &mut request.steps {
+            match &mut step.operation {
+                EditOperation::InsertText { target, .. }
+                | EditOperation::ReplaceText { target, .. }
+                | EditOperation::DeleteText { target }
+                | EditOperation::FormatText { target, .. } => match target {
+                    TextTarget::Paragraph(target)
+                    | TextTarget::Search {
+                        within: SearchScope::Paragraph(target),
+                        ..
+                    } => translate(&target.story, &mut target.para_id),
+                    TextTarget::Range(range) => {
+                        translate(&range.story, &mut range.start.para_id);
+                        translate(&range.story, &mut range.end.para_id);
+                    }
+                    _ => {}
+                },
+                EditOperation::InsertParagraphs { target, .. }
+                | EditOperation::SetParagraphStyle { target, .. }
+                | EditOperation::InsertSectionBreakAfter { target, .. } => {
+                    translate(&target.story, &mut target.para_id);
+                }
+                EditOperation::DeleteParagraphs {
+                    story,
+                    first_para_id,
+                    last_para_id,
+                } => {
+                    translate(story, first_para_id);
+                    translate(story, last_para_id);
+                }
+                _ => {}
+            }
+        }
+        request
+    }
+
     fn run(&self, op: &SessionOp) -> Result<Outcome> {
         #[cfg(test)]
         tests::count_run();
         Ok(match op {
             SessionOp::Batch(request) => {
-                let mut request = request.clone();
-                request.expect_version = self.doc.version();
+                let request = self.request(request);
                 match self.doc.apply_edits(&request, &self.undo)? {
                     Ok(application) if application.applied => Outcome::Applied(application),
                     Ok(application) => Outcome::Unchanged(application),
@@ -111,9 +160,8 @@ impl Document {
             return Ok(Err(refusal));
         }
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let replica = self.replica()?;
-            let mut session_request = request.clone();
-            session_request.expect_version = replica.doc.version();
+            let replica = self.replica(1)?;
+            let session_request = replica.request(request);
             let mut validation = match replica.doc.validate_edits(&session_request)? {
                 Ok(validation) => validation,
                 Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
@@ -145,7 +193,7 @@ impl Document {
             return Ok(Err(refusal));
         }
         let base_version = self.version();
-        match self.commit(|_| Ok(SessionOp::Batch(request.clone())))? {
+        match self.commit(1, |_, _| Ok(SessionOp::Batch(request.clone())))? {
             Outcome::Applied(mut application) => {
                 application.base_version = base_version;
                 application.version = self.version();
@@ -163,16 +211,20 @@ impl Document {
 
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
     pub fn accept_change(&mut self, target: &ChangeTarget) -> Result<Receipt> {
-        self.resolve(|_| Ok(SessionOp::Accept(target.clone())))
+        self.resolve(1, |_, _| Ok(SessionOp::Accept(target.clone())))
     }
 
     /// Rejects the tracked changes `target` names; see [`Document::accept_change`].
     pub fn reject_change(&mut self, target: &ChangeTarget) -> Result<Receipt> {
-        self.resolve(|_| Ok(SessionOp::Reject(target.clone())))
+        self.resolve(1, |_, _| Ok(SessionOp::Reject(target.clone())))
     }
 
-    fn resolve(&mut self, op: impl FnOnce(&EditingDoc) -> Result<SessionOp>) -> Result<Receipt> {
-        match self.commit(op)? {
+    fn resolve(
+        &mut self,
+        client_id: u64,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp>,
+    ) -> Result<Receipt> {
+        match self.commit(client_id, op)? {
             Outcome::Resolved(receipt) => Ok(receipt),
             _ => unreachable!("a resolve returns its receipt"),
         }
@@ -185,6 +237,7 @@ impl Document {
         locator: Locator<'_>,
         label: &str,
         text: &str,
+        client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
         let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
@@ -197,28 +250,29 @@ impl Document {
                     (None, None) => return Err(unsupported()),
                 }
             }
-            (Err(Error::ParagraphNotFound(_)), Locator::Id(key)) => SessionTarget::Key {
-                key: key.to_owned(),
-                plain: self
-                    .paragraphs()
-                    .into_iter()
-                    .filter(|paragraph| plain_run_template(paragraph).is_some())
-                    .filter_map(|paragraph| paragraph.para_id.clone())
-                    .collect(),
-            },
+            (Err(Error::ParagraphNotFound(_)), Locator::Id(key)) => SessionTarget::Key(key),
             (Err(error), _) => return Err(error),
         };
-        self.resolve(|session| {
+        self.resolve(client_id, |document, session| {
             let identity = target
                 .find(&session.paragraph_identities())
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
-            if let SessionTarget::Key { plain, .. } = &target
-                && !identity
+            if matches!(target, SessionTarget::Key(_)) {
+                let para_id = identity
                     .ooxml_para_id
                     .as_ref()
-                    .is_some_and(|para_id| plain.contains(para_id))
-            {
-                return Err(unsupported());
+                    .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
+                let locator = identity
+                    .source
+                    .as_ref()
+                    .map_or(Locator::Id(para_id), |source| {
+                        Locator::Ordinal(source.paragraph_ordinal)
+                    });
+                let paragraph = document.unique_located(locator, label)?;
+                if paragraph.para_id.is_none() {
+                    return Err(Error::ParagraphNotFound(label.to_owned()));
+                }
+                plain_run_template(paragraph).ok_or_else(unsupported)?;
             }
             let ParagraphRef::Session { story, para_id } = identity.paragraph else {
                 return Err(Error::ParagraphNotFound(label.to_owned()));
@@ -234,10 +288,14 @@ impl Document {
 
     /// Runs the op `op` builds on the session of the current state and adopts the result only
     /// when it changed the session and the session save can write it.
-    fn commit(&mut self, op: impl FnOnce(&EditingDoc) -> Result<SessionOp>) -> Result<Outcome> {
+    fn commit(
+        &mut self,
+        client_id: u64,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp>,
+    ) -> Result<Outcome> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let replica = self.replica()?;
-            let op = op(&replica.doc)?;
+            let replica = self.replica(client_id)?;
+            let op = op(self, &replica.doc)?;
             let before = replica.doc.version();
             let outcome = replica.run(&op)?;
             if matches!(outcome, Outcome::Refused(_) | Outcome::Unchanged(_))
@@ -246,25 +304,25 @@ impl Document {
                 return Ok(outcome);
             }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
-            let Some(request) = replica
+            let Some(mut request) = replica
                 .doc
                 .save_docx_request(&SessionSaveOptions::default())
                 .map_err(Error::SessionSave)?
             else {
                 return Ok(outcome);
             };
-            let baseline = self
-                .session_baseline
-                .as_ref()
-                .ok_or(Error::SessionConflict)?;
+            let source = self.session_source_body()?;
             let body_part = body_part(&replica.doc.paragraph_identities());
-            let model = &mut self.model;
-            model.body = keep_source_blocks(
+            let mut body = keep_source_blocks(
                 request.document,
                 request.paragraph_ids.as_ref(),
                 &body_part,
-                &baseline.body,
+                source,
             );
+            self.authored_ids =
+                self.adopt_paragraph_ids(&mut body, &mut request.paragraph_ids, &body_part)?;
+            let model = &mut self.model;
+            model.body = body;
             model.headers = request.header_entries;
             model.footers = request.footer_entries;
             model.footnotes = request.footnotes;
@@ -277,7 +335,6 @@ impl Document {
             }
             self.session_plan = request.paragraph_ids;
             self.session_checkpoint = Some(checkpoint);
-            self.authored_ids.clear();
             self.dirty = Dirty::Session;
             self.generation += 1;
             Ok(outcome)
@@ -287,11 +344,11 @@ impl Document {
     /// The editing session of the current state: the source seeded as a save seeds it, then
     /// continued from the last session edit's checkpoint, or with the logged direct edits
     /// replayed before the first.
-    fn replica(&self) -> Result<Replica> {
+    fn replica(&self, client_id: u64) -> Result<Replica> {
         if self.dirty == Dirty::ModelChanged || self.session_baseline.is_none() {
             return Err(Error::SessionConflict);
         }
-        let doc = EditingDoc::new(1);
+        let doc = EditingDoc::new(client_id);
         seed_from_docx_with_generation_and_limits(
             &doc,
             &self.source,
@@ -311,11 +368,132 @@ impl Document {
                 }
             }
         }
+        let mut aliases = BTreeMap::new();
+        if !self.opened_ids.is_empty() {
+            let ids = self.source_paragraph_ids(self.session_source_body()?);
+            let identities = doc.paragraph_identities();
+            let body = body_part(&identities);
+            for identity in identities.paragraphs {
+                if let (ParagraphRef::Session { story, para_id }, Some(source)) =
+                    (identity.paragraph, identity.source)
+                    && part_path(&source.part_uri) == body
+                    && let Some((fresh, _)) = ids.get(&source.paragraph_ordinal)
+                {
+                    aliases
+                        .entry(story)
+                        .or_insert_with(BTreeMap::new)
+                        .insert(fresh.clone(), para_id);
+                }
+            }
+        }
         Ok(Replica {
             doc,
             undo: UndoSession::new(),
             base,
+            aliases,
         })
+    }
+
+    fn session_source_body(&self) -> Result<&DocumentBody> {
+        self.source_body
+            .as_ref()
+            .or_else(|| self.session_baseline.as_ref().map(|baseline| &baseline.body))
+            .ok_or(Error::SessionConflict)
+    }
+
+    fn source_paragraph_ids(&self, body: &DocumentBody) -> BTreeMap<u32, &(String, String)> {
+        if self.opened_ids.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut paragraphs = Vec::new();
+        collect_paragraphs(&body.content, &mut paragraphs);
+        self.opened_ids
+            .iter()
+            .filter_map(|(&index, ids)| Some((paragraphs.get(index)?.source_ordinal?, ids)))
+            .collect()
+    }
+
+    fn adopt_paragraph_ids(
+        &self,
+        body: &mut DocumentBody,
+        plan: &mut Option<S13ParagraphIds>,
+        body_part: &str,
+    ) -> Result<BTreeMap<usize, (String, String)>> {
+        if self.opened_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids = self.source_paragraph_ids(self.session_source_body()?);
+        let plan = plan.as_mut().ok_or(Error::SessionConflict)?;
+        let spliced = plan.spliced_parts.iter().find(|part| part.part == body_part);
+        let written: BTreeSet<_> = spliced
+            .into_iter()
+            .flat_map(|part| part.changed.iter().copied())
+            .collect();
+        let unpublished: BTreeSet<_> = self.authored_ids.values().map(|(fresh, _)| fresh).collect();
+        let fresh_ids: BTreeSet<_> = ids.values().map(|(fresh, _)| fresh).collect();
+        let mut authored_ids = BTreeMap::new();
+        let mut published = BTreeMap::new();
+        let mut index = 0;
+        let mut collision = false;
+        let set_id = |paragraph: &mut Arc<Paragraph>, fresh: &String| {
+            if paragraph.para_id.as_ref() != Some(fresh) {
+                let paragraph = Arc::make_mut(paragraph);
+                paragraph.para_id = Some(fresh.clone());
+                paragraph.repeated_para_id = None;
+            }
+        };
+        visit_paragraphs_mut(&mut body.content, &mut |paragraph| {
+            if let Some(ordinal) = paragraph.source_ordinal
+                && let Some((fresh, authored)) = ids.get(&ordinal).copied()
+            {
+                set_id(paragraph, fresh);
+                if written.contains(&ordinal) || !unpublished.contains(fresh) {
+                    published.insert(ordinal, fresh.clone());
+                } else {
+                    authored_ids.insert(index, (fresh.clone(), authored.clone()));
+                }
+            } else if paragraph.para_id.as_ref().is_some_and(|id| fresh_ids.contains(id)) {
+                collision = true;
+            }
+            index += 1;
+        });
+        if collision {
+            return Err(Error::SessionConflict);
+        }
+        for section in body.sections.iter_mut().flatten() {
+            visit_paragraphs_mut(&mut section.content, &mut |paragraph| {
+                if let Some(ordinal) = paragraph.source_ordinal
+                    && let Some((fresh, _)) = ids.get(&ordinal).copied()
+                {
+                    set_id(paragraph, fresh);
+                }
+            });
+        }
+        if !published.is_empty() {
+            if let Some(part) = plan
+                .patched_parts
+                .iter_mut()
+                .find(|part| part.part == body_part)
+            {
+                part.para_ids
+                    .retain(|(ordinal, _)| !published.contains_key(ordinal));
+                part.para_ids.extend(published);
+                part.para_ids.sort_by_key(|(ordinal, _)| *ordinal);
+            } else if spliced.is_some() {
+                plan.assignments
+                    .retain(|id| id.part != body_part || !published.contains_key(&id.ordinal));
+                plan.assignments.extend(
+                    published.into_iter().map(|(ordinal, para_id)| S13ParagraphId {
+                        part: body_part.to_owned(),
+                        ordinal,
+                        para_id,
+                    }),
+                );
+            } else {
+                return Err(Error::SessionConflict);
+            }
+        }
+        Ok(authored_ids)
     }
 
     fn stale(&self, request: &EditRequest) -> Option<EditRefusal> {
@@ -384,7 +562,18 @@ fn keep_source_blocks(
                     .and_then(|ordinal| paragraphs.get(&ordinal).copied()),
                 _ => {
                     *next += 1;
-                    others.get(*next - 1).copied().filter(|_| aligned)
+                    others.get(*next - 1).copied().filter(|_| {
+                        if !aligned {
+                            return false;
+                        }
+                        let mut nested = Vec::new();
+                        collect_paragraphs(std::slice::from_ref(block), &mut nested);
+                        !nested.iter().any(|paragraph| {
+                            paragraph
+                                .source_ordinal
+                                .is_some_and(|ordinal| written.contains(&ordinal))
+                        })
+                    })
                 }
             };
             if let Some(kept) = kept {
@@ -408,19 +597,15 @@ fn keep_source_blocks(
 }
 
 /// How the session finds a body paragraph.
-enum SessionTarget {
+enum SessionTarget<'a> {
     /// The `w:p` occurrence in the source body part.
     Ordinal(u32),
     /// The Word paragraph ID it saves with.
     ParaId(String),
-    /// Its session key, and the Word paragraph IDs of the plain body paragraphs.
-    Key {
-        key: String,
-        plain: BTreeSet<String>,
-    },
+    Key(&'a str),
 }
 
-impl SessionTarget {
+impl SessionTarget<'_> {
     /// The one body-part paragraph this target names.
     fn find(&self, identities: &ParagraphIdentities) -> Option<ParagraphIdentity> {
         let body_part = body_part(identities);
@@ -440,8 +625,8 @@ impl SessionTarget {
                     (Self::ParaId(para_id), ParagraphRef::Session { .. }) => {
                         identity.ooxml_para_id.as_ref() == Some(para_id)
                     }
-                    (Self::Key { key, .. }, ParagraphRef::Session { para_id, .. }) => {
-                        para_id == key
+                    (Self::Key(key), ParagraphRef::Session { para_id, .. }) => {
+                        para_id == *key
                     }
                     (_, ParagraphRef::Source(_)) => false,
                 }
@@ -612,19 +797,19 @@ mod tests {
         document
             .replace_paragraph_text("1A000002", "Bravo direct")
             .unwrap();
-        let live = document.replica().unwrap();
+        let live = document.replica(1).unwrap();
         let mut outcomes = vec![];
         for index in 0..224 {
             let op = step(index, &outcomes);
             let expected = live.run(&op).unwrap();
             RUNS.with(|runs| runs.set(0));
-            let actual = document.commit(|_| Ok(op)).unwrap();
+            let actual = document.commit(1, |_, _| Ok(op)).unwrap();
             assert_eq!(RUNS.with(Cell::get), 1, "step {index}");
             assert_eq!(reported(&actual), reported(&expected), "step {index}");
             outcomes.push(actual);
         }
 
-        let restored = document.replica().unwrap();
+        let restored = document.replica(1).unwrap();
         assert_eq!(
             restored.doc.encode_state_vector_v1(),
             live.doc.encode_state_vector_v1()

@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use docx_parse::document::{DocumentBody, Section};
-use docx_parse::inline::{InlineNode, RunContent};
+use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph_patch::UnitV1;
 use docx_parse::s9::{S9DocumentBodyWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
@@ -236,7 +238,7 @@ impl EditingDoc {
     ) -> Result<SessionSave, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
-        let Some(request) = self.save_docx_request(options)? else {
+        let Some(request) = self.save_docx_request_inner(options, false)? else {
             return Ok(SessionSave {
                 bytes: source.to_vec(),
                 report: SessionSaveReport::default(),
@@ -266,6 +268,14 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
+        self.save_docx_request_inner(options, true)
+    }
+
+    fn save_docx_request_inner(
+        &self,
+        options: &SessionSaveOptions,
+        retain_plain_text_edits: bool,
+    ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
         if self.unchanged_since_seeded()
@@ -278,10 +288,10 @@ impl EditingDoc {
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document(&ProjectionInput::default())?;
+        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let mut output = self.project_document(&ProjectionInput::default())?;
         let keys = self.body_keys()?;
-        refuse_deferrals(&output, &keys, &written)?;
+        let retained_section = refuse_deferrals(&output, &keys, &written)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
@@ -295,13 +305,14 @@ impl EditingDoc {
         {
             return Err(Unsupported::NestedParagraph.into());
         }
-        let top_level = |key: &String| keys.iter().any(|body| body == key);
-        if !written.changed.iter().all(top_level)
-            || (!written.removed.is_empty()
-                && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY)))
+        if !written.removed.is_empty()
+            && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY))
         {
             return Err(Unsupported::NestedParagraph.into());
         }
+        let nested = self.retained_paragraph_text(&identities, &keys, &written, &body_part)?;
+        let check_retained_write = retained_section || !nested.is_empty();
+        retain_nested_text(&mut output.document.package.document.content, nested)?;
         let synthetic = synthetic_keys(&identities);
         let ordinals: BTreeMap<String, u32> = plan
             .spliced_parts
@@ -331,7 +342,55 @@ impl EditingDoc {
         )?;
         assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
+        if check_retained_write {
+            let parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            let (_, report) =
+                write_docx_s13_parts_with_report(request.clone(), &parts, Some(&source))
+                    .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+            if report.structure_dropped.iter().any(|part| part.part == body_part) {
+                return Err(Unsupported::WholePart { part: body_part }.into());
+            }
+        }
         Ok(Some(request))
+    }
+
+    fn retained_paragraph_text(
+        &self,
+        identities: &ParagraphIdentities,
+        keys: &[String],
+        written: &WrittenParagraphs,
+        body_part: &str,
+    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
+        let mut nested = BTreeMap::new();
+        for key in written.changed.iter().filter(|key| !keys.contains(key)) {
+            let ordinal = *written.plain_text.get(key).ok_or(Unsupported::NestedParagraph)?;
+            let story = identities
+                .paragraphs
+                .iter()
+                .find_map(|identity| {
+                    let source = identity.source.as_ref()?;
+                    let ParagraphRef::Session { story, para_id } = &identity.paragraph else {
+                        return None;
+                    };
+                    (para_id == key
+                        && source.paragraph_ordinal == ordinal
+                        && source.part_uri.trim_start_matches('/') == body_part)
+                        .then_some(story)
+                })
+                .ok_or(Unsupported::NestedParagraph)?;
+            let paragraphs = self
+                .paragraphs(story)
+                .map_err(|error| ProjectionError::StoryRead {
+                    story_id: story.clone(),
+                    error,
+                })?;
+            let paragraph = paragraphs
+                .into_iter()
+                .find(|paragraph| &paragraph.para_id == key)
+                .ok_or(Unsupported::NestedParagraph)?;
+            nested.insert(ordinal, paragraph.text);
+        }
+        Ok(nested)
     }
 
     fn refuse_session_state(&self) -> Result<(), Unsupported> {
@@ -379,6 +438,7 @@ struct WrittenParagraphs {
     spliced: bool,
     seeded: BTreeSet<String>,
     changed: BTreeSet<String>,
+    plain_text: BTreeMap<String, u32>,
     inserted: usize,
     removed: BTreeSet<u32>,
 }
@@ -392,6 +452,7 @@ impl WrittenParagraphs {
 fn written_body_paragraphs(
     plan: &ParagraphSavePlan,
     body_part: &str,
+    retain_plain_text_edits: bool,
 ) -> Result<WrittenParagraphs, Unsupported> {
     if let Some(part) = plan.whole_parts.first() {
         return Err(if part.part == body_part {
@@ -442,6 +503,27 @@ fn written_body_paragraphs(
             return Err(Unsupported::NestedParagraph);
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        if retain_plain_text_edits {
+            for patch in &part.paragraph_patches {
+                let attrs = patch.seed.units.first().and_then(|unit| match unit {
+                    UnitV1::Text { attrs, .. } => Some(attrs),
+                    UnitV1::Atom { .. } => None,
+                });
+                if patch.run_edits.is_empty()
+                    && patch.para_deltas.is_empty()
+                    && !patch.text_edits.is_empty()
+                    && (patch.seed.units.len() <= 1)
+                    && (patch.seed.units.is_empty() || attrs.is_some())
+                    && patch.text_edits.iter().flat_map(|edit| &edit.insert).all(|text| {
+                        attrs.map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
+                    })
+                {
+                    written
+                        .plain_text
+                        .insert(patch.session_key.clone(), patch.ordinal);
+                }
+            }
+        }
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone());
             if changed.contains(ordinal) {
@@ -463,7 +545,8 @@ fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
     written: &WrittenParagraphs,
-) -> Result<(), Unsupported> {
+) -> Result<bool, Unsupported> {
+    let mut retained_section = false;
     for deferral in &output.deferred {
         if deferral.story_id != BODY_STORY {
             continue;
@@ -485,6 +568,10 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
+                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
+                        retained_section = true;
+                        continue;
+                    }
                     return Err(if deferral.kind == "sectionRanges" {
                         Unsupported::Sections
                     } else {
@@ -498,7 +585,7 @@ fn refuse_deferrals(
             }
         }
     }
-    Ok(())
+    Ok(retained_section)
 }
 
 fn refuse_spanning_fields(
@@ -575,6 +662,75 @@ fn synthetic_keys(identities: &ParagraphIdentities) -> BTreeSet<String> {
             _ => None,
         })
         .collect()
+}
+
+fn retain_nested_text(
+    blocks: &mut [BlockContent],
+    mut text: BTreeMap<u32, String>,
+) -> Result<(), Unsupported> {
+    fn apply(
+        blocks: &mut [BlockContent],
+        text: &mut BTreeMap<u32, String>,
+    ) -> Result<(), Unsupported> {
+        for block in blocks {
+            if text.is_empty() {
+                break;
+            }
+            match block {
+                BlockContent::Paragraph(paragraph) => {
+                    let Some(text) = paragraph
+                        .source_ordinal
+                        .and_then(|ordinal| text.remove(&ordinal))
+                    else {
+                        continue;
+                    };
+                    let paragraph = Arc::make_mut(paragraph);
+                    let mut run = match paragraph.content.as_slice() {
+                        [] => Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: Vec::new(),
+                            direction_scopes: Vec::new(),
+                        },
+                        [ParagraphContent::Inline(InlineNode::Run(run))]
+                            if run.content.iter().all(|content| {
+                                matches!(content, RunContent::Text { .. })
+                            }) =>
+                        {
+                            run.clone()
+                        }
+                        _ => return Err(Unsupported::NestedParagraph),
+                    };
+                    paragraph.content.clear();
+                    if !text.is_empty() {
+                        run.content = vec![RunContent::Text {
+                            preserve_space: (text.trim() != text).then_some(true),
+                            text,
+                        }];
+                        paragraph
+                            .content
+                            .push(ParagraphContent::Inline(InlineNode::Run(run)));
+                    }
+                }
+                BlockContent::Table(table) => {
+                    for row in &mut Arc::make_mut(table).rows {
+                        for cell in &mut row.cells {
+                            apply(&mut cell.content, text)?;
+                        }
+                    }
+                }
+                BlockContent::BlockSdt(sdt) => apply(&mut Arc::make_mut(sdt).content, text)?,
+                BlockContent::RawXml(_) => {}
+            }
+        }
+        Ok(())
+    }
+    apply(blocks, &mut text)?;
+    if !text.is_empty() {
+        return Err(Unsupported::NestedParagraph);
+    }
+    Ok(())
 }
 
 fn only_breaks(paragraph: &Paragraph) -> bool {

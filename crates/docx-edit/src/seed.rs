@@ -8460,12 +8460,10 @@ pub fn seed_from_docx_with_generation(
     bytes: &[u8],
     generation: &str,
 ) -> Result<(), String> {
-    seed_from_docx_with_generation_and_limits(
-        document,
-        bytes,
-        generation,
-        &docx_parse::ParseLimits::default(),
-    )
+    let fresh_seed = document.holds_nothing();
+    seed_stories(document, bytes)?;
+    begin_seeded_opening(document, Some(generation), fresh_seed);
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -8476,6 +8474,26 @@ pub fn seed_from_docx_with_generation_and_limits(
     limits: &docx_parse::ParseLimits,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
+    if fresh_seed && document.client_id() != 1 {
+        let base = EditingDoc::new(1);
+        seed_stories_with_limits(&base, bytes, limits)?;
+        begin_seeded_opening(&base, Some(generation), true);
+        let source = base.source.lock().unwrap().take().expect("DOCX source");
+        let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
+        let mut metadata = Arc::try_unwrap(metadata)
+            .map_err(|_| "seeded DOCX metadata is still shared".to_owned())?;
+        document
+            .apply_verbatim_v1(&base.encode_state_as_update_v1())
+            .map_err(|error| error.to_string())?;
+        metadata.watch_comments(document);
+        document.retain_source(source);
+        *document.media.lock().unwrap() = base.media.lock().unwrap().take();
+        document.set_media_sources(base.media_sources());
+        document.package_depth.set(base.package_depth.get());
+        document.install_source(metadata, 0);
+        document.mark_seeded();
+        return Ok(());
+    }
     seed_stories_with_limits(document, bytes, limits)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())

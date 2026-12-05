@@ -75,6 +75,7 @@ pub struct Document {
     opened_ids: BTreeMap<usize, (String, String)>,
     /// What a save writes when the model holds only the session edits; `None` once it cannot.
     session_baseline: Option<SavedFields>,
+    source_body: Option<DocumentBody>,
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
     session_checkpoint: Option<SessionCheckpoint>,
@@ -113,7 +114,10 @@ impl std::ops::DerefMut for ModelSlot {
 impl Drop for Document {
     fn drop(&mut self) {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || drop((model, baseline)));
+        let source_body = self.source_body.take();
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            drop((model, baseline, source_body))
+        });
     }
 }
 
@@ -178,6 +182,7 @@ impl Document {
                 source: bytes.to_vec(),
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
+                source_body: None,
                 session_edits: Vec::new(),
                 session_checkpoint: None,
                 session_plan: None,
@@ -384,12 +389,12 @@ impl Document {
                         return Err(Error::SuggestingEditUnsupported);
                     }
                     if session && !text_box {
-                        return self.replace_in_session(locator, label, text, context);
+                        return self.replace_in_session(locator, label, text, client_id, context);
                     }
                     return self.replace_text_box_paragraph(id, text, client_id, context);
                 }
                 (Ok(_), _) if session => {
-                    return self.replace_in_session(locator, label, text, context);
+                    return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(_), _) => {}
@@ -407,19 +412,19 @@ impl Document {
             self.generation += 1;
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
-            let mirrored =
-                match (&mut self.session_baseline, replacement.source_ordinal) {
-                    (Some(baseline), Some(ordinal)) => baseline
-                        .replace_text(locator, &edited)
-                        .then(|| SessionEdit {
-                            para_id: edited_id,
-                            ordinal,
-                            text: text.to_owned(),
-                            expected: edited,
-                            context: context.clone(),
-                        }),
-                    _ => None,
-                };
+            let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
+                (Some(baseline), Some(ordinal)) => {
+                    self.source_body.get_or_insert_with(|| baseline.body.clone());
+                    baseline.replace_text(locator, &edited).then(|| SessionEdit {
+                        para_id: edited_id,
+                        ordinal,
+                        text: text.to_owned(),
+                        expected: edited,
+                        context: context.clone(),
+                    })
+                }
+                _ => None,
+            };
             match mirrored {
                 Some(edit) => self.session_edits.push(edit),
                 None => self.session_baseline = None,

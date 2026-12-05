@@ -92,6 +92,10 @@ fn mf01_batch_revert_survives_a_model_save() {
     document.replace_paragraph_text("1A000001", "X").unwrap();
     let batch = request(&document, "replaceText", "1A000001", "Alpha");
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(
+        get_paragraph_text(document.paragraph("1A000001").unwrap()),
+        "Alpha"
+    );
     let reopened = Document::open(&document.save().unwrap()).unwrap();
     assert_eq!(
         get_paragraph_text(reopened.paragraph("1A000001").unwrap()),
@@ -165,6 +169,11 @@ fn mf03_session_edits_preserve_fresh_ids_for_duplicate_source_ids() {
             && matches!(&result, Ok(Ok(application)) if application.applied),
         "unique IDs after suggestion: {unique_after_suggestion}, fresh-ID batch: {result:?}",
     );
+    for edited in [&suggesting, &batching] {
+        let reopened = Document::open(&edited.save().unwrap()).unwrap();
+        assert!(reopened.paragraph(&fresh_id).is_some());
+        assert!(reopened.paragraph("1A2B3C4D").is_some());
+    }
 }
 
 #[test]
@@ -308,6 +317,7 @@ fn mf09_starting_a_session_preserves_supported_direct_replacements() {
         assert!(result.is_ok(), "{id}: {result:?}");
         let reopened = Document::open(&session.save().unwrap()).unwrap();
         assert_eq!(get_paragraph_text(reopened.paragraph(id).unwrap()), "Updated");
+        assert_eq!(get_paragraph_text(session.paragraph(id).unwrap()), "Updated");
     }
 
     let source = package(&format!("<w:p><w:r><w:t>No ID</w:t></w:r></w:p>{PRIMARY}"));
@@ -340,6 +350,9 @@ fn mf10_suggesting_replacement_uses_the_requested_client_id() {
         let expected = client_id.to_string();
         let author = receipt.revision_ids[0].split_once(':').map(|(client, _)| client);
         assert_eq!(author, Some(expected.as_str()));
+        document
+            .accept_change(&ChangeTarget::Revision(receipt.revision_ids[0].clone()))
+            .unwrap();
     }
 }
 

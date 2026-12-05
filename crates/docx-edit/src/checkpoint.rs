@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use yrs::updates::decoder::Decode;
 use yrs::{ReadTxn, StateVector, Transact};
 
@@ -10,9 +13,10 @@ use crate::{EditError, EditResult, EditingDoc, deterministic};
 /// left, to continue on another replica that holds that base. Owned, so `Send + Sync`.
 pub struct SessionCheckpoint {
     client_id: u64,
-    base: Vec<u8>,
+    source_session: Option<(String, String)>,
+    base: StateVector,
     update: Vec<u8>,
-    ids: SessionIds,
+    ids: BTreeMap<u64, Arc<SessionIds>>,
     seen: Option<SeenIds>,
     provenance: Provenance,
 }
@@ -34,33 +38,45 @@ impl EditingDoc {
         };
         let ids = SessionIds::new(self.client_id);
         ids.adopt(&self.ids);
+        let mut clients = self.checkpoint_ids.lock().unwrap().clone();
+        clients.insert(self.client_id, Arc::new(ids));
         Ok(SessionCheckpoint {
             client_id: self.client_id,
-            base: base.to_vec(),
+            source_session: self.checkpoint_source_session(),
+            base: vector,
             update,
-            ids,
+            ids: clients,
             seen: self.seen_ids(),
             provenance: self.provenance_checkpoint(),
         })
     }
 
-    /// Continues from `checkpoint` on this replica, which must hold exactly its base state under
-    /// the same client id and source.
+    /// Continues from `checkpoint` on a replica holding its base state.
     #[doc(hidden)]
     pub fn restore_checkpoint(&self, checkpoint: &SessionCheckpoint) -> EditResult<()> {
-        if checkpoint.client_id != self.client_id
-            || self.encode_state_vector_v1() != checkpoint.base
+        if (checkpoint.client_id != self.client_id
+            && (checkpoint.source_session.is_none()
+                || checkpoint.source_session != self.checkpoint_source_session()))
+            || self.yrs_doc().transact().state_vector() != checkpoint.base
         {
             return Err(EditError::InvalidUpdate(
                 "the replica does not hold the checkpoint's base state".to_owned(),
             ));
         }
         self.apply_verbatim_v1(&checkpoint.update)?;
-        self.ids.adopt(&checkpoint.ids);
+        if let Some(ids) = checkpoint.ids.get(&self.client_id) {
+            self.ids.adopt(ids);
+        }
+        *self.checkpoint_ids.lock().unwrap() = checkpoint.ids.clone();
         if let Some(seen) = &checkpoint.seen {
             self.reserve_seen(seen);
         }
         self.restore_provenance(checkpoint.provenance.clone());
         Ok(())
+    }
+
+    fn checkpoint_source_session(&self) -> Option<(String, String)> {
+        let source = self.source_index()?;
+        Some((source.package_digest().to_owned(), self.session_id()))
     }
 }
