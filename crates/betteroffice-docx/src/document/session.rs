@@ -156,8 +156,8 @@ struct ModelIds(BTreeMap<String, BTreeMap<String, Option<String>>>);
 
 impl ModelIds {
     fn translate(&self, story: &str, id: &mut String) -> Result<()> {
-        if let Some(model_id) = self.0.get(story).and_then(|ids| ids.get(id.as_str())) {
-            id.clone_from(model_id.as_ref().ok_or(Error::SessionConflict)?);
+        if let Some(Some(model_id)) = self.0.get(story).and_then(|ids| ids.get(id.as_str())) {
+            id.clone_from(model_id);
         }
         Ok(())
     }

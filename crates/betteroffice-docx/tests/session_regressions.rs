@@ -569,19 +569,24 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     assert_eq!(same.paragraphs("body").unwrap()[0].text, "A!");
 }
 
+fn locked_block_control(lock: &str) -> Document {
+    let control = format!(
+        concat!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="20"/><w:lock w:val="{}"/><w:text/>"#,
+            r#"</w:sdtPr><w:sdtContent><w:p w14:paraId="1A000041">"#,
+            "<w:r><w:t>Control</w:t></w:r></w:p></w:sdtContent></w:sdt>",
+        ),
+        lock,
+    );
+    let mut document = Document::open(&package(&format!("{PRIMARY}{control}"))).unwrap();
+    append(&mut document);
+    document
+}
+
 #[test]
 fn r2_locked_block_control_refuses_retained_text_edits() {
-    for lock in ["contentLocked", "sdtLocked", "sdtContentLocked"] {
-        let control = format!(
-            concat!(
-                r#"<w:sdt><w:sdtPr><w:id w:val="20"/><w:lock w:val="{}"/><w:text/>"#,
-                r#"</w:sdtPr><w:sdtContent><w:p w14:paraId="1A000041">"#,
-                "<w:r><w:t>Control</w:t></w:r></w:p></w:sdtContent></w:sdt>",
-            ),
-            lock,
-        );
-        let mut document = Document::open(&package(&format!("{PRIMARY}{control}"))).unwrap();
-        append(&mut document);
+    for lock in ["contentLocked", "sdtContentLocked"] {
+        let mut document = locked_block_control(lock);
         let version = document.version();
         let saved = document.save().unwrap();
         let result = document.replace_paragraph_text("1A000041", "Updated");
@@ -591,6 +596,25 @@ fn r2_locked_block_control_refuses_retained_text_edits() {
         );
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), saved);
+    }
+}
+
+#[test]
+fn r3_sdt_locked_allows_retained_text_edits() {
+    let mut document = locked_block_control("sdtLocked");
+    document
+        .replace_paragraph_text("1A000041", "Updated")
+        .unwrap();
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    for document in [&document, &reopened] {
+        let BlockContent::BlockSdt(control) = &document.body().content[1] else {
+            panic!("expected a block content control");
+        };
+        assert_eq!(control.properties.lock.as_deref(), Some("sdtLocked"));
+        assert_eq!(
+            get_paragraph_text(document.paragraph("1A000041").unwrap()),
+            "Updated"
+        );
     }
 }
 
@@ -674,6 +698,30 @@ fn r2_retained_cell_text_projects_tabs_as_run_content() {
 }
 
 #[test]
+fn r3_retained_cell_text_uses_xml_whitespace() {
+    let source = table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>");
+    let mut document = Document::open(&source).unwrap();
+    append(&mut document);
+    let text = "\u{a0}XYZ\u{a0}";
+    document.replace_paragraph_text("1A000040", text).unwrap();
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let adopted = document.paragraph("1A000040").unwrap();
+    let saved = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(adopted.content, saved.content);
+    assert_eq!(get_paragraph_text(adopted), text);
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = adopted.content.as_slice() else {
+        panic!("expected a single run");
+    };
+    assert!(matches!(
+        run.content.as_slice(),
+        [RunContent::Text {
+            preserve_space: None,
+            ..
+        }]
+    ));
+}
+
+#[test]
 fn r2_batch_budget_counts_both_typed_text_and_runs() {
     let source = package(PRIMARY);
     let mut document = Document::open(&source).unwrap();
@@ -743,6 +791,39 @@ fn r2_delete_only_checkpoint_preserves_the_base() {
         .unwrap();
     restored.restore_checkpoint(&checkpoint).unwrap();
     assert_eq!(restored.paragraphs("body").unwrap()[0].text, "Alph");
+}
+
+#[test]
+fn r3_batch_reports_idless_paragraph_key() {
+    let source = package("<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>");
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(document.paragraphs()[0].para_id, None);
+    let version = document.version();
+    let batch = json!({
+        "expectVersion": version.as_str(),
+        "steps": [{
+            "op": "replaceText",
+            "target": {
+                "kind": "search", "text": "Alpha", "view": "accepted",
+                "within": { "kind": "story", "story": "body" },
+            },
+            "text": "Alpha",
+        }],
+    });
+    let batch = EditRequest::from_json(&batch.to_string()).unwrap().unwrap();
+    let validation = document.validate_edits(&batch).unwrap().unwrap();
+    assert!(!validation.would_apply);
+    let EditTarget::Range(preview) = &validation.previews[0].target else {
+        panic!("expected a range preview: {validation:?}");
+    };
+    let application = document.apply_edits(&batch).unwrap().unwrap();
+    assert!(!application.applied);
+    assert_eq!(application.version, version);
+    let receipt = application.receipts[0].range.as_ref().unwrap();
+    assert_eq!(preview, receipt);
+    assert_eq!(receipt.start.para_id, "body:p0");
+    assert_eq!(receipt.end.para_id, "body:p0");
+    assert_eq!(document.save().unwrap(), source);
 }
 
 #[test]

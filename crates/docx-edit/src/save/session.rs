@@ -747,7 +747,7 @@ fn retain_nested_text(
                 BlockContent::BlockSdt(sdt)
                     if !matches!(
                         sdt.properties.lock.as_deref(),
-                        Some("contentLocked" | "sdtLocked" | "sdtContentLocked")
+                        Some("contentLocked" | "sdtContentLocked")
                     ) =>
                 {
                     apply(&mut Arc::make_mut(sdt).content, text)?;
@@ -767,8 +767,12 @@ fn retain_nested_text(
 fn retained_run_content(text: &str) -> Result<Vec<RunContent>, Unsupported> {
     let mut content = Vec::new();
     let mut start = 0;
+    let xml_space = |ch: char| matches!(ch, ' ' | '\t' | '\n' | '\r');
     let plain = |text: &str| RunContent::Text {
-        preserve_space: (text.trim() != text || text.contains("  ")).then_some(true),
+        preserve_space: (text.starts_with(xml_space)
+            || text.ends_with(xml_space)
+            || text.contains("  "))
+        .then_some(true),
         text: text.to_owned(),
     };
     for (index, ch) in text.char_indices() {
