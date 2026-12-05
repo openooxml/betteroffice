@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::save::session::{RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
+use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
@@ -742,4 +744,281 @@ fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
         refusal(&session),
         Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
     ));
+}
+
+const SELECTIVE_BODY: &str = concat!(
+    r#"<w:p w14:paraId="1A000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#,
+    r#"<w:p w14:paraId="1A000002"><w:r><w:t>Beta</w:t></w:r></w:p>"#,
+);
+
+fn select_beta(source: &[u8]) -> S13SourceParagraphs {
+    S13SourceParagraphs {
+        part_sha256: format!("{:x}", Sha256::digest(document_xml(source).as_bytes())),
+        paragraphs: vec![S13SourceParagraph {
+            path: vec![0, 1],
+            block: 1,
+        }],
+    }
+}
+
+fn selective_save(source: &[u8]) -> SessionSaveOptions {
+    SessionSaveOptions {
+        source_paragraphs: Some(select_beta(source)),
+        ..SessionSaveOptions::default()
+    }
+}
+
+fn edit_beta(session: &EditSessionCore) {
+    let beta = key(session, "body", "Beta");
+    session
+        .replace_range("body", &beta, 0, &beta, 4, "Beta revised", None, None)
+        .unwrap();
+}
+
+fn suggest_in_beta(session: &EditSessionCore) -> String {
+    let beta = key(session, "body", "Beta");
+    let (author, date) = suggesting();
+    let receipt = session
+        .insert_text("body", &beta, 4, " revised", author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    receipt["revisionId"].as_str().unwrap().to_owned()
+}
+
+fn revision_mapping(revision: &str, insertion: u32) -> BTreeMap<String, RevisionNumbers> {
+    BTreeMap::from([(
+        revision.to_owned(),
+        RevisionNumbers {
+            insertion: Some(insertion),
+            deletion: None,
+        },
+    )])
+}
+
+#[test]
+fn repro_selective_save_after_split() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    session
+        .split_paragraph("body", &alpha, 2, None, None)
+        .unwrap();
+    edit_beta(&session);
+
+    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
+        let xml = document_xml(&saved.bytes);
+        let (_, beta) = xml.split_once(r#"<w:p w14:paraId="1A000002""#).unwrap();
+        let (beta, _) = beta.split_once("</w:p>").unwrap();
+        assert!(beta.contains(">Beta revised</w:t>"), "{xml}");
+    }
+}
+
+#[test]
+fn repro_revision_mapping_is_per_save() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let revision = suggest_in_beta(&session);
+    let mapped = |insertion| SessionSaveOptions {
+        revision_ids: revision_mapping(&revision, insertion),
+        ..SessionSaveOptions::default()
+    };
+    let first = session.save_docx(&mapped(101)).unwrap();
+    let second = session.save_docx(&mapped(202)).unwrap();
+    let default = save(&session);
+
+    let session = open(&source);
+    let revision = suggest_in_beta(&session);
+    let selective = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: revision_mapping(&revision, 101),
+            ..selective_save(&source)
+        })
+        .unwrap();
+    let plain = save(&session);
+
+    assert_eq!(
+        [first, second, default, selective, plain].map(|saved| revision_ids(&saved.bytes)),
+        [101, 202, 1, 101, 1].map(|id| vec![("<w:ins ", id)])
+    );
+}
+
+#[test]
+fn repro_mapped_revision_id_collision() {
+    let source = package(&format!("{SELECTIVE_BODY}{TRACKED}"));
+    let session = open(&source);
+    let revision = suggest_in_beta(&session);
+    let options = SessionSaveOptions {
+        revision_ids: revision_mapping(&revision, 11),
+        ..SessionSaveOptions::default()
+    };
+
+    if let Ok(saved) = session.save_docx(&options) {
+        let ids = revision_ids(&saved.bytes);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(ids.contains(&("<w:ins ", 11)), "{ids:?}");
+        assert!(ids.contains(&("<w:del ", 12)), "{ids:?}");
+        assert_eq!(ids.iter().filter(|(_, id)| *id == 11).count(), 1, "{ids:?}");
+    }
+}
+
+#[test]
+fn repro_selective_save_with_unsourced_blocks() {
+    let source = package(SELECTIVE_BODY);
+    let table = open(&source);
+    let beta = key(&table, "body", "Beta");
+    table
+        .insert_table("body", &beta, 0, 1, 1, None, None)
+        .unwrap();
+    edit_beta(&table);
+
+    let control = open(&source);
+    control
+        .create_story("body:sdt0", "Control text", "Normal", "left")
+        .unwrap();
+    control
+        .apply_raw_ops(
+            "body",
+            r#"[{"op":"insertEmbed","index":6,"kind":"blockSdt","payload":{"story":"body:sdt0"}}]"#,
+        )
+        .unwrap();
+    edit_beta(&control);
+
+    let options = selective_save(&source);
+    let outcomes = [
+        ("<w:tbl", table.save_docx(&options)),
+        ("<w:sdt", control.save_docx(&options)),
+    ];
+    for (tag, outcome) in outcomes {
+        if let Ok(saved) = outcome {
+            let xml = document_xml(&saved.bytes);
+            assert!(
+                xml.find(tag)
+                    .zip(xml.find(">Beta revised</w:t>"))
+                    .is_some_and(|(block, beta)| block < beta),
+                "{tag} missing before Beta: {xml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn repro_selective_save_with_section_margins() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    assert!(
+        session
+            .set_section_margins("final", r#"{"marginLeft":2880}"#)
+            .unwrap()
+    );
+    edit_beta(&session);
+
+    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+    }
+}
+
+#[test]
+fn repro_selective_save_with_package_metadata() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    assert!(
+        session
+            .set_part_metadata(
+                r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#,
+                "[]",
+            )
+            .unwrap()
+    );
+    edit_beta(&session);
+
+    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+    }
+}
+
+#[test]
+fn repro_selective_save_with_created_list() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let attrs = session
+        .ensure_list_definition("body", &alpha, "bullet")
+        .unwrap();
+    let attrs: BTreeMap<String, Value> = serde_json::from_str(&attrs).unwrap();
+    for (name, value) in attrs {
+        session
+            .set_paragraph_attr(&alpha, &name, &value.to_string())
+            .unwrap();
+    }
+    assert_ne!(session.list_definition_keys_in_use_json(), "[]");
+    edit_beta(&session);
+
+    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
+        let xml = document_xml(&saved.bytes);
+        let alpha = docx_parse::element_span(&xml, &[0, 0]).unwrap();
+        assert!(xml[alpha].contains("<w:numPr>"), "{xml}");
+        assert!(parts(&saved.bytes).contains_key("word/numbering.xml"));
+    }
+}
+
+#[test]
+fn repro_selective_save_with_header_comment() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let header = session
+        .story_ids()
+        .into_iter()
+        .find(|id| id.starts_with("hf:"))
+        .unwrap();
+    let paragraph = key(&session, &header, "Header");
+    let range = serde_json::json!([{
+        "story": header,
+        "startPara": paragraph,
+        "startOffset": 0,
+        "endPara": paragraph,
+        "endOffset": 6,
+    }]);
+    session
+        .add_comment(&range.to_string(), REVIEWER, DATE, r#""Header note""#)
+        .unwrap();
+    edit_beta(&session);
+
+    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
+        let parts = parts(&saved.bytes);
+        let header_xml = std::str::from_utf8(&parts["word/header1.xml"]).unwrap();
+        assert!(header_xml.contains("<w:commentRangeStart "), "{header_xml}");
+        let comments = std::str::from_utf8(&parts["word/comments.xml"]).unwrap();
+        assert!(comments.contains("Header note"), "{comments}");
+    }
+}
+
+#[test]
+fn repro_unedited_save_validates_options() {
+    let source = package(SELECTIVE_BODY);
+    let mut wrong_digest = selective_save(&source);
+    wrong_digest.source_paragraphs.as_mut().unwrap().part_sha256 = "0".repeat(64);
+    let mut wrong_block = selective_save(&source);
+    wrong_block.source_paragraphs.as_mut().unwrap().paragraphs[0].block = 99;
+    let bad_seed = SessionSaveOptions {
+        seed: Some("bad".to_owned()),
+        ..selective_save(&source)
+    };
+    let bad_now = SessionSaveOptions {
+        now: "bad".to_owned(),
+        ..selective_save(&source)
+    };
+    let accepted: Vec<_> = [
+        ("source digest", wrong_digest),
+        ("source block", wrong_block),
+        ("seed", bad_seed),
+        ("now", bad_now),
+    ]
+    .into_iter()
+    .filter_map(|(name, options)| {
+        open(&source).save_docx(&options).is_ok().then_some(name)
+    })
+    .collect();
+    assert!(accepted.is_empty(), "accepted invalid options: {accepted:?}");
 }

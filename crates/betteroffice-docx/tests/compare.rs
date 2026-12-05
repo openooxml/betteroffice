@@ -1,9 +1,12 @@
 mod common;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use betteroffice_docx::{
-    ChangeKind, CompareDiagnosticCode, CompareOptions, CompareResult, Granularity, compare_docx,
+    ChangeKind, CompareDiagnosticCode, CompareOptions, CompareResult, Granularity,
+    UnsupportedPolicy, compare_docx,
 };
 use common::{Parts, parts_of, sample_docx, with_document_xml, with_part};
 use ooxml_fidelity::{element_census, losses};
@@ -11,6 +14,42 @@ use ooxml_fidelity::{element_census, losses};
 const AUTHOR: &str = "Reviewer";
 const DATE: &str = "2024-05-06T07:08:09+02:00";
 const UTC: &str = "2024-05-06T05:08:09Z";
+const LARGE_AUTHOR_BYTES: usize = 4 * 1024 * 1024;
+
+struct CompareTestAllocator;
+
+thread_local! {
+    static COUNT_LARGE_ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn count_large_allocation(size: usize) {
+    if size >= LARGE_AUTHOR_BYTES {
+        let _ = COUNT_LARGE_ALLOCATIONS.try_with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
+    }
+}
+
+unsafe impl GlobalAlloc for CompareTestAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count_large_allocation(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count_large_allocation(new_size);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static TEST_ALLOCATOR: CompareTestAllocator = CompareTestAllocator;
 
 fn options() -> CompareOptions {
     CompareOptions::new(AUTHOR, DATE)
@@ -270,4 +309,147 @@ fn an_output_over_max_output_bytes_is_refused_without_a_document() {
         docx_edit::compare::compare_docx_json(&original, &revised, &json.to_string()).unwrap();
     assert!(result.contains(r#""ok":false"#), "{result}");
     assert!(docx.is_none());
+}
+
+fn stored_package(parts: &Parts) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in parts {
+        let offset = output.len() as u32;
+        let size = data.len() as u32;
+        let crc = !data.iter().fold(u32::MAX, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
+            })
+        });
+        output.extend_from_slice(b"PK\x03\x04");
+        for value in [20u16, 0, 0, 0, 0] {
+            output.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [crc, size, size] {
+            output.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [name.len() as u16, 0] {
+            output.extend_from_slice(&value.to_le_bytes());
+        }
+        output.extend_from_slice(name.as_bytes());
+        output.extend_from_slice(data);
+
+        central.extend_from_slice(b"PK\x01\x02");
+        for value in [20u16, 20, 0, 0, 0, 0] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [crc, size, size] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [name.len() as u16, 0, 0, 0, 0] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u32, offset] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        central.extend_from_slice(name.as_bytes());
+    }
+    let directory_offset = output.len() as u32;
+    output.extend_from_slice(&central);
+    output.extend_from_slice(b"PK\x05\x06");
+    for value in [0u16, 0, parts.len() as u16, parts.len() as u16] {
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+    output.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    output.extend_from_slice(&directory_offset.to_le_bytes());
+    output.extend_from_slice(&0u16.to_le_bytes());
+    output
+}
+
+#[test]
+fn repro_compare_checks_output_and_author_limits() {
+    let original = sample_docx();
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let with_media = |bytes: &[u8]| {
+        let mut parts = parts_of(bytes);
+        let (_, media) = parts
+            .iter_mut()
+            .find(|(name, _)| name == "word/media/image1.png")
+            .unwrap();
+        media.resize(3 * 1024 * 1024, 0);
+        stored_package(&parts)
+    };
+    let mut tiny = options();
+    tiny.limits.max_output_bytes = 64;
+    assert_eq!(
+        refusal(compare_docx(&with_media(&original), &with_media(&revised), &tiny).unwrap()),
+        vec![CompareDiagnosticCode::LimitExceeded]
+    );
+
+    let over_cap = CompareOptions::new("😀".repeat(128), DATE);
+    assert_eq!(
+        refusal(compare_docx(&original, &original, &over_cap).unwrap()),
+        vec![CompareDiagnosticCode::InvalidOptions]
+    );
+
+    let large = CompareOptions::new("A".repeat(LARGE_AUTHOR_BYTES), DATE);
+    COUNT_LARGE_ALLOCATIONS.set(Some(0));
+    let result = compare_docx(&original, &original, &large);
+    let copies = COUNT_LARGE_ALLOCATIONS.replace(None).unwrap();
+
+    assert_eq!(
+        refusal(result.unwrap()),
+        vec![CompareDiagnosticCode::InvalidOptions]
+    );
+    assert_eq!(copies, 0, "oversized author caused a large allocation");
+}
+
+#[test]
+fn repro_typed_compare_diagnostics() {
+    let original = sample_docx();
+    let repeated = replace_text(&original, "33333333", "11111111");
+    let result = compare_docx(&repeated, &repeated, &options()).unwrap();
+    let CompareResult::Compared { diagnostics, .. } = result else {
+        panic!("refused: {result:?}");
+    };
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == CompareDiagnosticCode::AmbiguousIdentity
+                && diagnostic.severity == docx_edit::structured::Severity::Warning
+        }),
+        "{diagnostics:?}"
+    );
+
+    let mut tiny = options();
+    tiny.limits.max_result_bytes = 1024;
+    let revised = replace_text(
+        &original,
+        "<w:t>Second</w:t>",
+        &format!("<w:t>{}</w:t>", "X".repeat(1500)),
+    );
+    assert_eq!(
+        refusal(compare_docx(&original, &revised, &tiny).unwrap()),
+        vec![CompareDiagnosticCode::LimitExceeded]
+    );
+
+    let tabbed = replace_text(&original, "<w:tab/>", "<w:tab/><w:tab/>");
+    assert!(
+        !refusal(compare_docx(&original, &tabbed, &options()).unwrap()).is_empty()
+    );
+
+    let tracked = replace_text(
+        &original,
+        "<w:r><w:t>DOCX</w:t></w:r>",
+        r#"<w:ins w:id="7" w:author="Ann"><w:r><w:t>DOCX</w:t></w:r></w:ins>"#,
+    );
+    let revised = with_part(&original, "word/header1.xml", |xml| {
+        xml.replace("Native header", "Changed header")
+    });
+    let mut report = options();
+    report.unsupported = UnsupportedPolicy::Report;
+    let codes = refusal(compare_docx(&tracked, &revised, &report).unwrap());
+    assert!(
+        codes.contains(&CompareDiagnosticCode::ExistingRevisions),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&CompareDiagnosticCode::OutOfScopeChange),
+        "{codes:?}"
+    );
 }

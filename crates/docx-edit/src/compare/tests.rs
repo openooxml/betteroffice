@@ -1371,6 +1371,44 @@ fn inspection_limits_cover_every_story_before_seeding() {
 }
 
 #[test]
+fn repro_compare_deep_typed_xml() {
+    let mut original = parts(&p("Original"));
+    let depth = 1_100;
+    original.insert(
+        "word/settings.xml".to_owned(),
+        format!(
+            "<w:settings {}>{}{}</w:settings>",
+            ns(),
+            "<w:compat>".repeat(depth),
+            "</w:compat>".repeat(depth),
+        )
+        .into_bytes(),
+    );
+    let original = zip(&original);
+    let revised = docx(&p("Revised"));
+    let result = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for deeply nested settings");
+    };
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.code,
+                CompareDiagnosticCode::InvalidDocx | CompareDiagnosticCode::LimitExceeded
+            ) && !diagnostic.message.is_empty()
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn every_outcome_respects_the_result_limits() {
     let same = docx(&p("Same"));
     let (_, outcome) = compare(&same, &same, &options(r#","limits":{"maxOutputBytes":1}"#));
