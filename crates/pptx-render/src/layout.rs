@@ -858,8 +858,13 @@ impl SlideRenderer {
             slide_number: i64::from(package.presentation.first_slide_num) + slide_index as i64,
             slide_width: width,
             slide_height: height,
-            background_paint: background.clone(),
-            background_picture: background_picture.cloned(),
+            background_paint: background_pattern
+                .as_ref()
+                .map(|pattern| pattern.background.clone())
+                .or_else(|| background.clone()),
+            background_picture: background_picture
+                .filter(|_| background_pattern.is_none())
+                .cloned(),
             hatch_shape_count: 0,
             hatch_commands_left: MAX_HATCH_COMMANDS,
         };
@@ -2996,6 +3001,7 @@ impl<'a> LayoutBuilder<'a> {
         }
         let Some(Primitive::Shape {
             geometry,
+            geometry_fallback: false,
             path,
             fill,
             shadow,
