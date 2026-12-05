@@ -50,7 +50,8 @@ export function mbxDelta(before: any, after: any): MbxCounts | undefined {
   const b = before?.savings?.compilations ?? {};
   const diff = (key: string) => (a[key] ?? 0) - (b[key] ?? 0);
   const avoided = (after.savings.estimated_compiler_ns_avoided ?? 0) - (before?.savings?.estimated_compiler_ns_avoided ?? 0);
-  return { hits: diff('hits'), misses: diff('misses'), unconsulted: diff('unconsulted'), bypasses: diff('bypasses'), avoidedSeconds: avoided / 1e9 };
+  const delta = { hits: diff('hits'), misses: diff('misses'), unconsulted: diff('unconsulted'), bypasses: diff('bypasses'), avoidedSeconds: avoided / 1e9 };
+  return Object.values(delta).every(Number.isFinite) ? delta : undefined;
 }
 
 const status = (phase: Phase | undefined) => (phase === undefined ? '-' : phase.ok ? formatSeconds(phase.seconds) : `failed after ${formatSeconds(phase.seconds)}`);

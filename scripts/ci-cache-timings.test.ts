@@ -382,14 +382,15 @@ test('runs rejects overlapping cutoffs after resolving a SHA', () => {
 });
 
 test('runs counts a run repeated across pages once before applying the limit', () => {
-  const firstPage = Array.from({ length: 100 }, (_, i) => workflowRun(i + 1, cutoff, 10));
+  const workflow = 'visual-fidelity.yml';
+  const run = (id: number, event = 'push') => workflowRun(id, cutoff, 10, event, undefined, 'main', workflow);
   withCli({
-    runs: [...firstPage, firstPage[0], workflowRun(101, cutoff, 20)],
-    jobs: { 1: [successful('Repeated run', 5)], 101: [successful('Next unique run', 10)] },
+    runs: [run(99, 'pull_request'), run(1), run(1), run(98, 'pull_request'), run(2)],
+    jobs: { 1: [successful('Repeated run', 5)], 2: [successful('Next unique run', 10)] },
   }, (cli) => {
-    const result = cli.run(...runsArgs(), '--limit', '101');
+    const result = cli.run(...runsArgs({ workflow }), '--limit', '2');
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Before: 0 runs; after: 101 runs.');
+    expect(result.stdout).toContain('Before: 0 runs; after: 2 runs.');
     expect(result.stdout).toContain('| Repeated run | 0 | - | - | 1 | 5s | 5s |');
     expect(result.stdout).toContain('| Next unique run | 0 | - | - | 1 | 10s | 10s |');
   });
@@ -452,6 +453,16 @@ test('M6: an empty post-build stats response preserves the timing without stats'
     expect(cli.calls('mbx')).toEqual(['stats --json', 'stats --json']);
     expect(result.status, result.stderr).toBe(0);
     expect(cli.phases()).toEqual([{ phase: 'cold', tool: 'mbx', seconds: expect.any(Number), ok: true }]);
+  });
+});
+
+test('time omits non-finite mbx stats from the timing report', () => {
+  withCli({ stats: [stats, '{"savings":{"compilations":{"hits":"unknown"}}}'] }, (cli) => {
+    const result = cli.run(...timeArgs('mbx'));
+    expect(result.status, result.stderr).toBe(0);
+    expect(cli.phases()).toEqual([{ phase: 'cold', tool: 'mbx', seconds: expect.any(Number), ok: true }]);
+    const report = cli.run('report', 'timings.json');
+    expect(report.status, report.stderr).toBe(0);
   });
 });
 
