@@ -527,17 +527,30 @@ test('a public run writes the public block from section.md and a private run the
   const runUrl = '--run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"';
   const date = '--date "${{ needs.prepare.outputs.run-date }}"';
   const writers = steps.filter(({ step }) => String(step.run ?? '').includes('readme.mjs'))
-    .map(({ job, step }) => ({ job, name: step.name, if: step.if, run: String(step.run).trim() }));
+    .map(({ job, step }) => ({ job, name: step.name, if: step.if, run: String(step.run).trim().split('\n').at(-1) }));
   expect(writers).toEqual([
     { job: 'publish', name: PUBLIC_WRITER, if: PUBLIC_README,
       run: `node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" ${runUrl} ${date} README.md` },
     { job: 'publish', name: LARGE_WRITER, if: LARGE_README,
-      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" ${date} README.md` },
+      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "\${chart[@]}" README.md` },
   ]);
+  expect(publish.steps.find((step: any) => step.name === LARGE_WRITER).env.BENCHMARK_RUN_DATE).toBe('${{ needs.prepare.outputs.run-date }}');
   expect(README).toBe(`\${{ (${PUBLIC_README.slice(4, -3)}) || (${LARGE_README.slice(4, -3)}) }}`);
   expect(publish.needs).toContain('prepare');
   expect(prepare.outputs['run-date']).toBe('${{ steps.run-date.outputs.date }}');
   expect(String(prepare.steps.find((step: any) => step.id === 'run-date')?.run ?? '').trim()).toBe('echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"');
+});
+
+test('the large chart defaults off and reaches only the large set README writer through its environment', () => {
+  expect(workflow.on.workflow_dispatch.inputs.large_chart).toEqual({
+    description: 'Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.',
+    default: false, required: false, type: 'boolean',
+  });
+  const writer = publish.steps.find((step: any) => step.name === LARGE_WRITER);
+  expect(writer.env.QUALITY_LARGE_CHART).toBe('${{ inputs.large_chart }}');
+  expect(writer.run).not.toContain('${{');
+  expect(writer.run).toStartWith('chart=()\nif [[ "$QUALITY_LARGE_CHART" == true ]]; then\n  chart+=(--large-chart)\nfi\n');
+  expect(steps.filter(({ step }) => JSON.stringify(step).includes('inputs.large_chart')).map(({ step }) => step)).toEqual([writer]);
 });
 
 test('the README writer runs from the workflow revision, not the measured branch', () => {
@@ -557,7 +570,7 @@ test('the README writer runs from the workflow revision, not the measured branch
   expect(writers.map((step: any) => step.name)).toEqual([PUBLIC_WRITER, LARGE_WRITER]);
   for (const writer of writers) {
     expect(publish.steps.indexOf(tools[0])).toBeLessThan(publish.steps.indexOf(writer));
-    expect(String(writer.run).trim()).toStartWith('node .workflow-tools/scripts/office-quality/readme.mjs ');
+    expect(String(writer.run).trim().split('\n').at(-1)).toStartWith('node .workflow-tools/scripts/office-quality/readme.mjs ');
     expect(String(writer.run).split('.workflow-tools').length).toBe(2);
   }
   const users = publish.steps.filter((step: any) => JSON.stringify(step).includes('.workflow-tools'));
