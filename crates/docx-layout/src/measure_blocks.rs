@@ -1715,6 +1715,21 @@ pub(crate) fn is_collapsible_section_mark(
         && incoming_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
 }
 
+/// A section-end paragraph whose own page break follows its section break. Word
+/// keeps such a mark on the page, so the break moves on from it.
+fn carries_page_break(measured: &[MeasuredBlock], index: usize) -> bool {
+    matches!(
+        (
+            measured.get(index + 1).map(|mb| &mb.block),
+            measured.get(index + 2).map(|mb| &mb.block),
+        ),
+        (
+            Some(LayoutBlock::SectionBreak(_)),
+            Some(LayoutBlock::PageBreak(_))
+        )
+    )
+}
+
 pub(crate) fn measured_section_break_mark(
     measured: &[MeasuredBlock],
     index: usize,
@@ -1722,6 +1737,7 @@ pub(crate) fn measured_section_break_mark(
     incoming_columns: Option<&ColumnLayout>,
 ) -> bool {
     matches!(&measured[index].measure, BlockExtent::Paragraph(measure) if measure.lines.is_empty())
+        && !carries_page_break(measured, index)
         && is_collapsible_section_mark(
             &measured[index].block,
             index
@@ -5191,6 +5207,55 @@ fn cell_border_height(cell: &crate::types::TableCell) -> f64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn mark_blocks(kinds: &[&str]) -> Vec<MeasuredBlock> {
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| {
+                let id = format!("b{i}");
+                let (block, measure) = match *kind {
+                    "pb" => (
+                        json!({"kind": "pageBreak", "id": id}),
+                        BlockExtent::PageBreak,
+                    ),
+                    "sb" => (
+                        json!({"kind": "sectionBreak", "id": id}),
+                        BlockExtent::SectionBreak,
+                    ),
+                    _ => (
+                        json!({"kind": "paragraph", "id": id, "runs": []}),
+                        BlockExtent::Paragraph(ParagraphExtent {
+                            lines: Vec::new(),
+                            total_height: 0.0,
+                        }),
+                    ),
+                };
+                MeasuredBlock {
+                    block: serde_json::from_value(block).unwrap(),
+                    measure,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_section_end_paragraph_is_a_collapsible_mark() {
+        let blocks = mark_blocks(&["p", "pb", "p", "sb", "p"]);
+        assert_eq!(
+            measured_section_break_marks(&blocks, None, None),
+            [false, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_section_end_paragraph_holding_its_own_page_break_is_not_a_mark() {
+        let blocks = mark_blocks(&["p", "pb", "p", "sb", "pb", "p"]);
+        assert_eq!(
+            measured_section_break_marks(&blocks, None, None),
+            [false; 6]
+        );
+    }
 
     fn cache_measurement_config() -> MeasurementConfig {
         let font = crate::register_measure_font_bytes(include_bytes!(
