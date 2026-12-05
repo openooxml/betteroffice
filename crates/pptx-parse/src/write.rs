@@ -2304,6 +2304,25 @@ const FILL_ELEMENTS: [&str; 6] = [
     "grpFill",
 ];
 const POST_FILL_ELEMENTS: [&str; 6] = ["ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
+const PRESET_PATTERN_VALUES: [&str; 54] = [
+    "pct5", "pct10", "pct20", "pct25", "pct30", "pct40", "pct50", "pct60", "pct70", "pct75",
+    "pct80", "pct90", "horz", "vert", "ltHorz", "ltVert", "dkHorz", "dkVert", "narHorz",
+    "narVert", "dashHorz", "dashVert", "cross", "dnDiag", "upDiag", "ltDnDiag", "ltUpDiag",
+    "dkDnDiag", "dkUpDiag", "wdDnDiag", "wdUpDiag", "dashDnDiag", "dashUpDiag", "diagCross",
+    "smCheck", "lgCheck", "smGrid", "lgGrid", "dotGrid", "smConfetti", "lgConfetti", "horzBrick",
+    "diagBrick", "solidDmnd", "openDmnd", "dotDmnd", "plaid", "sphere", "weave", "divot",
+    "shingle", "wave", "trellis", "zigZag",
+];
+
+fn valid_pattern_color(color: &ColorValue) -> bool {
+    if let Some(rgb) = &color.rgb {
+        return rgb.len() == 6 && rgb.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    color.theme_color.as_deref().is_some_and(|slot| {
+        let scheme = ooxml_drawingml::ThemeColorScheme::default();
+        scheme.get(slot).is_some() || matches!(slot, "bg1" | "bg2" | "tx1" | "tx2")
+    })
+}
 
 fn set_fill(
     properties: &mut XmlElement,
@@ -2343,6 +2362,15 @@ fn fill_element(
     part: &str,
 ) -> Result<XmlElement, PptxError> {
     if let Some(pattern) = &fill.pattern {
+        if !PRESET_PATTERN_VALUES.contains(&pattern.preset.as_str()) {
+            return Err(write_error(
+                part,
+                format!("unsupported pattern preset {:?}", pattern.preset),
+            ));
+        }
+        if !valid_pattern_color(&pattern.fg) || !valid_pattern_color(&pattern.bg) {
+            return Err(write_error(part, "pattern fill requires RGB or theme colors"));
+        }
         let fg = color_element(&pattern.fg, prefixes)
             .ok_or_else(|| write_error(part, "pattern fill without a foreground color"))?;
         let bg = color_element(&pattern.bg, prefixes)

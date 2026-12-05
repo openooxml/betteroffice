@@ -96,7 +96,7 @@ pub(crate) fn common_slide_data_with_vml(
             color: parse_color_container(reference),
         });
     let mut shapes = if let Some(tree) = common.and_then(|value| value.child("spTree")) {
-        parse_shape_children(tree, relationships, part, budget, elements, previews)?
+        parse_shape_children(tree, relationships, part, budget, elements, previews, true)?
     } else {
         Vec::new()
     };
@@ -206,6 +206,7 @@ pub(crate) fn parse_diagram_drawing(
         budget,
         elements,
         &BTreeMap::new(),
+        false,
     )
 }
 
@@ -778,6 +779,7 @@ fn parse_shape_children(
     budget: &mut ParseBudget<'_>,
     elements: ShapeElements,
     previews: &BTreeMap<String, PictureFill>,
+    patterns: bool,
 ) -> Result<Vec<ShapeNode>, PptxError> {
     let mut shapes = Vec::new();
     for child in parent.child_elements() {
@@ -790,6 +792,7 @@ fn parse_shape_children(
                     budget,
                     elements,
                     previews,
+                    patterns,
                 )?);
             }
             continue;
@@ -801,6 +804,7 @@ fn parse_shape_children(
                 relationships,
                 part,
                 budget,
+                patterns,
             )?)),
             "pic" => Some(ShapeNode::Picture(parse_picture(
                 child,
@@ -822,6 +826,7 @@ fn parse_shape_children(
                 budget,
                 elements,
                 previews,
+                patterns,
             )?)),
             _ => None,
         };
@@ -837,11 +842,16 @@ fn parse_shape(
     relationships: &[Relationship],
     part: &str,
     budget: &mut ParseBudget<'_>,
+    patterns: bool,
 ) -> Result<Shape, PptxError> {
     budget.charge_shape(part)?;
     let properties = element.child("spPr");
     let transform = properties.and_then(|value| value.child("xfrm"));
-    let fill = properties.and_then(parse_pattern_capable_fill);
+    let fill = properties.and_then(if patterns && element.local_name() == "sp" {
+        parse_pattern_capable_fill
+    } else {
+        parse_fill
+    });
     Ok(Shape {
         paths: properties
             .filter(|value| value.child("prstGeom").is_none())
@@ -1217,11 +1227,19 @@ fn parse_group(
     budget: &mut ParseBudget<'_>,
     elements: ShapeElements,
     previews: &BTreeMap<String, PictureFill>,
+    patterns: bool,
 ) -> Result<GroupShape, PptxError> {
     budget.charge_shape(part)?;
     let own_fill = element.child("grpSpPr").and_then(parse_fill);
-    let mut children =
-        parse_shape_children(element, relationships, part, budget, elements, previews)?;
+    let mut children = parse_shape_children(
+        element,
+        relationships,
+        part,
+        budget,
+        elements,
+        previews,
+        patterns,
+    )?;
     if let Some(fill) = own_fill
         .as_ref()
         .filter(|fill| fill.fill_type != GROUP_FILL)
@@ -1623,24 +1641,17 @@ fn parse_fill(element: &XmlElement) -> Option<ShapeFill> {
 }
 
 fn parse_pattern_capable_fill(element: &XmlElement) -> Option<ShapeFill> {
-    element.child_elements().find_map(|child| {
-        if child.local_name() != "pattFill" {
-            return parse_fill_element(child);
-        }
-        let color = |name, default| {
-            child
-                .child(name)
-                .and_then(parse_color_container)
-                .unwrap_or_else(|| ColorValue::from_attribute(default))
-        };
-        Some(ShapeFill {
-            pattern: Some(PatternFill {
-                preset: child.attribute("prst").unwrap_or("pct5").to_owned(),
-                fg: color("fgClr", "000000"),
-                bg: color("bgClr", "FFFFFF"),
-            }),
-            ..ShapeFill::named("pattern")
-        })
+    if let Some(fill) = parse_fill(element) {
+        return Some(fill);
+    }
+    let pattern = element.child("pattFill")?;
+    Some(ShapeFill {
+        pattern: Some(PatternFill {
+            preset: pattern.attribute("prst").unwrap_or("pct5").to_owned(),
+            fg: pattern.child("fgClr").and_then(parse_color_container)?,
+            bg: pattern.child("bgClr").and_then(parse_color_container)?,
+        }),
+        ..ShapeFill::named("pattern")
     })
 }
 

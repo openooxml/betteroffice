@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
-use ooxml_drawingml::{GeometryPathCommand as Command, ShapeFill, Theme};
+use ooxml_drawingml::{
+    ColorValue, GeometryPathCommand as Command, ShapeFill, Theme, resolve_color_value_alpha,
+    resolve_color_value_to_hex_with_theme,
+};
 
-use super::{Affine, CSS_PIXELS_PER_POINT, PxRect, fmath, resolve_paint_color};
+use super::{Affine, CSS_PIXELS_PER_POINT, PxRect, fmath};
 use crate::{Paint, Primitive};
 
 struct LineFamily {
@@ -46,10 +49,13 @@ pub(super) struct PatternPaint {
 }
 
 impl PatternPaint {
-    pub(super) fn resolve(fill: Option<&ShapeFill>, theme: &Theme) -> Option<Self> {
+    pub(super) fn resolve(
+        fill: Option<&ShapeFill>,
+        theme: &Theme,
+    ) -> Option<Self> {
         let pattern = fill?.pattern.as_ref()?;
-        let fg = resolve_paint_color(Some(&pattern.fg), theme)?;
-        let bg = resolve_paint_color(Some(&pattern.bg), theme)?;
+        let fg = opaque_color(&pattern.fg, theme)?;
+        let bg = opaque_color(&pattern.bg, theme)?;
         let hatch = if fg == bg {
             None
         } else {
@@ -68,7 +74,27 @@ impl PatternPaint {
     }
 }
 
-#[derive(Clone)]
+fn opaque_color(color: &ColorValue, theme: &Theme) -> Option<String> {
+    if resolve_color_value_alpha(color) != 1.0 {
+        return None;
+    }
+    if color.rgb.is_none() {
+        let slot = color.theme_color.as_deref()?;
+        if slot == "phClr" {
+            return None;
+        }
+        let slot = theme.color_map.resolve(slot);
+        theme.color_scheme.get(slot)?;
+    }
+    resolve_color_value_to_hex_with_theme(Some(color), Some(theme))
+}
+pub(super) fn is_closed(path: &[Command]) -> bool {
+    matches!(path, [Command::Move { .. }, _, .., Command::Close])
+        && path.windows(2).all(|pair| {
+            matches!(pair[0], Command::Close) == matches!(pair[1], Command::Move { .. })
+        })
+}
+
 pub(super) struct Hatch {
     families: &'static [LineFamily],
     paint: Paint,
