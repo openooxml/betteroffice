@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use docx_edit::save::session::{SessionSaveError, SessionSaveOptions};
+use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditOperation, EditRefusal, EditRequest, EditValidation, EditingDoc,
@@ -55,31 +55,11 @@ struct Replica {
 }
 
 impl Replica {
-    fn request(
-        &self,
-        request: &EditRequest,
-    ) -> Result<std::result::Result<EditRequest, EditRefusal>> {
-        let version = self.doc.version();
-        // The editor checks the batch budget before it checks the version or reads its targets.
-        let probe;
-        let validator = if request.expect_version == version {
-            probe = EditingDoc::new(1);
-            if request.expect_version == probe.version() {
-                return Err(EditError::InvalidUpdate("batch version collision".to_owned()).into());
-            }
-            &probe
-        } else {
-            &self.doc
-        };
-        if let Err(refusal) = validator.validate_edits(request)?
-            && refusal.failure.code != EditFailureCode::StaleVersion
-        {
-            return Ok(Err(refusal));
-        }
+    fn request(&self, request: &EditRequest) -> EditRequest {
         let mut request = request.clone();
-        request.expect_version = version;
+        request.expect_version = self.doc.version();
         if self.aliases.is_empty() {
-            return Ok(Ok(request));
+            return request;
         }
         let translate = |story: &str, id: &mut String| {
             if let Some(key) = self
@@ -123,17 +103,14 @@ impl Replica {
                 _ => {}
             }
         }
-        Ok(Ok(request))
+        request
     }
 
     fn run(&self, op: &SessionOp<'_>) -> Result<Outcome> {
         #[cfg(test)]
         tests::count_run();
         Ok(match op {
-            SessionOp::Batch(request) => match self.request(request)? {
-                Ok(request) => self.apply_batch(&request)?,
-                Err(refusal) => Outcome::Refused(refusal),
-            },
+            SessionOp::Batch(request) => self.apply_batch(&self.request(request))?,
             SessionOp::Accept(target) => {
                 Outcome::Resolved(self.doc.accept_change(&resolve_context(), target)?)
             }
@@ -192,15 +169,12 @@ impl Document {
         &self,
         request: &EditRequest,
     ) -> Result<std::result::Result<EditValidation, EditRefusal>> {
-        if let Some(refusal) = self.stale(request) {
+        if let Some(refusal) = self.batch_refusal(request)? {
             return Ok(Err(refusal));
         }
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let replica = self.replica(1)?;
-            let session_request = match replica.request(request)? {
-                Ok(request) => request,
-                Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
-            };
+            let session_request = replica.request(request);
             let mut validation = match replica.doc.validate_edits(&session_request)? {
                 Ok(validation) => validation,
                 Err(refusal) => return Ok(Err(self.refusal(refusal.failure))),
@@ -225,7 +199,7 @@ impl Document {
         &mut self,
         request: &EditRequest,
     ) -> Result<std::result::Result<EditApplication, EditRefusal>> {
-        if let Some(refusal) = self.stale(request) {
+        if let Some(refusal) = self.batch_refusal(request)? {
             return Ok(Err(refusal));
         }
         let base_version = self.version();
@@ -394,8 +368,44 @@ impl Document {
         write_request
             .numbering
             .get_or_insert_with(|| self.model.numbering.clone());
-        write_docx_s13_parts_with_report(write_request, &self.original_parts, Some(&self.source))
-            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        let (_, report) = write_docx_s13_parts_with_report(
+            write_request,
+            &self.original_parts,
+            Some(&self.source),
+        )
+        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        if report
+            .structure_dropped
+            .iter()
+            .any(|part| part.part == body_part)
+            && let Some(part) = request.paragraph_ids.as_ref().and_then(|plan| {
+                plan.spliced_parts
+                    .iter()
+                    .find(|part| part.part == body_part)
+            })
+        {
+            let body_ordinals: BTreeSet<_> = source
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    BlockContent::Paragraph(paragraph)
+                        if paragraph.section_properties.is_none() =>
+                    {
+                        paragraph.source_ordinal
+                    }
+                    _ => None,
+                })
+                .collect();
+            if part
+                .changed
+                .iter()
+                .any(|ordinal| !body_ordinals.contains(ordinal))
+            {
+                return Err(Error::SessionSave(
+                    Unsupported::WholePart { part: body_part }.into(),
+                ));
+            }
+        }
         Ok(Some(PreparedSave {
             request,
             authored_ids,
@@ -584,6 +594,23 @@ impl Document {
         })
     }
 
+    fn batch_refusal(&self, request: &EditRequest) -> Result<Option<EditRefusal>> {
+        if let Some(refusal) = self.stale(request) {
+            return Ok(Some(refusal));
+        }
+        // The empty editor checks the budget before checking the request version.
+        let probe = EditingDoc::new(1);
+        match probe.validate_edits(request)? {
+            Err(refusal)
+                if refusal.failure.code == EditFailureCode::LimitExceeded
+                    && refusal.failure.step_index.is_none() =>
+            {
+                Ok(Some(self.refusal(refusal.failure)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn refusal(&self, failure: EditFailure) -> EditRefusal {
         EditRefusal {
             version: self.version(),
@@ -715,13 +742,14 @@ mod tests {
     use std::cell::Cell;
 
     use docx_edit::{
-        ChangeTarget, EditApplication, EditCtx, EditRequest, ParagraphRef, project_story,
+        ChangeTarget, EditApplication, EditCtx, EditFailureCode, EditOperation, EditRequest,
+        ParagraphRef, project_story,
     };
     use docx_parse::block::BlockContent;
     use docx_parse::document::get_paragraph_text;
     use serde_json::{Value, json};
 
-    use super::{Document, Outcome, SessionOp, SessionSaveError};
+    use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions};
     use crate::Error;
     use crate::document::collect_paragraphs;
 
@@ -843,6 +871,72 @@ mod tests {
         assert_eq!(document.save().unwrap(), source);
     }
 
+    #[test]
+    fn r2_retained_save_request_does_not_write_the_package() {
+        let mut parts = ooxml_opc::unzip_parts(&package()).unwrap();
+        let (_, document) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "word/document.xml")
+            .unwrap();
+        *document = std::str::from_utf8(document)
+            .unwrap()
+            .replace(
+                r#"<w:p w14:paraId="1A000001">"#,
+                concat!(
+                    r#"<w:p w14:paraId="1A000001"><w:pPr><w:sectPr>"#,
+                    r#"<w:type w:val="nextPage"/></w:sectPr></w:pPr>"#,
+                ),
+            )
+            .into_bytes();
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        let document = Document::open(&source).unwrap();
+        let replica = document.replica(1).unwrap();
+        replica
+            .run(&SessionOp::Replace {
+                story: "body".to_owned(),
+                key: "1A000001".to_owned(),
+                text: "Updated".to_owned(),
+                context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+            })
+            .unwrap();
+        let options = SessionSaveOptions {
+            now: "invalid clock".to_owned(),
+            ..SessionSaveOptions::default()
+        };
+        let request = replica.doc.save_docx_request(&options).unwrap().unwrap();
+        assert!(request.determinism.validate().is_err());
+    }
+
+    #[test]
+    fn r2_batch_budget_is_checked_before_replica_creation() {
+        let mut document = Document::open(&package()).unwrap();
+        document.model_mut();
+        let version = document.version();
+        let SessionOp::Batch(mut request) = batch(json!([{
+            "op": "insertText", "target": paragraph("1A000001"), "at": "end", "text": "a",
+        }])) else {
+            unreachable!();
+        };
+        let request = request.to_mut();
+        request.expect_version = version.clone();
+        assert!(matches!(
+            document.validate_edits(request),
+            Err(Error::SessionConflict)
+        ));
+        let EditOperation::InsertText { text, .. } = &mut request.steps[0].operation else {
+            unreachable!();
+        };
+        *text = "a".repeat((1 << 20) + 1);
+        let validation = document.validate_edits(request).unwrap().unwrap_err();
+        assert_eq!(validation.version, version);
+        assert_eq!(validation.failure.code, EditFailureCode::LimitExceeded);
+        assert_eq!(
+            document.apply_edits(request).unwrap().unwrap_err(),
+            validation
+        );
+        assert_eq!(document.version(), version);
+    }
+
     /// Step `step` of a cycle of edits, built from what the session reported for earlier steps.
     fn step(step: usize, outcomes: &[Outcome]) -> SessionOp<'static> {
         let back = |back: usize| application(&outcomes[outcomes.len() - back]);
@@ -910,10 +1004,15 @@ mod tests {
             .replace_paragraph_text("1A000002", "Bravo direct")
             .unwrap();
         let live = document.replica(1).unwrap();
+        let options = SessionSaveOptions::default();
         let mut outcomes = vec![];
         for index in 0..224 {
             let op = step(index, &outcomes);
+            let before = live.doc.version();
             let expected = live.run(&op).unwrap();
+            if live.doc.version() != before {
+                let _ = live.doc.save_docx_request(&options).unwrap();
+            }
             RUNS.with(|runs| runs.set(0));
             let actual = document.commit(1, |_, _| Ok(op)).unwrap();
             assert_eq!(RUNS.with(Cell::get), 1, "step {index}");
@@ -938,7 +1037,6 @@ mod tests {
                 );
             }
         }
-        let options = Default::default();
         let saved = live.doc.save_docx_request(&options).unwrap().unwrap();
         assert_eq!(
             restored.doc.save_docx_request(&options).unwrap().unwrap(),

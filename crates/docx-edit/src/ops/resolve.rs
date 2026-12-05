@@ -695,13 +695,13 @@ impl EditingDoc {
                         .filter(|id| {
                             id == revision_id || (id.contains(':') && fnv53(id) == placeholder)
                         });
-                    let first = matches.next();
-                    if let Some(first) = &first
-                        && matches.any(|id| &id != first)
-                    {
+                    let Some(first) = matches.next() else {
+                        return Err(OpError::UnknownChange(revision_id.clone()));
+                    };
+                    if first == *revision_id || matches.any(|id| id != first) {
                         return Err(OpError::UnknownChange(revision_id.clone()));
                     }
-                    first
+                    Some(first)
                 } else {
                     None
                 };

@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use betteroffice_docx::{
     BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditOperation, EditRequest,
-    EditingDoc, Error, ParagraphContent, ParseLimits, StoryRange, get_paragraph_text,
+    EditingDoc, Error, InlineNode, OpError, ParagraphContent, ParseLimits, RunContent, StoryRange,
+    TextRun, get_paragraph_text,
 };
 use serde_json::{Value, json};
 
@@ -220,6 +221,12 @@ fn mf04_section_blocks_match_the_reopened_document() {
         "<w:r><w:t>After</w:t></w:r></w:p>",
     );
     let source = table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>");
+    let mut document = Document::open(&source).unwrap();
+    append(&mut document);
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(section_blocks(&document), section_blocks(&reopened));
+
+    let source = package(&format!("{idless_page_break}{PRIMARY}"));
     let mut document = Document::open(&source).unwrap();
     append(&mut document);
     let reopened = Document::open(&document.save().unwrap()).unwrap();
@@ -537,4 +544,133 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     same.create_story("body", "A", "Normal", "left").unwrap();
     same.restore_checkpoint(&checkpoint).unwrap();
     assert_eq!(same.paragraphs("body").unwrap()[0].text, "A!");
+}
+
+#[test]
+fn r2_locked_block_control_refuses_retained_text_edits() {
+    for lock in ["contentLocked", "sdtLocked", "sdtContentLocked"] {
+        let control = format!(
+            concat!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="20"/><w:lock w:val="{}"/><w:text/>"#,
+                r#"</w:sdtPr><w:sdtContent><w:p w14:paraId="1A000041">"#,
+                "<w:r><w:t>Control</w:t></w:r></w:p></w:sdtContent></w:sdt>",
+            ),
+            lock,
+        );
+        let mut document = Document::open(&package(&format!("{PRIMARY}{control}"))).unwrap();
+        append(&mut document);
+        let version = document.version();
+        let saved = document.save().unwrap();
+        let result = document.replace_paragraph_text("1A000041", "Updated");
+        assert!(
+            matches!(result, Err(Error::SessionSave(_))),
+            "{lock}: {result:?}"
+        );
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), saved);
+    }
+}
+
+#[test]
+fn r2_model_revision_ids_survive_resolving_another_suggestion() {
+    let second = PRIMARY
+        .replace("1A000001", "1A000002")
+        .replace("Alpha", "Bravo");
+    let third = PRIMARY
+        .replace("1A000001", "1A000003")
+        .replace("Alpha", "Charlie");
+    let mut document = Document::open(&package(&format!("{PRIMARY}{second}{third}"))).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let model_id = |document: &Document, paragraph| {
+        document
+            .paragraph(paragraph)
+            .unwrap()
+            .content
+            .iter()
+            .find_map(|content| match content {
+                ParagraphContent::Tracked(change) if change.node_type == "insertion" => {
+                    Some(change.info.id.to_string())
+                }
+                _ => None,
+            })
+    };
+    for (id, text) in [
+        ("1A000001", "First"),
+        ("1A000002", "Second"),
+        ("1A000003", "Third"),
+    ] {
+        document
+            .replace_paragraph_text_with(id, text, 1, &context)
+            .unwrap();
+    }
+    let first = ChangeTarget::Revision(model_id(&document, "1A000001").unwrap());
+    let second = ChangeTarget::Revision(model_id(&document, "1A000002").unwrap());
+    let third = model_id(&document, "1A000003").unwrap();
+    document.accept_change(&first).unwrap();
+    document.reject_change(&second).unwrap();
+    assert_eq!(model_id(&document, "1A000002"), None);
+    assert_eq!(model_id(&document, "1A000003"), Some(third.clone()));
+    assert!(matches!(
+        document.reject_change(&first),
+        Err(Error::Operation(OpError::UnknownChange(_)))
+    ));
+
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(
+        get_paragraph_text(reopened.paragraph("1A000001").unwrap()),
+        "First"
+    );
+    assert_eq!(
+        get_paragraph_text(reopened.paragraph("1A000002").unwrap()),
+        "Bravo"
+    );
+    assert_eq!(model_id(&reopened, "1A000003"), Some(third));
+}
+
+#[test]
+fn r2_retained_cell_text_projects_tabs_as_run_content() {
+    let source = table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>");
+    let mut document = Document::open(&source).unwrap();
+    append(&mut document);
+    document.replace_paragraph_text("1A000040", "a\tb").unwrap();
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let adopted = document.paragraph("1A000040").unwrap();
+    let saved = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(adopted.content, saved.content);
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = adopted.content.as_slice() else {
+        panic!("expected a single run");
+    };
+    assert!(matches!(
+        run.content.as_slice(),
+        [
+            RunContent::Text { .. },
+            RunContent::Tab,
+            RunContent::Text { .. }
+        ]
+    ));
+}
+
+#[test]
+fn r2_batch_budget_counts_both_typed_text_and_runs() {
+    let source = package(PRIMARY);
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let mut batch = append_request(&document);
+    let EditOperation::InsertText { text, runs, .. } = &mut batch.steps[0].operation else {
+        unreachable!();
+    };
+    *text = "😀".repeat(1 << 19);
+    *runs = Some(vec![TextRun {
+        text: "a".to_owned(),
+        marks: None,
+    }]);
+    let validation = document.validate_edits(&batch).unwrap().unwrap_err();
+    assert_eq!(validation.version, version);
+    assert_eq!(validation.failure.code, EditFailureCode::LimitExceeded);
+    assert_eq!(
+        document.apply_edits(&batch).unwrap().unwrap_err(),
+        validation
+    );
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
 }

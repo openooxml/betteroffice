@@ -83,7 +83,15 @@ pub fn assign_session_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
-    assign(request, session, None, &NO_VIEWS, || {})
+    assign_stable_session_revision_ids(request, session, &BTreeMap::new())
+}
+
+pub(super) fn assign_stable_session_revision_ids(
+    request: &mut S13SaveRequest,
+    session: &BTreeSet<u64>,
+    previous: &BTreeMap<u32, u64>,
+) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
+    assign(request, session, None, &NO_VIEWS, previous, || {})
 }
 
 #[doc(hidden)]
@@ -103,7 +111,14 @@ pub fn assign_session_revision_ids_with_paths_skipping_views(
     skipped_views: &BTreeSet<String>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     paths.clear();
-    assign(request, session, Some(paths), skipped_views, || {})
+    assign(
+        request,
+        session,
+        Some(paths),
+        skipped_views,
+        &BTreeMap::new(),
+        || {},
+    )
 }
 
 #[doc(hidden)]
@@ -115,7 +130,7 @@ pub fn assign_session_revision_ids_with_timings(
     let mut passes = [Duration::ZERO; 3];
     let mut timings = passes.iter_mut();
     let mut started = Instant::now();
-    let ids = assign(request, session, None, &NO_VIEWS, || {
+    let ids = assign(request, session, None, &NO_VIEWS, &BTreeMap::new(), || {
         let finished = Instant::now();
         *timings.next().unwrap() = finished.duration_since(started);
         started = finished;
@@ -128,6 +143,7 @@ fn assign(
     session: &BTreeSet<u64>,
     paths: Option<&mut Vec<(String, u64)>>,
     skipped_views: &BTreeSet<String>,
+    previous: &BTreeMap<u32, u64>,
     mut pass_complete: impl FnMut(),
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     if session.is_empty() {
@@ -150,7 +166,17 @@ fn assign(
     walker.request(request);
     walker.order_paths();
 
-    let mut next = found.max;
+    let mut max = found.max;
+    for (&id, &placeholder) in previous {
+        if !found.used.insert(id) {
+            return Err(RevisionIdsError::Unassigned(placeholder));
+        }
+        max = max.max(id);
+        if let Some(count) = found.sites.get_mut(&placeholder) {
+            count.assigned = id;
+        }
+    }
+    let mut next = max;
     let mut index = walker.order.first;
     while let Some(site) = walker.sites.get_mut(index) {
         let Some(count) = found.sites.get_mut(&site.placeholder) else {
@@ -161,7 +187,7 @@ fn assign(
             .checked_sub(1)
             .ok_or(RevisionIdsError::Unassigned(site.placeholder))?;
         if count.assigned == 0 {
-            count.assigned = next_id(&mut next, found.max, &found.used)?;
+            count.assigned = next_id(&mut next, max, &found.used)?;
         }
         #[cfg(test)]
         count_work(|work| work.verified += 1);
