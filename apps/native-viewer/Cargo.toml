@@ -34,7 +34,7 @@ pptx = [
 
 [dependencies]
 base-latin = { package = "betteroffice-base-latin", path = "../../crates/base-latin" }
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 base64 = { version = "=0.22.1", optional = true }
 betteroffice-pptx = { path = "../../crates/betteroffice-pptx", default-features = false, features = [
     "raster",
