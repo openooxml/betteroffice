@@ -30,6 +30,7 @@ const jobs = readdirSync(workflows)
       name: `${file} ${id}`,
       job,
       shell: workflow.defaults?.run?.shell,
+      env: workflow.env,
     }));
   });
 
@@ -67,6 +68,24 @@ function needsRust(job: string, step: { uses?: string; run?: string }): boolean 
   return [...scripts].some(([, script]) => /wasm|native/.test(script));
 }
 
+const isMbx = (step: any) => /^jdx\/mr-boxington-action@/i.test(step.uses ?? '');
+const isMbxShim = (step: any) => step?.name === 'Route Cargo through mbx';
+const mainOnly = "${{ github.ref == 'refs/heads/main' }}";
+
+function migratedCacheProblems({ name, job, env }: (typeof jobs)[number]): string[] {
+  const problems: string[] = [];
+  const options = job.steps.find(isMbx)?.with;
+  if ((job.env?.MBX_TARGET_VIEWS ?? env?.MBX_TARGET_VIEWS) !== '0') problems.push('MBX_TARGET_VIEWS');
+  if (options?.['isolate-objects-cache'] !== "${{ runner.environment == 'github-hosted' }}") problems.push('isolate-objects-cache');
+  const shim = job.steps.findIndex(isMbxShim);
+  const firstRust = job.steps.findIndex((step: any) => needsRust(name, step));
+  if (shim < 0 || (firstRust >= 0 && shim >= firstRust)) problems.push('Cargo shim before first Rust step');
+  const save = options?.['save-on-workflow-dispatch'];
+  const requiresDispatchSave = /^(e2e|visual-fidelity)\.yml /.test(name);
+  if (requiresDispatchSave ? save !== mainOnly : save !== undefined && save !== mainOnly) problems.push('save-on-workflow-dispatch');
+  return problems;
+}
+
 describe('workflow shells', () => {
   test('every run step runs under bash with pipefail, except the native binding steps that also run on Windows', () => {
     expect(runSteps.length).toBeGreaterThan(0);
@@ -99,10 +118,9 @@ describe('workflow caches', () => {
     }
   });
 
-  test('migrated jobs cache through mbx and route Cargo through its shim', () => {
+  test('M11: migrated jobs cache through mbx and route Cargo through its shim', () => {
     const migrated = /^(ci|e2e|visual-fidelity)\.yml |^release\.yml test$/;
     const benchmark = 'rust-cache-benchmark.yml measure';
-    const isMbx = (step: any) => /^jdx\/mr-boxington-action@/i.test(step.uses ?? '');
     expect(workflowSteps.filter(({ name, step }) => migrated.test(name) && /^Swatinem\/rust-cache@/i.test(step.uses ?? ''))).toEqual([]);
     const mbxJobs = jobs.filter(({ job }) => (job.steps ?? []).some(isMbx));
     expect(mbxJobs.map(({ name }) => name)).toContain(benchmark);
@@ -110,7 +128,8 @@ describe('workflow caches', () => {
       const step = job.steps.find(isMbx);
       return `${step.uses} ${step.with?.version}`;
     })).size).toBe(1);
-    for (const { name, job } of mbxJobs) {
+    for (const entry of mbxJobs) {
+      const { name, job } = entry;
       const index = job.steps.findIndex(isMbx);
       expect(job.steps.filter(isMbx), name).toHaveLength(1);
       const step = job.steps[index];
@@ -126,10 +145,10 @@ describe('workflow caches', () => {
         expect(step.with?.['cache-generation'], name).toMatch(/-v1$/);
         expect(step.with?.['save-on-pull-request'], name).toBeUndefined();
         expect(step.with?.['save-on-protected-branch'], name).toBeUndefined();
-        expect([undefined, "${{ github.ref == 'refs/heads/main' }}"], name).toContain(step.with?.['save-on-workflow-dispatch']);
+        expect(migratedCacheProblems(entry), name).toEqual([]);
       }
       const route = job.steps[index + 1];
-      expect(route.name, name).toBe('Route Cargo through mbx');
+      expect(isMbxShim(route), name).toBe(true);
       expect(route.if, name).toBe(step.if);
       expect(route.run, name).toContain('mbx setup --yes');
       expect(route.run, name).toContain('>> "$GITHUB_PATH"');
@@ -138,6 +157,63 @@ describe('workflow caches', () => {
         `${name}: toolchain before mbx`
       ).toBe(true);
     }
+  });
+
+  test.each(['MBX_TARGET_VIEWS', 'isolate-objects-cache', 'Cargo shim before first Rust step', 'save-on-workflow-dispatch'])(
+    'M11: the migrated cache guard detects a missing or misplaced %s', (setting) => {
+      const entry = jobs.find(({ name }) => name === 'visual-fidelity.yml measure')!;
+      expect(migratedCacheProblems(entry)).toEqual([]);
+      const changed = structuredClone(entry);
+      if (setting === 'MBX_TARGET_VIEWS') {
+        delete changed.env?.MBX_TARGET_VIEWS;
+        delete changed.job.env?.MBX_TARGET_VIEWS;
+      } else if (setting === 'Cargo shim before first Rust step') {
+        const steps = changed.job.steps;
+        const [shim] = steps.splice(steps.findIndex(isMbxShim), 1);
+        const rust = steps.findIndex((step: any) => needsRust(changed.name, step));
+        expect(rust).toBeGreaterThanOrEqual(0);
+        steps.splice(rust + 1, 0, shim);
+      } else {
+        delete changed.job.steps.find(isMbx).with[setting];
+      }
+      expect(migratedCacheProblems(changed)).toEqual([setting]);
+    },
+  );
+
+  test('M1: wasm-pack and wasm-bindgen provisioning precede both timed wasm phases', () => {
+    const steps: any[] = jobs.find(({ name }) => name === 'rust-cache-benchmark.yml measure')!.job.steps;
+    const cold = steps.findIndex((step) => /--phase\s+wasm-cold\b/.test(step.run ?? ''));
+    const rebuild = steps.findIndex((step) => /--phase\s+wasm-clean-rebuild\b/.test(step.run ?? ''));
+    expect(cold).toBeGreaterThanOrEqual(0);
+    expect(rebuild).toBeGreaterThanOrEqual(0);
+    const beforeTiming = steps.slice(0, Math.min(cold, rebuild)).flatMap((step) =>
+      step.uses === './.github/actions/wasm-toolchain'
+        ? [step, ...compositeActions.find(({ name }) => name === 'wasm-toolchain')!.steps]
+        : [step]
+    );
+    const command = (step: any) => (step.run ?? '').replace(/^[ \t]*#.*$/gm, '').replace(/\\\r?\n/g, ' ');
+    expect(beforeTiming.some((step) =>
+      /\bwasm-pack@/.test(step.with?.tool ?? '') || /\b(?:install|binstall)\b[^\n]*\bwasm-pack\b/.test(command(step))
+    ), 'wasm-pack installer').toBe(true);
+    expect(beforeTiming.some((step) =>
+      /\bwasm-bindgen(?:-cli)?\b/.test(step.with?.tool ?? '') ||
+      /\b(?:install|binstall)\b[^\n]*\bwasm-bindgen-cli\b|\bwasm-pack\s+build\b|\bbun\s+(?:run\s+build:docx-wasm|scripts\/build-docx-wasm\.ts)\b/.test(command(step))
+    ), 'wasm-bindgen installation or warm-up').toBe(true);
+  });
+
+  test('M4: a failed Cargo shim setup does not block the Rust checks', () => {
+    const rust = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const shim = rust.job.steps.find(isMbxShim);
+    expect(shim?.['continue-on-error']).toBe(true);
+  });
+
+  test('M13: benchmark workflow actions are pinned to full commit SHAs', () => {
+    const refs = jobs.filter(({ name }) => name.startsWith('rust-cache-benchmark.yml '))
+      .flatMap(({ job }) => [job, ...(job.steps ?? [])])
+      .map((step) => step.uses)
+      .filter((uses) => uses && !uses.startsWith('./'));
+    expect(refs.length).toBeGreaterThan(0);
+    expect(refs.filter((uses) => !/@[0-9a-f]{40}$/i.test(uses))).toEqual([]);
   });
 
   test('both WOPI image builds restore the GitHub Actions cache and save only on main', () => {
