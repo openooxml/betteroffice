@@ -175,7 +175,7 @@ api.oraclePage = async (index: number) => {
     mismatchGraceMs: acceptedMismatch && maxPages === undefined ? 2_000 : undefined,
   });
   const mismatched = !matches(frame.width, frame.height);
-  if (maxPages === undefined && frame.painted === false && mismatched)
+  if (maxPages === undefined && frame.painted === false && (mismatched || !captureProfile))
     throw new Error(`Page ${index + 1}: canvas never painted`);
   pageExtents[index] = capturePageExtent(captureProfile, index, frame.width, frame.height);
   acceptedMismatch ||= mismatched;

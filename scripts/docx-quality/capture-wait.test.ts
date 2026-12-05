@@ -207,3 +207,10 @@ test('keeps main local capture behaviour when a page limit is set', async () => 
     expect(now() - start).toBe(duration);
   }
 });
+
+test('rejects a never-painted canvas in a strict capture without a capture profile', async () => {
+  const { window } = await loadCaptureHarness([portrait(), { width: 300, height: 150 }]);
+  await window.oracleInit([], false, null as unknown as pageBounds.OfficePageBounds);
+  expect(await window.oraclePage(0)).toBe('page');
+  await expect(window.oraclePage(1)).rejects.toThrow('Page 2: canvas never painted');
+});
