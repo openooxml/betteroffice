@@ -865,6 +865,35 @@ fn repro_mapped_revision_id_collision() {
 }
 
 #[test]
+fn refuses_the_same_revision_id_for_both_sides_of_a_replacement() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let beta = key(&session, "body", "Beta");
+    let (author, date) = suggesting();
+    let receipt = session
+        .replace_range("body", &beta, 0, &beta, 4, "New", author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let id = receipt["revisionId"].as_str().unwrap();
+    let options = SessionSaveOptions {
+        revision_ids: BTreeMap::from([(
+            id.to_owned(),
+            RevisionNumbers {
+                insertion: Some(101),
+                deletion: Some(101),
+            },
+        )]),
+        ..selective_save(&source)
+    };
+
+    assert!(matches!(
+        session.save_docx(&options),
+        Err(SessionSaveError::Write(message))
+            if message == "mapped revision id 101 is shared by multiple revisions"
+    ));
+}
+
+#[test]
 fn selective_save_refuses_shared_and_out_of_range_revision_ids() {
     let source = package(SELECTIVE_BODY);
     let session = open(&source);
@@ -906,6 +935,15 @@ fn assert_selective_divergence(session: &EditSessionCore, source: &[u8]) {
         matches!(&result, Err(SessionSaveError::Write(message)) if message == SELECTIVE_DIVERGENCE),
         "{result:?}"
     );
+}
+
+#[test]
+fn selective_save_refuses_a_seed_without_raw_marks() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    assert!(session.prime_save_seed_states(u32::MAX, u32::MAX));
+    edit_beta(&session);
+    assert_selective_divergence(&session, &source);
 }
 
 #[test]

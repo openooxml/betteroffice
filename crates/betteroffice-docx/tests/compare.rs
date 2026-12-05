@@ -109,6 +109,34 @@ fn a_comparison_writes_insertions_and_deletions_by_the_author_at_the_date() {
 }
 
 #[test]
+fn compare_trims_the_revision_author() {
+    let original = sample_docx();
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let padded = CompareOptions::new(" Reviewer ", DATE);
+    let (docx, changes) = compared(compare_docx(&original, &revised, &padded).unwrap());
+
+    assert_eq!(changes.len(), 1);
+    let xml = part(&parts_of(&docx), "word/document.xml");
+    assert_eq!(xml.matches(r#"w:author="Reviewer""#).count(), 2);
+}
+
+#[test]
+fn compare_accepts_long_fractional_seconds() {
+    let original = sample_docx();
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let date = CompareOptions::new(AUTHOR, "2024-01-31T09:30:00.1234567890+02:00");
+    let (docx, changes) = compared(compare_docx(&original, &revised, &date).unwrap());
+
+    assert_eq!(changes.len(), 1);
+    let xml = part(&parts_of(&docx), "word/document.xml");
+    assert_eq!(
+        xml.matches(r#"w:date="2024-01-31T07:30:00.123456789Z""#)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn revision_ids_are_unique_and_above_the_source_annotation_ids() {
     let original = sample_docx();
     let revised = replace_text(
@@ -250,7 +278,7 @@ fn a_structural_difference_is_refused_without_a_document() {
     );
 }
 
-fn with_comment(package: &[u8]) -> Vec<u8> {
+fn with_comment(package: &[u8], anchor_part: &str, text: &str) -> Vec<u8> {
     let mut parts = parts_of(package);
     parts.push((
         "word/comments.xml".to_owned(),
@@ -263,16 +291,20 @@ fn with_comment(package: &[u8]) -> Vec<u8> {
     let package = with_part(&package, "word/_rels/document.xml.rels", |xml| {
         xml.replacen("</Relationships>", r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#, 1)
     });
-    replace_text(
-        &package,
-        "<w:r><w:t>DOCX</w:t></w:r>",
-        r#"<w:commentRangeStart w:id="7"/><w:r><w:t>DOCX</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#,
-    )
+    with_part(&package, anchor_part, |xml| {
+        let run = format!("<w:r><w:t>{text}</w:t></w:r>");
+        assert!(xml.contains(&run), "{run}");
+        xml.replacen(
+            &run,
+            &format!(r#"<w:commentRangeStart w:id="7"/>{run}<w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#),
+            1,
+        )
+    })
 }
 
 #[test]
 fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
-    let original = with_comment(&sample_docx());
+    let original = with_comment(&sample_docx(), "word/document.xml", "DOCX");
     let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
     let result = compare_docx(&original, &revised, &options()).unwrap();
     let CompareResult::Refused { diagnostics } = &result else {
@@ -287,6 +319,22 @@ fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
         "{}",
         diagnostics[0].message
     );
+}
+
+#[test]
+fn compare_preserves_a_comment_anchored_only_in_the_header() {
+    let original = with_comment(&sample_docx(), "word/header1.xml", "Native header");
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let (docx, changes) = compared(compare_docx(&original, &revised, &options()).unwrap());
+
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].original.text, "Second");
+    assert_eq!(changes[0].revised.text, "Third");
+    let before = parts_of(&original);
+    let after = parts_of(&docx);
+    for path in ["word/header1.xml", "word/comments.xml"] {
+        assert_eq!(part(&after, path), part(&before, path));
+    }
 }
 
 #[test]
@@ -413,7 +461,7 @@ fn an_overlong_date_is_refused_before_copying_it() {
     };
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].code, CompareDiagnosticCode::InvalidOptions);
-    assert_eq!(diagnostics[0].message, "date may hold at most 35 bytes");
+    assert_eq!(diagnostics[0].message, "date may hold at most 64 bytes");
     assert_eq!(copies, 0, "oversized date caused a large allocation");
 }
 

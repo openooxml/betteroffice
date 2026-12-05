@@ -788,6 +788,46 @@ fn line_breaks_are_kept_but_not_inserted() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn native_input_sizes_are_checked_before_package_inspection() {
+    use crate::session::{EditSessionCore, Host};
+
+    let mut typed = CompareOptions::new(AUTHOR, DATE);
+    typed.limits.max_input_bytes = 4;
+    let bridge =
+        r#"{"author":"Reviewer","date":"2024-01-31T09:30:00Z","limits":{"maxInputBytes":4}}"#;
+    let session = EditSessionCore::new(1, Host::deterministic());
+    let small: &[u8] = b"bad";
+    let large: &[u8] = b"large";
+    for (original, revised, name) in [(large, small, "original"), (small, large, "revised")] {
+        let diagnostics = vec![CompareDiagnostic {
+            code: CompareDiagnosticCode::LimitExceeded,
+            severity: Severity::Error,
+            message: format!("the {name} document has 5 bytes, more than maxInputBytes (4)"),
+            locations: Vec::new(),
+        }];
+        assert_eq!(
+            compare_docx(original, revised, &typed).unwrap(),
+            CompareResult::Refused {
+                diagnostics: diagnostics.clone()
+            }
+        );
+        let expected = serde_json::json!({"ok": false, "diagnostics": diagnostics});
+        let (json, saved) = compare_docx_json(original, revised, bridge).unwrap();
+        assert_eq!(saved, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            expected
+        );
+        let json = session.compare_docx_json(original, revised, bridge).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn limits_and_diagnostics_are_bounded() {
     let original = docx(&[p("a one"), p("b two")].concat());
     let revised = docx(&[p("a uno"), p("b dos")].concat());
@@ -1422,6 +1462,34 @@ fn compare_near_the_parser_xml_depth_limit_on_a_small_stack() {
     };
     assert!(changes.is_empty());
     assert_eq!(docx, original);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn session_compare_json_handles_deep_custom_xml_on_a_small_stack() {
+    use crate::session::{EditSessionCore, Host};
+
+    let input = deep_custom_xml_docx(1200);
+    let json = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let session = EditSessionCore::new(1, Host::deterministic());
+            session
+                .compare_docx_json(
+                    &input,
+                    &input,
+                    r#"{"author":"Reviewer","date":"2024-01-31T09:30:00Z"}"#,
+                )
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    let result: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["noop"], true);
+    assert_eq!(result["changes"], serde_json::json!([]));
 }
 
 #[test]

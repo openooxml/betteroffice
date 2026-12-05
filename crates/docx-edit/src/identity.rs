@@ -501,7 +501,7 @@ type SeededUnitDigests = BTreeMap<String, Option<(String, [u8; 32])>>;
 struct SeedStates {
     stories: HashMap<String, Arc<StoryState>>,
     patch_table_styles: crate::seed::PatchTableStyles,
-    raw_marks: Vec<(usize, crate::ResolvedRawMark)>,
+    raw_marks: Option<Vec<(usize, crate::ResolvedRawMark)>>,
 }
 
 fn empty_package_bytes() -> PackageBytes {
@@ -902,7 +902,7 @@ impl SourceIndex {
 
     /// Every story as seeded; see [`StoryState`].
     fn seed_states(&self) -> &HashMap<String, Arc<StoryState>> {
-        self.seed_states_or(|| self.reseeded())
+        self.seed_states_or(|| self.reseeded(false))
     }
 
     /// [`Self::seed_states`], taken from `seeded` when not yet known: what a session's stories
@@ -927,7 +927,7 @@ impl SourceIndex {
             .get_or_init(|| crate::seed::package_digest(&self.bytes) == self.package_sha256)
     }
 
-    fn reseeded(&self) -> SeedStates {
+    fn reseeded(&self, selective: bool) -> SeedStates {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
@@ -935,10 +935,10 @@ impl SourceIndex {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();
-        scratch.live_save_seed_states(
-            &txn,
-            story_states_within(&scratch, &txn, None).unwrap_or_default(),
-        )
+        let stories = story_states_within(&scratch, &txn, None).unwrap_or_default();
+        let mut seeded = scratch.live_save_seed_states(stories);
+        seeded.raw_marks = selective.then(|| scratch.save_raw_marks(&txn));
+        seeded
     }
 
     pub(crate) fn patch_table_styles(&self) -> &crate::seed::PatchTableStyles {
@@ -1104,7 +1104,6 @@ struct UnitProjection {
     key: Option<String>,
     /// Digest of all the unit's segments.
     digest: [u8; 32],
-    retained_digest: [u8; 32],
     /// Digest of its table and block content control embeds, which open their own blocks.
     blocks: [u8; 32],
     block_content: Vec<serde_json::Value>,
@@ -1129,7 +1128,23 @@ impl UnitState {
     }
 
     fn same_except_runs(&self, other: &Self) -> bool {
-        self.key == other.key && self.retained_digest == other.retained_digest
+        self.key == other.key
+            && self
+                .retained_digest()
+                .is_some_and(|digest| Some(digest) == other.retained_digest())
+    }
+
+    fn retained_digest(&self) -> Option<[u8; 32]> {
+        let mut digest = UnitDigest::default();
+        let mut bytes = Vec::new();
+        let mut section = Vec::new();
+        for segment in self.segments.as_ref()? {
+            if !matches!(segment.content, crate::SegmentContent::Text(_)) {
+                segment_canonical(segment, &mut bytes, &mut section);
+                digest.segment(&bytes);
+            }
+        }
+        Some(digest.finish())
     }
 
     fn from_projection(
@@ -1835,7 +1850,6 @@ struct StoryFingerprint<'a> {
     boundaries: std::iter::Peekable<std::vec::IntoIter<(u32, String, bool)>>,
     units: Vec<UnitState>,
     unit: UnitDigest,
-    retained: sha2::Sha256,
     blocks: sha2::Sha256,
     block_content: Vec<serde_json::Value>,
     inline_content: sha2::Sha256,
@@ -1902,7 +1916,6 @@ impl<'a> StoryFingerprint<'a> {
             boundaries: boundaries.into_iter().peekable(),
             units: Vec::new(),
             unit: UnitDigest::default(),
-            retained: sha2::Sha256::new(),
             blocks: sha2::Sha256::new(),
             block_content: Vec::new(),
             inline_content: sha2::Sha256::new(),
@@ -1940,10 +1953,6 @@ impl<'a> StoryFingerprint<'a> {
             digested = digested.saturating_add(segment_bytes);
             self.charged = self.charged.saturating_add(segment_bytes as u64);
             self.unit.segment(&self.bytes);
-            if !matches!(segment.content, crate::SegmentContent::Text(_)) {
-                self.retained.update(&self.bytes);
-                self.retained.update(b"\n");
-            }
             self.section_content.update(&self.section_bytes);
             self.section_content.update(b"\n");
             let block = matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
@@ -1983,7 +1992,6 @@ impl<'a> StoryFingerprint<'a> {
                         UnitProjection {
                             key: Some(properties.para_id.clone()),
                             digest: std::mem::take(&mut self.unit).finish(),
-                            retained_digest: std::mem::take(&mut self.retained).finalize().into(),
                             blocks: std::mem::take(&mut self.blocks).finalize().into(),
                             block_content: std::mem::take(&mut self.block_content),
                             content_digest: std::mem::take(&mut self.inline_content)
@@ -2105,7 +2113,6 @@ impl<'a> StoryFingerprint<'a> {
                 UnitProjection {
                     key: None,
                     digest: trailing,
-                    retained_digest: self.retained.finalize().into(),
                     blocks: self.blocks.finalize().into(),
                     block_content: self.block_content,
                     content_digest: self.inline_content.finalize().into(),
@@ -2137,7 +2144,7 @@ impl<'a> StoryFingerprint<'a> {
 pub(crate) fn assert_seed_states_match_a_reseed(doc: &EditingDoc, label: &str) {
     let source = doc.source_index().expect(label);
     let seeded = source.seed_states();
-    let reseeded = source.reseeded().stories;
+    let reseeded = source.reseeded(false).stories;
     assert_eq!(seeded.len(), reseeded.len(), "{label}");
     for (story, was) in &reseeded {
         let is = &seeded[story];
@@ -4073,7 +4080,6 @@ impl EditingDoc {
 
     fn live_save_seed_states(
         &self,
-        txn: &Transaction<'_>,
         stories: HashMap<String, Arc<StoryState>>,
     ) -> SeedStates {
         SeedStates {
@@ -4082,7 +4088,7 @@ impl EditingDoc {
                 .source_metadata()
                 .map(|metadata| metadata.patch_table_styles().clone())
                 .unwrap_or_default(),
-            raw_marks: self.save_raw_marks(txn),
+            raw_marks: None,
         }
     }
 
@@ -4299,7 +4305,7 @@ impl EditingDoc {
                     let Some(source) = self.source_index() else {
                         return PrimeSlice::Declined;
                     };
-                    source.seed_states_or(|| self.live_save_seed_states(&txn, stories));
+                    source.seed_states_or(|| self.live_save_seed_states(stories));
                     return PrimeSlice::Known;
                 };
                 let anchors = state.anchors.remove(&story).unwrap_or_default();
@@ -4394,10 +4400,10 @@ impl EditingDoc {
         if let Some(source) = self.source_index() {
             let txn = self.yrs_doc().transact();
             source.seed_states_or(|| {
-                self.live_save_seed_states(
-                    &txn,
-                    story_states_within(self, &txn, None).unwrap_or_default(),
-                )
+                let stories = story_states_within(self, &txn, None).unwrap_or_default();
+                let mut seeded = self.live_save_seed_states(stories);
+                seeded.raw_marks = Some(self.save_raw_marks(&txn));
+                seeded
             });
         }
     }
@@ -4407,17 +4413,18 @@ impl EditingDoc {
         source: &SourceIndex,
         selected: &BTreeSet<String>,
     ) -> bool {
-        let seeded = source.seed_states();
+        let seed = source.seed_states.get_or_init(|| source.reseeded(true));
+        let Some(raw_marks) = &seed.raw_marks else {
+            return false;
+        };
+        let seeded = &seed.stories;
         let txn = self.yrs_doc().transact();
         let Some(live) = story_states_within(self, &txn, None) else {
             return false;
         };
         seeded.contains_key("body")
             && live.len() == seeded.len()
-            && source
-                .seed_states
-                .get()
-                .is_some_and(|seeded| seeded.raw_marks == self.save_raw_marks(&txn))
+            && *raw_marks == self.save_raw_marks(&txn)
             && seeded.iter().all(|(story, was)| {
                 let Some(now) = live.get(story) else {
                     return false;
@@ -4520,7 +4527,7 @@ impl EditingDoc {
         let seeded = if let Some(ready) = ready {
             ready
         } else {
-            source.seed_states_or(|| self.live_save_seed_states(&txn, live.clone()))
+            source.seed_states_or(|| self.live_save_seed_states(live.clone()))
         };
         let seeded_units = ready_units.unwrap_or_else(|| units_by_key(seeded));
         let live_units = units_by_key(&live);

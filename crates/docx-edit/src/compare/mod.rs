@@ -396,12 +396,8 @@ impl Package {
             CompareInput::Revised => "revised",
             CompareInput::Output => "output",
         };
-        if bytes.len() > limits.max_input_bytes {
-            return Err(diagnostics.exhausted(format!(
-                "the {name} document has {} bytes, more than maxInputBytes ({})",
-                bytes.len(),
-                limits.max_input_bytes
-            )));
+        if let Some(message) = input_size_error(name, bytes.len(), limits.max_input_bytes) {
+            return Err(diagnostics.exhausted(message));
         }
         let parts =
             match ooxml_opc::unzip_parts_with_limits(bytes, limits.max_expanded_bytes as u64) {
@@ -1346,7 +1342,18 @@ pub(crate) fn compare_into(
     revised_bytes: &[u8],
     options: &ResolvedOptions,
 ) -> EditResult<CompareOutcome> {
-    compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false)
+    let compare = || {
+        compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(diagnostics) = input_size_refusal(original_bytes, revised_bytes, options) {
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        docx_parse::nesting::with_nesting_stack(docx_parse::nesting::MAX_NESTING_CEILING, compare)
+    }
+    #[cfg(target_arch = "wasm32")]
+    compare()
 }
 
 fn compare_into_with_save_seed(
@@ -1546,6 +1553,25 @@ fn internal(error: serde_json::Error) -> EditError {
     EditError::InvalidUpdate(error.to_string())
 }
 
+fn input_size_error(name: &str, len: usize, limit: usize) -> Option<String> {
+    (len > limit)
+        .then(|| format!("the {name} document has {len} bytes, more than maxInputBytes ({limit})"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn input_size_refusal(
+    original: &[u8],
+    revised: &[u8],
+    options: &ResolvedOptions,
+) -> Option<Diagnostics> {
+    let limit = options.limits.max_input_bytes;
+    let message = input_size_error("original", original.len(), limit)
+        .or_else(|| input_size_error("revised", revised.len(), limit))?;
+    let mut diagnostics = Diagnostics::new(options.limits.max_diagnostics, options.unsupported);
+    let _ = diagnostics.exhausted(message);
+    Some(diagnostics)
+}
+
 /// Runs a comparison in a private session and saves any redline with the native session save.
 fn settle_comparison(
     original: &[u8],
@@ -1558,15 +1584,33 @@ fn settle_comparison(
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if let Some(diagnostics) = input_size_refusal(original, revised, &options) {
+            return Ok((
+                Settled::new(
+                    false,
+                    false,
+                    Vec::new(),
+                    diagnostics.items,
+                    options.limits.max_result_bytes,
+                )
+                .map_err(internal)?,
+                None,
+            ));
+        }
         std::thread::scope(|scope| {
-            std::thread::Builder::new()
+            let compare = || settle_valid_comparison(original, revised, &options);
+            match std::thread::Builder::new()
                 .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    settle_valid_comparison(original, revised, &options)
-                })
-                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                .spawn_scoped(scope, compare)
+            {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(_) => docx_parse::nesting::with_nesting_stack(
+                    docx_parse::nesting::MAX_NESTING_CEILING,
+                    compare,
+                ),
+            }
         })
     }
     #[cfg(target_arch = "wasm32")]

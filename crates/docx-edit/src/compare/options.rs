@@ -173,7 +173,7 @@ const MIN_RESULT_BYTES: usize = 1024;
 pub(crate) const MAX_GAP_PARAGRAPHS: usize = 64;
 /// UTF-16 units an author name may hold.
 const MAX_AUTHOR_UNITS: usize = 255;
-const MAX_DATE_BYTES: usize = 35;
+const MAX_DATE_BYTES: usize = 64;
 
 fn check_author_length(author: &str) -> Result<(), String> {
     if author.encode_utf16().take(MAX_AUTHOR_UNITS + 1).count() > MAX_AUTHOR_UNITS {
@@ -283,7 +283,7 @@ impl ResolvedOptions {
             ));
         }
         Ok(Self {
-            author,
+            author: author.trim().to_owned(),
             date,
             granularity: wire.granularity.unwrap_or_default(),
             unsupported: wire.unsupported.unwrap_or_default(),
@@ -382,7 +382,7 @@ pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
             fraction.push(char::from(*byte));
             cursor += 1;
         }
-        if fraction.is_empty() || fraction.len() > 9 {
+        if fraction.is_empty() {
             return Err(invalid());
         }
     }

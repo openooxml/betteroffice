@@ -609,8 +609,7 @@ fn validate_source_options(
     })?;
     let mut mapped = BTreeSet::new();
     for ids in options.revision_ids.values() {
-        let deletion = ids.deletion.filter(|&id| Some(id) != ids.insertion);
-        for id in [ids.insertion, deletion].into_iter().flatten() {
+        for id in [ids.insertion, ids.deletion].into_iter().flatten() {
             if id > i32::MAX as u32 {
                 return Err(SessionSaveError::Write(format!(
                     "mapped revision id {id} exceeds the Word revision id range"
