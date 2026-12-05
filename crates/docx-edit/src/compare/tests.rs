@@ -1136,7 +1136,16 @@ fn the_native_save_writes_the_comparison_revision_ids() {
     let bookmarked = r#"<w:p><w:bookmarkStart w:id="41" w:name="kept"/><w:r><w:t>Anchor</w:t></w:r><w:bookmarkEnd w:id="41"/></w:p>"#;
     let original = docx(&[bookmarked.to_owned(), p("old words"), p("keep this")].concat());
     let revised = docx(&[bookmarked.to_owned(), p("new words"), p("keep that")].concat());
-    let (doc, outcome) = compare(&original, &revised, &options(""));
+    let doc = EditingDoc::new(COMPARE_CLIENT_ID);
+    let outcome = compare_into_with_save_seed(
+        &doc,
+        &UndoSession::new(),
+        &original,
+        &revised,
+        &options(""),
+        true,
+    )
+    .unwrap();
     let CompareOutcome::Applied(applied) = outcome else {
         panic!("expected changes");
     };
@@ -1370,42 +1379,136 @@ fn inspection_limits_cover_every_story_before_seeding() {
     assert!(doc.story_len(BODY).is_err());
 }
 
-#[test]
-fn repro_compare_deep_typed_xml() {
-    let mut original = parts(&p("Original"));
-    let depth = 1_100;
-    original.insert(
-        "word/settings.xml".to_owned(),
+const CUSTOM_XML: &str = "customXml/item1.xml";
+
+fn deep_custom_xml_docx(depth: usize) -> Vec<u8> {
+    let mut deep = parts(&p("Original"));
+    deep.insert(
+        CUSTOM_XML.to_owned(),
         format!(
-            "<w:settings {}>{}{}</w:settings>",
-            ns(),
-            "<w:compat>".repeat(depth),
-            "</w:compat>".repeat(depth),
+            "<entries xmlns=\"urn:test\">{}{}</entries>",
+            "<entry>".repeat(depth),
+            "</entry>".repeat(depth),
         )
         .into_bytes(),
     );
-    let original = zip(&original);
-    let revised = docx(&p("Revised"));
+    let rels = deep.get_mut("word/_rels/document.xml.rels").unwrap();
+    *rels = std::str::from_utf8(rels)
+        .unwrap()
+        .replace(
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="rIdCustom" Type="{REL}/customXml" Target="../{CUSTOM_XML}"/></Relationships>"#
+            ),
+        )
+        .into_bytes();
+    zip(&deep)
+}
+
+#[test]
+fn compare_near_the_parser_xml_depth_limit_on_a_small_stack() {
+    let original = deep_custom_xml_docx(docx_parse::ParseLimits::default().max_xml_depth - 8);
+    let input = original.clone();
     let result = std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(move || compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)))
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || compare_docx(&input, &input, &CompareOptions::new(AUTHOR, DATE)))
         .unwrap()
         .join()
         .unwrap()
         .unwrap();
 
-    let CompareResult::Refused { diagnostics } = result else {
-        panic!("expected a refusal for deeply nested settings");
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
     };
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic.code,
-                CompareDiagnosticCode::InvalidDocx | CompareDiagnosticCode::LimitExceeded
-            ) && !diagnostic.message.is_empty()
-        }),
-        "{diagnostics:?}"
-    );
+    assert!(changes.is_empty());
+    assert_eq!(docx, original);
+}
+
+#[test]
+fn compare_accepts_a_300_deep_typed_part() {
+    let original = deep_custom_xml_docx(300);
+    let mut revised = ooxml_opc::unzip_parts(&original).unwrap();
+    let document = revised
+        .iter_mut()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    document.1 = std::str::from_utf8(&document.1)
+        .unwrap()
+        .replace(">Original</w:t>", ">Changed</w:t>")
+        .into_bytes();
+    let revised = ooxml_opc::rezip_parts(&revised).unwrap();
+    applied(&compare(&original, &revised, &options("")).1);
+
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let original = unzip(&original);
+    let saved = unzip(&docx);
+    assert_eq!(saved[CUSTOM_XML], original[CUSTOM_XML]);
+}
+
+#[test]
+fn compare_preserves_section_properties_in_an_edited_paragraph() {
+    let properties = r#"<w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
+    let body = |text| {
+        format!(
+            "<w:p>{properties}<w:r><w:t>{text}</w:t></w:r></w:p>{}",
+            p("Next section")
+        )
+    };
+    let original = docx(&body("Old"));
+    let revised = docx(&body("New"));
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let parts = unzip(&docx);
+    let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+    let span = docx_parse::element_span(xml, &[0, 0, 0]).unwrap();
+    assert_eq!(&xml[span], properties);
+    assert!(xml.contains("<w:delText>Old</w:delText>"), "{xml}");
+    assert!(xml.contains("<w:t>New</w:t>"), "{xml}");
+}
+
+#[test]
+fn compare_writes_the_main_part_from_the_package_relationship() {
+    let renamed = |text| {
+        let mut package = parts(&p(text));
+        for path in ["_rels/.rels", "[Content_Types].xml"] {
+            let xml = package.get_mut(path).unwrap();
+            *xml = std::str::from_utf8(xml)
+                .unwrap()
+                .replace("word/document.xml", "word/document2.xml")
+                .into_bytes();
+        }
+        let document = package.remove("word/document.xml").unwrap();
+        package.insert("word/document2.xml".to_owned(), document);
+        let rels = package.remove("word/_rels/document.xml.rels").unwrap();
+        package.insert("word/_rels/document2.xml.rels".to_owned(), rels);
+        package.insert("word/document.xml".to_owned(), b"<unused/>".to_vec());
+        package
+    };
+    let mut original = renamed("Old");
+    let revised = renamed("New");
+    let result = compare_docx(
+        &zip(&original),
+        &zip(&revised),
+        &CompareOptions::new(AUTHOR, DATE),
+    )
+    .unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let mut saved = unzip(&docx);
+    let xml = String::from_utf8(saved.remove("word/document2.xml").unwrap()).unwrap();
+    assert!(xml.contains("<w:delText>Old</w:delText>"), "{xml}");
+    assert!(xml.contains(">New</w:t>"), "{xml}");
+    original.remove("word/document2.xml").unwrap();
+    assert_eq!(saved, original);
 }
 
 #[test]

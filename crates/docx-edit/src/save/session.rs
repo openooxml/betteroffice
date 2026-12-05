@@ -313,27 +313,34 @@ impl EditingDoc {
         determinism
             .validate()
             .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let source_ordinals =
-            if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
-                let part = if options.source_paragraphs.is_some() {
-                    "word/document.xml".to_owned()
-                } else {
-                    body_part(&self.paragraph_identities())
-                };
-                let package = ooxml_opc::RetainedPackage::from_bytes(source.bytes())
-                    .map_err(SessionSaveError::Write)?;
-                validate_source_options(&package, &source, &part, options)?
-            } else {
-                Vec::new()
-            };
+        if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
+            let part = source.body_part_path().ok_or_else(|| {
+                SessionSaveError::Write("the source package has no main document part".to_owned())
+            })?;
+            let package = ooxml_opc::RetainedPackage::from_bytes(source.bytes())
+                .map_err(SessionSaveError::Write)?;
+            let ordinals = validate_source_options(&package, &source, part, options)?;
+            if let Some(sources) = &options.source_paragraphs {
+                self.refuse_comment_edits(true)?;
+                if unchanged {
+                    return Ok(None);
+                }
+                return self
+                    .source_paragraphs_request(
+                        options,
+                        sources,
+                        &ordinals,
+                        &source,
+                        part,
+                        determinism,
+                    )
+                    .map(Some);
+            }
+        }
         if unchanged {
             return Ok(None);
         }
-        if let Some(sources) = &options.source_paragraphs {
-            return self
-                .source_paragraphs_request(options, sources, &source_ordinals, determinism)
-                .map(Some);
-        }
+        self.refuse_comment_edits(false)?;
         self.refuse_session_state()?;
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
@@ -341,7 +348,7 @@ impl EditingDoc {
         let written = written_body_paragraphs(&plan, &body_part)?;
         let output = self.project_document(&projection_input(options, None))?;
         let keys = self.body_keys()?;
-        refuse_deferrals(&output, &keys, &written, &[])?;
+        refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
@@ -395,12 +402,11 @@ impl EditingDoc {
         options: &SessionSaveOptions,
         sources: &S13SourceParagraphs,
         source_ordinals: &[Option<u32>],
+        source_index: &SourceIndex,
+        part: &str,
         determinism: SerializerDeterminism,
     ) -> Result<S13SaveRequest, SessionSaveError> {
-        let output = self.project_document(&projection_input(
-            options,
-            Some(BTreeSet::from([BODY_STORY.to_owned()])),
-        ))?;
+        self.refuse_session_state()?;
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -412,8 +418,12 @@ impl EditingDoc {
                     return None;
                 };
                 let source = identity.source.as_ref()?;
-                (story == BODY_STORY && source.part_uri.eq_ignore_ascii_case("/word/document.xml"))
-                    .then_some((para_id.as_str(), source.paragraph_ordinal))
+                (story == BODY_STORY
+                    && source
+                        .part_uri
+                        .trim_start_matches('/')
+                        .eq_ignore_ascii_case(part))
+                .then_some((para_id.as_str(), source.paragraph_ordinal))
             })
             .collect();
         let diverged = || {
@@ -429,7 +439,32 @@ impl EditingDoc {
         {
             return Err(diverged());
         }
+        let selected: BTreeSet<_> = sources
+            .paragraphs
+            .iter()
+            .map(|source| source_ordinals[source.block])
+            .collect();
+        let written = WrittenParagraphs {
+            spliced: true,
+            seeded: keys.iter().cloned().collect(),
+            changed: keys
+                .iter()
+                .filter(|key| selected.contains(&ordinals.get(key.as_str()).copied()))
+                .cloned()
+                .collect(),
+            ..WrittenParagraphs::default()
+        };
+        if !self.matches_selective_save_seed(source_index, &written.changed) {
+            return Err(SessionSaveError::Write(
+                "the live document has changes outside the selected paragraph runs".to_owned(),
+            ));
+        }
+        let output = self.project_document(&projection_input(
+            options,
+            Some(BTreeSet::from([BODY_STORY.to_owned()])),
+        ))?;
         let content = &output.document.package.document.content;
+        self.refuse_paragraph_section_edits(content, &keys)?;
         if content
             .iter()
             .filter(|block| matches!(block, BlockContent::Paragraph(_)))
@@ -438,11 +473,6 @@ impl EditingDoc {
         {
             return Err(diverged());
         }
-        let mut written = WrittenParagraphs {
-            spliced: true,
-            seeded: keys.iter().cloned().collect(),
-            ..WrittenParagraphs::default()
-        };
         for source in &sources.paragraphs {
             let paragraph = content
                 .get(..source.block)
@@ -463,24 +493,11 @@ impl EditingDoc {
             if ordinals.get(paragraph.as_str()).copied() != source_ordinals[source.block] {
                 return Err(diverged());
             }
-            written.changed.insert(paragraph.clone());
         }
-        refuse_deferrals(&output, &keys, &written, &SOURCE_CONTAINER_KINDS)?;
+        refuse_deferrals(&output, &keys, &written, true)?;
         refuse_spanning_fields(&output, &keys, &written)?;
-        self.refuse_session_state()?;
-        self.refuse_paragraph_section_edits(content, &keys)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
-        }
-        if output
-            .document
-            .package
-            .document
-            .comments
-            .as_ref()
-            .is_some_and(|comments| !comments.is_empty())
-        {
-            return Err(Unsupported::Comments.into());
         }
         let ProjectionOutput {
             document,
@@ -497,13 +514,25 @@ impl EditingDoc {
         Ok(request)
     }
 
-    fn refuse_session_state(&self) -> Result<(), Unsupported> {
-        if self
-            .list_comments()
-            .map_or(true, |comments| !comments.is_empty())
-        {
-            return Err(Unsupported::Comments);
+    fn refuse_comment_edits(&self, selective: bool) -> Result<(), Unsupported> {
+        let comments = self.list_comments().map_err(|_| Unsupported::Comments)?;
+        if selective && let Some(source) = self.source_metadata() {
+            let read = source.read();
+            if read.comment_writes.snapshot().is_empty()
+                && comments.len() == read.seeded_comments.len()
+                && comments
+                    .iter()
+                    .all(|comment| read.seeded_comments.contains(&comment.id))
+            {
+                return Ok(());
+            }
+        } else if comments.is_empty() {
+            return Ok(());
         }
+        Err(Unsupported::Comments)
+    }
+
+    fn refuse_session_state(&self) -> Result<(), Unsupported> {
         if self.section_margins_json() != "{}" {
             return Err(Unsupported::Sections);
         }
@@ -578,12 +607,22 @@ fn validate_source_options(
     let root = document.root().ok_or_else(|| {
         SessionSaveError::Write("the main document part has no root element".to_owned())
     })?;
-    let mapped: BTreeSet<_> = options
-        .revision_ids
-        .values()
-        .flat_map(|ids| [ids.insertion, ids.deletion])
-        .flatten()
-        .collect();
+    let mut mapped = BTreeSet::new();
+    for ids in options.revision_ids.values() {
+        let deletion = ids.deletion.filter(|&id| Some(id) != ids.insertion);
+        for id in [ids.insertion, deletion].into_iter().flatten() {
+            if id > i32::MAX as u32 {
+                return Err(SessionSaveError::Write(format!(
+                    "mapped revision id {id} exceeds the Word revision id range"
+                )));
+            }
+            if !mapped.insert(id) {
+                return Err(SessionSaveError::Write(format!(
+                    "mapped revision id {id} is shared by multiple revisions"
+                )));
+            }
+        }
+    }
     if !mapped.is_empty() {
         refuse_mapped_id_collision(root, &mapped, false)?;
         for path in source
@@ -770,13 +809,13 @@ fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
     written: &WrittenParagraphs,
-    source_containers: &[&str],
+    selective: bool,
 ) -> Result<(), Unsupported> {
     for deferral in &output.deferred {
         if deferral.story_id != BODY_STORY {
             continue;
         }
-        if !deferral.block && source_containers.contains(&deferral.kind.as_str()) {
+        if selective && !deferral.block && SOURCE_CONTAINER_KINDS.contains(&deferral.kind.as_str()) {
             return Err(Unsupported::Story {
                 family: deferral.family,
                 kind: deferral.kind.clone(),
@@ -791,6 +830,7 @@ fn refuse_deferrals(
                 });
             }
             Some(_) if deferral.block => {}
+            Some(_) if selective && deferral.kind == "sectionRanges" => {}
             Some(_)
                 if deferral.family == ProjectionFamily::Fields
                     && RETAINED_SOURCE_KINDS.contains(&deferral.kind.as_str()) => {}

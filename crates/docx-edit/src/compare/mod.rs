@@ -431,7 +431,6 @@ impl Package {
             )?;
             return Err(Stop);
         };
-        package::check_depth(input, &parts, &content_types, diagnostics)?;
         let limits = docx_parse::ParseLimits::default();
         let document_part = docx_parse::relationships::office_document_path(
             &parts,
@@ -1347,6 +1346,17 @@ pub(crate) fn compare_into(
     revised_bytes: &[u8],
     options: &ResolvedOptions,
 ) -> EditResult<CompareOutcome> {
+    compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false)
+}
+
+fn compare_into_with_save_seed(
+    doc: &EditingDoc,
+    undo: &UndoSession,
+    original_bytes: &[u8],
+    revised_bytes: &[u8],
+    options: &ResolvedOptions,
+    capture_save_seed: bool,
+) -> EditResult<CompareOutcome> {
     let empty = {
         let txn = doc.yrs_doc().transact();
         txn.get_map(crate::STORIES)
@@ -1399,6 +1409,10 @@ pub(crate) fn compare_into(
             return Ok(CompareOutcome::Refused(diagnostics));
         }
         return Ok(CompareOutcome::Unchanged(diagnostics));
+    }
+    if capture_save_seed {
+        doc.retain_source_docx(original_bytes);
+        doc.capture_comparison_save_seed();
     }
     match apply_comparison(
         doc,
@@ -1457,9 +1471,6 @@ pub(crate) fn refused_json(diagnostic: CompareDiagnostic) -> Result<String, serd
 /// paragraphs are written, with the comparison's revision ids, seed and clock.
 fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, SessionSaveError> {
     let manifest = &applied.manifest;
-    if doc.source_index().is_none() {
-        doc.retain_source_docx(applied.postconditions.original.as_slice());
-    }
     let options = SessionSaveOptions {
         now: manifest.now.clone(),
         seed: Some(manifest.seed.clone()),
@@ -1545,9 +1556,33 @@ fn settle_comparison(
         Ok(options) => options,
         Err(diagnostic) => return Ok((refused(diagnostic).map_err(internal)?, None)),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || settle_valid_comparison(original, revised, &options))
+                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        settle_valid_comparison(original, revised, &options)
+    }
+}
+
+fn settle_valid_comparison(
+    original: &[u8],
+    revised: &[u8],
+    options: &ResolvedOptions,
+) -> EditResult<(Settled, Option<Vec<u8>>)> {
     let doc = EditingDoc::new(COMPARE_CLIENT_ID);
     let limits = &options.limits;
-    let settled = match compare_into(&doc, &UndoSession::new(), original, revised, &options)? {
+    let outcome =
+        compare_into_with_save_seed(&doc, &UndoSession::new(), original, revised, options, true)?;
+    let settled = match outcome {
         CompareOutcome::Refused(diagnostics) => Settled::new(
             false,
             false,

@@ -138,6 +138,7 @@ impl TryFrom<&CompareOptions> for CompareOptionsWire {
 
     fn try_from(options: &CompareOptions) -> Result<Self, Self::Error> {
         check_author_length(&options.author)?;
+        check_date_length(&options.date)?;
         Ok(Self {
             author: options.author.clone(),
             date: options.date.clone(),
@@ -172,12 +173,20 @@ const MIN_RESULT_BYTES: usize = 1024;
 pub(crate) const MAX_GAP_PARAGRAPHS: usize = 64;
 /// UTF-16 units an author name may hold.
 const MAX_AUTHOR_UNITS: usize = 255;
+const MAX_DATE_BYTES: usize = 35;
 
 fn check_author_length(author: &str) -> Result<(), String> {
     if author.encode_utf16().take(MAX_AUTHOR_UNITS + 1).count() > MAX_AUTHOR_UNITS {
         return Err(format!(
             "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
         ));
+    }
+    Ok(())
+}
+
+fn check_date_length(date: &str) -> Result<(), String> {
+    if date.len() > MAX_DATE_BYTES {
+        return Err(format!("date may hold at most {MAX_DATE_BYTES} bytes"));
     }
     Ok(())
 }
@@ -324,9 +333,12 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
 pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+    check_date_length(value)?;
     let invalid = || {
+        let preview: String = value.chars().take(24).collect();
+        let suffix = if preview.len() < value.len() { "…" } else { "" };
         format!(
-            "date {value:?} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
+            "date {preview:?}{suffix} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
         )
     };
     let bytes = value.as_bytes();

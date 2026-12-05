@@ -401,6 +401,23 @@ fn repro_compare_checks_output_and_author_limits() {
 }
 
 #[test]
+fn an_overlong_date_is_refused_before_copying_it() {
+    let original = sample_docx();
+    let large = CompareOptions::new(AUTHOR, "0".repeat(LARGE_AUTHOR_BYTES));
+    COUNT_LARGE_ALLOCATIONS.set(Some(0));
+    let result = compare_docx(&original, &original, &large).unwrap();
+    let copies = COUNT_LARGE_ALLOCATIONS.replace(None).unwrap();
+
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected invalid options");
+    };
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::InvalidOptions);
+    assert_eq!(diagnostics[0].message, "date may hold at most 35 bytes");
+    assert_eq!(copies, 0, "oversized date caused a large allocation");
+}
+
+#[test]
 fn repro_typed_compare_diagnostics() {
     let original = sample_docx();
     let repeated = replace_text(&original, "33333333", "11111111");

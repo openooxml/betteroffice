@@ -752,6 +752,10 @@ const SELECTIVE_BODY: &str = concat!(
     r#"<w:p w14:paraId="1A000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#,
     r#"<w:p w14:paraId="1A000002"><w:r><w:t>Beta</w:t></w:r></w:p>"#,
 );
+const SELECTIVE_TABLE: &str = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+const SELECTIVE_CONTROL: &str = r#"<w:sdt><w:sdtPr><w:id w:val="20"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Control</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+const SELECTIVE_DIVERGENCE: &str =
+    "the live document has changes outside the selected paragraph runs";
 
 fn select_beta(source: &[u8]) -> S13SourceParagraphs {
     S13SourceParagraphs {
@@ -807,12 +811,11 @@ fn repro_selective_save_after_split() {
         .unwrap();
     edit_beta(&session);
 
-    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
-        let xml = document_xml(&saved.bytes);
-        let (_, beta) = xml.split_once(r#"<w:p w14:paraId="1A000002""#).unwrap();
-        let (beta, _) = beta.split_once("</w:p>").unwrap();
-        assert!(beta.contains(">Beta revised</w:t>"), "{xml}");
-    }
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Write(message))
+            if message == "the live body paragraphs have moved from their source blocks"
+    ));
 }
 
 #[test]
@@ -854,13 +857,55 @@ fn repro_mapped_revision_id_collision() {
         ..SessionSaveOptions::default()
     };
 
-    if let Ok(saved) = session.save_docx(&options) {
-        let ids = revision_ids(&saved.bytes);
-        assert_eq!(ids.len(), 3, "{ids:?}");
-        assert!(ids.contains(&("<w:ins ", 11)), "{ids:?}");
-        assert!(ids.contains(&("<w:del ", 12)), "{ids:?}");
-        assert_eq!(ids.iter().filter(|(_, id)| *id == 11).count(), 1, "{ids:?}");
+    assert!(matches!(
+        session.save_docx(&options),
+        Err(SessionSaveError::Write(message))
+            if message == "mapped revision id 11 already exists in the source document"
+    ));
+}
+
+#[test]
+fn selective_save_refuses_shared_and_out_of_range_revision_ids() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let beta_revision = suggest_in_beta(&session);
+    let beta = key(&session, "body", "Beta");
+    let (author, date) = suggesting();
+    let receipt = session
+        .insert_text("body", &beta, 0, "New ", author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let second_revision = receipt["revisionId"].as_str().unwrap();
+    assert_ne!(beta_revision, second_revision);
+    for (second, expected) in [
+        (
+            101,
+            "mapped revision id 101 is shared by multiple revisions",
+        ),
+        (
+            2_147_483_648,
+            "mapped revision id 2147483648 exceeds the Word revision id range",
+        ),
+    ] {
+        let mut revision_ids = revision_mapping(&beta_revision, 101);
+        revision_ids.extend(revision_mapping(second_revision, second));
+        let options = SessionSaveOptions {
+            revision_ids,
+            ..selective_save(&source)
+        };
+        assert!(matches!(
+            session.save_docx(&options),
+            Err(SessionSaveError::Write(message)) if message == expected
+        ));
     }
+}
+
+fn assert_selective_divergence(session: &EditSessionCore, source: &[u8]) {
+    let result = session.save_docx(&selective_save(source));
+    assert!(
+        matches!(&result, Err(SessionSaveError::Write(message)) if message == SELECTIVE_DIVERGENCE),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -885,22 +930,93 @@ fn repro_selective_save_with_unsourced_blocks() {
         .unwrap();
     edit_beta(&control);
 
-    let options = selective_save(&source);
-    let outcomes = [
-        ("<w:tbl", table.save_docx(&options)),
-        ("<w:sdt", control.save_docx(&options)),
-    ];
-    for (tag, outcome) in outcomes {
-        if let Ok(saved) = outcome {
-            let xml = document_xml(&saved.bytes);
-            assert!(
-                xml.find(tag)
-                    .zip(xml.find(">Beta revised</w:t>"))
-                    .is_some_and(|(block, beta)| block < beta),
-                "{tag} missing before Beta: {xml}"
-            );
-        }
+    assert_selective_divergence(&table, &source);
+    assert_selective_divergence(&control, &source);
+}
+
+#[test]
+fn selective_save_refuses_selected_paragraph_properties() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let beta = key(&session, "body", "Beta");
+    session
+        .set_paragraph_attr(&beta, "alignment", r#""center""#)
+        .unwrap();
+    edit_beta(&session);
+    assert_selective_divergence(&session, &source);
+}
+
+#[test]
+fn selective_save_refuses_removed_source_containers() {
+    for container in [SELECTIVE_TABLE, SELECTIVE_CONTROL] {
+        let source = package(&format!("{SELECTIVE_BODY}{container}"));
+        let session = open(&source);
+        session
+            .apply_raw_ops("body", r#"[{"op":"delete","index":11,"len":1}]"#)
+            .unwrap();
+        edit_beta(&session);
+        assert_selective_divergence(&session, &source);
     }
+}
+
+#[test]
+fn selective_save_refuses_unselected_story_edits() {
+    let source = package(&format!("{SELECTIVE_BODY}{SELECTIVE_TABLE}"));
+    for (story, prefix) in [
+        ("body", "Alpha"),
+        ("hf:rIdHeader", "Header"),
+        ("body:t0:r0c0", "Cell"),
+    ] {
+        let session = open(&source);
+        let paragraph = key(&session, story, prefix);
+        session
+            .insert_text(story, &paragraph, 0, "New ", None, None)
+            .unwrap();
+        edit_beta(&session);
+        assert_selective_divergence(&session, &source);
+    }
+}
+
+#[test]
+fn selective_save_refuses_an_unsourced_mark_in_an_unselected_paragraph() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    session
+        .apply_raw_ops(
+            "body",
+            r#"[{"op":"setRawMark","id":"new","at":1,"assoc":"after","ordinal":0,"xml":"<w:proofErr w:type=\"spellStart\"/>"}]"#,
+        )
+        .unwrap();
+    edit_beta(&session);
+    assert_selective_divergence(&session, &source);
+}
+
+#[test]
+fn selective_save_refuses_unsourced_opaque_blocks() {
+    let source = package(SELECTIVE_BODY);
+    for index in [0, 11] {
+        let session = open(&source);
+        let ops = serde_json::json!([{
+            "op": "insertEmbed",
+            "index": index,
+            "kind": "opaque",
+            "payload": {"blob": {"type": "pageBreak"}},
+        }]);
+        session.apply_raw_ops("body", &ops.to_string()).unwrap();
+        edit_beta(&session);
+        assert_selective_divergence(&session, &source);
+    }
+
+    let source = package(&format!("{SELECTIVE_BODY}{SELECTIVE_CONTROL}"));
+    let session = open(&source);
+    session
+        .apply_raw_ops(
+            "body",
+            r#"[{"op":"insertEmbed","index":11,"kind":"opaque","payload":{"blob":{"type":"blockSdt"}}}]"#,
+        )
+        .unwrap();
+    edit_beta(&session);
+    assert_selective_divergence(&session, &source);
 }
 
 #[test]
@@ -914,10 +1030,10 @@ fn repro_selective_save_with_section_margins() {
     );
     edit_beta(&session);
 
-    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
-        let xml = document_xml(&saved.bytes);
-        assert!(xml.contains(r#"w:left="2880""#), "{xml}");
-    }
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::Sections))
+    ));
 }
 
 #[test]
@@ -952,12 +1068,10 @@ fn repro_selective_save_with_created_list() {
     assert_ne!(session.list_definition_keys_in_use_json(), "[]");
     edit_beta(&session);
 
-    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
-        let xml = document_xml(&saved.bytes);
-        let alpha = docx_parse::element_span(&xml, &[0, 0]).unwrap();
-        assert!(xml[alpha].contains("<w:numPr>"), "{xml}");
-        assert!(parts(&saved.bytes).contains_key("word/numbering.xml"));
-    }
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::CreatedLists))
+    ));
 }
 
 #[test]
@@ -982,12 +1096,69 @@ fn repro_selective_save_with_header_comment() {
         .unwrap();
     edit_beta(&session);
 
-    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
-        let parts = parts(&saved.bytes);
-        let header_xml = std::str::from_utf8(&parts["word/header1.xml"]).unwrap();
-        assert!(header_xml.contains("<w:commentRangeStart "), "{header_xml}");
-        let comments = std::str::from_utf8(&parts["word/comments.xml"]).unwrap();
-        assert!(comments.contains("Header note"), "{comments}");
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::Comments))
+    ));
+}
+
+#[test]
+fn selective_save_preserves_existing_header_and_unanchored_comments() {
+    for anchored in [false, true] {
+        let mut expected = parts(&package(SELECTIVE_BODY));
+        expected.insert(
+            "word/comments.xml".to_owned(),
+            format!(r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes(),
+        );
+        let types = expected.get_mut("[Content_Types].xml").unwrap();
+        *types = std::str::from_utf8(types)
+            .unwrap()
+            .replace(
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#,
+            )
+            .into_bytes();
+        let rels = expected.get_mut("word/_rels/document.xml.rels").unwrap();
+        *rels = std::str::from_utf8(rels)
+            .unwrap()
+            .replace(
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+            )
+            .into_bytes();
+        if anchored {
+            let header = expected.get_mut("word/header1.xml").unwrap();
+            *header = std::str::from_utf8(header)
+                .unwrap()
+                .replace(
+                    "<w:r><w:t>Header text</w:t></w:r>",
+                    r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Header text</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#,
+                )
+                .into_bytes();
+        }
+        let source =
+            ooxml_opc::rezip_parts(&expected.clone().into_iter().collect::<Vec<_>>()).unwrap();
+        let session = open(&source);
+        edit_beta(&session);
+
+        let saved = session.save_docx(&selective_save(&source)).unwrap();
+        expected.insert(
+            "word/document.xml".to_owned(),
+            document_xml(&source)
+                .replace(">Beta</w:t>", ">Beta revised</w:t>")
+                .into_bytes(),
+        );
+        assert_eq!(parts(&saved.bytes), expected);
+
+        if anchored {
+            session
+                .update_comment_metadata_json("7", r#"{"author":"Revised"}"#)
+                .unwrap();
+            assert!(matches!(
+                session.save_docx(&selective_save(&source)),
+                Err(SessionSaveError::Unsupported(Unsupported::Comments))
+            ));
+        }
     }
 }
 

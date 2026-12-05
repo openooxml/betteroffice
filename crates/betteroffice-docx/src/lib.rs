@@ -61,9 +61,10 @@ pub use docx_parse::{
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Compares two DOCX packages and returns the original with the revised body text differences
-/// as tracked changes by `options.author` at `options.date`, byte-identical to the JavaScript
-/// `compareDocx`. Other differences, unusable options and saves the native writer refuses
-/// return [`CompareResult::Refused`]; `Err` is an internal failure.
+/// as tracked changes by `options.author` at `options.date`. The native writer refuses edits
+/// that require writing unsourced tabs or body stories with comment ranges, which JavaScript
+/// `compareDocx` can redline. Refusals return [`CompareResult::Refused`].
+/// `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],
     revised: &[u8],

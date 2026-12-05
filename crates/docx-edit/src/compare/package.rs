@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use docx_parse::{ParseBudget, ParseError, ParseLimits, XmlDocument, XmlElement, XmlNode};
+use docx_parse::{XmlElement, XmlNode};
 
 use super::xml::{Namespaces, canonical, is_revision, w_text_units};
 use super::{CompareDiagnosticCode, CompareInput, Diagnostics, Package, Stop, location};
@@ -13,7 +13,6 @@ use crate::structured::source::relationship_part;
 const CORE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
 const EXTENDED: &str = "application/vnd.openxmlformats-officedocument.extended-properties+xml";
 const WORD: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
-const MAX_XML_DEPTH: usize = 256;
 
 pub(crate) fn parse(bytes: &[u8], part: &str) -> Option<docx_parse::XmlDocument> {
     let limits = docx_parse::ParseLimits::default();
@@ -25,7 +24,7 @@ pub(crate) fn content_types(parts: &[(String, Vec<u8>)]) -> Option<HashMap<Strin
     let (_, bytes) = parts
         .iter()
         .find(|(path, _)| path == "[Content_Types].xml")?;
-    let document = parse_at_compare_depth(bytes, "[Content_Types].xml").ok()?;
+    let document = parse(bytes, "[Content_Types].xml")?;
     let root = document.root()?;
     let mut defaults = HashMap::new();
     let mut overrides = HashMap::new();
@@ -77,42 +76,6 @@ pub(crate) struct InspectionBudget {
 fn looks_like_xml(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<')
-}
-
-fn parse_at_compare_depth(bytes: &[u8], part: &str) -> Result<XmlDocument, ParseError> {
-    let limits = ParseLimits {
-        max_xml_depth: MAX_XML_DEPTH,
-        ..ParseLimits::default()
-    };
-    docx_parse::parse_xml(bytes, part, &mut ParseBudget::new(&limits))
-}
-
-pub(crate) fn check_depth(
-    input: CompareInput,
-    parts: &[(String, Vec<u8>)],
-    types: &HashMap<String, String>,
-    diagnostics: &mut Diagnostics,
-) -> Result<(), Stop> {
-    for (path, bytes) in parts {
-        if path != "[Content_Types].xml"
-            && (types.get(path).is_some_and(|kind| is_xml(kind)) || looks_like_xml(bytes))
-            && matches!(
-                parse_at_compare_depth(bytes, path),
-                Err(ParseError::ResourceLimit {
-                    kind: "xmlDepth",
-                    ..
-                })
-            )
-        {
-            diagnostics.block(
-                CompareDiagnosticCode::LimitExceeded,
-                format!("{path} exceeds the comparison XML depth limit of {MAX_XML_DEPTH}"),
-                vec![location(input, Some(path), None)],
-            )?;
-            return Err(Stop);
-        }
-    }
-    Ok(())
 }
 
 /// Parses every part of `package` that its content type or its content says is XML, refusing
