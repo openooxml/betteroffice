@@ -265,7 +265,6 @@ test('counted suggesting forward delete visits paragraph segments a bounded numb
         return Reflect.get(target, key, receiver);
       },
     })));
-  const spans = spyOn(arm.engine.geometryReader, 'paragraphSpans');
   try {
     const intent = command(arm, 'deleteForward', { selection: selection(paraId, 0), count, suggesting: SUGGESTING });
     expect(preflightDocxCommand(arm.engine, arm.state, intent, context(arm, intent))).toMatchObject({
@@ -275,7 +274,6 @@ test('counted suggesting forward delete visits paragraph segments a bounded numb
     expect(segments).toHaveBeenCalledTimes(1);
     expect(visits).toBeLessThanOrEqual(2 * segmentCount + 1);
   } finally {
-    spans.mockRestore();
     segments.mockRestore();
   }
 }, TIMEOUT);

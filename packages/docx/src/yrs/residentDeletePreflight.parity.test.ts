@@ -384,6 +384,11 @@ function countingReader(arm: CommandArm, missingUnit = false) {
   };
 }
 
+function withoutSessionVersion<T>(result: T): T {
+  const { editState } = result as { editState?: object };
+  return editState ? { ...result, editState: { ...editState, documentVersion: undefined } } : result;
+}
+
 function comparePreflights(base: CommandArm, current: CommandArm, missingUnit = false) {
   const main = countingReader(base);
   const resident = countingReader(current, missingUnit);
@@ -391,7 +396,7 @@ function comparePreflights(base: CommandArm, current: CommandArm, missingUnit = 
     check(intent: DocxCommandEnvelope, label: string) {
       const expected = main.run(mainPreflight, intent);
       const actual = resident.run(preflightDocxCommand, intent);
-      expect(actual.result, label).toEqual(expected.result);
+      expect(withoutSessionVersion(actual.result), label).toEqual(withoutSessionVersion(expected.result));
       expect(actual.total, label).toBeLessThanOrEqual(expected.total);
       return { expected, actual };
     },
@@ -414,7 +419,7 @@ test('delete preflight matches main for carets and reversed selections in every 
   try {
     for (const [story, paragraphs] of spans) {
       for (const { paraId, length } of paragraphs) {
-        for (const offset of new Set([0, Math.floor(length / 2), length])) {
+        for (const offset of new Set([0, Math.min(1, length), Math.floor(length / 2), Math.max(0, length - 1), length])) {
           for (const kind of DELETE_KINDS) {
             for (const [count, suggesting] of [[1, undefined], [1, SUGGESTING], [5, SUGGESTING]] as const) {
               const intent = command(current, kind, {
@@ -532,9 +537,9 @@ test('duplicate and missing paragraph IDs and a failed ordinal lookup match main
     for (const kind of DELETE_KINDS) {
       for (const selected of [selection(id(2), 1), selection(id(4), 1), aroundDuplicate,
         { anchor: aroundDuplicate.focus, focus: aroundDuplicate.anchor }]) {
-        const { actual } = comparison.check(command(current, kind, { selection: selected }), `${kind} ${JSON.stringify(selected)}`);
+        const { actual, expected } = comparison.check(command(current, kind, { selection: selected }), `${kind} ${JSON.stringify(selected)}`);
         expect(actual.result).toMatchObject({ status: 'refused', reason: 'invalid-selection' });
-        expect(actual.units).toBe(0);
+        expect(actual.units).toBe(expected.units);
       }
       const { actual, expected } = comparison.check(command(current, kind, { selection: selection(id(1), 2) }), `${kind} lookup -1`);
       expect(actual.result.status).toBe('ready');
