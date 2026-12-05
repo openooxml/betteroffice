@@ -59,7 +59,11 @@ impl Replica {
             return request;
         }
         let translate = |story: &str, id: &mut String| {
-            if let Some(key) = self.aliases.get(story).and_then(|keys| keys.get(id.as_str())) {
+            if let Some(key) = self
+                .aliases
+                .get(story)
+                .and_then(|keys| keys.get(id.as_str()))
+            {
                 id.clone_from(key);
             }
         };
@@ -397,7 +401,11 @@ impl Document {
     fn session_source_body(&self) -> Result<&DocumentBody> {
         self.source_body
             .as_ref()
-            .or_else(|| self.session_baseline.as_ref().map(|baseline| &baseline.body))
+            .or_else(|| {
+                self.session_baseline
+                    .as_ref()
+                    .map(|baseline| &baseline.body)
+            })
             .ok_or(Error::SessionConflict)
     }
 
@@ -424,7 +432,10 @@ impl Document {
         }
         let ids = self.source_paragraph_ids(self.session_source_body()?);
         let plan = plan.as_mut().ok_or(Error::SessionConflict)?;
-        let spliced = plan.spliced_parts.iter().find(|part| part.part == body_part);
+        let spliced = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == body_part);
         let written: BTreeSet<_> = spliced
             .into_iter()
             .flat_map(|part| part.changed.iter().copied())
@@ -452,7 +463,11 @@ impl Document {
                 } else {
                     authored_ids.insert(index, (fresh.clone(), authored.clone()));
                 }
-            } else if paragraph.para_id.as_ref().is_some_and(|id| fresh_ids.contains(id)) {
+            } else if paragraph
+                .para_id
+                .as_ref()
+                .is_some_and(|id| fresh_ids.contains(id))
+            {
                 collision = true;
             }
             index += 1;
@@ -482,13 +497,16 @@ impl Document {
             } else if spliced.is_some() {
                 plan.assignments
                     .retain(|id| id.part != body_part || !published.contains_key(&id.ordinal));
-                plan.assignments.extend(
-                    published.into_iter().map(|(ordinal, para_id)| S13ParagraphId {
-                        part: body_part.to_owned(),
-                        ordinal,
-                        para_id,
-                    }),
-                );
+                plan.assignments
+                    .extend(
+                        published
+                            .into_iter()
+                            .map(|(ordinal, para_id)| S13ParagraphId {
+                                part: body_part.to_owned(),
+                                ordinal,
+                                para_id,
+                            }),
+                    );
             } else {
                 return Err(Error::SessionConflict);
             }
@@ -625,9 +643,7 @@ impl SessionTarget<'_> {
                     (Self::ParaId(para_id), ParagraphRef::Session { .. }) => {
                         identity.ooxml_para_id.as_ref() == Some(para_id)
                     }
-                    (Self::Key(key), ParagraphRef::Session { para_id, .. }) => {
-                        para_id == *key
-                    }
+                    (Self::Key(key), ParagraphRef::Session { para_id, .. }) => para_id == *key,
                     (_, ParagraphRef::Source(_)) => false,
                 }
         });

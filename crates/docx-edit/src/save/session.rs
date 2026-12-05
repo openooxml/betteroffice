@@ -347,7 +347,11 @@ impl EditingDoc {
             let (_, report) =
                 write_docx_s13_parts_with_report(request.clone(), &parts, Some(&source))
                     .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-            if report.structure_dropped.iter().any(|part| part.part == body_part) {
+            if report
+                .structure_dropped
+                .iter()
+                .any(|part| part.part == body_part)
+            {
                 return Err(Unsupported::WholePart { part: body_part }.into());
             }
         }
@@ -363,7 +367,10 @@ impl EditingDoc {
     ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
         let mut nested = BTreeMap::new();
         for key in written.changed.iter().filter(|key| !keys.contains(key)) {
-            let ordinal = *written.plain_text.get(key).ok_or(Unsupported::NestedParagraph)?;
+            let ordinal = *written
+                .plain_text
+                .get(key)
+                .ok_or(Unsupported::NestedParagraph)?;
             let story = identities
                 .paragraphs
                 .iter()
@@ -378,12 +385,12 @@ impl EditingDoc {
                         .then_some(story)
                 })
                 .ok_or(Unsupported::NestedParagraph)?;
-            let paragraphs = self
-                .paragraphs(story)
-                .map_err(|error| ProjectionError::StoryRead {
-                    story_id: story.clone(),
-                    error,
-                })?;
+            let paragraphs =
+                self.paragraphs(story)
+                    .map_err(|error| ProjectionError::StoryRead {
+                        story_id: story.clone(),
+                        error,
+                    })?;
             let paragraph = paragraphs
                 .into_iter()
                 .find(|paragraph| &paragraph.para_id == key)
@@ -514,9 +521,14 @@ fn written_body_paragraphs(
                     && !patch.text_edits.is_empty()
                     && (patch.seed.units.len() <= 1)
                     && (patch.seed.units.is_empty() || attrs.is_some())
-                    && patch.text_edits.iter().flat_map(|edit| &edit.insert).all(|text| {
-                        attrs.map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
-                    })
+                    && patch
+                        .text_edits
+                        .iter()
+                        .flat_map(|edit| &edit.insert)
+                        .all(|text| {
+                            attrs
+                                .map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
+                        })
                 {
                     written
                         .plain_text
@@ -694,9 +706,10 @@ fn retain_nested_text(
                             direction_scopes: Vec::new(),
                         },
                         [ParagraphContent::Inline(InlineNode::Run(run))]
-                            if run.content.iter().all(|content| {
-                                matches!(content, RunContent::Text { .. })
-                            }) =>
+                            if run
+                                .content
+                                .iter()
+                                .all(|content| matches!(content, RunContent::Text { .. })) =>
                         {
                             run.clone()
                         }
@@ -755,8 +768,8 @@ fn save_request(
     paragraph_ids: S13ParagraphIds,
 ) -> Result<S13SaveRequest, SessionSaveError> {
     let package = document.package;
-    let mut body = body_from_wire(package.document);
-    let paragraphs = body
+    let mut wire = package.document;
+    let paragraphs = wire
         .content
         .iter()
         .filter(|block| matches!(block, BlockContent::Paragraph(_)))
@@ -768,24 +781,33 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
-    body.content.retain_mut(|block| {
+    let mut removed = Vec::new();
+    let mut block_index = 0;
+    wire.content.retain_mut(|block| {
+        let index = block_index;
+        block_index += 1;
         let BlockContent::Paragraph(paragraph) = block else {
             return true;
         };
         let key = keys.next().expect("one session key per body paragraph");
         if synthetic.contains(key) && only_breaks(paragraph) {
+            removed.push(index);
             return false;
         }
         if let Some(&ordinal) = ordinals.get(key)
             && paragraph.source_ordinal != Some(ordinal)
         {
-            std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+            Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
         }
         true
     });
+    for section in wire.sections.iter_mut().flatten() {
+        section.content_start -= removed.partition_point(|&index| index < section.content_start);
+        section.content_end -= removed.partition_point(|&index| index < section.content_end);
+    }
     Ok(S13SaveRequest {
         determinism,
-        document: body,
+        document: body_from_wire(wire),
         header_entries: package.header_entries.unwrap_or_default(),
         footer_entries: package.footer_entries.unwrap_or_default(),
         footnotes: package.footnotes.unwrap_or_default(),

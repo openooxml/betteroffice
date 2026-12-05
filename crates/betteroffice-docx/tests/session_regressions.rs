@@ -3,12 +3,12 @@ mod common;
 use std::sync::Arc;
 
 use betteroffice_docx::{
-    BlockContent, ChangeTarget, Document, EditCtx, EditRequest, EditingDoc, Error,
+    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, EditingDoc, Error,
     ParagraphContent, ParseLimits, StoryRange, get_paragraph_text,
 };
 use serde_json::{Value, json};
 
-use common::{sample_docx, with_document_xml};
+use common::{parts_of, sample_docx, with_document_xml};
 
 const PRIMARY: &str = r#"<w:p w14:paraId="1A000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#;
 const AFTER_TABLE: &str = r#"<w:p w14:paraId="1A000004"><w:r><w:t>Delta</w:t></w:r></w:p>"#;
@@ -54,7 +54,9 @@ fn request(document: &Document, operation: &str, para_id: &str, text: &str) -> E
         step["at"] = Value::String("end".to_owned());
     }
     let request = json!({ "expectVersion": document.version().as_str(), "steps": [step] });
-    EditRequest::from_json(&request.to_string()).unwrap().unwrap()
+    EditRequest::from_json(&request.to_string())
+        .unwrap()
+        .unwrap()
 }
 
 fn append_request(document: &Document) -> EditRequest {
@@ -122,27 +124,62 @@ fn mf01_batch_revert_survives_a_model_save() {
 
 #[test]
 fn mf02_replacement_after_a_table_preserves_the_table() {
-    let source = table_package(PRIMARY, AFTER_TABLE, "<w:r><w:t>Cell text</w:t></w:r>");
-    let original = Document::open(&source).unwrap();
-    for (suggesting, after_batch) in [(true, false), (false, true), (false, false)] {
-        let mut document = Document::open(&source).unwrap();
-        if after_batch {
-            append(&mut document);
-        }
-        let context = EditCtx::local(REVIEWER, DATE);
-        let context = if suggesting { context.suggesting() } else { context };
-        let result = document.replace_paragraph_text_with("1A000004", "Omega", 1, &context);
-        assert!(result.is_ok(), "{suggesting} {after_batch}: {result:?}");
-        if !suggesting && !after_batch {
-            append(&mut document);
-        }
-        let reopened = Document::open(&document.save().unwrap()).unwrap();
-        assert_eq!(reopened.tables(), original.tables());
-        if !suggesting {
-            assert_eq!(
-                get_paragraph_text(reopened.paragraph("1A000004").unwrap()),
-                "Omega",
+    let control = concat!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="20"/><w:text/></w:sdtPr><w:sdtContent>"#,
+        r#"<w:p w14:paraId="1A000041"><w:r><w:t>Control</w:t></w:r></w:p>"#,
+        "</w:sdtContent></w:sdt>",
+    );
+    let page_break = concat!(
+        r#"<w:p w14:paraId="1A000005">"#,
+        r#"<w:r><w:t>Break owner</w:t><w:br w:type="page"/></w:r></w:p>"#,
+    );
+    for (case, source) in [
+        (
+            "table",
+            table_package(PRIMARY, AFTER_TABLE, "<w:r><w:t>Cell text</w:t></w:r>"),
+        ),
+        (
+            "block SDT",
+            package(&format!("{PRIMARY}{control}{AFTER_TABLE}")),
+        ),
+        (
+            "page break",
+            package(&format!("{PRIMARY}{page_break}{AFTER_TABLE}")),
+        ),
+    ] {
+        let original = Document::open(&source).unwrap();
+        for (suggesting, after_batch) in [(true, false), (false, true), (false, false)] {
+            let mut document = Document::open(&source).unwrap();
+            if after_batch {
+                append(&mut document);
+            }
+            let context = EditCtx::local(REVIEWER, DATE);
+            let context = if suggesting {
+                context.suggesting()
+            } else {
+                context
+            };
+            let result = document.replace_paragraph_text_with("1A000004", "Omega", 1, &context);
+            assert!(
+                result.is_ok(),
+                "{case} {suggesting} {after_batch}: {result:?}"
             );
+            if !suggesting && !after_batch {
+                append(&mut document);
+            }
+            let reopened = Document::open(&document.save().unwrap()).unwrap();
+            assert_eq!(reopened.tables(), original.tables());
+            assert_eq!(
+                reopened.body().content[1],
+                original.body().content[1],
+                "{case}"
+            );
+            if !suggesting {
+                assert_eq!(
+                    get_paragraph_text(reopened.paragraph("1A000004").unwrap()),
+                    "Omega",
+                );
+            }
         }
     }
 }
@@ -157,16 +194,15 @@ fn mf03_session_edits_preserve_fresh_ids_for_duplicate_source_ids() {
     suggesting
         .replace_paragraph_text_with(&fresh_id, "Omega", 1, &context)
         .unwrap();
-    let unique_after_suggestion = suggesting.paragraph(&fresh_id).is_some()
-        && suggesting.paragraph("1A2B3C4D").is_some();
+    let unique_after_suggestion =
+        suggesting.paragraph(&fresh_id).is_some() && suggesting.paragraph("1A2B3C4D").is_some();
 
     let mut batching = Document::open(&source).unwrap();
     append(&mut batching);
     let batch = request(&batching, "replaceText", &fresh_id, "Omega");
     let result = batching.apply_edits(&batch);
     assert!(
-        unique_after_suggestion
-            && matches!(&result, Ok(Ok(application)) if application.applied),
+        unique_after_suggestion && matches!(&result, Ok(Ok(application)) if application.applied),
         "unique IDs after suggestion: {unique_after_suggestion}, fresh-ID batch: {result:?}",
     );
     for edited in [&suggesting, &batching] {
@@ -183,15 +219,71 @@ fn mf04_section_blocks_match_the_reopened_document() {
         r#"<w:r><w:br w:type="page"/></w:r>"#,
         "<w:r><w:t>After</w:t></w:r></w:p>",
     );
-    for (case, source) in [
-        ("terminal table", table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>")),
-        ("ID-less page break", package(&format!("{PRIMARY}{idless_page_break}"))),
-    ] {
-        let mut document = Document::open(&source).unwrap();
-        append(&mut document);
-        let reopened = Document::open(&document.save().unwrap()).unwrap();
-        assert_eq!(section_blocks(&document), section_blocks(&reopened), "{case}");
-    }
+    let source = table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>");
+    let mut document = Document::open(&source).unwrap();
+    append(&mut document);
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(section_blocks(&document), section_blocks(&reopened));
+
+    let source = package(&format!("{PRIMARY}{idless_page_break}"));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let application = document.apply_edits(&append_request(&document));
+    assert!(
+        matches!(
+            &application,
+            Ok(Err(refusal)) if matches!(refusal.failure.code, EditFailureCode::Unsupported)
+        ),
+        "{application:?}",
+    );
+    assert_eq!(document.version(), version);
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(reopened.body(), Document::open(&source).unwrap().body());
+
+    let text_box = concat!(
+        r#"<w:p w14:paraId="1A000060"><w:r><w:drawing>"#,
+        r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#,
+        r#"<wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/>"#,
+        r#"<a:graphic><a:graphicData "#,
+        r#"uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#,
+        r#"<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr>"#,
+        r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>"#,
+        r#"<wps:txbx><w:txbxContent><w:p w14:paraId="1A000050">"#,
+        "<w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/>",
+        "</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+    );
+    let source = table_package(
+        &format!("{PRIMARY}{text_box}"),
+        "",
+        "<w:r><w:t>Cell text</w:t></w:r>",
+    );
+    let source = with_document_xml(&source, |xml| {
+        xml.replacen(
+            "<w:document ",
+            concat!(
+                "<w:document ",
+                "xmlns:wp=",
+                r#""http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
+                r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+                r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" "#,
+            ),
+            1,
+        )
+    });
+    let mut document = Document::open(&source).unwrap();
+    append(&mut document);
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = parts_of(&document.save().unwrap())
+        .into_iter()
+        .find_map(|(name, bytes)| (name == "word/document.xml").then_some(bytes))
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&xml)
+            .unwrap()
+            .contains("<w:t>Edited</w:t>")
+    );
 }
 
 #[test]
@@ -205,10 +297,13 @@ fn mf05_session_key_cannot_use_another_paragraphs_plain_text_guard() {
     let version = document.version();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     let result = document.replace_paragraph_text_with("body:p1", "Omega", 1, &context);
-    assert!(matches!(
-        result,
-        Err(Error::UnsupportedParagraphEdit(ref id)) if id == "body:p1"
-    ), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::UnsupportedParagraphEdit(ref id)) if id == "body:p1"
+        ),
+        "{result:?}"
+    );
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
 }
@@ -286,7 +381,10 @@ fn mf08_resolves_a_suggestion_using_its_model_revision_id() {
         } else {
             document.reject_change(&target)
         };
-        assert!(matches!(result, Err(Error::SessionSave(_))), "{accept}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::SessionSave(_))),
+            "{accept}: {result:?}"
+        );
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), source);
     }
@@ -305,9 +403,15 @@ fn mf09_starting_a_session_preserves_supported_direct_replacements() {
         "<w:r><w:t>Section end</w:t></w:r></w:p>",
     );
     for (id, source) in [
-        ("1A000040", table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>")),
+        (
+            "1A000040",
+            table_package(PRIMARY, "", "<w:r><w:t>Cell text</w:t></w:r>"),
+        ),
         ("1A000041", package(&format!("{PRIMARY}{control}"))),
-        ("1A000042", package(&format!("{PRIMARY}{section_end}{AFTER_TABLE}"))),
+        (
+            "1A000042",
+            package(&format!("{PRIMARY}{section_end}{AFTER_TABLE}")),
+        ),
     ] {
         let mut direct = Document::open(&source).unwrap();
         direct.replace_paragraph_text(id, "Updated").unwrap();
@@ -316,8 +420,14 @@ fn mf09_starting_a_session_preserves_supported_direct_replacements() {
         let result = session.replace_paragraph_text(id, "Updated");
         assert!(result.is_ok(), "{id}: {result:?}");
         let reopened = Document::open(&session.save().unwrap()).unwrap();
-        assert_eq!(get_paragraph_text(reopened.paragraph(id).unwrap()), "Updated");
-        assert_eq!(get_paragraph_text(session.paragraph(id).unwrap()), "Updated");
+        assert_eq!(
+            get_paragraph_text(reopened.paragraph(id).unwrap()),
+            "Updated"
+        );
+        assert_eq!(
+            get_paragraph_text(session.paragraph(id).unwrap()),
+            "Updated"
+        );
     }
 
     let source = package(&format!("<w:p><w:r><w:t>No ID</w:t></w:r></w:p>{PRIMARY}"));
@@ -329,10 +439,13 @@ fn mf09_starting_a_session_preserves_supported_direct_replacements() {
         let version = document.version();
         let saved = document.save().unwrap();
         let result = document.replace_paragraph_text("body:p0", "Updated");
-        assert!(matches!(
-            result,
-            Err(Error::ParagraphNotFound(ref id)) if id == "body:p0"
-        ), "{after_batch}: {result:?}");
+        assert!(
+            matches!(
+                result,
+                Err(Error::ParagraphNotFound(ref id)) if id == "body:p0"
+            ),
+            "{after_batch}: {result:?}"
+        );
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), saved);
     }
@@ -348,7 +461,9 @@ fn mf10_suggesting_replacement_uses_the_requested_client_id() {
             .unwrap();
         assert_eq!(receipt.revision_ids.len(), 1);
         let expected = client_id.to_string();
-        let author = receipt.revision_ids[0].split_once(':').map(|(client, _)| client);
+        let author = receipt.revision_ids[0]
+            .split_once(':')
+            .map(|(client, _)| client);
         assert_eq!(author, Some(expected.as_str()));
         document
             .accept_change(&ChangeTarget::Revision(receipt.revision_ids[0].clone()))
@@ -359,7 +474,9 @@ fn mf10_suggesting_replacement_uses_the_requested_client_id() {
 #[test]
 fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     let original = EditingDoc::new(1);
-    original.create_story("body", "A", "Normal", "left").unwrap();
+    original
+        .create_story("body", "A", "Normal", "left")
+        .unwrap();
     let base = original.encode_state_vector_v1();
     original
         .replace_range(
@@ -371,7 +488,9 @@ fn mf12_checkpoint_refuses_a_different_base_with_the_same_state_vector() {
     let checkpoint = original.checkpoint(&base).unwrap();
 
     let different = EditingDoc::new(1);
-    different.create_story("body", "B", "Normal", "left").unwrap();
+    different
+        .create_story("body", "B", "Normal", "left")
+        .unwrap();
     assert_eq!(different.encode_state_vector_v1(), base);
     let result = different.restore_checkpoint(&checkpoint);
     assert!(result.is_err(), "{result:?}");

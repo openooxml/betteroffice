@@ -414,14 +414,17 @@ impl Document {
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
                 (Some(baseline), Some(ordinal)) => {
-                    self.source_body.get_or_insert_with(|| baseline.body.clone());
-                    baseline.replace_text(locator, &edited).then(|| SessionEdit {
-                        para_id: edited_id,
-                        ordinal,
-                        text: text.to_owned(),
-                        expected: edited,
-                        context: context.clone(),
-                    })
+                    self.source_body
+                        .get_or_insert_with(|| baseline.body.clone());
+                    baseline
+                        .replace_text(locator, &edited)
+                        .then(|| SessionEdit {
+                            para_id: edited_id,
+                            ordinal,
+                            text: text.to_owned(),
+                            expected: edited,
+                            context: context.clone(),
+                        })
                 }
                 _ => None,
             };
@@ -1138,7 +1141,17 @@ fn story_paragraph_range(
                 offset += 1;
                 start = offset;
             }
-            SegmentContent::OtherEmbed { .. } => offset += 1,
+            SegmentContent::OtherEmbed { kind, .. } => {
+                if start == offset
+                    && matches!(
+                        kind.as_str(),
+                        "table" | "blockSdt" | "pageBreak" | "columnBreak"
+                    )
+                {
+                    start += 1;
+                }
+                offset += 1;
+            }
         }
     }
     Ok(None)
