@@ -3430,6 +3430,18 @@ async function matrixEditor(engine: MatrixEngine, buffer = documentBytes(), mapp
           else { expect(openBand).toBeDefined(); openBand!(kind, kind === 'header' ? 3 : 1); }
         });
       },
+      async openStoryAndReset(story: string) {
+        const start = deliveries.length;
+        await this.openStory(story);
+        await until(() => deliveries.slice(start).some(({ event, publication }) => {
+          if (event.type !== 'selection-settle') return false;
+          const [positions, , collapsed] = JSON.parse(publication.resolvedKey) as [unknown[] | null, boolean, boolean];
+          const anchor = positions?.[0];
+          return collapsed && (Array.isArray(anchor) ? anchor[0] : anchor) === story;
+        }));
+        await host.notificationsIdle();
+        reset();
+      },
       async closeStory() {
         if (controller) await selection('body', first.paraId, 0);
         else await act(async () => { expect(closeBand).toBeDefined(); closeBand!(); });
@@ -4353,10 +4365,10 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
     test(`T13: real note navigation settles with unsupported anchor (${story})`, async () => {
       const h = await matrixEditor(engine, await matrixDocument());
       try {
-        h.reset();
-        await h.openStory(story);
+        await h.openStoryAndReset(story);
         await h.selection(story, story === 'fn:1' ? '60000001' : '70000001', 1, 3);
-        await h.quiet();
+        await until(() => h.settles.length > 0);
+        await h.host.notificationsIdle();
         expect(h.settles).toHaveLength(1);
         expect(h.anchor()).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
         expect(await h.readAnchor()).toMatchObject([{ ok: false, failure: { code: 'unsupported' } }]);
@@ -4369,10 +4381,11 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
     const h = await matrixEditor(engine, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
     try {
       for (const [story, paraId] of [['body:t0:r0c0', '00000002'], ['hf:rIdH1:t0:r0c0', '10000002']]) {
-        h.reset();
-        if (story!.startsWith('hf:')) await h.openStory(story!);
+        if (story!.startsWith('hf:')) await h.openStoryAndReset('hf:rIdH1');
+        else h.reset();
         await h.selection(story!, paraId!, 1, 4);
-        await h.quiet();
+        await until(() => h.settles.length > 0);
+        await h.host.notificationsIdle();
         expect(h.settles).toHaveLength(1);
         const selected = (await h.readAnchor())[0]!;
         expect(selected).toMatchObject({ ok: true });
@@ -4388,11 +4401,10 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       const bytes = await storyAnchorsDocx();
       const h = await matrixEditor(engine, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
       try {
-        await h.openStory(story);
-        await h.quiet();
-        h.reset();
+        await h.openStoryAndReset(story);
         await h.selection(story, paraId, 1, 4);
-        await h.quiet();
+        await until(() => h.settles.length > 0);
+        await h.host.notificationsIdle();
         expect(h.settles).toHaveLength(1);
         expect(h.settles[0]!.context.snapshot.selection.displayRange?.story).toBe(story);
         expect((await h.readAnchor())[0]).toMatchObject({ ok: true, anchor: { width: 0 } });
@@ -4407,10 +4419,10 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       await h.selection('body', h.first.paraId, 1, 3);
       await h.quiet();
       const retained = h.context();
-      h.reset();
-      await h.openStory('hf:rIdH1');
+      await h.openStoryAndReset('hf:rIdH1');
       await h.selection('hf:rIdH1', '10000001', 1, 3);
-      await h.quiet();
+      await until(() => h.settles.length > 0);
+      await h.host.notificationsIdle();
       expect(h.settles).toHaveLength(1);
       expect(h.settles[0]!.context.snapshot.selection.displayRange?.story).toBe('hf:rIdH1');
       expect((await h.readAnchor())[0]).toMatchObject({ ok: true, anchor: { width: 0 } });
