@@ -50,6 +50,15 @@ impl Workbook {
     /// italic. How those combine with the runs' own is not settled, so such a
     /// cell keeps the font it is painted with.
     pub(crate) fn keep_rich_text_fonts(&self, sheet: SheetId, formats: &mut CellFormats) -> u32 {
+        self.keep_fonts_under_runs(formats, &|at| self.painted_text_runs(sheet, at))
+    }
+
+    /// [`Self::keep_rich_text_fonts`] with the cells' runs found by `runs`.
+    pub(crate) fn keep_fonts_under_runs(
+        &self,
+        formats: &mut CellFormats,
+        runs: &CellTextRuns<'_>,
+    ) -> u32 {
         if !self.paints_text_runs() {
             return 0;
         }
@@ -57,11 +66,7 @@ impl Workbook {
         for (&(row, col), format) in formats.iter_mut() {
             let sets_font =
                 format.font_color.is_some() || format.bold.is_some() || format.italic.is_some();
-            if sets_font
-                && self
-                    .painted_text_runs(sheet, CellRef::new(row, col))
-                    .is_some_and(|runs| !runs.is_empty())
-            {
+            if sets_font && runs(CellRef::new(row, col)).is_some_and(|runs| !runs.is_empty()) {
                 *format = Arc::new(DifferentialFormat {
                     fill: format.fill.clone(),
                     ..DifferentialFormat::default()

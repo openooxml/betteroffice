@@ -224,6 +224,8 @@ pub struct RenderedPage {
     pub skipped_images: usize,
     pub skipped_pictures: Vec<SkippedPicture>,
     pub skipped_effects: BTreeMap<String, usize>,
+    /// Stand-in faces drawn for requested families; filled by the facade.
+    pub substitutions: Vec<betteroffice_fonts::FontSubstitution>,
 }
 
 /// Renders one display-list page to deterministic PNG bytes.
@@ -292,6 +294,7 @@ pub fn render_page_cached_scaled(
         skipped_images: renderer.scratch.images.skipped,
         skipped_pictures: renderer.scratch.images.pictures,
         skipped_effects: renderer.scratch.skipped,
+        substitutions: Vec::new(),
     })
 }
 

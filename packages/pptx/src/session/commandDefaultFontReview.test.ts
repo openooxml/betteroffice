@@ -4,7 +4,10 @@ import { withinTestBudget } from '../../../../shared/office-session/testing/load
 import { isClientMessage, isHostMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
-import { defaultFontInstaller, type DefaultFontInstallation, type DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import {
+  defaultFontInstaller, fontFaceLoader, type DefaultFontInstallation, type DefaultFontPayload, type FontFaceLoading,
+} from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import * as progressive from '@betteroffice/fonts/progressive';
 import * as wasm from '../wasm/loader';
 import * as requests from '../wasm/fontRequests';
@@ -382,6 +385,70 @@ test('app supplied families keep their faces while other document families load 
   expect(faces.sort()).toEqual(['MS Mincho', 'Times New Roman']);
   expect(wire.registered.sort()).toEqual(['MS Mincho', 'Times New Roman']);
   expect(wire.coverage).toHaveBeenCalledTimes(1);
+});
+
+test('a font face loader serves missing faces before bundled ones, per face of supplied families', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockImplementation(() => [
+    regular, { ...regular, bold: true }, { ...regular, family: 'Brand Sans' }, { ...regular, family: 'Times New Roman' },
+  ]);
+  const resolved: string[] = [];
+  const provider = spyOn(fontModule.commandFontProvider, 'load').mockResolvedValue({
+    resolve: (family: string) => { resolved.push(family); return async () => bytes; },
+    resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
+    resolveLastResort: () => { throw new Error('Unexpected substitution'); },
+  });
+  restorers.push(() => provider.mockRestore());
+  const hosted = Uint8Array.of(9, 9).buffer;
+  const requested: FontFaceRequest[] = [];
+  const installed: string[] = [];
+  const options = Object.assign({ session: 'fonts', incarnation: 'worker', fonts: [{ ...regular, bytes }] }, {
+    [defaultFontInstaller]: async (additions: readonly { family: string; bold: boolean }[]) => {
+      installed.push(...additions.map((face) => `${face.family}${face.bold ? ' Bold' : ''}`));
+    },
+  } satisfies DefaultFontInstallation, {
+    [fontFaceLoader]: async (request: FontFaceRequest) => {
+      requested.push(request);
+      return request.family === 'Times New Roman' ? null : hosted;
+    },
+  } satisfies FontFaceLoading);
+  const client = await createPresentationCommandClient(Uint8Array.of(0), options, wire.transport);
+  clients.push(client);
+  await client.flush();
+  expect(requested.map((face) => face.family).sort()).toEqual(['Brand Sans', 'Calibri', 'Times New Roman']);
+  expect(requested.find((face) => face.family === 'Calibri')).toEqual({ ...regular, bold: true });
+  expect(resolved).toEqual(['Times New Roman']);
+  expect(installed.sort()).toEqual(['Brand Sans', 'Calibri Bold', 'Times New Roman']);
+  const faces = wire.faces as unknown as { family: string; bold?: boolean; bytes: Uint8Array }[];
+  const brand = faces.find((face) => face.family === 'Brand Sans');
+  const bold = faces.find((face) => face.family === 'Calibri' && face.bold);
+  expect([...brand!.bytes]).toEqual([9, 9]);
+  expect([...bold!.bytes]).toEqual([9, 9]);
+  expect([...faces.find((face) => face.family === 'Times New Roman')!.bytes]).toEqual([1, 2, 3]);
+});
+
+test('an oversized host face is sent to the worker as null', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockReturnValue([regular]);
+  const replies: unknown[] = [];
+  const client = await createPresentationCommandClient(Uint8Array.of(0), Object.assign({
+    session: 'fonts', incarnation: 'worker', fonts: [],
+  }, {
+    [fontFaceLoader]: async () => new ArrayBuffer(64 * 1024 * 1024 + 1),
+  } satisfies FontFaceLoading), {
+    ...wire.transport,
+    post(message, transfer) {
+      if (message && typeof message === 'object' && 'kind' in message && message.kind === 'pptx-font-face') {
+        replies.push('bytes' in message ? message.bytes : undefined);
+      }
+      wire.transport.post(message, transfer);
+    },
+  });
+  clients.push(client);
+  await client.flush();
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toBeNull();
+  expect(wire.registered).toEqual(['Calibri']);
 });
 
 test('invalid default font options are refused', async () => {

@@ -239,7 +239,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     () => {
       if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled';
       repaintHeldPreview();
-    }, props.remoteFonts);
+    }, props.remoteFonts, props.loadFontFace);
   const paintPreview = (canvas: HTMLCanvasElement, displayList: DisplayList, request: WorkerPaintRequest) => {
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Preview canvas context is unavailable');
@@ -1752,6 +1752,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
       zoom: zoomRef.current, capturedFormat: capturedFormatRef.current, borderStyle: borderStyleRef.current,
       borderColor: borderColorRef.current, proposals: proposalsRef.current, proposalsAvailable: isProposalsAvailable(),
       proposalsPanelOpen: panelRef.current, pngExport: false }),
+    fontFamilies: propsRef.current.fontFamilies,
     coordinator, preview: () => preview(), recovering: () => runRef.current?.recovering ?? false,
     i18n: () => propsRef.current.i18n, translate: t, apply, fail: (error) => run?.fail(error),
     setZoom: (scale) => { setZoom(scale); sourceRef.current?.schedule(); },

@@ -68,9 +68,10 @@
 //!
 //! # Tabs, fields, images, list markers
 //!
-//! Tab widths resolve against the 720-twip grid overlaid with the
-//! paragraph's declared stops; `end` and `center` stops subtract the width
-//! of the runs that follow the tab. Field runs measure their `fallback`
+//! Tab widths resolve against the `w:defaultTabStop` grid (defaulting to
+//! 720 twips) overlaid with the paragraph's declared stops; `end` and `center`
+//! stops subtract the width of the runs that follow the tab. Field runs measure
+//! their `fallback`
 //! text (`"1"` when absent or empty) at the run's family, size, bold and
 //! italic, with no caps and no letter spacing.
 //!
@@ -409,6 +410,7 @@ pub fn measure_paragraph_typed(
         }
         Ok(extent)
     };
+    let marker_ascent = || list_marker::marker_ascent(store, request);
 
     if runs.is_empty() {
         if attrs.is_some_and(|a| a.suppress_empty_paragraph_height) {
@@ -429,12 +431,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -455,12 +457,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -501,8 +503,14 @@ pub fn measure_paragraph_typed(
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
+        marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
+        default_tab_twips: if request.authoritative_shaping {
+            tabs::default_interval_twips(attrs.and_then(|a| a.default_tab_stop_twips))
+        } else {
+            tabs::DEFAULT_TAB_INTERVAL_TWIPS
+        },
         indent_left_px: insets.left,
         first_line_offset_px: insets.first_line_offset + marker_advance,
         zones,

@@ -24,7 +24,7 @@ use xlsx_model::{
 use crate::array::{Spill, charged_spill, evaluate_spill};
 use crate::deps::reads_other_workbook;
 use crate::eval::{
-    EvalContext, EvaluationBudget, HeldCells, MAX_RECALCULATION_CELL_VISITS, evaluate,
+    EvalContext, EvaluationBudget, HeldCells, MAX_RECALCULATION_CELL_VISITS, evaluate_cell_formula,
 };
 use crate::graph::{Answer, DepGraph, Gap, ReaderIndex, UnevaluatedCell};
 
@@ -1717,7 +1717,11 @@ fn eval_node_with(
     ctx.held_cells = watch;
     let value = match authored {
         Some(_) => NodeValue::Spill(evaluate_spill(&expr, &ctx, cell, authored)),
-        None => NodeValue::Scalar(computed(evaluate(&expr, &ctx))),
+        None => NodeValue::Scalar(computed(evaluate_cell_formula(
+            &expr,
+            &ctx,
+            wb.formula(u.0, cell),
+        ))),
     };
     if ctx.read_other_workbook() {
         return Evaluated {

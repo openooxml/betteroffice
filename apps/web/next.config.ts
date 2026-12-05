@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+import { readLargeSetFile } from "../../shared/large-set-file";
 import { agentEvalsSection } from "./lib/agent-evals";
 import { loadPosts } from "./lib/blog-source";
 
@@ -25,6 +26,7 @@ export default function nextConfig(phase: string): NextConfig {
     env: {
       BETTEROFFICE_BENCHMARKS:
         README.match(/<!-- BEGIN GENERATED VISUAL FIDELITY -->[\s\S]*?<!-- END GENERATED VISUAL FIDELITY -->/)?.[0] ?? "",
+      BETTEROFFICE_LARGE_SET: readLargeSetFile(join(process.cwd(), "..", "..", "scripts", "office-quality", "large-set.json")),
       BETTEROFFICE_AGENT_EVALS: agentEvalsSection(README),
       BETTEROFFICE_BLOG: JSON.stringify(loadPosts(blogDir, { drafts, publicDir: join(process.cwd(), "public") })),
       BETTEROFFICE_LLMS: readFileSync(join(process.cwd(), "content/llms.txt"), "utf8"),

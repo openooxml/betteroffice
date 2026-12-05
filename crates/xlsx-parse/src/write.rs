@@ -38,6 +38,7 @@ use crate::xml::{
     encode_xstring, find_part, formula_text, resolve_part_path, text_attribute, text_event, xml_err,
 };
 
+mod annotations;
 mod app_titles;
 mod fragment_rename;
 mod source_coordinates;
@@ -716,20 +717,18 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         validate_alternate_content(wb, package, &claimed, sheet_axes, false)?;
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
+    let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
-        let renamed_template = source
-            .filter(|source| source.is_worksheet())
-            .and_then(|source| {
-                fragment_rename::rename_preserved_fragments(&source.template, &edits)
-                    .ok()
-                    .flatten()
-            });
+        let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
+        let patched_template = match source.filter(|source| source.is_worksheet()) {
+            Some(source) => followed_template(source, &edits, axes, &axes_by_name)?,
+            None => None,
+        };
         let original = plan
             .origin
             .and_then(|origin| package.original_workbook.sheets.get(origin));
         let provenance = shared_string_cells.get(index).unwrap_or(&empty_provenance);
-        let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
         let output = match source {
             Some(source) if source.is_worksheet() => {
                 if shared_strings_stable
@@ -748,7 +747,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                         })
                     })
                 {
-                    if let Some(template) = &renamed_template {
+                    if let Some(template) = &patched_template {
                         parts.set(
                             plan.path.clone(),
                             template.render(Vec::new(), worksheet_child_rank)?,
@@ -761,7 +760,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     wb,
                     original,
                     source,
-                    renamed_template.as_ref().unwrap_or(&source.template),
+                    patched_template.as_ref().unwrap_or(&source.template),
                     package,
                     provenance,
                     shared_string_plan.as_ref(),
@@ -806,6 +805,10 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                 parts.set(path, relationships_xml(&relationships)?)?;
             }
         }
+    }
+
+    for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
+        parts.set(path, bytes)?;
     }
 
     if let Some(view_plan) = &view_plan {
@@ -1508,6 +1511,65 @@ pub(crate) fn preserved_fragment_failures(
                 })
         })
         .collect()
+}
+
+/// A source worksheet's template with its preserved formulas following the sheet renames and its
+/// data validations following the row and column edits; `None` when neither changes it. A
+/// rename the formulas cannot follow is refused at edit time, so it keeps the source formulas.
+fn followed_template(
+    source: &PreservedSheet,
+    edits: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let renamed = renamed_template_of(source, edits);
+    let template = renamed.as_ref().unwrap_or(&source.template);
+    Ok(annotations::followed_validations(template, &source.path, axes, axes_by_name)?.or(renamed))
+}
+
+/// Whether the comments and data validations of `wb`'s source sheets move with the row and
+/// column edits `sheet_axes` records; an error names what a save could not place.
+pub(crate) fn annotations_follow(
+    wb: &Workbook,
+    package: &PreservedPackage,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<bool, ParseError> {
+    if sheet_axes.iter().flatten().all(SheetAxes::is_identity) {
+        return Ok(false);
+    }
+    let claimed = claimed_origins(package, origins);
+    let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
+    let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
+    let mut moves =
+        !annotations::followed_comment_parts_of(package, &claimed, sheet_axes)?.is_empty();
+    for (index, origin) in claimed.iter().enumerate() {
+        let Some(source) = origin
+            .and_then(|origin| package.sheets.get(origin))
+            .filter(|source| source.is_worksheet())
+        else {
+            continue;
+        };
+        let axes = sheet_axes.get(index).and_then(Option::as_ref);
+        let template = renamed_template_of(source, &edits);
+        moves |= annotations::followed_validations(
+            template.as_ref().unwrap_or(&source.template),
+            &source.path,
+            axes,
+            &axes_by_name,
+        )?
+        .is_some();
+    }
+    Ok(moves)
+}
+
+fn renamed_template_of(
+    source: &PreservedSheet,
+    edits: &fragment_rename::SheetEdits,
+) -> Option<XmlTemplate> {
+    fragment_rename::rename_preserved_fragments(&source.template, edits)
+        .ok()
+        .flatten()
 }
 
 fn claimed_origins(package: &PreservedPackage, origins: &[Option<usize>]) -> Vec<Option<usize>> {
