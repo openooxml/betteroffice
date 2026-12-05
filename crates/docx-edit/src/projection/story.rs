@@ -643,24 +643,21 @@ fn tracked_mark(
         .any(|kind| has_mark(item, kind));
     let (key, kind) = match (has_mark(item, "ins"), has_mark(item, "del")) {
         _ if other => return None,
-        (true, deleted) => {
-            if deleted {
-                story.defer_here(ProjectionFamily::Markers, "del");
-            }
-            ("ins", "insertion")
-        }
+        (true, _) => ("ins", "insertion"),
         (false, true) => ("del", "deletion"),
         _ => return None,
     };
-    let Some(Any::Map(value)) = item.attributes.get(key) else {
+    let stamp = item.attributes.get(key);
+    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
+        return None;
+    }
+    if key == "ins" && has_mark(item, "del") {
+        story.defer_here(ProjectionFamily::Markers, "del");
+    }
+    let Some(Any::Map(value)) = stamp else {
         return None;
     };
-    let present = |key| {
-        value
-            .get(key)
-            .filter(|value| !matches!(value, Any::Null | Any::Undefined))
-    };
-    let mapped = match present("revisionId").or_else(|| present("id")) {
+    let mapped = match markers_dispatch::revision_id(value) {
         Some(Any::String(id)) => context.input.revision_ids.get(id.as_ref()).and_then(|ids| {
             if key == "ins" {
                 ids.insertion
@@ -671,7 +668,7 @@ fn tracked_mark(
         _ => None,
     };
     let info = markers_dispatch::tracked_info(
-        item.attributes.get(key),
+        stamp,
         mapped,
         &mut story.result.session_revision_placeholders,
         context.save_revision_ids.as_deref_mut(),

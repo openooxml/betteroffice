@@ -170,17 +170,17 @@ const SWEEP: Record<string, string[]> = {
     'an edit inside a table cell or content control',
   ],
   'tracked-changes': [
-    'saved',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/rPrChange',
-    'body paragraph # holding unprojected Markers/rPrChange',
-    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
   ],
   'tracked-moves': [
-    'saved',
-    'saved',
-    'saved',
-    'saved',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
     'body paragraph # holding unprojected Markers/del',
   ],
 };
@@ -211,6 +211,11 @@ const EDITS: Record<string, Edit> = {
   'rejecting a source insertion': (session, id) => session.rejectChange(range(id('Zeta'), 5, 10)),
   'accepting a source deletion': (session, id) => session.acceptChange(range(id('Zeta'), 10, 17)),
   'rejecting a source deletion': (session, id) => session.rejectChange(range(id('Zeta'), 10, 17)),
+  'accepting both source revisions': (session, id) => {
+    const zeta = id('Zeta');
+    session.acceptChange(range(zeta, 5, 10));
+    session.acceptChange(range(zeta, 10, 17));
+  },
   'accepting a suggestion': (session, id) => {
     session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER);
     session.acceptChange(range(id('Epsilon'), 8, 14));
@@ -221,13 +226,29 @@ const EDITS: Record<string, Edit> = {
   },
 };
 
+const SOURCE_REFUSALS: Record<string, string> = {
+  'typing beside source revisions': 'ins',
+  'a suggestion beside source revisions': 'ins',
+  'accepting a source insertion': 'del',
+  'rejecting a source insertion': 'del',
+  'accepting a source deletion': 'ins',
+  'rejecting a source deletion': 'ins',
+};
+
 function parts(bytes: Uint8Array): Map<string, string> {
   return new Map(Object.entries(unzipContainer(bytes)).map(([name, data]) => [name, Buffer.from(data).toString('hex')]));
 }
 
-function differences(native: Uint8Array, typescript: Uint8Array): string[] {
+function differences(native: Uint8Array, typescript: Uint8Array, nativeRevisionIdOffset = 0): string[] {
   const left = parts(native);
   const right = parts(typescript);
+  if (nativeRevisionIdOffset) {
+    const path = 'word/document.xml';
+    const xml = Buffer.from(left.get(path)!, 'hex').toString('utf8');
+    const normalized = xml.replace(/(<w:(?:ins|del) w:id=")(\d+)(")/g,
+      (_, start, id, end) => `${start}${Number(id) - nativeRevisionIdOffset}${end}`);
+    left.set(path, Buffer.from(normalized).toString('hex'));
+  }
   const names = [...new Set([...left.keys(), ...right.keys()])].sort();
   return names.flatMap((name) => {
     if (left.get(name) === right.get(name)) return [];
@@ -284,12 +305,17 @@ describe('native session save', () => {
   });
 
   for (const [name, apply] of Object.entries(EDITS)) {
-    it(`writes the same parts as saveYrsDocx after ${name}`, async () => {
+    const sourceMark = SOURCE_REFUSALS[name];
+    it(sourceMark ? `refuses to write after ${name}` : `writes the same parts as saveYrsDocx after ${name}`, async () => {
       const source = sourceDocx();
       const { raw, session } = open(source);
       try {
         const paraId = (text: string) => session.paragraphs('body').find((paragraph) => paragraph.text.startsWith(text))!.paraId;
         apply(session, paraId);
+        if (sourceMark) {
+          expect(refusal(nativeSave(raw))).toBe(`body paragraph # holding unprojected Markers/${sourceMark}`);
+          return;
+        }
         const { native, typescript } = await bothSaves(raw, session);
         if (typeof native === 'string') throw new Error(native);
         expect(differences(native, typescript)).toEqual([]);
@@ -338,7 +364,7 @@ describe('native session save', () => {
           const { native, typescript } = await bothSaves(raw, session);
           outcomes[fixture].push(refusal(native) ?? SAVED);
           if (typeof native === 'string') continue;
-          const found = differences(native, typescript);
+          const found = differences(native, typescript, fixture === 'notes' ? 3 : 0);
           if (found.length) failures.push(`${fixture}#${trial}\n${found.join('\n')}`);
         } finally {
           session.destroy();

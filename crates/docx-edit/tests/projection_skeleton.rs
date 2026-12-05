@@ -4,6 +4,7 @@ use std::sync::Arc;
 use docx_edit::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
 };
+use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx,
     seed_from_docx_with_generation_and_limits,
@@ -238,6 +239,21 @@ fn saved_document_xml(doc: &EditingDoc) -> String {
     String::from_utf8(xml).unwrap()
 }
 
+fn assert_source_insertion_refusal(doc: &EditingDoc) {
+    let result = doc.save_docx();
+    assert!(
+        matches!(
+            result,
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                ref kind,
+                ..
+            })) if kind == "ins"
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn repro_m1_projection_switches_revision_id_mappings_in_both_orders() {
     let default = ProjectionInput::default();
@@ -273,22 +289,15 @@ fn repro_m1_projection_switches_revision_id_mappings_in_both_orders() {
 fn repro_m1_cached_projection_revision_ids_leak_into_save() {
     let plain = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
     let tracked = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#;
-    let [plain_xml, tracked_xml] = [(plain, 777.0), (tracked, 11.0)].map(|(source, mapped)| {
-        let doc = suggested_insertion(source);
-        doc.project_document(&mapped_insertion(mapped)).unwrap();
-        saved_document_xml(&doc)
-    });
+    let plain = suggested_insertion(plain);
+    plain.project_document(&mapped_insertion(777.0)).unwrap();
+    let xml = saved_document_xml(&plain);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
+    assert_eq!(saved_document_xml(&plain), xml);
 
-    assert_eq!(
-        [
-            plain_xml.contains(r#"<w:ins w:id="1" w:author="Ada""#),
-            tracked_xml.contains(r#"<w:ins w:id="12" w:author="Ada""#),
-            tracked_xml.contains(r#"<w:ins w:id="11" w:author="Source""#)
-                && tracked_xml.matches(r#"<w:ins w:id="11""#).count() == 1,
-        ],
-        [true, true, true],
-        "plain source: {plain_xml}\ntracked source: {tracked_xml}"
-    );
+    let tracked = suggested_insertion(tracked);
+    tracked.project_document(&mapped_insertion(11.0)).unwrap();
+    assert_source_insertion_refusal(&tracked);
 }
 
 const READ1_BODY: &str = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
@@ -298,7 +307,7 @@ const READ1_NOTE_RELS: &str = concat!(
 );
 
 #[test]
-fn read1_n3_reserves_opened_story_ids_without_reading_other_targets() {
+fn read1_n3_reserves_ids_without_parsing_note_targets() {
     let text = "x".repeat(32_768);
     let bytes = package_with_parts(
         READ1_BODY,
@@ -314,7 +323,7 @@ fn read1_n3_reserves_opened_story_ids_without_reading_other_targets() {
             (
                 "word/extra-notes.xml",
                 format!(
-                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="10"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"#
                 ),
             ),
         ],
@@ -327,7 +336,7 @@ fn read1_n3_reserves_opened_story_ids_without_reading_other_targets() {
     seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits).unwrap();
     suggest_insertion(&doc);
     let xml = saved_document_xml(&doc);
-    assert!(xml.contains(r#"<w:ins w:id="9" w:author="Ada""#), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="11" w:author="Ada""#), "{xml}");
 }
 
 #[test]
@@ -347,7 +356,7 @@ fn read1_n5_allows_save_with_malformed_unread_note_target() {
 }
 
 #[test]
-fn read1_u1_reserves_ids_from_opened_stories_only() {
+fn read1_u1_reserves_ids_from_all_parts_and_prefixes() {
     let doc = seeded_with_parts(
         READ1_BODY,
         "",
@@ -355,7 +364,7 @@ fn read1_u1_reserves_ids_from_opened_stories_only() {
         &[
             (
                 "customXml/item1.xml",
-                format!(r#"<w:ins xmlns:w="{WORD}" w:id="999"/>"#),
+                format!(r#"<m:ins xmlns:m="{WORD}" m:id = '999'/>"#),
             ),
             (
                 "word/extra-notes.xml",
@@ -371,7 +380,44 @@ fn read1_u1_reserves_ids_from_opened_stories_only() {
     );
     suggest_insertion(&doc);
     let xml = saved_document_xml(&doc);
-    assert!(xml.contains(r#"<w:ins w:id="9" w:author="Ada""#), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="1000" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn suggested_insertion_reserves_id_from_non_default_footnotes_target() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        r#"<Override PartName="/word/extra-notes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#,
+        READ1_NOTE_RELS,
+        &[(
+            "word/extra-notes.xml",
+            format!(r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p/></w:footnote></w:footnotes>"#),
+        )],
+    );
+    suggest_insertion(&doc);
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn refuses_to_assign_revision_ids_with_a_utf16_part() {
+    for bom in [[0xff, 0xfe], [0xfe, 0xff]] {
+        let package = package_with_parts(READ1_BODY, "", "", &[]);
+        let mut parts = ooxml_opc::unzip_parts(&package).unwrap();
+        parts.push(("customXml/item1.xml".to_owned(), bom.to_vec()));
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let doc = EditingDoc::new(41);
+        seed_from_docx(&doc, &bytes).unwrap();
+        suggest_insertion(&doc);
+        let result = doc.save_docx();
+        assert!(
+            matches!(
+                result,
+                Err(SessionSaveError::Write(ref message)) if message.contains("UTF-16 part customXml/item1.xml")
+            ),
+            "{result:?}"
+        );
+    }
 }
 
 #[test]
@@ -388,24 +434,12 @@ fn suggested_insertion_saves_with_unresolvable_footnotes_target() {
 }
 
 #[test]
-fn read1_n6_cached_saves_keep_unique_ids_and_json_keeps_numeric_ids() {
+fn read1_n6_cached_saves_refuse_source_rewrites_and_json_keeps_numeric_ids() {
     let doc = suggested_insertion(
         r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#,
     );
-    let first = saved_document_xml(&doc);
-    let second = saved_document_xml(&doc);
-    assert_eq!(first, second);
-    assert_eq!(second.matches("<w:ins ").count(), 2, "{second}");
-    assert_eq!(
-        second
-            .matches(r#"<w:ins w:id="11" w:author="Source""#)
-            .count(),
-        1
-    );
-    assert_eq!(
-        second.matches(r#"<w:ins w:id="12" w:author="Ada""#).count(),
-        1
-    );
+    assert_source_insertion_refusal(&doc);
+    assert_source_insertion_refusal(&doc);
 
     let json: serde_json::Value =
         serde_json::from_str(&doc.project_document_json("{}").unwrap()).unwrap();
@@ -424,24 +458,11 @@ fn read1_n6_cached_saves_keep_unique_ids_and_json_keeps_numeric_ids() {
 }
 
 #[test]
-fn repro_m6_source_revision_id_survives_placeholder_collision() {
+fn repro_m6_refuses_edit_when_source_revision_id_matches_placeholder() {
     let doc = suggested_insertion(&format!(
         r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#
     ));
-    let xml = saved_document_xml(&doc);
-    assert!(
-        xml.contains(&format!(
-            r#"<w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source""#
-        )),
-        "{xml}"
-    );
-    assert_eq!(xml.matches("<w:ins ").count(), 2, "{xml}");
-    assert_eq!(
-        xml.matches(&format!(r#"<w:ins w:id="{REVISION_41_1_PLACEHOLDER}""#))
-            .count(),
-        1,
-        "{xml}"
-    );
+    assert_source_insertion_refusal(&doc);
 }
 
 #[test]

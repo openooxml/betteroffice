@@ -19,7 +19,6 @@ use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
 use self::options::UnsupportedPolicy;
 use self::package::InspectionBudget;
-pub(crate) use self::xml::visit_word_ids;
 use self::xml::{Namespaces, SourceParagraph};
 use crate::batch::{
     BatchStep, EditGuard, EditHistory, EditSource, EditSuggestion, RichReplacement,
@@ -1080,7 +1079,10 @@ fn highest_annotation_id(package: &Package) -> u32 {
     package
         .part(&package.document_part)
         .and_then(|bytes| package::parse(bytes, &package.document_part))
-        .and_then(|document| document.root().map(xml::highest_id))
+        .and_then(|document| {
+            let root = document.root()?;
+            Some(xml::highest_id(root, &mut Namespaces::default()))
+        })
         .unwrap_or(0)
 }
 

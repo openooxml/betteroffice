@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use docx_parse::paragraph::{Paragraph, TrackedChangeInfo};
 use yrs::Any;
@@ -92,12 +92,17 @@ impl ProjectionHooks for Hooks {
                 source.and_then(|source| source.p_pr_del.as_ref()),
             ),
         ] {
-            *marker = tracked_info(
-                props.and_then(|props| props.values.get(kind)),
-                None,
-                &mut story.result.session_revision_placeholders,
-                context.save_revision_ids.as_deref_mut(),
-            );
+            let value = props.and_then(|props| props.values.get(kind));
+            *marker = if context.save_revision_ids.is_none() || is_session_revision(value) {
+                tracked_info(
+                    value,
+                    None,
+                    &mut story.result.session_revision_placeholders,
+                    context.save_revision_ids.as_deref_mut(),
+                )
+            } else {
+                None
+            };
             if marker.is_none() && live(kind) {
                 story.defer_here(self.family(), kind);
                 *marker = retained.cloned();
@@ -138,6 +143,29 @@ impl ProjectionHooks for Hooks {
     }
 }
 
+pub(super) fn revision_id(value: &HashMap<String, Any>) -> Option<&Any> {
+    let field = |key| {
+        value
+            .get(key)
+            .filter(|value| !matches!(value, Any::Null | Any::Undefined))
+    };
+    field("revisionId").or_else(|| field("id"))
+}
+
+pub(super) fn is_session_revision(value: Option<&Any>) -> bool {
+    let Some(Any::Map(value)) = value else {
+        return false;
+    };
+    let Some(Any::String(id)) = revision_id(value) else {
+        return false;
+    };
+    id.split_once(':').is_some_and(|(client, clock)| {
+        [client, clock]
+            .into_iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
 /// The change info a revision mark carries; a session revision gets a placeholder id unless `mapped`.
 pub(super) fn tracked_info(
     value: Option<&Any>,
@@ -157,7 +185,7 @@ pub(super) fn tracked_info(
         Some(Any::String(text)) if !text.is_empty() => Some(text.to_string()),
         _ => None,
     };
-    let id = match (mapped, field("revisionId").or_else(|| field("id"))) {
+    let id = match (mapped, revision_id(value)) {
         (Some(id), _) => id,
         (None, Some(Any::Number(id))) if id.is_finite() => *id,
         (None, Some(Any::BigInt(id))) => *id as f64,

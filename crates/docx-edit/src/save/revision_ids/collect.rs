@@ -2,9 +2,6 @@ use std::collections::BTreeSet;
 
 use docx_parse::inline::PropertyChangeInfo;
 use docx_parse::paragraph::{CommentRange, RangeEnd, RangeStart, TrackedChangeInfo};
-use docx_parse::xml::{ParseBudget, XmlElement};
-
-use crate::identity::SourceIndex;
 
 use super::{
     BlockContent, Collected, MAX_ID, ModelKind, ParagraphContent, RunContent, SessionIds, Value,
@@ -318,49 +315,33 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
 }
 
 impl Collected {
-    pub(super) fn reserve_source_ids(
-        &mut self,
-        index: &SourceIndex,
-        parts: &[(String, Vec<u8>)],
-        document_part: &str,
-        document: Option<&XmlElement>,
-    ) {
-        if let Some(document) = document {
-            self.reserve_part_ids(document);
-        }
-        let stories: BTreeSet<_> = index.story_part_paths().collect();
+    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) -> Result<(), String> {
         for (path, bytes) in parts {
-            if path != document_part
-                && stories.contains(path.as_str())
-                && let Ok(Some(root)) = super::super::parse_source_part(
-                    bytes,
-                    path,
-                    &mut ParseBudget::new(&index.parse_limits),
-                )
-            {
-                self.reserve_part_ids(&root);
+            if matches!(bytes.as_slice(), [0xff, 0xfe, ..] | [0xfe, 0xff, ..]) {
+                return Err(format!("cannot reserve revision ids in UTF-16 part {path}"));
+            }
+            for offset in memchr::memmem::find_iter(bytes, b":id") {
+                let Some(tail) = bytes[offset + 3..].trim_ascii_start().strip_prefix(b"=") else {
+                    continue;
+                };
+                let Some((&quote, value)) = tail.trim_ascii_start().split_first() else {
+                    continue;
+                };
+                if !matches!(quote, b'\'' | b'"') {
+                    continue;
+                }
+                let digits = value.iter().take_while(|byte| byte.is_ascii_digit()).count();
+                if value.get(digits) == Some(&quote)
+                    && let Ok(number) = std::str::from_utf8(&value[..digits])
+                    && let Ok(id) = number.parse::<u32>()
+                    && id < MAX_ID
+                {
+                    self.used.insert(id);
+                    self.max = self.max.max(id);
+                }
             }
         }
-    }
-
-    fn reserve_part_ids(&mut self, root: &XmlElement) {
-        crate::compare::visit_word_ids(root, |kind, id| {
-            if id >= MAX_ID
-                || matches!(
-                    kind,
-                    "footnote" | "endnote" | "footnoteReference" | "endnoteReference"
-                )
-            {
-                return;
-            }
-            self.used.insert(id);
-            if !matches!(
-                kind,
-                "comment" | "commentRangeStart" | "commentRangeEnd" | "commentReference"
-            ) {
-                self.max = self.max.max(id);
-            }
-        });
+        Ok(())
     }
 }
 

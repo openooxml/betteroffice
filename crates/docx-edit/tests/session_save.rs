@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use ooxml_fidelity::{element_census, losses};
@@ -678,32 +679,32 @@ fn writes_a_suggested_replacement() {
 }
 
 #[test]
-fn keeps_source_revisions_in_an_edited_paragraph() {
+fn refuses_edits_beside_source_revisions() {
     let source = package(&format!("{}{TRACKED}", body()));
     let (session, zeta) = tracked_session(&source);
     session
         .insert_text("body", &zeta, 0, "New ", None, None)
         .unwrap();
-    let saved = save(&session);
-
-    let xml = document_xml(&saved.bytes);
-    assert!(xml.contains("New Zeta "), "{xml}");
-    assert!(xml.contains(r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#), "{xml}");
-    assert!(xml.contains(r#"<w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#), "{xml}");
-    assert_lossless_save(&source, &saved.bytes);
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
 }
 
 #[test]
 fn accepts_and_rejects_source_revisions() {
-    for (accept, range, expected) in [
-        (true, (5, 10), "Zeta added"),
-        (false, (5, 10), "Zeta "),
-        (true, (10, 17), "Zeta "),
-        (false, (10, 17), "removed"),
+    for (accept, tag, text_tag, marked, expected) in [
+        (true, "ins", "t", "added", "Zeta added tail"),
+        (false, "ins", "t", "added", "Zeta  tail"),
+        (true, "del", "delText", "removed", "Zeta  tail"),
+        (false, "del", "delText", "removed", "Zeta removed tail"),
     ] {
-        let source = package(&format!("{}{TRACKED}", body()));
+        let revision = format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:{tag} w:id="11" w:author="Source"><w:r><w:{text_tag}>{marked}</w:{text_tag}></w:r></w:{tag}><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+        );
+        let source = package(&format!("{}{revision}", body()));
         let (session, zeta) = tracked_session(&source);
-        let target = change_range(&zeta, range.0, range.1);
+        let target = change_range(&zeta, 5, 5 + marked.len() as u32);
         if accept {
             session.accept_change(&target).unwrap();
         } else {
@@ -719,19 +720,26 @@ fn accepts_and_rejects_source_revisions() {
             .skip(1)
             .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
             .collect();
-        assert!(text.contains(expected), "{accept} {range:?}: {paragraph}");
-        assert_eq!(
-            paragraph.contains("<w:ins "),
-            range == (10, 17),
-            "{accept} {range:?}: {paragraph}"
-        );
-        assert_eq!(
-            paragraph.contains("<w:del "),
-            range == (5, 10),
-            "{accept} {range:?}: {paragraph}"
-        );
+        assert_eq!(text, expected, "{accept} {tag}: {paragraph}");
+        assert!(!paragraph.contains(&format!("<w:{tag} ")), "{paragraph}");
         assert_save_losing(&source, &saved.bytes, &["ins", "del", "r", "t", "delText"]);
     }
+}
+
+#[test]
+fn writes_a_fresh_suggestion_after_accepting_a_source_insertion() {
+    let (session, zeta) = tracked_session(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="1" w:author="Source"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#,
+    )));
+    session.accept_change(&change_range(&zeta, 5, 10)).unwrap();
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &zeta, 0, "New ", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 2)]);
+    assert!(document_xml(&saved.bytes).contains("Zeta "));
 }
 
 #[test]
@@ -930,7 +938,7 @@ fn read1_u2_aliased_prefix_document_is_refused_whole_part() {
 }
 
 #[test]
-fn typing_beside_a_formatted_source_insertion_keeps_its_formatting() {
+fn refuses_typing_beside_a_formatted_source_insertion() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
         r#"<w:ins w:id="11" w:author="Source"><w:r w:rsidR="0000ABCD"><w:rPr><w:b/></w:rPr><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
@@ -939,21 +947,43 @@ fn typing_beside_a_formatted_source_insertion_keeps_its_formatting() {
     session
         .insert_text("body", &id, 1, "New", None, None)
         .unwrap();
-    let xml = document_xml(&save(&session).bytes);
-    let insertion = xml
-        .split_once("<w:ins ")
-        .unwrap()
-        .1
-        .split_once("</w:ins>")
-        .unwrap()
-        .0;
-    assert!(xml.contains("PNewlain"), "{xml}");
-    assert!(
-        insertion.contains("<w:rPr>")
-            && insertion.contains("<w:b/>")
-            && insertion.contains("Tracked"),
-        "{xml}"
-    );
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn refuses_merging_a_plain_paragraph_with_a_source_insertion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:ins w:id="11" w:author="Source"><w:r><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+    )));
+    let first = key(&session, "body", "First");
+    session
+        .merge_paragraphs("body", &first, None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn refuses_edits_to_source_paragraph_mark_revisions() {
+    for (tag, expected) in [("ins", "pPrIns"), ("del", "pPrDel")] {
+        let session = open(&package(&format!(
+            r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:{tag} w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+        )));
+        let id = key(&session, "body", "Plain");
+        session
+            .insert_text("body", &id, 1, "New", None, None)
+            .unwrap();
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == expected
+        ));
+    }
 }
 
 #[test]
@@ -1110,7 +1140,7 @@ fn repro_m12_native_save_refuses_deleting_another_authors_insertion() {
         .unwrap();
     assert!(matches!(
         refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "del"
+        Unsupported::Paragraph { ref kind, .. } if kind == "ins"
     ));
 }
 
