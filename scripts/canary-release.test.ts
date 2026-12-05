@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { canarySet, checkPublishable, keepDependencyRanges, nativeDependents, pinToCanaries } from './canary-release.mjs';
+import { canarySet, checkPublishable, keepDependencyRanges, nativeDependents, pinToCanaries, publishCanaries } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -48,8 +48,29 @@ describe('canary workflow', () => {
       if (id !== 'canary-publish') expect([job.needs ?? []].flat(), id).not.toContain('canary');
       if (!id.startsWith('canary')) expect([job.needs ?? []].flat(), id).not.toContain('canary-publish');
     }
-    const checks = canary.steps.filter((candidate: any) => candidate.run?.includes('actions/workflows/release.yml/runs?status=in_progress'));
-    expect(checks.map((candidate: any) => candidate.id)).toEqual(['idle', 'still-idle']);
+  });
+
+  test('all three release gates count other unfinished runs', () => {
+    const checks = [...canary.steps, ...publisher.steps].filter((candidate: any) =>
+      candidate.run?.includes('actions/workflows/release.yml/runs?'));
+    expect(checks.map((candidate: any) => candidate.id)).toEqual(['idle', 'still-idle', 'gate']);
+    for (const check of checks) {
+      expect(check.run).toContain(String.raw`runs?per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length"`);
+      expect(check.run).not.toContain('status=in_progress');
+    }
+  });
+
+  test('builds with the repository Rust toolchain and saves the cache on main', () => {
+    expect(canary.steps.find((candidate: any) => candidate.uses === './.github/actions/rust-toolchain')).toEqual({
+      uses: './.github/actions/rust-toolchain',
+      if: "steps.published.outputs.build == 'true'",
+      with: { targets: 'wasm32-unknown-unknown' }
+    });
+    expect(canary.steps.find((candidate: any) => candidate.uses === 'Swatinem/rust-cache@v2')).toEqual({
+      uses: 'Swatinem/rust-cache@v2',
+      if: "steps.published.outputs.build == 'true'",
+      with: { 'save-if': "${{ github.ref == 'refs/heads/main' }}" }
+    });
   });
 
   test('builds with read access only and publishes from a job that holds the OIDC token and no secret', () => {
@@ -72,13 +93,15 @@ describe('canary workflow', () => {
       'actions/checkout', 'actions/setup-node', 'actions/download-artifact',
       "Check that this commit is still main's head and no release is running", 'Publish the canary'
     ]);
+    expect(publisher.steps[0].uses).toBe('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
+    expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     expect(publisher.steps[3].env.SHA).toBe('${{ github.sha }}');
     expect(publisher.steps[3].run).toContain('repos/$REPO/commits/main');
-    expect(publisher.steps[3].run).toContain('runs?status=in_progress');
     expect(publisher.steps[3].run).toContain('select(.id > $RUN_ID)');
     expect(publisher.steps[4].if).toBe("steps.gate.outputs.go == 'true'");
-    expect(publisher.steps[4].run).toBe('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary"');
+    expect(publisher.steps[4].env.SHA).toBe('${{ github.sha }}');
+    expect(publisher.steps[4].run).toBe('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"');
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
   });
 
@@ -155,12 +178,20 @@ describe('canary set', () => {
 
   test('publishes only tarballs that hold the canary the plan names', () => {
     const set = [{ name: '@x/a', version: '1.1.0-canary.1', directory: '' }];
-    expect(() => checkPublishable(set, () => ({ name: '@x/a', version: '1.1.0-canary.1' }))).not.toThrow();
-    expect(() => checkPublishable(set, () => ({ name: '@x/a', version: '1.1.0' }))).toThrow('holds @x/a@1.1.0');
+    const gitHead = 'abc123';
+    expect(() => checkPublishable(set, gitHead, () => ({ ...set[0], gitHead }))).not.toThrow();
+    expect(() => checkPublishable(set, gitHead, () => ({ ...set[0], name: '@x/b', gitHead }))).toThrow('holds @x/b@1.1.0-canary.1');
+    expect(() => checkPublishable(set, gitHead, () => ({ ...set[0], version: '1.1.0', gitHead }))).toThrow('holds @x/a@1.1.0');
     const stable = [{ name: '@x/a', version: '1.1.0', directory: '' }];
-    expect(() => checkPublishable(stable, () => ({ name: '@x/a', version: '1.1.0' }))).toThrow('not a canary version');
+    expect(() => checkPublishable(stable, gitHead, () => ({ ...stable[0], gitHead }))).toThrow('not a canary version');
     const other = [{ name: '@x/a', version: '1.1.0-alpha-canary.1', directory: '' }];
-    expect(() => checkPublishable(other, () => ({ name: '@x/a', version: '1.1.0-alpha-canary.1' }))).toThrow('not a canary version');
+    expect(() => checkPublishable(other, gitHead, () => ({ ...other[0], gitHead }))).toThrow('not a canary version');
+  });
+
+  test('ordinary semver ranges exclude canary versions', () => {
+    for (const range of ['^0.7.0', '~0.7.0', '>=0.6.0', '*', '^0.6.0', '0.x']) {
+      expect(Bun.semver.satisfies('0.7.0-canary.20261205031700', range), range).toBe(false);
+    }
   });
 
   test('keeps the dependency ranges Changesets rewrote, so only versions change', () => {
@@ -182,5 +213,140 @@ describe('canary set', () => {
       '@betteroffice/pptx', '@betteroffice/pptx-i18n', '@betteroffice/pptx-react',
       '@betteroffice/xlsx', '@betteroffice/xlsx-i18n', '@betteroffice/xlsx-react'
     ]);
+  });
+});
+
+describe('canary publishing', () => {
+  const version = '0.7.0-canary.20261205031700';
+  const latest = '0.6.0';
+  const sha = 'abc123';
+  const docx = { name: '@betteroffice/docx', version };
+  const xlsx = { name: '@betteroffice/xlsx', version };
+  const fonts = { name: '@betteroffice/fonts', version };
+  const packPath = (name: string) => `/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`;
+
+  function publishing(set = [docx, xlsx], {
+    tags = (_name, read) => read === 1 ? { latest } : { latest, canary: version },
+    gitHead = () => sha,
+    failUpload,
+    existing = []
+  }: {
+    tags?: (name: string, read: number) => { latest?: string; canary?: string } | undefined;
+    gitHead?: (name: string) => string;
+    failUpload?: string;
+    existing?: string[];
+  } = {}) {
+    const uploads: string[][] = [];
+    const reads = new Map<string, number>();
+    const sleeps: number[] = [];
+    const manifests = new Map(set.map((entry) => [packPath(entry.name), { ...entry, gitHead: gitHead(entry.name) }]));
+    let time = 0;
+    const run = (commit = sha) => publishCanaries('/artifact', set, commit, {
+      view: (spec: string, field: string) => {
+        if (field === 'version') return existing.includes(spec) ? version : undefined;
+        const read = (reads.get(spec) ?? 0) + 1;
+        reads.set(spec, read);
+        return tags(spec, read);
+      },
+      upload: (args: string[]) => {
+        uploads.push(args);
+        if (args[1] === failUpload) throw new Error('npm rejected the upload');
+      },
+      readManifest: (path: string) => manifests.get(path),
+      sleep: (ms: number) => {
+        sleeps.push(ms);
+        time += ms;
+      },
+      now: () => time
+    });
+    return { run, uploads, reads, sleeps };
+  }
+
+  test('uploads in plan order with the canary tag and provenance', () => {
+    const { run, uploads } = publishing([xlsx, docx]);
+    run();
+    expect(uploads).toEqual([xlsx, docx].map(({ name }) => [
+      'publish', packPath(name), '--tag', 'canary', '--access', 'public', '--provenance'
+    ]));
+  });
+
+  test('skips an existing version and still verifies its canary tag', () => {
+    const { run, uploads } = publishing([docx, xlsx], {
+      existing: [`${docx.name}@${version}`],
+      tags: (name, read) => read === 1 || name === docx.name ? { latest } : { latest, canary: version }
+    });
+    expect(run).toThrow(`${docx.name}@canary is undefined, not ${version}`);
+    expect(uploads.map((args) => args[1])).toEqual([packPath(xlsx.name)]);
+  });
+
+  test('refuses the whole plan when a package has no latest tag', () => {
+    const { run, uploads } = publishing([docx, xlsx], {
+      tags: (name) => name === xlsx.name ? undefined : { latest }
+    });
+    expect(run).toThrow(`${xlsx.name} latest is undefined`);
+    expect(uploads).toEqual([]);
+  });
+
+  test('refuses the whole plan when latest already points at a prerelease', () => {
+    const { run, uploads } = publishing([docx, xlsx], {
+      tags: (name) => ({ latest: name === xlsx.name ? '0.6.0-rc.1' : latest })
+    });
+    expect(run).toThrow(`${xlsx.name} latest is 0.6.0-rc.1`);
+    expect(uploads).toEqual([]);
+  });
+
+  test('refuses a package whose checkout manifest depends on native packages', () => {
+    const name = '@betteroffice/agents';
+    const { run, uploads } = publishing([docx, { name, version }]);
+    expect(run).toThrow(`${name} is not in the allowed canary set`);
+    expect(uploads).toEqual([]);
+  });
+
+  test('requires a commit to publish', () => {
+    const { run, uploads } = publishing();
+    expect(() => run('')).toThrow('A commit SHA is required');
+    expect(uploads).toEqual([]);
+  });
+
+  test('refuses the whole plan when a tarball gitHead differs from the commit', () => {
+    const { run, uploads } = publishing([docx, xlsx], {
+      gitHead: (name) => name === xlsx.name ? 'other' : sha
+    });
+    expect(run).toThrow(`${xlsx.name} records gitHead other, not ${sha}`);
+    expect(uploads).toEqual([]);
+  });
+
+  test('stops uploads on failure, re-reads all tags, and reports both problems', () => {
+    const { run, uploads, reads } = publishing([docx, xlsx, fonts], {
+      failUpload: packPath(xlsx.name),
+      tags: (name, read) => {
+        if (read === 1 || name === xlsx.name) return { latest };
+        if (name === fonts.name) return {};
+        return { latest, canary: version };
+      }
+    });
+    expect(run).toThrow(
+      `Failed to publish ${xlsx.name}@${version}: npm rejected the upload\n${fonts.name} latest is undefined, was ${latest}`
+    );
+    expect(uploads.map((args) => args[1])).toEqual([packPath(docx.name), packPath(xlsx.name)]);
+    expect([...reads.values()]).toEqual([31, 31, 31]);
+  });
+
+  test('fails if latest points at a prerelease after publishing', () => {
+    const { run, uploads, sleeps } = publishing([docx], {
+      tags: (_name, read) => read === 1 ? { latest } : { latest: version, canary: version }
+    });
+    expect(run).toThrow(`${docx.name} latest is ${version}, was ${latest}`);
+    expect(uploads).toHaveLength(1);
+    expect(sleeps).toEqual(Array(30).fill(10_000));
+  });
+
+  test('waits for the canary tag beyond the sixth attempt within the deadline', () => {
+    const { run, reads, sleeps } = publishing([docx], {
+      tags: (_name, read) => read < 9 ? { latest } : { latest, canary: version }
+    });
+    expect(run).not.toThrow();
+    expect(reads.get(docx.name)).toBe(9);
+    expect(sleeps).toEqual(Array(7).fill(10_000));
   });
 });

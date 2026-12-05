@@ -37,12 +37,16 @@ export function nativeDependents(workspaces, nativeNames) {
   return new Set([...needs].filter((name) => !nativeNames.has(name)));
 }
 
+function eligibleWorkspaces(workspaces, nativeNames) {
+  const dependents = nativeDependents(workspaces, nativeNames);
+  return workspaces.filter(({ manifest }) =>
+    manifest.name && !manifest.private &&
+    !nativeNames.has(manifest.name) && !dependents.has(manifest.name));
+}
+
 /** The canary set, dependencies before dependents: public, versioned as a canary, and installable without a native package. */
 export function canarySet(workspaces, nativeNames) {
-  const dependents = nativeDependents(workspaces, nativeNames);
-  const chosen = workspaces.filter(({ manifest }) =>
-    manifest.name && !manifest.private && isCanaryVersion(manifest.version) &&
-    !nativeNames.has(manifest.name) && !dependents.has(manifest.name));
+  const chosen = eligibleWorkspaces(workspaces, nativeNames).filter(({ manifest }) => isCanaryVersion(manifest.version));
   const names = new Set(chosen.map(({ manifest }) => manifest.name));
   const byName = new Map(chosen.map((entry) => [entry.manifest.name, entry]));
   const ordered = [];
@@ -212,23 +216,28 @@ function verify(destination, sha) {
   console.log(`The ${set.length} canary tarballs install cleanly on their own.`);
 }
 
-function distTags(name) {
-  return npmView(name, 'dist-tags') ?? {};
+function isStableVersion(version) {
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?$/.test(version);
 }
 
 function packedManifest(path) {
   return JSON.parse(execFileSync('tar', ['-xzOf', path, 'package/package.json'], { encoding: 'utf8' }));
 }
 
-/** Refuses any tarball whose manifest is not the canary the plan names. */
-export function checkPublishable(set, manifestOf) {
+/** Checks that each tarball matches the plan and commit. */
+export function checkPublishable(set, sha, manifestOf) {
+  if (!sha) throw new Error('A commit SHA is required to publish a canary');
   const problems = [];
   for (const entry of set) {
-    const manifest = manifestOf(entry);
-    if (!isCanaryVersion(entry.version)) problems.push(`${entry.name}@${entry.version} is not a canary version`);
-    if (manifest.name !== entry.name || manifest.version !== entry.version) {
-      problems.push(`the ${entry.name} tarball holds ${manifest.name}@${manifest.version}, not ${entry.version}`);
+    if (!isCanaryVersion(entry.version)) {
+      problems.push(`${entry.name}@${entry.version} is not a canary version`);
+      continue;
     }
+    const manifest = manifestOf(entry);
+    if (manifest.name !== entry.name || manifest.version !== entry.version) {
+      problems.push(`the ${entry.name} tarball holds ${manifest.name}@${manifest.version}, not ${entry.name}@${entry.version}`);
+    }
+    if (manifest.gitHead !== sha) problems.push(`${entry.name} records gitHead ${manifest.gitHead}, not ${sha}`);
   }
   if (problems.length) throw new Error(problems.join('\n'));
 }
@@ -237,49 +246,77 @@ function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function publish(destination) {
-  const set = plan(destination);
-  checkPublishable(set, (entry) => packedManifest(tarball(destination, entry)));
-  const latest = new Map(set.map(({ name }) => [name, distTags(name).latest]));
+export function publishCanaries(destination, set, sha, { view, upload, readManifest, sleep, now }) {
+  const allowed = new Set(eligibleWorkspaces(workspaceEntries(), nativeNames()).map(({ manifest }) => manifest.name));
+  for (const { name } of set) {
+    if (!allowed.has(name)) throw new Error(`${name} is not in the allowed canary set`);
+  }
+  checkPublishable(set, sha, (entry) => readManifest(tarball(destination, entry)));
+  const latest = new Map();
+  for (const { name } of set) {
+    const version = view(name, 'dist-tags')?.latest;
+    if (!isStableVersion(version)) throw new Error(`${name} latest is ${version}; a stable latest is required to publish`);
+    latest.set(name, version);
+  }
+  const present = new Set(set.filter(({ name, version }) => view(`${name}@${version}`, 'version') === version));
+  let uploadProblem;
   for (const entry of set) {
-    if (npmView(`${entry.name}@${entry.version}`, 'version') === entry.version) {
+    if (present.has(entry)) {
       console.log(`${entry.name}@${entry.version} is already published.`);
       continue;
     }
-    npm(['publish', tarball(destination, entry), '--tag', CANARY_TAG, '--access', 'public', '--provenance'], {
-      cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit']
-    });
+    try {
+      upload(['publish', tarball(destination, entry), '--tag', CANARY_TAG, '--access', 'public', '--provenance']);
+      present.add(entry);
+    } catch (error) {
+      uploadProblem = `Failed to publish ${entry.name}@${entry.version}: ${error?.message ?? error}`;
+      break;
+    }
   }
   let problems = [];
-  const deadline = Date.now() + 5 * 60_000;
-  for (let attempt = 0; attempt < 6 && (attempt === 0 || Date.now() < deadline); attempt += 1) {
-    if (attempt) pause(10_000);
+  const deadline = now() + 5 * 60_000;
+  for (let attempt = 0; attempt === 0 || now() < deadline; attempt += 1) {
     problems = [];
-    for (const { name, version } of set) {
-      const left = Math.min(60_000, deadline - Date.now());
+    for (const entry of set) {
+      const { name, version } = entry;
+      const left = Math.min(60_000, deadline - now());
       if (left <= 0) {
         problems.push(`${name}: not checked before the deadline`);
         continue;
       }
       let tags;
       try {
-        tags = npmView(name, 'dist-tags', left) ?? {};
+        tags = view(name, 'dist-tags', left) ?? {};
       } catch (error) {
         problems.push(`${name}: ${error.message}`);
         continue;
       }
       const before = latest.get(name);
-      if (String(tags.latest ?? '').includes('-') || (tags.latest === undefined && before !== undefined)) {
+      if (!isStableVersion(tags.latest)) {
         problems.push(`${name} latest is ${tags.latest}, was ${before}`);
       } else if (tags.latest !== before && attempt === 0) {
         console.log(`${name} latest moved from ${before} to ${tags.latest}, a stable release published meanwhile.`);
       }
-      if (tags[CANARY_TAG] !== version) problems.push(`${name}@${CANARY_TAG} is ${tags[CANARY_TAG]}, not ${version}`);
+      if (present.has(entry) && tags[CANARY_TAG] !== version) problems.push(`${name}@${CANARY_TAG} is ${tags[CANARY_TAG]}, not ${version}`);
     }
     if (!problems.length) break;
+    const left = deadline - now();
+    if (left <= 0) break;
+    sleep(Math.min(10_000, left));
   }
+  if (uploadProblem) problems.unshift(uploadProblem);
   if (problems.length) throw new Error(problems.join('\n'));
   console.log(`Published ${set.length} canaries; latest points at no canary.`);
+}
+
+function publish(destination, sha) {
+  publishCanaries(destination, plan(destination), sha, {
+    view: npmView,
+    upload: (args) => npm(args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] }),
+    readManifest: packedManifest,
+    sleep: pause,
+    now: Date.now
+  });
 }
 
 const COMMANDS = { prepare, published, pack, verify, publish };
