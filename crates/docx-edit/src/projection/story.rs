@@ -111,7 +111,15 @@ pub(super) fn project(
                 )?;
                 if matches!(lowered, Lowered::Deferred) {
                     let source = source_id.and_then(|id| context.source.containers.get(&id));
-                    lowered = retain_container(&mut story, hook.family(), kind, source);
+                    let deferred_kind = if source.is_none()
+                        && kind == "opaque"
+                        && opaque_type(payload) == Some("blockSdt")
+                    {
+                        "blockSdt"
+                    } else {
+                        kind
+                    };
+                    lowered = retain_container(&mut story, hook.family(), deferred_kind, source);
                     defer_descendant_containers(
                         context,
                         &mut story.result,

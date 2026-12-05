@@ -259,16 +259,21 @@ pub(crate) fn w_text_units(local: &str, element: &XmlElement) -> Option<usize> {
     })
 }
 
+pub(crate) fn word_ids<'a>(
+    element: &'a XmlElement,
+    ns: &'a Namespaces,
+) -> impl Iterator<Item = u32> + 'a {
+    element
+        .attributes
+        .iter()
+        .filter(move |(key, _)| matches!(ns.resolve(key, true), (Some(W | W_STRICT), "id")))
+        .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
+}
+
 /// The largest numeric WordprocessingML `id` attribute below and on `element`.
 pub(crate) fn highest_id(element: &XmlElement, ns: &mut Namespaces) -> u32 {
     let mark = ns.enter(element);
-    let own = element
-        .attributes
-        .iter()
-        .filter(|(key, _)| matches!(ns.resolve(key, true), (Some(W | W_STRICT), "id")))
-        .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
+    let own = word_ids(element, ns).max().unwrap_or(0);
     let highest = element
         .child_elements()
         .map(|child| highest_id(child, ns))

@@ -133,15 +133,18 @@ impl CompareOptions {
     }
 }
 
-impl From<&CompareOptions> for CompareOptionsWire {
-    fn from(options: &CompareOptions) -> Self {
-        Self {
+impl TryFrom<&CompareOptions> for CompareOptionsWire {
+    type Error = String;
+
+    fn try_from(options: &CompareOptions) -> Result<Self, Self::Error> {
+        check_author_length(&options.author)?;
+        Ok(Self {
             author: options.author.clone(),
             date: options.date.clone(),
             granularity: Some(options.granularity),
             unsupported: Some(options.unsupported),
             limits: Some(LimitsWire::from(&options.limits)),
-        }
+        })
     }
 }
 
@@ -170,6 +173,15 @@ pub(crate) const MAX_GAP_PARAGRAPHS: usize = 64;
 /// UTF-16 units an author name may hold.
 const MAX_AUTHOR_UNITS: usize = 255;
 
+fn check_author_length(author: &str) -> Result<(), String> {
+    if author.encode_utf16().take(MAX_AUTHOR_UNITS + 1).count() > MAX_AUTHOR_UNITS {
+        return Err(format!(
+            "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedOptions {
     pub author: String,
@@ -184,13 +196,9 @@ impl ResolvedOptions {
     /// Validates `wire`; the error explains why the options are unusable.
     pub(crate) fn resolve(wire: CompareOptionsWire) -> Result<Self, String> {
         let author = wire.author;
+        check_author_length(&author)?;
         if author.trim().is_empty() {
             return Err("author must not be blank".to_owned());
-        }
-        if author.encode_utf16().count() > MAX_AUTHOR_UNITS {
-            return Err(format!(
-                "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
-            ));
         }
         if author.chars().any(char::is_control) {
             return Err("author must not contain control characters".to_owned());

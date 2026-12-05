@@ -18,7 +18,7 @@ use yrs::{ReadTxn, Transact};
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
 use self::package::InspectionBudget;
-use self::xml::{Namespaces, SourceParagraph};
+use self::xml::SourceParagraph;
 use crate::batch::{
     BatchStep, EditGuard, EditHistory, EditSource, EditSuggestion, RichReplacement,
 };
@@ -33,6 +33,7 @@ pub(crate) use crate::save::session::RevisionNumbers;
 pub use options::{CompareLimits, CompareOptions, Granularity, UnsupportedPolicy};
 pub(crate) use options::{CompareOptionsWire, ResolvedOptions};
 pub(crate) use verify::ComparePostconditions;
+pub(crate) use xml::{Namespaces, is_revision, word_ids};
 
 const BODY: &str = "body";
 /// The client id of the session the original is opened and compared in, as `compareDocx` uses.
@@ -430,6 +431,7 @@ impl Package {
             )?;
             return Err(Stop);
         };
+        package::check_depth(input, &parts, &content_types, diagnostics)?;
         let limits = docx_parse::ParseLimits::default();
         let document_part = docx_parse::relationships::office_document_path(
             &parts,
@@ -987,10 +989,11 @@ fn inspect_comparison(
     };
     package::scan(&original, &mut budget, diagnostics)?;
     package::scan(&revised, &mut budget, diagnostics)?;
-    if diagnostics.blocked {
+    let existing_revisions = diagnostics.blocked;
+    package::compare_parts(&original, &revised, diagnostics)?;
+    if existing_revisions {
         return Err(Stop);
     }
-    package::compare_parts(&original, &revised, diagnostics)?;
     let styles = match RunStyles::read(&original.parts) {
         Ok(styles) => styles,
         Err(message) => {
@@ -1474,7 +1477,15 @@ fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, S
         }),
         ..SessionSaveOptions::default()
     };
-    doc.save_docx_with_options(&options).map(|save| save.bytes)
+    let Some(request) = doc.save_docx_request(&options)? else {
+        return Err(SessionSaveError::Write(
+            "the comparison has no save request".to_owned(),
+        ));
+    };
+    let source = &applied.postconditions.original;
+    let parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
+    docx_parse::write_docx_s13_parts(request, &parts, Some(source))
+        .map_err(|error| SessionSaveError::Write(error.to_string()))
 }
 
 /// The result of [`compare_docx`]: a redline, or a refusal as data.
@@ -1499,8 +1510,9 @@ pub fn compare_docx(
     revised: &[u8],
     options: &CompareOptions,
 ) -> EditResult<CompareResult> {
-    let options =
-        ResolvedOptions::resolve(CompareOptionsWire::from(options)).map_err(invalid_options);
+    let options = CompareOptionsWire::try_from(options)
+        .and_then(ResolvedOptions::resolve)
+        .map_err(invalid_options);
     let (settled, saved) = settle_comparison(original, revised, options)?;
     Ok(settled.into_result(original, saved))
 }

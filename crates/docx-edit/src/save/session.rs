@@ -11,14 +11,19 @@ use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
     S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
 };
-use docx_parse::{BlockContent, S9DocumentWire};
+use docx_parse::{
+    BlockContent, ParseBudget, ParseLimits, S9DocumentWire, XmlDocument, XmlElement, XmlNode,
+    parse_xml,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
+use super::sections::json_equal;
+use crate::compare::{Namespaces, is_revision, word_ids};
 use crate::identity::{
-    ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
-    SplicedPart,
+    ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SourceIndex,
+    SpliceAnchor, SplicedPart,
 };
 use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
@@ -292,23 +297,41 @@ impl EditingDoc {
         options: &SessionSaveOptions,
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
-        let source = source.bytes();
-        if self.unchanged_since_seeded()
+        let unchanged = self.unchanged_since_seeded()
             && !options.update_modified_date
-            && options.modified_by.is_none()
-        {
-            return Ok(None);
-        }
+            && options.modified_by.is_none();
         let determinism = SerializerDeterminism {
-            seed: options
-                .seed
-                .clone()
-                .unwrap_or_else(|| format!("{:x}", Sha256::digest(&*source))),
+            seed: options.seed.clone().unwrap_or_else(|| {
+                if unchanged {
+                    source.package_digest().to_owned()
+                } else {
+                    crate::seed::package_digest(&source.bytes())
+                }
+            }),
             now: options.now.clone(),
         };
+        determinism
+            .validate()
+            .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let source_ordinals =
+            if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
+                let part = if options.source_paragraphs.is_some() {
+                    "word/document.xml".to_owned()
+                } else {
+                    body_part(&self.paragraph_identities())
+                };
+                let package = ooxml_opc::RetainedPackage::from_bytes(source.bytes())
+                    .map_err(SessionSaveError::Write)?;
+                validate_source_options(&package, &source, &part, options)?
+            } else {
+                Vec::new()
+            };
+        if unchanged {
+            return Ok(None);
+        }
         if let Some(sources) = &options.source_paragraphs {
             return self
-                .source_paragraphs_request(options, sources, determinism)
+                .source_paragraphs_request(options, sources, &source_ordinals, determinism)
                 .map(Some);
         }
         self.refuse_session_state()?;
@@ -371,6 +394,7 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
         sources: &S13SourceParagraphs,
+        source_ordinals: &[Option<u32>],
         determinism: SerializerDeterminism,
     ) -> Result<S13SaveRequest, SessionSaveError> {
         let output = self.project_document(&projection_input(
@@ -378,7 +402,42 @@ impl EditingDoc {
             Some(BTreeSet::from([BODY_STORY.to_owned()])),
         ))?;
         let keys = self.body_keys()?;
+        let identities = self.paragraph_identities();
+        let synthetic = synthetic_keys(&identities);
+        let ordinals: BTreeMap<_, _> = identities
+            .paragraphs
+            .iter()
+            .filter_map(|identity| {
+                let ParagraphRef::Session { story, para_id } = &identity.paragraph else {
+                    return None;
+                };
+                let source = identity.source.as_ref()?;
+                (story == BODY_STORY && source.part_uri.eq_ignore_ascii_case("/word/document.xml"))
+                    .then_some((para_id.as_str(), source.paragraph_ordinal))
+            })
+            .collect();
+        let diverged = || {
+            SessionSaveError::Write(
+                "the live body paragraphs have moved from their source blocks".to_owned(),
+            )
+        };
+        if !keys
+            .iter()
+            .filter(|key| !synthetic.contains(*key))
+            .map(|key| ordinals.get(key.as_str()).copied())
+            .eq(source_ordinals.iter().flatten().copied().map(Some))
+        {
+            return Err(diverged());
+        }
         let content = &output.document.package.document.content;
+        if content
+            .iter()
+            .filter(|block| matches!(block, BlockContent::Paragraph(_)))
+            .count()
+            != keys.len()
+        {
+            return Err(diverged());
+        }
         let mut written = WrittenParagraphs {
             spliced: true,
             seeded: keys.iter().cloned().collect(),
@@ -401,10 +460,28 @@ impl EditingDoc {
                         source.block
                     ))
                 })?;
+            if ordinals.get(paragraph.as_str()).copied() != source_ordinals[source.block] {
+                return Err(diverged());
+            }
             written.changed.insert(paragraph.clone());
         }
         refuse_deferrals(&output, &keys, &written, &SOURCE_CONTAINER_KINDS)?;
         refuse_spanning_fields(&output, &keys, &written)?;
+        self.refuse_session_state()?;
+        self.refuse_paragraph_section_edits(content, &keys)?;
+        if !output.created_list_sites.is_empty() {
+            return Err(Unsupported::CreatedLists.into());
+        }
+        if output
+            .document
+            .package
+            .document
+            .comments
+            .as_ref()
+            .is_some_and(|comments| !comments.is_empty())
+        {
+            return Err(Unsupported::Comments.into());
+        }
         let ProjectionOutput {
             document,
             session_revision_placeholders,
@@ -442,6 +519,38 @@ impl EditingDoc {
         Ok(())
     }
 
+    fn refuse_paragraph_section_edits(
+        &self,
+        content: &[BlockContent],
+        keys: &[String],
+    ) -> Result<(), Unsupported> {
+        let mut source = content
+            .iter()
+            .filter_map(|block| match block {
+                BlockContent::Paragraph(paragraph) => Some(paragraph),
+                _ => None,
+            })
+            .zip(keys)
+            .filter_map(|(paragraph, key)| {
+                Some((key.as_str(), paragraph.section_properties.as_ref()?))
+            });
+        let sections = self.list_sections().map_err(|_| Unsupported::Sections)?;
+        let same = sections
+            .iter()
+            .filter(|section| section.closing_paragraph_id != "final")
+            .all(|section| {
+                source.next().is_some_and(|(key, properties)| {
+                    key == section.closing_paragraph_id
+                        && serde_json::to_value(properties)
+                            .is_ok_and(|value| json_equal(&value, &section.authored))
+                })
+            });
+        if !same || source.next().is_some() {
+            return Err(Unsupported::Sections);
+        }
+        Ok(())
+    }
+
     fn body_keys(&self) -> Result<Vec<String>, SessionSaveError> {
         let segments =
             self.story_segments(BODY_STORY)
@@ -457,6 +566,112 @@ impl EditingDoc {
             })
             .collect())
     }
+}
+
+fn validate_source_options(
+    package: &ooxml_opc::RetainedPackage,
+    source: &SourceIndex,
+    part: &str,
+    options: &SessionSaveOptions,
+) -> Result<Vec<Option<u32>>, SessionSaveError> {
+    let (bytes, document) = read_source_xml(package, part)?;
+    let root = document.root().ok_or_else(|| {
+        SessionSaveError::Write("the main document part has no root element".to_owned())
+    })?;
+    let mapped: BTreeSet<_> = options
+        .revision_ids
+        .values()
+        .flat_map(|ids| [ids.insertion, ids.deletion])
+        .flatten()
+        .collect();
+    if !mapped.is_empty() {
+        refuse_mapped_id_collision(root, &mapped, false)?;
+        for path in source
+            .story_part_paths()
+            .filter(|path| !path.eq_ignore_ascii_case(part))
+        {
+            let (_, document) = read_source_xml(package, path)?;
+            if let Some(root) = document.root() {
+                refuse_mapped_id_collision(root, &mapped, true)?;
+            }
+        }
+    }
+    let Some(sources) = &options.source_paragraphs else {
+        return Ok(Vec::new());
+    };
+    if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
+        return Err(SessionSaveError::Write(
+            "the main document part is not the one the source paragraphs address".to_owned(),
+        ));
+    }
+    let (body_index, body) = root
+        .child_elements()
+        .enumerate()
+        .find(|(_, element)| element.matches_name("w", "body"))
+        .ok_or_else(|| SessionSaveError::Write("the main document part has no body".to_owned()))?;
+    let body_index = body_index as u32;
+    let blocks = docx_parse::story_block_elements(body);
+    let mut selected = BTreeSet::new();
+    for source in &sources.paragraphs {
+        let valid = blocks.get(source.block).is_some_and(|(path, element)| {
+            source.path.split_first() == Some((&body_index, path.as_slice()))
+                && element.paragraph_ordinal.is_some()
+        });
+        if !valid || !selected.insert(source.block) {
+            return Err(SessionSaveError::Write(format!(
+                "body block {} is not a unique paragraph at the addressed path",
+                source.block
+            )));
+        }
+    }
+    Ok(blocks
+        .iter()
+        .map(|(_, element)| element.paragraph_ordinal)
+        .collect())
+}
+
+fn read_source_xml(
+    package: &ooxml_opc::RetainedPackage,
+    part: &str,
+) -> Result<(Vec<u8>, XmlDocument), SessionSaveError> {
+    let index = package
+        .parts()
+        .position(|(name, _)| name.eq_ignore_ascii_case(part))
+        .ok_or_else(|| SessionSaveError::Write(format!("the source package has no {part}")))?;
+    let bytes = package.read(index).map_err(SessionSaveError::Write)?;
+    let limits = ParseLimits::default();
+    let document = parse_xml(&bytes, part, &mut ParseBudget::new(&limits))
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+    Ok((bytes, document))
+}
+
+fn refuse_mapped_id_collision(
+    root: &XmlElement,
+    mapped: &BTreeSet<u32>,
+    revisions_only: bool,
+) -> Result<(), SessionSaveError> {
+    let mut ns = Namespaces::default();
+    let mut pending = vec![(root, None)];
+    while let Some((element, scope)) = pending.pop() {
+        if let Some(scope) = scope {
+            ns.leave(scope);
+            continue;
+        }
+        let scope = ns.enter(element);
+        if (!revisions_only || ns.w_local(element).is_some_and(is_revision))
+            && let Some(id) = word_ids(element, &ns).find(|id| mapped.contains(id))
+        {
+            return Err(SessionSaveError::Write(format!(
+                "mapped revision id {id} already exists in the source document"
+            )));
+        }
+        pending.push((element, Some(scope)));
+        pending.extend(element.children.iter().rev().filter_map(|child| match child {
+            XmlNode::Element(child) => Some((child, None)),
+            _ => None,
+        }));
+    }
+    Ok(())
 }
 
 /// The body paragraphs a save writes from the projection rather than as source bytes.
@@ -549,13 +764,17 @@ fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
     written: &WrittenParagraphs,
-    kept_containers: &[&str],
+    source_containers: &[&str],
 ) -> Result<(), Unsupported> {
     for deferral in &output.deferred {
-        if deferral.story_id != BODY_STORY
-            || (deferral.paragraph.is_some() && kept_containers.contains(&deferral.kind.as_str()))
-        {
+        if deferral.story_id != BODY_STORY {
             continue;
+        }
+        if !deferral.block && source_containers.contains(&deferral.kind.as_str()) {
+            return Err(Unsupported::Story {
+                family: deferral.family,
+                kind: deferral.kind.clone(),
+            });
         }
         match deferral.paragraph {
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}

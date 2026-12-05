@@ -922,20 +922,19 @@ fn repro_selective_save_with_section_margins() {
 fn repro_selective_save_with_package_metadata() {
     let source = package(SELECTIVE_BODY);
     let session = open(&source);
+    let metadata = r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#;
     assert!(
         session
-            .set_part_metadata(
-                r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#,
-                "[]",
-            )
+            .set_part_metadata(metadata, "[]")
             .unwrap()
     );
+    assert_eq!(session.part_metadata_json(), metadata);
     edit_beta(&session);
 
-    if let Ok(saved) = session.save_docx(&selective_save(&source)) {
-        let xml = document_xml(&saved.bytes);
-        assert!(xml.contains(r#"w:left="2880""#), "{xml}");
-    }
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::PackageMetadata))
+    ));
 }
 
 #[test]

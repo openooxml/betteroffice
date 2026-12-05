@@ -1068,7 +1068,9 @@ impl EditingDoc {
                 .as_ref()
                 .is_some_and(|(styles, _)| *styles == input.host.styles);
         let same_theme = id == "body" && cache.theme.as_ref() == Some(&input.host.theme);
-        if (id != "body" || (same_styles && same_theme && cache.sections == Some(has_sections)))
+        let cacheable = input.root_stories.is_none() && input.revision_ids.is_empty();
+        if cacheable
+            && (id != "body" || (same_styles && same_theme && cache.sections == Some(has_sections)))
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
@@ -1126,14 +1128,16 @@ impl EditingDoc {
         } else {
             stories_aux_dispatch::project_root(id, &source.blocks)
         };
-        cache.stories.insert(
-            id.to_owned(),
-            CachedStory {
-                revision,
-                markers_revision,
-                projection: projection.clone(),
-            },
-        );
+        if cacheable {
+            cache.stories.insert(
+                id.to_owned(),
+                CachedStory {
+                    revision,
+                    markers_revision,
+                    projection: projection.clone(),
+                },
+            );
+        }
         Ok(projection)
     }
 
