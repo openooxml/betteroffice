@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import { createFontProvider, resolveGlyphFallbackFace, resolveScriptFallbackFace } from '@betteroffice/fonts';
 import type {
   PresentationHandle,
+  PptxFontFace,
   ShapePrimitive,
   SlidePrimitive,
   StorySnapshot,
@@ -12,6 +14,13 @@ import type {
 } from '../index';
 import { initWasm, openPresentation, paintSlide, StaleProposalError } from '../index';
 import { PptxDocument, PptxRenderer } from './engine';
+import {
+  openPresentationPeerDeck,
+  openPresentationReplayBaseline,
+  PresentationPeerError,
+  presentationPeerHydration,
+  registerPresentationPeerFonts,
+} from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
 let handle: PresentationHandle;
@@ -1111,6 +1120,93 @@ test('zero registered fonts render every slide with text and shapes', () => {
       line.runs.some((run) => run.text.length > 0 && run.width > 0 && run.glyphs.some((glyph) => glyph.advance > 0))
     ))).toBe(true);
   } finally { source.dispose(); }
+});
+
+const missingFontFace = { family: 'Liberation Sans' } as PptxFontFace;
+const missingFontBytes = 'font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file';
+
+test('a font face without bytes is refused by name, not inside the wasm binding', () => {
+  for (const register of [
+    () => openPresentation(fixture, { fonts: [missingFontFace] }).dispose(),
+    () => openPresentation(fixture, { fallbackFonts: [missingFontFace] }).dispose(),
+    () => handle.registerFont(missingFontFace),
+  ]) {
+    expect(register).toThrow(TypeError);
+    expect(register).toThrow(missingFontBytes);
+  }
+});
+
+test('a font face carrying a non-byte payload is named instead of reaching the wasm binding', () => {
+  const face = { family: 'Liberation Sans', bytes: { length: 4 } } as unknown as PptxFontFace;
+  const open = () => openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('registerFallbackFont names a face with missing bytes', () => {
+  const register = () => handle.registerFallbackFont(missingFontFace);
+  expect(register).toThrow(TypeError);
+  expect(register).toThrow(missingFontBytes);
+});
+
+test('save names a face with missing bytes', () => {
+  const save = () => handle.save({ fonts: [missingFontFace] });
+  expect(save).toThrow(TypeError);
+  expect(save).toThrow(missingFontBytes);
+});
+
+test('peer open reports the family of a face with missing bytes', async () => {
+  const baseline = openPresentationReplayBaseline(fixture, { clientId: 5801 });
+  try {
+    await registerPresentationPeerFonts(baseline);
+    const identity = presentationPeerHydration(baseline);
+    const open = () => openPresentationPeerDeck(fixture, identity, { fonts: [missingFontFace] }).dispose();
+    expect(open).toThrow(PresentationPeerError);
+    expect(open).toThrow('Liberation Sans');
+  } finally { baseline.dispose(); }
+});
+
+test('openPresentation accepts a font view from another realm', () => {
+  const bytes: Uint8Array = runInNewContext('new Uint8Array(buffer, offset, length)', {
+    buffer: fontBytes.buffer,
+    offset: fontBytes.byteOffset,
+    length: fontBytes.byteLength,
+  });
+  expect(bytes instanceof Uint8Array).toBe(false);
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation accepts an Int8Array font view', () => {
+  const padded = new Uint8Array(fontBytes.byteLength + 2);
+  padded.set(fontBytes, 1);
+  const bytes = new Int8Array(padded.buffer, 1, fontBytes.byteLength) as unknown as Uint8Array;
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation reads a font face bytes getter once', () => {
+  let reads = 0;
+  const face = {
+    family: 'Liberation Sans',
+    get bytes() {
+      reads += 1;
+      return fontBytes;
+    },
+  };
+  openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(reads).toBe(1);
+});
+
+test('an object posing as a buffer by its tag is named, not read as bytes', () => {
+  const bytes = { [Symbol.toStringTag]: 'ArrayBuffer', length: 4 };
+  const open = () => openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes } as unknown as PptxFontFace] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('openPresentation accepts a font buffer whose tag was changed', () => {
+  const buffer = new Uint8Array(fontBytes).buffer;
+  Object.defineProperty(buffer, Symbol.toStringTag, { value: 'TaggedBuffer' });
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes: buffer as unknown as Uint8Array }] }).dispose();
 });
 
 test('Selawik mixed scripts draw through coverage and CJK fallbacks without missing glyphs', async () => {
