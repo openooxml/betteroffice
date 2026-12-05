@@ -98,6 +98,7 @@ async function serverConfiguration(env: Record<string, string>, files: Record<st
       config = options;
       return { listen: async () => {}, resolvedUrls: { local: ['http://127.0.0.1:4178/'] } };
     },
+    existsSync: (path: string) => Object.hasOwn(files, path),
     readFileSync: (path: string, ...rest: any[]) => files[String(path)] ?? (readFileSync as any)(path, ...rest),
     resolve,
     qualityRendererPlugin: (_format: string, options: unknown) => ({ name: 'quality-renderer', options }),
@@ -156,9 +157,11 @@ test('a published-channel capture fetches no font remotely: its release packages
     cjk(),
     intl(),
     decoder(),
+    'https://other.example/assets/Carlito-Regular.ttf.zst',
   ]) {
     expect({ url, allowed: isAllowedFontRequest(request(url), published as any) }).toEqual({ url, allowed: false });
     expect({ url, allowed: isAllowedFontRequest(request(url), { QUALITY_PUBLISHED_FONTS: '0.0.0-stage' } as any) }).toEqual({ url, allowed: false });
+    expect(isAllowedFontRequest(request(url), { QUALITY_PUBLISHED_FONTS: '0.5.0' } as any)).toBe(false);
   }
   expect(isAllowedFontRequest(request(latin()), {} as any)).toBe(true);
   expect(isAllowedFontRequest(request('https://cdn.jsdelivr.net/npm/@betteroffice/fonts@0.4.2/assets/LiberationSans-Regular.ttf'), {} as any)).toBe(false);
@@ -184,6 +187,50 @@ for (const format of ['docx', 'pptx', 'xlsx']) {
     expect(Array.from(config.server.fs.allow)).toEqual(expect.arrayContaining([fontsRoot, cjkRoot]));
     expect(Array.from(config.plugins, (plugin: any) => plugin.name)).toEqual([format === 'docx' ? 'docx-fonts' : 'quality-renderer']);
     expect(config.plugins[0].options).toEqual({ publishedFonts: true });
+  });
+
+  test(`a split ${format} release serves its local Latin faces and decoder`, async () => {
+    const root = resolve('/tmp/quality-packages');
+    const fonts = resolve(root, 'fonts');
+    const latin = resolve(root, 'fonts-latin');
+    const intl = resolve(root, 'fonts-intl');
+    const cjk = resolve(root, 'fonts-cjk');
+    const config = await serverConfiguration({
+      QUALITY_FORMAT: format,
+      QUALITY_FONTS_ROOT: fonts,
+      QUALITY_FONTS_LATIN_ROOT: latin,
+      QUALITY_FONTS_CJK_ROOT: cjk,
+      ...(format === 'docx' ? { QUALITY_FONTS_INTL_ROOT: intl } : {}),
+      QUALITY_FONT_ASSETS: resolve('/tmp/ignored-workspace-assets'),
+    }, {
+      [resolve(fonts, 'package.json')]: JSON.stringify({ exports: { './cdn': './dist/cdn.js' } }),
+      [resolve(fonts, 'assets/BetterOfficeBaseLatin-Regular.ttf.zst')]: 'base',
+      [resolve(fonts, 'dist/decoder/fontpack.wasm')]: 'decoder',
+      [resolve(latin, 'assets/Carlito-Regular.ttf.zst')]: 'latin',
+      [resolve(intl, 'assets/NotoSansThai-Regular.ttf.zst')]: 'intl',
+    });
+    const prefix = JSON.parse(config.define.__QUALITY_FONT_BASE__);
+    expect(prefix).toBe(`/@fs${fonts}/assets/`);
+    expect(JSON.parse(config.define.__QUALITY_FONT_BASE_CJK__)).toBe(`/@fs${cjk}/assets/`);
+    expect(Array.from(config.server.fs.allow)).toContain(latin);
+    expect(Array.from(config.server.fs.allow).includes(intl)).toBe(format === 'docx');
+    let middleware!: (request: { url: string }, response: unknown, next: () => void) => void;
+    config.plugins[0].configureServer({
+      middlewares: { use: (handler: typeof middleware) => { middleware = handler; } },
+    });
+    for (const [file, target] of [
+      ['Carlito-Regular.ttf.zst', `${latin}/assets/Carlito-Regular.ttf.zst`],
+      ['NotoSansThai-Regular.ttf.zst', `${format === 'docx' ? intl : fonts}/assets/NotoSansThai-Regular.ttf.zst`],
+      ['BetterOfficeBaseLatin-Regular.ttf.zst', `${fonts}/assets/BetterOfficeBaseLatin-Regular.ttf.zst`],
+      ['decoder/fontpack.wasm', `${fonts}/dist/decoder/fontpack.wasm`],
+      ['decoder/other.wasm', `${fonts}/assets/decoder/other.wasm`],
+    ]) {
+      const request = { url: `${prefix}${file}` };
+      let continued = false;
+      middleware(request, {}, () => { continued = true; });
+      expect(request.url).toBe(`/@fs${target}`);
+      expect(continued).toBe(true);
+    }
   });
 }
 
