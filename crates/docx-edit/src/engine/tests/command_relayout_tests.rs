@@ -1044,7 +1044,11 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
             .unwrap();
         serde_json::to_vec(table).unwrap()
     };
-    assert!(std::str::from_utf8(&measured_table()).unwrap().contains(r#""left":0.0"#));
+    assert!(
+        std::str::from_utf8(&measured_table())
+            .unwrap()
+            .contains(r#""left":0.0"#)
+    );
 
     set_indent(-0.0);
     let lowered_table = engine
@@ -1057,7 +1061,11 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
             serde_json::to_vec(table).unwrap()
         })
         .unwrap();
-    assert!(std::str::from_utf8(&lowered_table).unwrap().contains(r#""left":-0.0"#));
+    assert!(
+        std::str::from_utf8(&lowered_table)
+            .unwrap()
+            .contains(r#""left":-0.0"#)
+    );
 
     REGION_FULL_PASSES.with(|count| count.set(0));
     let before = engine.stats();
@@ -1113,7 +1121,11 @@ fn assert_plain_walk_table_reuse(expected: (u64, u64), edit: impl FnOnce()) {
     PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(0));
     edit();
     assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0);
-    assert_eq!(PLAIN_WALK_REUSE.with(Cell::get), expected, "(copied, moved)");
+    assert_eq!(
+        PLAIN_WALK_REUSE.with(Cell::get),
+        expected,
+        "(copied, moved)"
+    );
     assert_eq!(PLAIN_WALK_TABLE_COPIES.with(Cell::get), expected.0);
 }
 
@@ -1202,7 +1214,10 @@ fn enter_and_backspace_before_tables_move_the_unchanged_tables() {
     let split = engine
         .split_resident_paragraph(crate::Position::new("body", at))
         .unwrap();
-    assert_eq!(engine.doc().paragraphs("body").unwrap().len(), paragraphs + 1);
+    assert_eq!(
+        engine.doc().paragraphs("body").unwrap().len(),
+        paragraphs + 1
+    );
     assert_plain_walk_table_reuse((0, 2), || host.relayout(Some("body")));
     host.assert_matches_cold("enter before the tables");
 
