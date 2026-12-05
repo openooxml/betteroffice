@@ -1135,6 +1135,10 @@ export class EditSession {
      * Resolves what runs inherit under `styles_json`, a package's style definitions or `null`.
      */
     run_inheritance(styles_json: string): RunInheritance;
+    /**
+     * @internal
+     */
+    save_docx_native(): Uint8Array;
     search_text(query: string, case_sensitive: boolean, limit?: number | null): string;
     section_margins_json(): string;
     /**
@@ -2120,6 +2124,7 @@ export interface InitOutput {
     readonly editsession_revision_ids_at: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_revision_stamps_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_run_inheritance: (a: number, b: number, c: number) => [number, number, number];
+    readonly editsession_save_docx_native: (a: number) => [number, number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
     readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];

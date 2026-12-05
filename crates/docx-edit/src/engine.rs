@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::hash::{DefaultHasher, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ use docx_layout::types::{
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
+use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
 mod retain;
@@ -4532,13 +4534,381 @@ type ResidentWalkOut<'a> = (
 );
 
 /// The dirty-block walk of `resident_layout_input_from_blocks`. With `take`, reused extents move
-/// out of `previous` and `moved` records `(previous index, measured index)` for each one.
+/// out of `previous` and `moved` records `(previous index, measured index)` for each one; the
+/// reused tables [`positions_adoptable`] admits move out too, recorded in the last vector, and
+/// take their new positions once the walk succeeds.
 type PlainResidentWalkOut<'a> = (
     &'a mut Vec<MeasuredBlock>,
     &'a mut Vec<Fingerprint>,
     &'a mut Vec<(usize, usize)>,
     &'a mut Vec<FontChainDependencies>,
+    &'a mut Vec<(usize, usize)>,
 );
+
+#[cfg(test)]
+thread_local! {
+    /// Reused tables the plain walk copied from the new lowering, and those it moved out of the
+    /// retained arena instead.
+    static PLAIN_WALK_REUSE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static PLAIN_WALK_TABLE_COPIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether a reused block can move out of the retained arena and take the positions of the
+/// equal block lowered now through [`adopt_block_positions`]: a table whose cells hold only such
+/// tables and paragraphs of text, tab, line break and field runs.
+fn positions_adoptable(block: &LayoutBlock) -> bool {
+    let LayoutBlock::Table(table) = block else {
+        return false;
+    };
+    table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .flat_map(|cell| &cell.blocks)
+        .all(|block| match block {
+            LayoutBlock::Paragraph(paragraph) => paragraph.runs.iter().all(|run| {
+                matches!(
+                    run,
+                    Run::Text(_) | Run::Tab(_) | Run::LineBreak(_) | Run::Field(_)
+                )
+            }),
+            LayoutBlock::Table(_) => positions_adoptable(block),
+            _ => false,
+        })
+}
+
+fn blocks_have_no_negative_zero(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+    (previous, next).serialize(RejectNegativeZero).is_ok()
+}
+
+#[derive(Debug)]
+struct NegativeZero;
+
+impl fmt::Display for NegativeZero {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("negative zero")
+    }
+}
+
+impl std::error::Error for NegativeZero {}
+
+impl ser::Error for NegativeZero {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self
+    }
+}
+
+struct RejectNegativeZero;
+
+impl Serializer for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _: bool) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i8(self, _: i8) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i16(self, _: i16) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i32(self, _: i32) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i64(self, _: i64) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i128(self, _: i128) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u8(self, _: u8) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u16(self, _: u16) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u32(self, _: u32) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u64(self, _: u64) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u128(self, _: u128) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_f32(self, value: f32) -> Result<(), NegativeZero> {
+        if value.to_bits() == (-0.0_f32).to_bits() {
+            return Err(NegativeZero);
+        }
+        Ok(())
+    }
+
+    fn serialize_f64(self, value: f64) -> Result<(), NegativeZero> {
+        if value.to_bits() == (-0.0_f64).to_bits() {
+            return Err(NegativeZero);
+        }
+        Ok(())
+    }
+
+    fn serialize_char(self, _: char) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_str(self, _: &str) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_none(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple(self, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn collect_str<T: fmt::Display + ?Sized>(self, _: &T) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeSeq for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTuple for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleStruct for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleVariant for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeMap for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), NegativeZero> {
+        key.serialize(Self)
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStruct for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStructVariant for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+/// Copies the positions of `source` into `target`, a block [`positions_adoptable`] admits that is
+/// equal to `source` but for them.
+fn adopt_block_positions(target: &mut LayoutBlock, source: &LayoutBlock) {
+    match (target, source) {
+        (LayoutBlock::Table(target), LayoutBlock::Table(source)) => {
+            (target.pm_start, target.pm_end) = (source.pm_start, source.pm_end);
+            for (row, source) in target.rows.iter_mut().zip(&source.rows) {
+                for (cell, source) in row.cells.iter_mut().zip(&source.cells) {
+                    for (block, source) in cell.blocks.iter_mut().zip(&source.blocks) {
+                        adopt_block_positions(block, source);
+                    }
+                }
+            }
+        }
+        (LayoutBlock::Paragraph(target), LayoutBlock::Paragraph(source)) => {
+            (target.pm_start, target.pm_end) = (source.pm_start, source.pm_end);
+            for (run, source) in target.runs.iter_mut().zip(&source.runs) {
+                match (run, source) {
+                    (Run::Text(run), Run::Text(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::Tab(run), Run::Tab(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::LineBreak(run), Run::LineBreak(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::Field(run), Run::Field(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 fn resident_walk_plain(
     blocks: &(impl BlockSource + ?Sized),
@@ -4561,7 +4931,7 @@ fn resident_walk_plain(
         &LayoutBlock,
         &mut LayoutBlock,
     ) -> Result<BlockExtent, String>,
-    (measured, block_fingerprints, moved, dependencies): PlainResidentWalkOut<'_>,
+    (measured, block_fingerprints, moved, dependencies, moved_blocks): PlainResidentWalkOut<'_>,
 ) -> Result<(u64, u64), String> {
     let structure = || "resident plain-text input changed the block structure".to_owned();
     let identity = || "resident plain-text input changed stable block identity".to_owned();
@@ -4636,30 +5006,53 @@ fn resident_walk_plain(
         let previous_fingerprint = previous_fingerprints[index];
         let previous_block = &previous[index].block;
         let spacing_clean = previous_spacing[index].matches(next_block, line_px);
-        let region_retained_block = region.and_then(|(regions, widths, previous_widths)| {
-            if !spacing_clean
-                || widths.get(block_index) != previous_widths.get(index)
-                || matches!(previous[index].measure, BlockExtent::Unsupported)
-                    != matches!(next_block, LayoutBlock::Unsupported)
-            {
-                return None;
-            }
-            if next_block == previous_block {
-                return Some(next_block.clone());
-            }
-            let owned = normalize_retained_block(blocks, block_index, regions, 0);
-            (owned == *previous_block).then_some(owned)
+        let clean_region = region.filter(|(_, widths, previous_widths)| {
+            spacing_clean
+                && widths.get(block_index) == previous_widths.get(index)
+                && matches!(previous[index].measure, BlockExtent::Unsupported)
+                    == matches!(next_block, LayoutBlock::Unsupported)
         });
+        let directly_equal = || {
+            spacing_clean
+                && (region.is_none() || clean_region.is_some())
+                && next_block == previous_block
+        };
+        let copy_retained_block = |directly_equal| {
+            let normalize_with = if directly_equal {
+                None
+            } else {
+                Some(clean_region?.0)
+            };
+            #[cfg(test)]
+            if matches!(next_block, LayoutBlock::Table(_)) {
+                PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(copies.get() + 1));
+            }
+            if let Some(regions) = normalize_with {
+                let owned = normalize_retained_block(blocks, block_index, regions, 0);
+                (owned == *previous_block).then_some(owned)
+            } else {
+                Some(next_block.clone())
+            }
+        };
         let (Some((next_id, _)), Some((previous_id, _))) = (
             paragraph_identity(next_block),
             paragraph_identity(previous_block),
         ) else {
-            let retained_block = if region.is_some() {
-                region_retained_block
+            let directly_equal = directly_equal();
+            let adopt = directly_equal
+                && take
+                && positions_adoptable(previous_block)
+                && relative_run_position_fingerprint(previous_block)
+                    == relative_run_position_fingerprint(next_block)
+                && blocks_have_no_negative_zero(previous_block, next_block);
+            let block = if adopt {
+                moved_blocks.push((index, measured.len()));
+                Some(take_block(&mut previous[index].block))
             } else {
-                (spacing_clean && next_block == previous_block).then(|| next_block.clone())
+                copy_retained_block(directly_equal)
             };
-            let Some(retained_block) = retained_block else {
+            let Some(block) = block else {
+                let previous_block = &previous[index].block;
                 let (true, Some(next_id), Some(previous_id)) = (
                     any_block,
                     fragment_identity(next_block),
@@ -4697,10 +5090,18 @@ fn resident_walk_plain(
                     .unwrap_or_else(FontChainDependencies::unknown),
             );
             let measure = reuse(previous, index, measured.len());
-            measured.push(MeasuredBlock {
-                block: retained_block,
-                measure,
-            });
+            #[cfg(test)]
+            if matches!(next_block, LayoutBlock::Table(_)) {
+                PLAIN_WALK_REUSE.with(|reuse| {
+                    let (copied, adopted) = reuse.get();
+                    reuse.set(if adopt {
+                        (copied, adopted + 1)
+                    } else {
+                        (copied + 1, adopted)
+                    });
+                });
+            }
+            measured.push(MeasuredBlock { block, measure });
             block_fingerprints.push(previous_fingerprint);
             resident_reused_blocks = resident_reused_blocks.wrapping_add(1);
             continue;
@@ -4710,7 +5111,7 @@ fn resident_walk_plain(
             return Err(identity());
         }
         let next_retained_block = if region.is_some() {
-            region_retained_block
+            copy_retained_block(directly_equal())
         } else {
             let mut owned = next_block.clone();
             suppress_contextual_spacing(blocks, block_index, &mut owned);
@@ -12453,6 +12854,7 @@ impl EngineSession {
                     &mut block_fingerprints,
                     &mut moved,
                     &mut font_dependencies,
+                    &mut moved_blocks,
                 ),
             )
         };
@@ -12462,11 +12864,9 @@ impl EngineSession {
         let (resident_measure_calls, resident_reused_blocks) = match walked {
             Ok(counts) => counts,
             Err(error) => {
-                if uses_region_path {
-                    for &(from, to) in &moved_blocks {
-                        previous.measured[from].block =
-                            std::mem::replace(&mut measured[to].block, LayoutBlock::Unsupported);
-                    }
+                for &(from, to) in &moved_blocks {
+                    previous.measured[from].block =
+                        std::mem::replace(&mut measured[to].block, LayoutBlock::Unsupported);
                 }
                 for (from, to) in moved {
                     previous.measured[from].measure =
@@ -12481,10 +12881,26 @@ impl EngineSession {
             {
                 pagination.retain_match_calls += moved_blocks.len() as u64;
             }
-            pagination
-                .moved_blocks
-                .extend(moved_blocks.into_iter().map(|(from, _)| from));
+        } else {
+            // The plain walk measures in block order, so a moved block's measured index is its
+            // index in `blocks`.
+            for &(_, to) in &moved_blocks {
+                let source = blocks.get(to).expect("moved block within source length");
+                adopt_block_positions(&mut measured[to].block, source);
+                #[cfg(any(test, debug_assertions))]
+                {
+                    assert_eq!(&measured[to].block, source, "moved block {to}");
+                    assert_eq!(
+                        serde_json::to_vec(&measured[to].block).unwrap(),
+                        serde_json::to_vec(source).unwrap(),
+                        "moved block {to} took every position"
+                    );
+                }
+            }
         }
+        pagination
+            .moved_blocks
+            .extend(moved_blocks.into_iter().map(|(from, _)| from));
         let mut measurement = self.measurement.borrow_mut();
         measurement.resident_measure_calls = measurement
             .resident_measure_calls
