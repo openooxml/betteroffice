@@ -185,6 +185,7 @@ pub struct ShapeAdd {
     pub name: String,
     pub geometry: String,
     pub text_box: bool,
+    pub connector: bool,
     pub x: i64,
     pub y: i64,
     pub width: i64,
@@ -4041,6 +4042,69 @@ fn shape_add_transform(add: &ShapeAdd, prefixes: &Prefixes) -> XmlElement {
     transform
 }
 
+/// `p:spPr` of a new connector, which never inherits a placeholder's geometry.
+fn connector_properties_element(
+    add: &ShapeAdd,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
+    for (name, value) in &add.adjust_values {
+        adjust_list = adjust_list.with_child(
+            XmlElement::new(prefixes.drawing("gd"))
+                .with_attribute("name", name.clone())
+                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
+        );
+    }
+    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
+        .with_attribute("prst", add.geometry.clone())
+        .with_child(adjust_list);
+    let mut properties = XmlElement::new(prefixes.presentation("spPr"))
+        .with_child(shape_add_transform(add, prefixes))
+        .with_child(geometry);
+    if let Some(fill) = &add.fill {
+        properties = properties.with_child(fill_element(fill, prefixes, part)?);
+    }
+    if let Some(outline) = &add.outline {
+        properties = properties.with_child(outline_element(outline, prefixes));
+    }
+    Ok(properties)
+}
+
+fn connector_shape_element(
+    add: &ShapeAdd,
+    next_shape_id: &mut Option<u32>,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    if matches!(add.geometry.as_str(), "custom" | "group") {
+        return Err(write_error(
+            part,
+            format!(
+                "unsupported geometry {:?} for a new connector",
+                add.geometry
+            ),
+        ));
+    }
+    if add.paragraphs.is_some() {
+        return Err(write_error(part, "connectors cannot carry a text body"));
+    }
+    let shape_id = alloc_shape_id(next_shape_id, part)?;
+    let non_visual = XmlElement::new(prefixes.presentation("nvCxnSpPr"))
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvPr"))
+                .with_attribute("id", shape_id.to_string())
+                .with_attribute("name", add.name.clone()),
+        )
+        .with_child(XmlElement::new(prefixes.presentation("cNvCxnSpPr")))
+        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
+    let properties = connector_properties_element(add, prefixes, part)?;
+    Ok(XmlElement::new(prefixes.presentation("cxnSp"))
+        .with_child(non_visual)
+        .with_child(properties))
+}
+
+/// A new shape, connector, or picture that also needs a media part and relationship.
 fn add_shape_element(
     add: &ShapeAdd,
     next_shape_id: &mut Option<u32>,
@@ -4053,6 +4117,7 @@ fn add_shape_element(
         Some(picture) => {
             picture_shape_element(add, picture, next_shape_id, prefixes, part, sink, budget)
         }
+        None if add.connector => connector_shape_element(add, next_shape_id, prefixes, part),
         None => shape_element(add, next_shape_id, prefixes, part),
     }
 }
@@ -4339,6 +4404,7 @@ mod tests {
             name: "Labelled ellipse".to_owned(),
             geometry: "ellipse".to_owned(),
             text_box: false,
+            connector: false,
             x: 0,
             y: 0,
             width: 1_000_000,
@@ -5386,6 +5452,96 @@ mod tests {
         assert!(
             matches!(error, crate::PptxError::Write { ref message, .. } if message.contains("preset geometry")),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn connector_shape_element_writes_cxn_sp_flips_dash_and_line_ends() {
+        let prefixes = Prefixes {
+            presentation: "p".to_owned(),
+            drawing: "a".to_owned(),
+            relationship: "r".to_owned(),
+        };
+        let add = ShapeAdd {
+            name: "Flow Arrow".to_owned(),
+            geometry: "line".to_owned(),
+            text_box: false,
+            connector: true,
+            x: 100_000,
+            y: 200_000,
+            width: 500_000,
+            height: 300_000,
+            rotation_deg: 0.0,
+            flip_h: true,
+            flip_v: true,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: Some(ShapeOutline {
+                width: Some(25_400.0),
+                style: Some("dash".to_owned()),
+                color: Some(ColorValue {
+                    rgb: Some("1D4ED8".to_owned()),
+                    ..ColorValue::default()
+                }),
+                head_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "oval".to_owned(),
+                    width: Some("sm".to_owned()),
+                    length: Some("sm".to_owned()),
+                }),
+                tail_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "stealth".to_owned(),
+                    width: Some("lg".to_owned()),
+                    length: Some("med".to_owned()),
+                }),
+                ..ShapeOutline::default()
+            }),
+            placeholder: None,
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: None,
+            picture: None,
+        };
+        let mut next_id = Some(7);
+        let element =
+            connector_shape_element(&add, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .unwrap();
+        let xml = String::from_utf8(serialize_xml_fragment(&element)).unwrap();
+        assert!(xml.starts_with("<p:cxnSp><p:nvCxnSpPr>"), "{xml}");
+        assert!(
+            xml.contains(r#"<p:cNvPr id="7" name="Flow Arrow"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("<p:cNvCxnSpPr/>"), "{xml}");
+        assert!(xml.contains(r#"<a:xfrm flipH="1" flipV="1">"#), "{xml}");
+        assert!(xml.contains(r#"<a:off x="100000" y="200000"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:ext cx="500000" cy="300000"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:ln w="25400">"#), "{xml}");
+        assert!(xml.contains(r#"<a:srgbClr val="1D4ED8"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:prstDash val="dash"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:headEnd len="sm" type="oval" w="sm"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:tailEnd len="med" type="stealth" w="lg"/>"#),
+            "{xml}"
+        );
+        assert!(xml.ends_with("</p:cxnSp>"), "{xml}");
+
+        let with_text = ShapeAdd {
+            paragraphs: Some(Vec::new()),
+            ..add
+        };
+        assert!(
+            connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .is_err()
         );
     }
 }

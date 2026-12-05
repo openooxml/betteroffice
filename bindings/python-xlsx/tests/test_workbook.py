@@ -849,6 +849,24 @@ def _full_calculation_book(cells: str) -> bytes:
     return out.getvalue()
 
 
+@pytest.mark.without_font_packs
+@pytest.mark.parametrize(
+    "method, target",
+    [
+        ("render_png", {"sheet": 0, "range": "used"}),
+        ("render_png", {"sheet": 0, "viewport": {"x": 0, "y": 0, "width": 128, "height": 64}}),
+        ("render_sheet", 0),
+    ],
+)
+def test_png_renders_need_the_requested_family(method, target):
+    source = _full_calculation_book(
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Text</t></is></c></row>'
+    )
+    workbook = bo.Workbook.open(source)
+    with pytest.raises(bo.XlsxError, match="png-font-unavailable"):
+        getattr(workbook, method)(target)
+
+
 def test_a_no_edit_save_returns_the_source_bytes(tmp_path):
     source = _full_calculation_book(
         '<row r="1"><c r="A1"><f>SUM(2,3)</f><v>999</v></c>'
