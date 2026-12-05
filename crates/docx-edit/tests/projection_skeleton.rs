@@ -491,7 +491,7 @@ fn restores_authored_run_properties_and_boundaries() {
 }
 
 #[test]
-fn repro_m4_surviving_run_keeps_its_font_hint() {
+fn repro_m4_surviving_run_hint_matches_typescript() {
     let doc = seeded(concat!(
         r#"<w:p><w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>a</w:t></w:r>"#,
         r#"<w:r><w:rPr><w:rFonts w:hint="cs"/></w:rPr><w:t>b</w:t></w:r></w:p>"#,
@@ -509,7 +509,7 @@ fn repro_m4_surviving_run_keeps_its_font_hint() {
         .as_ref()
         .and_then(|format| format.font_family.as_ref())
         .unwrap();
-    assert_eq!(fonts.hint.as_deref(), Some("cs"));
+    assert_eq!(fonts.hint.as_deref(), Some("eastAsia"));
 }
 
 #[test]

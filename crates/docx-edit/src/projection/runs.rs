@@ -4,7 +4,6 @@ use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{Hyperlink, InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::theme::{Theme, resolve_theme_font_ref};
-use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -1045,24 +1044,9 @@ struct TextMatch {
 
 const MATCH_BUDGET: usize = 1 << 20;
 
-/// Equal regions using bounded LCS, then `yrsToDocument` matching for larger edits.
+/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs;
+/// past [`MATCH_BUDGET`] steps an unmatched middle is left as replaced.
 fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
-    if let Ok(diff) = diff_tokens(
-        original,
-        current,
-        DiffLimits::new(usize::MAX, 1 << 20, LimitFallback::Error),
-    ) {
-        return diff
-            .hunks
-            .into_iter()
-            .filter(|hunk| hunk.kind == DiffKind::Equal)
-            .map(|hunk| TextMatch {
-                old: hunk.old,
-                new: hunk.new,
-            })
-            .collect();
-    }
-
     fn visit(
         before: &[char],
         after: &[char],
