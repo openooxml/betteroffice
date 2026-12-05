@@ -680,43 +680,13 @@ function applyCopiedProperties(draft: YrsSession, story: string, created: readon
   });
 }
 
-function refuseNumberedInsert(
-  draft: YrsSession,
-  step: Extract<DocxEditStep, { op: 'insertParagraphs' }>,
-  inheritance: ReturnType<YrsSession['runInheritance']>,
-  anchorStyle: string | null,
-  blocked: (index: number) => boolean,
-) {
-  const isNumbered = ({ styleId }: DocxParagraphInput) =>
-    !!inheritance.paragraphFormatting(styleId ?? anchorStyle, undefined)?.numPr?.numId;
-  if (!step.paragraphs.some((paragraph, index) => blocked(index) && isNumbered(paragraph))) return;
-  const index = step.paragraphs.findIndex(isNumbered);
-  if (index === -1) return;
-  const paragraph = step.paragraphs[index];
-  const text = plainAnchorText(paragraph);
-  const probe = text ? step.paragraphs.map((entry, i) => i === index
-    ? { styleId: entry.styleId, runs: [{ text, marks: { bold: false } }] }
-    : entry) : step.paragraphs;
-  const validation = draft.validateEdits({
-    expectVersion: draft.version(), source: 'agent', history: 'none',
-    steps: [{ ...step, paragraphs: probe }],
-  });
-  if (!validation.ok) throw new DocumentToolError(validation.failure.code.toUpperCase().replaceAll('-', '_'), validation.failure.message);
-}
-
 export function insertParagraphsWithAnchorFormat(draft: YrsSession, target: DocxParagraphTarget, paragraphs: readonly DocxParagraphInput[]): DocxParagraphTarget[] {
   const anchor = anchorRunFormat(draft, target);
-  const anchorStyle = typeof anchor.markProperties.pStyle === 'string' ? anchor.markProperties.pStyle : null;
   const plain = paragraphs.map(plainAnchorText);
-  const step = { op: 'insertParagraphs', target, at: 'end', paragraphs } as const;
-  const numberingInheritance = draft.runInheritance(anchor.styles);
-  let created: DocxParagraphTarget[];
-  try {
-    refuseNumberedInsert(draft, step, numberingInheritance, anchorStyle, () => true);
-    created = hostEdit(draft, step).newParagraphs;
-  } finally { numberingInheritance.dispose(); }
+  const created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
   if (anchor.plainAttrs) applyAnchorRunFormat(draft, created, plain, anchor.plainAttrs, anchor.formatting);
   if (!anchor.attrs || plain.every(text => text !== undefined)) return created;
+  const anchorStyle = typeof anchor.markProperties.pStyle === 'string' ? anchor.markProperties.pStyle : null;
   const anchorRunStyle = (anchor.attrs.runStyle as { styleId?: string } | undefined)?.styleId ?? null;
   const defaultStyle = anchor.styles?.styles?.find(style => style.type === 'paragraph' && style.default)?.styleId ?? null;
   const inheritance = draft.runInheritance(anchor.styles);
@@ -756,7 +726,6 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
   let created: DocxParagraphTarget[] = [];
   let anchorInherited: Record<string, unknown> = {};
   let inherited: Record<string, unknown>[] = [];
-  const numberedByStyle: boolean[] = [];
   try {
     const direct = directProperties(markProperties, inheritance.paragraphFormatting(anchorStyle, anchor.tableParagraph));
     const sourceRunProperties = anchor.paragraphFormatting?.runProperties;
@@ -767,26 +736,18 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
         fontFamily: sourceRunProperties.fontFamily,
       },
     } : direct;
+    if (useAnchor) anchorInherited = inheritance.attributes(anchorStyle, anchorRunStyle, anchor.tableRun);
+    inherited = effective.map((style, index) => inheritance.attributes(style, plain[index] === undefined ? anchorRunStyle : null, anchor.tableRun));
     const seeded: DocxParagraphInput[] = paragraphs.map((paragraph, index) => {
       const styleId = effective[index];
       if (paragraph.runs) return styleId ? { runs: paragraph.runs, styleId } : { runs: paragraph.runs };
       return styleId ? { text: paragraph.text, styleId } : { text: paragraph.text };
     });
-    const step = { op: 'insertParagraphs', target, at: 'start', paragraphs: seeded } as const;
-    const copiesDirectProperties = Object.keys(direct).length > 0;
-    refuseNumberedInsert(draft, step, inheritance, anchorStyle,
-      index => runFormat === 'anchor' || paragraphs[index].styleId === undefined || copiesDirectProperties);
-    created = hostEdit(draft, step).newParagraphs;
-    if (useAnchor) anchorInherited = inheritance.attributes(anchorStyle, anchorRunStyle, anchor.tableRun);
-    inherited = effective.map((style, index) => inheritance.attributes(style, plain[index] === undefined ? anchorRunStyle : null, anchor.tableRun));
+    created = hostEdit(draft, { op: 'insertParagraphs', target, at: 'start', paragraphs: seeded }).newParagraphs;
     const current = new Map(draft.storySegments(target.story).flatMap((segment): Array<[string, Record<string, unknown>]> => segment.kind === 'pilcrow' ? [[segment.paraId, segment.properties]] : []));
     created.forEach((entry, index) => {
-      const properties = current.get(entry.paraId);
-      numberedByStyle[index] = (properties?._originalFormatting as ParagraphFormatting | undefined)?.numPrFromStyle != null;
-      if (!numberedByStyle[index]) {
-        applyDirectProperties(draft, entry, properties,
-          plain[index] === undefined ? withAuthoredFonts : direct, effective[index], markProperties);
-      }
+      applyDirectProperties(draft, entry, current.get(entry.paraId),
+        plain[index] === undefined ? withAuthoredFonts : direct, effective[index], markProperties);
     });
   } finally { inheritance.dispose(); }
   const defaultFormatting = markProperties.defaultTextFormatting as TextFormatting | null | undefined;
@@ -794,7 +755,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
     applyAnchorRunFormat(draft, created, plain, plainAttrs, anchor.formatting);
   } else {
     created.forEach((entry, index) => {
-      if (plain[index] && !numberedByStyle[index]) applyPlainRunAttrs(draft, entry, inherited[index]);
+      if (plain[index]) applyPlainRunAttrs(draft, entry, inherited[index]);
     });
   }
   if (useAnchor) {
@@ -817,7 +778,7 @@ export function insertParagraphsBefore(draft: YrsSession, target: DocxParagraphT
       draft,
       created,
       paragraphs,
-      index => plain[index] === undefined && !numberedByStyle[index] ? { attrs: inherited[index], inherited: inherited[index] } : undefined,
+      index => plain[index] === undefined ? { attrs: inherited[index], inherited: inherited[index] } : undefined,
     );
   }
   return created;
@@ -831,7 +792,6 @@ export function continueList(draft: YrsSession, target: DocxParagraphTarget, par
   }
   const source = draft.materializeDocx();
   const inheritance = draft.runInheritance(source?.package.styles);
-  const step = { op: 'insertParagraphs', target, at: 'end', paragraphs } as const;
   const anchorStyle = typeof anchor.properties.pStyle === 'string' ? anchor.properties.pStyle : null;
   const plain = paragraphs.map(unmarkedText);
   let plainBase: Pick<RunsBase, 'attrs' | 'formatting'> | undefined;
@@ -840,7 +800,6 @@ export function continueList(draft: YrsSession, target: DocxParagraphTarget, par
   const markAttrs = paragraphMarkAttrs(anchor.properties.defaultTextFormatting as TextFormatting | null | undefined);
   let copiedFormatting = originalFormatting;
   try {
-    refuseNumberedInsert(draft, step, inheritance, anchorStyle, () => true);
     if (plain.some(text => text !== undefined)) {
       let last: { attrs: Record<string, unknown>; offset: number } | undefined;
       let offset = 0;
@@ -882,6 +841,7 @@ export function continueList(draft: YrsSession, target: DocxParagraphTarget, par
       }
     }
   } finally { inheritance.dispose(); }
+  const step = { op: 'insertParagraphs', target, at: 'end', paragraphs } as const;
   let seeded = paragraphs;
   if (plainBase && plain.some(Boolean)) {
     const validation = draft.validateEdits({ expectVersion: draft.version(), source: 'agent', history: 'none', steps: [step] });

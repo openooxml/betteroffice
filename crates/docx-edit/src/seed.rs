@@ -350,6 +350,8 @@ pub(crate) struct SourceMetadata {
 struct PatchParagraphStyles {
     defaults_supported: bool,
     unsupported: BTreeSet<String>,
+    numbered_defaults_supported: bool,
+    numbered_styles: BTreeMap<String, bool>,
 }
 
 impl PatchParagraphStyles {
@@ -388,6 +390,16 @@ impl PatchParagraphStyles {
             .child("w", "docDefaults")
             .and_then(|defaults| defaults.child("w", "pPrDefault"))
             .and_then(|defaults| defaults.child("w", "pPr"));
+        let run_defaults = root
+            .child("w", "docDefaults")
+            .and_then(|defaults| defaults.child("w", "rPrDefault"));
+        let mut numbered_styles = BTreeMap::new();
+        for style in root.children_named("w", "style") {
+            if let Some(id) = style.attribute(Some("w"), "styleId") {
+                let supported = numbered_style_properties_supported(Some(style));
+                *numbered_styles.entry(id.to_owned()).or_insert(true) &= supported;
+            }
+        }
         let unsupported = root
             .children_named("w", "style")
             .filter(|style| !supported(style.child("w", "pPr")))
@@ -396,8 +408,54 @@ impl PatchParagraphStyles {
         Some(Self {
             defaults_supported: supported(defaults),
             unsupported,
+            numbered_defaults_supported: numbered_paragraph_properties_supported(defaults)
+                && numbered_style_properties_supported(run_defaults),
+            numbered_styles,
         })
     }
+}
+
+fn numbered_run_properties_supported(run: &docx_parse::XmlElement) -> bool {
+    run.child_elements().all(|property| {
+        property.namespace_prefix() == Some("w")
+            && matches!(property.local_name(), "b" | "i" | "sz" | "lang")
+    })
+}
+
+fn numbered_paragraph_properties_supported(properties: Option<&docx_parse::XmlElement>) -> bool {
+    properties.is_none_or(|properties| {
+        properties.child_elements().all(|property| {
+            property.namespace_prefix() == Some("w")
+                && match property.local_name() {
+                    "rPr" => numbered_run_properties_supported(property),
+                    "contextualSpacing"
+                    | "ind"
+                    | "keepLines"
+                    | "keepNext"
+                    | "numPr"
+                    | "outlineLvl"
+                    | "pBdr"
+                    | "shd"
+                    | "snapToGrid"
+                    | "spacing"
+                    | "suppressAutoHyphens"
+                    | "suppressLineNumbers"
+                    | "tabs" => true,
+                    _ => false,
+                }
+        })
+    })
+}
+
+fn numbered_style_properties_supported(style: Option<&docx_parse::XmlElement>) -> bool {
+    style.is_none_or(|style| {
+        style
+            .children_named("w", "rPr")
+            .all(numbered_run_properties_supported)
+            && style
+                .children_named("w", "pPr")
+                .all(|properties| numbered_paragraph_properties_supported(Some(properties)))
+    })
 }
 
 /// A paragraph's style-derived pilcrow properties and run formatting.
@@ -743,10 +801,7 @@ impl SourceMetadata {
     }
 
     /// What seeding produces for an unformatted paragraph carrying only `style_id`.
-    pub(crate) fn styled_paragraph(
-        &self,
-        style_id: Option<&str>,
-    ) -> Result<StyledParagraph, String> {
+    pub(crate) fn styled_paragraph(&self, style_id: Option<&str>) -> Result<StyledParagraph, String> {
         let formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
         let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
         let attrs = paragraph_attrs(&paragraph, &self.styles, &[], &[], None);
@@ -756,16 +811,11 @@ impl SourceMetadata {
         })
     }
 
-    pub(crate) fn insert_style_numbers(&self, style_id: Option<&str>) -> bool {
-        let style = style_id
-            .and_then(|id| self.styles.style(id))
-            .or_else(|| self.styles.default_style("paragraph"));
-        let num_id = |style| field(field(field(style, "pPr"), "numPr"), "numId");
-        number(num_id(style).or_else(|| num_id(self.styles.doc_defaults.as_ref())))
-            .is_some_and(|id| id != 0.0)
-    }
-
-    pub(crate) fn numbered_insert_styles(&self, style_id: &str) -> Option<docx_parse::StyleMap> {
+    pub(crate) fn numbered_insert_styles(
+        &self,
+        style_id: &str,
+        source: &SourceIndex,
+    ) -> Option<docx_parse::StyleMap> {
         const INHERITED: &[&str] = &[
             "afterAutospacing",
             "beforeAutospacing",
@@ -814,20 +864,35 @@ impl SourceMetadata {
                 })
         };
         let defaults = self.styles.doc_defaults.as_ref();
-        if field(field(defaults, "pPr"), "numPr").is_some()
+        let raw = self
+            .patch_paragraph_styles
+            .get_or_init(|| PatchParagraphStyles::from_source(source))
+            .as_ref()?;
+        if !raw.numbered_defaults_supported
+            || field(field(defaults, "pPr"), "numPr").is_some()
             || !supported(defaults)
             || !supported(self.styles.default_style("character"))
         {
             return None;
         }
+        let raw_supported = |id: &str| raw.numbered_styles.get(id) == Some(&true);
+        let mut current = self.styles.default_character.as_deref();
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) || !raw_supported(id) {
+                return None;
+            }
+            current = string(field(self.styles.style(id), "basedOn"));
+        }
         let mut current = Some(style_id);
         let mut chain = Vec::new();
-        let mut seen = HashSet::new();
+        seen.clear();
         while let Some(id) = current {
             let style = self.styles.style(id)?;
             if id.len() > 256
                 || id.chars().any(char::is_control)
                 || !seen.insert(id)
+                || !raw_supported(id)
                 || !supported(Some(style))
             {
                 return None;

@@ -123,7 +123,7 @@ pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
     )
 }
 
-/// Who asked for a batch. Provenance only: history and revision authorship are separate.
+/// Who asked for a batch. History and revision authorship are separate.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EditSource {
@@ -930,6 +930,7 @@ struct Plan {
     source: EditSource,
     steps: Vec<Planned>,
     direct: bool,
+    first_numbered_refusal: Option<EditFailure>,
 }
 
 #[derive(Clone, Copy)]
@@ -1209,20 +1210,17 @@ impl<'a> Content<'a> {
                 if run.text.is_empty() {
                     return Err(invalid("a run's text must not be empty", target));
                 }
+                let overlay = match &run.marks {
+                    Some(marks) => crate::format::text_marks_overlay(marks)
+                        .map_err(|message| invalid(message, target))?,
+                    None => Vec::new(),
+                };
                 Ok(OverlayRun {
                     text: run.text.clone(),
-                    overlay: run_overlay(run, target)?,
+                    overlay,
                 })
             })
             .collect()
-    }
-}
-
-fn run_overlay(run: &TextRun, target: &EditTarget) -> Result<Vec<(String, Any)>, EditFailure> {
-    match &run.marks {
-        Some(marks) => crate::format::text_marks_overlay(marks)
-            .map_err(|message| invalid(message, target)),
-        None => Ok(Vec::new()),
     }
 }
 
@@ -1574,6 +1572,8 @@ fn plan_selection<T: ReadTxn>(
 
 #[derive(Default)]
 struct NumberedInserts<'a> {
+    enabled: bool,
+    agent: bool,
     first_refusal: Option<EditFailure>,
     paragraphs: Vec<(u32, usize, &'a str, &'a str)>,
     styles: HashMap<&'a str, docx_parse::StyleMap>,
@@ -1628,55 +1628,39 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
         ));
     }
     let anchor_style = anchor.mark.style_id();
-    let plain_batch = paragraphs
-        .iter()
-        .all(|paragraph| unmarked_paragraph_text(paragraph).is_some());
+    let plain_batch = paragraphs.iter().all(|paragraph| {
+        paragraph.style_id.is_some() && unmarked_paragraph_text(paragraph).is_some()
+    });
     let direct_before = at == TargetEdge::Start
-        && matches!(anchor.mark.properties.get("_originalFormatting"), Some(Any::Map(original))
-            if original.iter().any(|(key, value)| match key.as_str() {
-                "styleId" | "numPrFromStyle" | "pageBreakBefore" | "frame" => false,
-                "numPr" => Some(value) != original.get("numPrFromStyle"),
-                _ => true,
-            }));
+        && source
+            .styled_paragraph(anchor_style.as_deref())
+            .map_or(true, |styled| {
+                crate::seed::style_resolved_keys()
+                    .chain(["numPr", "cnfStyle"])
+                    .any(|key| {
+                        let inherited = styled
+                            .properties
+                            .iter()
+                            .find_map(|(name, value)| (name == key).then_some(value));
+                        let live = anchor
+                            .mark
+                            .properties
+                            .get(key)
+                            .filter(|value| !matches!(value, Any::Null | Any::Undefined));
+                        live != inherited
+                    })
+            });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        let content = Content::of(&paragraph.text, &paragraph.runs, &requested)?;
-        let validate = |text: &str| {
-            validate_text(text).map_err(|_| {
+        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
+        for run in &runs {
+            validate_text(&run.text).map_err(|_| {
                 invalid(
                     "paragraph text may not contain paragraph or line breaks",
                     &requested,
                 )
-            })
-        };
-        let style = paragraph.style_id.as_deref().or(anchor_style.as_deref());
-        let is_numbered = source.insert_style_numbers(style);
-        let runs = if is_numbered {
-            match content {
-                Content::Plain(text) => validate(text)?,
-                Content::Runs(runs) => {
-                    if runs.is_empty() {
-                        return Err(invalid("runs must hold at least one run", &requested));
-                    }
-                    for run in runs {
-                        if run.text.is_empty() {
-                            return Err(invalid("a run's text must not be empty", &requested));
-                        }
-                        run_overlay(run, &requested)?;
-                    }
-                    for run in runs {
-                        validate(&run.text)?;
-                    }
-                }
-            }
-            Vec::new()
-        } else {
-            let runs = content.runs(&requested)?;
-            for run in &runs {
-                validate(&run.text)?;
-            }
-            runs
-        };
+            })?;
+        }
         if let Some(style_id) = &paragraph.style_id
             && !source.has_paragraph_style(style_id)
         {
@@ -1685,7 +1669,11 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
                 &requested,
             ));
         }
-        if is_numbered {
+        let style = paragraph.style_id.as_deref().or(anchor_style.as_deref());
+        let mut styled = source
+            .styled_paragraph(style)
+            .map_err(|message| invalid(message, &requested))?;
+        if settle_style_numbering(&mut styled.properties) {
             let first = numbered.first_refusal.get_or_insert_with(|| {
                 let named = style.map_or_else(
                     || "the default paragraph style".to_owned(),
@@ -1702,7 +1690,9 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             let refused = || (*first).clone();
             let text = unmarked_paragraph_text(paragraph).ok_or_else(&refused)?;
             let id = paragraph.style_id.as_deref().ok_or_else(&refused)?;
-            if target.story != "body"
+            if !numbered.enabled
+                || (numbered.agent && (at != TargetEdge::End || step.expect.is_none()))
+                || target.story != "body"
                 || !plain_batch
                 || direct_before
                 || text.is_empty()
@@ -1711,7 +1701,12 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
                 return Err(refused());
             }
             if let std::collections::hash_map::Entry::Vacant(entry) = numbered.styles.entry(id) {
-                entry.insert(source.numbered_insert_styles(id).ok_or_else(refused)?);
+                let index = views.doc().source_index().ok_or_else(&refused)?;
+                entry.insert(
+                    source
+                        .numbered_insert_styles(id, &index)
+                        .ok_or_else(refused)?,
+                );
             }
             numbered.paragraphs.push((index, records.len(), id, text));
             records.push(ParagraphRecord {
@@ -1722,10 +1717,6 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             });
             continue;
         }
-        let mut styled = source
-            .styled_paragraph(style)
-            .map_err(|message| invalid(message, &requested))?;
-        settle_style_numbering(&mut styled.properties);
         records.push(ParagraphRecord {
             text: paragraph.text.clone(),
             runs: if paragraph.runs.is_some() {
@@ -3535,7 +3526,13 @@ impl EditingDoc {
         let source = self.source_metadata();
         let mut views = Views::committed(self, &txn);
         let mut planned_steps = Vec::with_capacity(steps.len());
-        let mut numbered = NumberedInserts::default();
+        let mut numbered = NumberedInserts {
+            enabled: txn
+                .get_map(crate::style_languages::STYLE_LANGUAGES)
+                .is_none_or(|map| map.len(&txn) == 0),
+            agent: edit_source == EditSource::Agent,
+            ..NumberedInserts::default()
+        };
         for (index, step) in steps.iter().enumerate() {
             let index = index as u32;
             if let Some(story) = step.story()
@@ -3586,14 +3583,16 @@ impl EditingDoc {
         if inserted > MAX_INSERTED_PARAGRAPHS {
             return Err(refusal(
                 version,
-                failure(
-                    EditFailureCode::LimitExceeded,
-                    format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
-                    None,
-                ),
+                numbered.first_refusal.unwrap_or_else(|| {
+                    failure(
+                        EditFailureCode::LimitExceeded,
+                        format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
+                        None,
+                    )
+                }),
             ));
         }
-        if let Some(first) = numbered.first_refusal {
+        if let Some(first) = &numbered.first_refusal {
             let limits = docx_parse::ParseLimits::default();
             let mut budget = docx_parse::ParseBudget::new(&limits);
             let mut ids = docx_parse::HexIdAllocator::from_sha256(&"0".repeat(64))
@@ -3602,6 +3601,10 @@ impl EditingDoc {
                 .as_deref()
                 .expect("numbered inserts have source metadata");
             for (step, position, style, text) in numbered.paragraphs {
+                let planned = planned_steps
+                    .iter_mut()
+                    .find(|planned| planned.index == step)
+                    .expect("numbered inserts have a planned step");
                 let record = source.numbered_paragraph(
                     &numbered.styles[style],
                     style,
@@ -3617,18 +3620,14 @@ impl EditingDoc {
                             failure(
                                 EditFailureCode::LimitExceeded,
                                 error.to_string(),
-                                first.target.as_deref().cloned(),
+                                Some(planned.target.clone()),
                             )
                             .at(step),
                         ));
                     }
-                    _ => return Err(refusal(version, first)),
+                    _ => return Err(refusal(version, first.clone())),
                 };
-                let Some(Effect::Paragraphs { records, .. }) = planned_steps
-                    .iter_mut()
-                    .find(|planned| planned.index == step)
-                    .and_then(|planned| planned.effect.as_mut())
-                else {
+                let Some(Effect::Paragraphs { records, .. }) = planned.effect.as_mut() else {
                     unreachable!("numbered inserts are planned paragraph effects");
                 };
                 records[position] = record;
@@ -3654,11 +3653,13 @@ impl EditingDoc {
                 if update.len() > staging_limit {
                     return Err(refusal(
                         version,
-                        failure(
-                            EditFailureCode::LimitExceeded,
-                            format!("batches stage documents of at most {staging_limit} bytes"),
-                            None,
-                        ),
+                        numbered.first_refusal.unwrap_or_else(|| {
+                            failure(
+                                EditFailureCode::LimitExceeded,
+                                format!("batches stage documents of at most {staging_limit} bytes"),
+                                None,
+                            )
+                        }),
                     ));
                 }
                 Some(Base {
@@ -3677,6 +3678,7 @@ impl EditingDoc {
                 source: edit_source,
                 steps,
                 direct,
+                first_numbered_refusal: numbered.first_refusal,
             },
             base,
         ))
@@ -3900,10 +3902,12 @@ impl EditingDoc {
             .flatten()
             .find_map(|outcome| outcome.refused.clone())
         {
+            let failure = plan.first_numbered_refusal.clone().unwrap_or(failure);
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
         let changed_stories = changed_stories(&plan.steps, &executed);
         if let Err(failure) = validate_stage(&stage, &executed, &changed_stories) {
+            let failure = plan.first_numbered_refusal.clone().unwrap_or(failure);
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
         let update = deterministic::encode_diff_v1(&stage.yrs_doc().transact(), &base.state_vector);
@@ -4595,6 +4599,7 @@ mod direct_tests {
             epoch: doc.epoch.load(Ordering::Relaxed),
             source: EditSource::Host,
             direct: true,
+            first_numbered_refusal: None,
             steps: vec![Planned {
                 index: 0,
                 story: "body".to_owned(),

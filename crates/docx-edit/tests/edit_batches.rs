@@ -2209,14 +2209,48 @@ fn numbered_refusal(doc: &EditingDoc, step: EditStep, message: &str) {
 }
 
 #[test]
+fn numbered_insert_before_uses_live_anchor_properties() {
+    let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
+    doc.set_paragraph_attrs(
+        &EditCtx::local("", ""),
+        &ParaSelector::One("00000001".to_owned()),
+        &ParaAttrDelta {
+            alignment: docx_edit::Patch::Set("center".to_owned()),
+            ..ParaAttrDelta::default()
+        },
+    )
+    .unwrap();
+    numbered_refusal(
+        &doc,
+        insert_paragraphs(
+            "00000001",
+            TargetEdge::Start,
+            vec![new_paragraph("Entry", Some("ListNumber"))],
+        ),
+        r#"style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
+    );
+}
+
+#[test]
 fn numbered_insert_refuses_unlisted_run_properties() {
     let head = p("00000001", &r("Anchor"));
-    for rpr in [r#"<w:rStyle w:val="Strong"/>"#, "<w:snapToGrid/>", "<w:caps/>"] {
-        let styles = format!(r#"<w:style w:type="paragraph" w:styleId="RunProperties"><w:basedOn w:val="ListNumber"/><w:rPr>{rpr}</w:rPr></w:style>"#);
+    for rpr in [
+        r#"<w:rStyle w:val="Strong"/>"#,
+        "<w:snapToGrid/>",
+        "<w:caps/>",
+        "<w:noProof/>",
+    ] {
+        let styles = format!(
+            r#"<w:style w:type="paragraph" w:styleId="Parent"><w:basedOn w:val="ListNumber"/><w:rPr>{rpr}</w:rPr></w:style><w:style w:type="paragraph" w:styleId="RunProperties"><w:basedOn w:val="Parent"/></w:style>"#
+        );
         let doc = open_package(&numbered_style_package(&head, &styles));
         numbered_refusal(
             &doc,
-            insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Entry", Some("RunProperties"))]),
+            insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph("Entry", Some("RunProperties"))],
+            ),
             r#"style "RunProperties" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"#,
         );
     }
@@ -3981,6 +4015,68 @@ fn budgets_return_limit_exceeded() {
         ),
         EditFailureCode::LimitExceeded
     );
+}
+
+#[test]
+fn numbered_insert_refusal_precedes_later_paragraph_limits() {
+    use docx_edit::content_controls::ContentControlSelector;
+
+    let anchor = p("00000001", &r("Anchor"));
+    let control = p("00000002", &r("Control"));
+    let content = format!(
+        r#"{anchor}<w:sdt><w:sdtPr><w:tag w:val="fill"/></w:sdtPr><w:sdtContent>{control}</w:sdtContent></w:sdt>"#
+    );
+    let undefined = r#"<w:style w:type="paragraph" w:styleId="UndefinedList"><w:pPr><w:numPr><w:numId w:val="99"/></w:numPr></w:pPr></w:style>"#;
+    let control_doc = open_package(&numbered_style_package(&content, undefined));
+    let section_doc = open_package(&numbered_style_package(&anchor, ""));
+    let insert = |paragraphs| insert_paragraphs("00000001", TargetEdge::End, paragraphs);
+    for (doc, style, steps) in [
+        (
+            &section_doc,
+            "ListNumber",
+            vec![
+                insert(vec![new_paragraph("Entry", Some("ListNumber")); 1024]),
+                step(EditOperation::InsertSectionBreakAfter {
+                    target: body("00000001"),
+                    kind: "nextPage".to_owned(),
+                }),
+            ],
+        ),
+        (
+            &control_doc,
+            "UndefinedList",
+            vec![
+                insert(vec![new_paragraph("Entry", Some("UndefinedList"))]),
+                step(EditOperation::SetContentControlText {
+                    target: ContentControlSelector::Tag {
+                        tag: "fill".to_owned(),
+                    },
+                    text: "\n".repeat(1024),
+                }),
+            ],
+        ),
+    ] {
+        let before = doc.encode_state_as_update_v1();
+        let validated = doc
+            .validate_edits(&request(doc, steps.clone()))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refuse(doc, &UndoSession::new(), steps), validated);
+        let failure = validated.failure;
+        assert_eq!(failure.code, EditFailureCode::Unsupported);
+        assert_eq!(
+            failure.target.as_deref(),
+            Some(&EditTarget::Paragraph(body("00000001")))
+        );
+        assert_eq!(failure.step_index, Some(0));
+        assert_eq!(
+            failure.message,
+            format!(
+                "style {style:?} defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up"
+            ),
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+    }
 }
 
 #[test]

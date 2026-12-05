@@ -122,15 +122,16 @@ test('TS save keeps bullets after toggling an inserted decimal list with the sam
   expect(pilcrow(reopened, text)).toMatchObject({ listIsBullet: true, listNumFmt: 'bullet' });
 }, 30_000);
 
-test('inserted numbered-style proofing language pinned', async () => {
+test('a style language edit and numbered insert in the same batch preserve the main refusal', async () => {
   const styles = proofingListStyles();
   const doc = await open((await listFixture(NUMBERING, styles)).bytes);
   const text = 'Inserted proofing item';
-  await doc.edit({ version: doc.list().version, edits: [
+  const version = doc.list().version;
+  await expect(doc.edit({ version, edits: [
     { op: 'set_language', style: 'ListBullet', lang: 'de-DE' },
     { op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref, paragraphs: [{ text, style: 'ListBullet' }] },
-  ] });
-  await expectProofingLanguagePinned(doc, text);
+  ] })).rejects.toMatchObject({ ...numberedRefusal('ListBullet'), details: { failedIndex: 1 } });
+  expect(doc.list().version).toBe(version);
 }, 30_000);
 
 const PROOFING_RUN_PROPERTIES = '<w:rPr><w:lang w:val="en-US"/></w:rPr>';
@@ -199,6 +200,16 @@ test('multiple numbered insert edits refuse the first style', async () => {
     { op: 'insert_paragraphs', after, paragraphs: [{ text: 'First', style: 'ListBullet' }] },
     { op: 'insert_paragraphs', after, paragraphs: [{ text: 'Second', style: 'ListNumber' }] },
   ] })).rejects.toMatchObject({ ...numberedRefusal('ListBullet'), details: { failedIndex: 0 } });
+  expect(doc.list().version).toBe(version);
+}, 30_000);
+
+test('a numbered insert with an implicit plain paragraph keeps the main refusal', async () => {
+  const doc = await open((await listFixture()).bytes);
+  const version = doc.list().version;
+  await expect(doc.edit({ version, edits: [{
+    op: 'insert_paragraphs', after: item(doc, 'Obsolete remark.').ref,
+    paragraphs: [{ text: 'Numbered', style: 'ListBullet' }, { text: 'Plain' }],
+  }] })).rejects.toMatchObject(numberedRefusal('ListBullet'));
   expect(doc.list().version).toBe(version);
 }, 30_000);
 

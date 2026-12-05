@@ -293,11 +293,14 @@ test('insert before a numbered style anchor requires an explicit style', async (
   expect(pPrOf(blockOf(await xmlOf(styled), 'Not a list'))).not.toContain('<w:numPr>');
 });
 
-test('an explicit numbered style numbers paragraphs inserted before and after, and a missing default style does not break before', async () => {
+test('an explicit numbered style is admitted after only, and a missing default style does not break before', async () => {
   const doc = await open(await numberedStyleFixture());
   await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', after: item(doc, 'Plain').ref, paragraphs: [{ text: 'X after', style: 'ListNumber' }] }] });
-  await doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', before: item(doc, 'Plain').ref, paragraphs: [{ text: 'X before', style: 'ListNumber' }] }] });
-  await expectStyleNumbered(doc, ['X before', 'X after'], 'ListNumber');
+  await expect(doc.edit({ version: doc.list().version, edits: [{ op: 'insert_paragraphs', before: item(doc, 'Plain').ref, paragraphs: [{ text: 'X before', style: 'ListNumber' }] }] })).rejects.toMatchObject({
+    code: 'UNSUPPORTED',
+    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
+  });
+  await expectStyleNumbered(doc, ['X after'], 'ListNumber');
 
   const noDefault = await open(await numberedStyleFixture('Style one', true));
   await noDefault.edit({ version: noDefault.list().version, edits: [{
@@ -339,6 +342,26 @@ test('insert before and after an unstyled anchor refuse the numbered default sty
   }
   expect(doc.list().version).toBe(version);
   expect(await xmlOf(doc)).toBe(baseline);
+});
+
+test('implicit inserts keep the existing default selection with two paragraph defaults', async () => {
+  const zip = await JSZip.loadAsync(await numberedStyleFixture());
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  zip.file('word/styles.xml', `<w:styles xmlns:w="${w}"><w:style w:type="paragraph" w:default="1" w:styleId="ZList"><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style><w:style w:type="paragraph" w:default="1" w:styleId="APlain"><w:rPr><w:b/></w:rPr></w:style></w:styles>`);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?(?=<w:sectPr>)/, `<w:body>${para('', 'Anchor')}`));
+  const doc = await open(await zip.generateAsync({ type: 'uint8array' }));
+  const after = item(doc, 'Anchor').ref;
+  const version = doc.list().version;
+  await expect(doc.edit({ version, edits: [{ op: 'insert_paragraphs', after, paragraphs: [{ text: 'After' }] }] })).rejects.toMatchObject({
+    code: 'UNSUPPORTED',
+    message: 'style "ZList" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
+  });
+  expect(doc.list().version).toBe(version);
+  await doc.edit({ version, edits: [{ op: 'insert_paragraphs', before: after, paragraphs: [{ text: 'Before' }] }] });
+  expect(item(doc, 'Before').list).toBeUndefined();
+  const run = doc.session.storySegments('body').find(segment => segment.kind === 'text' && segment.text === 'Before');
+  expect(run?.attributes.bold).toBe(true);
 });
 
 test('insert after checks arguments and the live anchor before refusing a numbered default', async () => {
