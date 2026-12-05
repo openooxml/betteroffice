@@ -1,12 +1,16 @@
 #!/usr/bin/env bun
 // Times Rust cache benchmark phases and compares CI job and step durations before and after a change.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 
 export type MbxCounts = { hits: number; misses: number; unconsulted: number; bypasses: number; avoidedSeconds: number };
 export type Phase = { phase: string; tool: string; seconds: number; ok: boolean; mbx?: MbxCounts };
 export type RunTiming = { id: number; sha: string; created: string; wall: number; jobs: Record<string, number>; steps: Record<string, number> };
 
 const RUST_STEP = /\b(cargo|clippy|rust|wasm|test|build|lint|native|bindings|extensions|mbx|Swatinem\/rust-cache|mr-boxington)\b/i;
+const FILE_LIMIT = 64 * 1024 * 1024;
+const TIME_USAGE = 'usage: time --phase <name> --tool <name> --out <file.json> -- <command...>';
+const RUNS_USAGE = 'usage: runs --workflow <file.yml|id> --before <sha|date> --after <sha|date> [--branch main] [--limit 20] [--repo openooxml/betteroffice] [--steps <pattern,pattern,...>] (* matches any characters)';
+const USAGE = 'usage: ci-cache-timings.ts time|report <file>|compare <cargo.json> <mbx.json>|runs ...';
 
 export function median(values: number[]): number {
   if (values.length === 0) return NaN;
@@ -76,7 +80,8 @@ export function compareTable(cargo: Phase[], mbx: Phase[]): string {
   );
 }
 
-const seconds = (start?: string | null, end?: string | null) => (start && end ? (Date.parse(end) - Date.parse(start)) / 1000 : NaN);
+const seconds = (start?: string | null, end?: string | null) =>
+  typeof start === 'string' && typeof end === 'string' ? (Date.parse(end) - Date.parse(start)) / 1000 : NaN;
 
 export function stepKey(job: string, step: string): string {
   const name = step.replace(/^(Run|Post Run) (Swatinem\/rust-cache|jdx\/mr-boxington-action)@\S+.*$/, (_, phase) => `${phase === 'Run' ? 'Restore' : 'Save'} Rust cache`);
@@ -84,24 +89,36 @@ export function stepKey(job: string, step: string): string {
 }
 
 export function runTiming(run: any, jobs: any[], steps = RUST_STEP): RunTiming {
-  const timing: RunTiming = { id: run.id, sha: run.head_sha, created: run.created_at, wall: seconds(run.run_started_at ?? run.created_at, run.updated_at), jobs: {}, steps: {} };
+  return measureRun(run, jobs, steps);
+}
+
+function measureRun(run: any, jobs: any[], steps: { test(name: string): boolean }): RunTiming {
+  const jobDurations = new Map<string, number>();
+  const stepDurations: Record<string, number> = {};
   for (const job of jobs) {
     if (job.conclusion !== 'success') continue;
-    timing.jobs[job.name] = seconds(job.started_at, job.completed_at);
+    const duration = seconds(job.started_at, job.completed_at);
+    if (!Number.isFinite(duration)) continue;
+    jobDurations.set(job.name, (jobDurations.get(job.name) ?? 0) + duration);
     for (const step of job.steps ?? []) {
-      if (step.conclusion !== 'success' || !steps.test(step.name)) continue;
+      if (step.conclusion !== 'success') continue;
+      const duration = seconds(step.started_at, step.completed_at);
+      if (!Number.isFinite(duration) || !steps.test(step.name)) continue;
       const key = stepKey(job.name, step.name);
-      timing.steps[key] = (timing.steps[key] ?? 0) + seconds(step.started_at, step.completed_at);
+      stepDurations[key] = (stepDurations[key] ?? 0) + duration;
     }
   }
-  return timing;
+  return { id: run.id, sha: run.head_sha, created: run.created_at, wall: seconds(run.run_started_at ?? run.created_at, run.updated_at), jobs: Object.fromEntries(jobDurations), steps: stepDurations };
 }
 
 function collect(runs: RunTiming[], pick: (run: RunTiming) => Record<string, number>): Map<string, number[]> {
   const samples = new Map<string, number[]>();
   for (const run of runs) {
     for (const [key, value] of Object.entries(pick(run))) {
-      if (Number.isFinite(value)) samples.set(key, [...(samples.get(key) ?? []), value]);
+      if (!Number.isFinite(value)) continue;
+      const values = samples.get(key);
+      if (values) values.push(value);
+      else samples.set(key, [value]);
     }
   }
   return samples;
@@ -150,18 +167,42 @@ function gh(path: string): any {
 }
 
 function resolveDate(repo: string, value: string): string {
-  if (/^[0-9a-f]{7,40}$/i.test(value)) return gh(`repos/${repo}/commits/${value}`).commit.committer.date;
+  if (/^[0-9a-f]{7,40}$/i.test(value)) {
+    let sha = value.toLowerCase();
+    if (sha.length < 40) {
+      try {
+        sha = gh(`repos/${repo}/commits/${sha}`).sha;
+      } catch (error) {
+        throw new Error(`could not resolve ${value}; provide an ISO date\n${(error as Error).message}`);
+      }
+    }
+    let earliest = Infinity;
+    for (let page = 1; ; page++) {
+      const query = new URLSearchParams({ head_sha: sha, per_page: '100', page: String(page) });
+      const body = gh(`repos/${repo}/actions/runs?${query}`);
+      const batch = body.workflow_runs ?? [];
+      for (const run of batch) {
+        const created = Date.parse(run.created_at);
+        if (run.head_sha === sha && created < earliest) earliest = created;
+      }
+      if (batch.length < 100 || page * 100 >= body.total_count) break;
+    }
+    if (!Number.isFinite(earliest)) throw new Error(`no workflow runs found for ${value}; provide an ISO date`);
+    return new Date(earliest).toISOString().replace(/\.000Z$/, 'Z');
+  }
   if (Number.isNaN(Date.parse(value))) throw new Error(`not a commit SHA or date: ${value}`);
   return new Date(value).toISOString().replace(/\.000Z$/, 'Z');
 }
 
-function listRuns(repo: string, workflow: string, branch: string, created: string, limit: number): any[] {
+function listRuns(repo: string, workflow: string, branch: string, created: string, limit: number, includeDispatch: boolean): any[] {
   const runs: any[] = [];
+  const perPage = Math.min(100, limit);
   for (let page = 1; runs.length < limit; page++) {
-    const query = new URLSearchParams({ branch, status: 'success', event: 'push', created, per_page: String(Math.min(100, limit)), page: String(page) });
+    const query = new URLSearchParams({ branch, status: 'success', created, per_page: String(perPage), page: String(page) });
+    if (!includeDispatch) query.set('event', 'push');
     const batch = gh(`repos/${repo}/actions/workflows/${workflow}/runs?${query}`).workflow_runs ?? [];
-    runs.push(...batch);
-    if (batch.length < Math.min(100, limit)) break;
+    runs.push(...(includeDispatch ? batch.filter((run: any) => run.event === 'push' || run.event === 'workflow_dispatch') : batch));
+    if (batch.length < perPage) break;
   }
   return runs.slice(0, limit);
 }
@@ -175,52 +216,147 @@ function listJobs(repo: string, run: number): any[] {
   }
 }
 
-function flags(args: string[]): Record<string, string> {
+function flagError(arg: string, usage: string): never {
+  const reason = arg.startsWith('-') ? 'unknown flag' : 'unexpected argument:';
+  throw new Error(`${reason} ${arg}\n${usage}`);
+}
+
+function flags(args: string[], allowed: string[], usage: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
-    if (!args[i].startsWith('--')) throw new Error(`unexpected argument: ${args[i]}`);
-    out[args[i].slice(2)] = args[++i] ?? '';
+    const arg = args[i];
+    if (!arg.startsWith('--') || !allowed.includes(arg.slice(2))) flagError(arg, usage);
+    const value = args[++i];
+    if (!value || value.startsWith('--')) throw new Error(`missing value for ${arg}\n${usage}`);
+    out[arg.slice(2)] = value;
   }
   return out;
 }
 
-const readPhases = (file: string): Phase[] => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []);
+function readPhases(file: string, next?: Pick<Phase, 'phase' | 'tool'>): Phase[] {
+  try {
+    if (statSync(file).size > FILE_LIMIT) throw new Error(`${file}: too large (limit 64 MiB)`);
+  } catch (error) {
+    if (next && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const phases: Phase[] = JSON.parse(readFileSync(file, 'utf8'));
+  const pairs = new Set<string>();
+  if (next) pairs.add(JSON.stringify([next.phase, next.tool]));
+  for (const { phase, tool } of phases) {
+    const pair = JSON.stringify([phase, tool]);
+    if (pairs.has(pair)) throw new Error(`${file}: duplicate phase and tool: ${phase} (${tool})`);
+    pairs.add(pair);
+  }
+  return phases;
+}
 
 function mbxStats(): any {
   if (!Bun.which('mbx')) return undefined;
-  const result = Bun.spawnSync(['mbx', 'stats', '--json'], { stdout: 'pipe', stderr: 'inherit' });
-  return result.exitCode === 0 ? JSON.parse(result.stdout.toString()) : undefined;
+  try {
+    const result = Bun.spawnSync(['mbx', 'stats', '--json'], { stdout: 'pipe', stderr: 'inherit' });
+    if (result.exitCode !== 0) return undefined;
+    const stats = JSON.parse(result.stdout.toString());
+    const compilations = stats?.savings?.compilations;
+    return compilations && typeof compilations === 'object' ? stats : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function time(args: string[]): Promise<number> {
   const split = args.indexOf('--');
-  const options = flags(args.slice(0, split));
+  const options = flags(split < 0 ? args : args.slice(0, split), ['phase', 'tool', 'out'], TIME_USAGE);
   const command = args.slice(split + 1);
   if (split < 0 || command.length === 0 || !options.phase || !options.tool || !options.out) {
-    throw new Error('usage: time --phase <name> --tool <name> --out <file.json> -- <command...>');
+    throw new Error(TIME_USAGE);
   }
+  readPhases(options.out, { phase: options.phase, tool: options.tool });
   const before = mbxStats();
   const start = performance.now();
-  const exitCode = await Bun.spawn(command, { stdio: ['inherit', 'inherit', 'inherit'] }).exited;
-  const phase: Phase = { phase: options.phase, tool: options.tool, seconds: (performance.now() - start) / 1000, ok: exitCode === 0 };
-  const mbx = before && mbxDelta(before, mbxStats());
+  let exitCode: number;
+  let elapsed: number;
+  let after: any;
+  try {
+    exitCode = await Bun.spawn(command, { stdio: ['inherit', 'inherit', 'inherit'] }).exited;
+  } finally {
+    elapsed = (performance.now() - start) / 1000;
+    after = mbxStats();
+  }
+  const phase: Phase = { phase: options.phase, tool: options.tool, seconds: elapsed, ok: exitCode === 0 };
+  const mbx = before && after ? mbxDelta(before, after) : undefined;
   if (mbx) phase.mbx = mbx;
-  writeFileSync(options.out, `${JSON.stringify([...readPhases(options.out), phase], null, 2)}\n`);
+  const phases = readPhases(options.out, phase);
+  phases.push(phase);
+  writeFileSync(options.out, `${JSON.stringify(phases, null, 2)}\n`);
   console.error(`${phase.phase} (${phase.tool}): ${formatSeconds(phase.seconds)}${mbx ? `, ${mbx.hits} hits, ${mbx.misses} misses` : ''}`);
   return exitCode;
 }
 
-function runs(args: string[]): string {
-  const options = flags(args);
-  if (!options.workflow || !options.before || !options.after) {
-    throw new Error('usage: runs --workflow <file.yml> --before <sha|date> --after <sha|date> [--branch main] [--limit 20] [--repo openooxml/betteroffice] [--steps <regex>]');
+function literalSearch(literal: string): (name: string, start: number, end: number) => number {
+  const prefixLengths = [0];
+  for (let i = 1, matched = 0; i < literal.length; i++) {
+    while (matched > 0 && literal[i] !== literal[matched]) matched = prefixLengths[matched - 1];
+    if (literal[i] === literal[matched]) matched++;
+    prefixLengths.push(matched);
   }
+  return (name, start, end) => {
+    for (let i = start, matched = 0; i < end; i++) {
+      while (matched > 0 && name[i] !== literal[matched]) matched = prefixLengths[matched - 1];
+      if (name[i] === literal[matched]) matched++;
+      if (matched === literal.length) return i + 1;
+    }
+    return -1;
+  };
+}
+
+function stepPatterns(patterns: string): { test(name: string): boolean } {
+  const matches = patterns.toLowerCase().split(',').map((pattern) => {
+    const parts = pattern.split('*');
+    if (parts.length === 1) return (name: string) => name === pattern;
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    const searches = parts.slice(1, -1).filter(Boolean).map(literalSearch);
+    return (name: string) => {
+      let start = first.length;
+      const end = name.length - last.length;
+      if (start > end || !name.startsWith(first) || !name.endsWith(last)) return false;
+      for (const search of searches) {
+        start = search(name, start, end);
+        if (start < 0) return false;
+      }
+      return true;
+    };
+  });
+  return {
+    test(name) {
+      const lower = name.toLowerCase();
+      return matches.some((match) => match(lower));
+    },
+  };
+}
+
+function runs(args: string[]): string {
+  const options = flags(args, ['workflow', 'before', 'after', 'branch', 'limit', 'repo', 'steps'], RUNS_USAGE);
+  const { workflow, before, after } = options;
+  if (!workflow || !before || !after) throw new Error(RUNS_USAGE);
   const repo = options.repo ?? 'openooxml/betteroffice';
   const branch = options.branch ?? 'main';
-  const limit = Number(options.limit ?? 20);
-  const steps = options.steps ? new RegExp(options.steps, 'i') : RUST_STEP;
-  const sides = [`<${resolveDate(repo, options.before)}`, `>=${resolveDate(repo, options.after)}`].map((created) =>
-    listRuns(repo, options.workflow, branch, created, limit).map((run) => runTiming(run, listJobs(repo, run.id), steps))
+  const limitArg = options.limit ?? '20';
+  const limit = Number(limitArg);
+  if (!/^\d+$/.test(limitArg) || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error(`--limit must be an integer between 1 and 1000\n${RUNS_USAGE}`);
+  }
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid --repo: ${repo}\n${RUNS_USAGE}`);
+  const numericWorkflow = /^\d+$/.test(workflow);
+  if (!numericWorkflow && !/^[A-Za-z0-9_.-]+\.ya?ml$/.test(workflow)) throw new Error(`invalid --workflow: ${workflow}\n${RUNS_USAGE}`);
+  const beforeDate = resolveDate(repo, before);
+  const afterDate = before === after ? beforeDate : resolveDate(repo, after);
+  const workflowFile = numericWorkflow ? gh(`repos/${repo}/actions/workflows/${workflow}`).path?.split('/').pop() : workflow;
+  const includeDispatch = workflowFile === 'visual-fidelity.yml';
+  const steps = options.steps ? stepPatterns(options.steps) : RUST_STEP;
+  const sides = [`<${beforeDate}`, `>=${afterDate}`].map((created) =>
+    listRuns(repo, workflow, branch, created, limit, includeDispatch).map((run) => measureRun(run, listJobs(repo, run.id), steps))
   );
   return runsReport(sides[0], sides[1]);
 }
@@ -229,10 +365,14 @@ if (import.meta.main) {
   const [mode, ...args] = process.argv.slice(2);
   try {
     if (mode === 'time') process.exit(await time(args));
-    else if (mode === 'report' && args.length === 1) console.log(phaseTable(readPhases(args[0])));
-    else if (mode === 'compare' && args.length === 2) console.log(compareTable(readPhases(args[0]), readPhases(args[1])));
     else if (mode === 'runs') console.log(runs(args));
-    else throw new Error('usage: ci-cache-timings.ts time|report <file>|compare <cargo.json> <mbx.json>|runs ...');
+    else {
+      const flag = args.find((arg) => arg.startsWith('-'));
+      if (flag) flagError(flag, USAGE);
+      if (mode === 'report' && args.length === 1) console.log(phaseTable(readPhases(args[0])));
+      else if (mode === 'compare' && args.length === 2) console.log(compareTable(readPhases(args[0]), readPhases(args[1])));
+      else throw new Error(USAGE);
+    }
   } catch (error) {
     console.error((error as Error).message);
     process.exit(2);

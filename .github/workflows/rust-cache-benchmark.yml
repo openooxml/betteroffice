@@ -42,12 +42,12 @@ jobs:
     env:
       TOOL: ${{ matrix.tool }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.3"
 
@@ -100,10 +100,18 @@ jobs:
       - uses: ./.github/actions/wasm-toolchain
         if: inputs.wasm
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2
         if: inputs.wasm
         with:
           tool: wasm-pack@0.15.0
+
+      - name: Install the locked wasm-bindgen CLI
+        if: inputs.wasm
+        run: |
+          version=$(awk -F '"' '/^name = "wasm-bindgen"$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          "$(rustup which cargo)" install --locked --version "=$version" --root "$RUNNER_TEMP/wasm-bindgen-cli" wasm-bindgen-cli
+          echo "$RUNNER_TEMP/wasm-bindgen-cli/bin" >> "$GITHUB_PATH"
 
       - name: Build the DOCX wasm cold, then after removing target
         if: inputs.wasm
@@ -124,7 +132,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$TOOL" = mbx ]; then mbx stats; fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: rust-cache-benchmark-${{ matrix.tool }}
@@ -141,16 +149,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts/ci-cache-timings.ts
           sparse-checkout-cone-mode: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rust-cache-benchmark-*
           path: ${{ runner.temp }}/timings

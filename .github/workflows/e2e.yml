@@ -105,6 +105,7 @@ jobs:
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Route Cargo through mbx
+        continue-on-error: true
         run: |
           mbx setup --yes
           shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
@@ -190,6 +191,7 @@ jobs:
           save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Route Cargo through mbx
+        continue-on-error: true
         run: |
           mbx setup --yes
           shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"

@@ -307,15 +307,12 @@ test('M2: a backdated commit does not put pre-push runs in the after cohort', ()
   const sha = 'b'.repeat(40);
   withCli({
     commit: { sha, committed: '2026-11-23T12:00:00Z', pushed: cutoff },
-    runs: [workflowRun(1, tuesday, 20), workflowRun(2, cutoff, 10, 'push', sha)],
+    runs: [workflowRun(3, later(cutoff, 60), 20, 'push', sha), workflowRun(2, cutoff, 10, 'push', sha), workflowRun(1, tuesday, 20)],
     jobs: { 1: [successful('Old workflow', 10)], 2: [successful('New workflow', 5)] },
   }, (cli) => {
     const result = cli.run(...runsArgs({ before: sha, after: sha }));
-    if (result.status !== 0) {
-      expect(result.stderr).toMatch(/(?:pass|provide|require|specify|use).*\b(?:dates?|timestamps?)\b/i);
-      return;
-    }
-    expect(result.stdout).toMatch(/Before: 1 runs?; after: 1 runs?\./);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Before: 1 runs; after: 2 runs.');
     expect(result.stdout).toContain('| Old workflow | 1 | 10s | 10s | 0 |');
     expect(result.stdout).toContain('| New workflow | 0 | - | - | 1 | 5s | 5s |');
   });
@@ -374,16 +371,13 @@ test('M6: an empty post-build stats response preserves the timing without stats'
   });
 });
 
-test('M7: time accepts cargo test without a separator or explains the required syntax', () => {
+test('M7: time refuses cargo test without the required separator', () => {
   withCli({}, (cli) => {
     const args = timeArgs();
     const result = cli.run(...args.slice(0, -3), ...args.slice(-2));
-    if (result.status === 0) {
-      expect(cli.calls('cargo')).toEqual(['test']);
-      expect(cli.phases()[0]).toMatchObject({ phase: 'cold', tool: 'cargo', ok: true });
-    } else {
-      expect(result.stderr).toMatch(/\busage\b[\s\S]*--\s+\S/i);
-    }
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/\busage\b[\s\S]*--\s+\S/i);
+    expect(cli.calls('cargo')).toEqual([]);
   });
 });
 
@@ -430,15 +424,18 @@ test.each([
   });
 });
 
-test('M9: risky --steps patterns stay out of unbounded matching', () => {
+test('M9: --steps matches comma-separated wildcard patterns and literal punctuation', () => {
   withCli({
     runs: [workflowRun(1, cutoff, 10)],
-    jobs: { 1: [{ ...successful('Build', 5), steps: [successful('a'.repeat(4096), 1)] }] },
+    jobs: { 1: [{
+      ...successful('Build', 5),
+      steps: [successful('a'.repeat(4096), 1), successful('(a+)+$', 2), successful('Unit lint and tests', 3)],
+    }] },
     preload: `
       import { appendFileSync } from 'node:fs';
       const exec = RegExp.prototype.exec;
       RegExp.prototype.exec = function (value) {
-        if (this.source === '(a+)+$' && value.length >= 4096) {
+        if (this.source.includes('(a+)+$') && value.length >= 4096) {
           appendFileSync('unsafe-regex.calls', 'native matcher\\n');
           return null;
         }
@@ -446,13 +443,13 @@ test('M9: risky --steps patterns stay out of unbounded matching', () => {
       };
     `,
   }, (cli) => {
-    const result = cli.run(...runsArgs(), '--steps', '(a+)+$');
+    const result = cli.run(...runsArgs(), '--steps', '(a+)+$,Unit*lint*tests');
     expect(cli.calls('unsafe-regex')).toEqual([]);
-    if (result.status === 0) {
-      expect(result.stdout).toMatch(/Before: 0 runs; after: 1 runs?\./);
-    } else {
-      expect(result.stderr).toMatch(/--steps|regular expression|pattern|regex/i);
-    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/Before: 0 runs; after: 1 runs?\./);
+    expect(result.stdout).toContain('| Build / (a+)+$ | 0 | - | - | 1 | 2s | 2s |');
+    expect(result.stdout).toContain('| Build / Unit lint and tests | 0 | - | - | 1 | 3s | 3s |');
+    expect(result.stdout).not.toContain('a'.repeat(4096));
   });
 });
 
@@ -480,7 +477,7 @@ test('M10: runs normalizes dates and forwards branch, limit and step filters', (
   }, (cli) => {
     const date = '2026-11-26T14:00:00+02:00';
     const result = cli.run(...runsArgs({ before: date, after: date }),
-      '--repo', 'example/project', '--branch', 'feature/test', '--limit', '2', '--steps', '^Test$');
+      '--repo', 'example/project', '--branch', 'feature/test', '--limit', '2', '--steps', 'Test');
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('| Build / Test | 0 | - | - | 1 | 1s | 1s |');
     expect(result.stdout).not.toContain('Build / Clippy');

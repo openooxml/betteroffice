@@ -201,10 +201,18 @@ describe('workflow caches', () => {
     ), 'wasm-bindgen installation or warm-up').toBe(true);
   });
 
-  test('M4: a failed Cargo shim setup does not block the Rust checks', () => {
-    const rust = jobs.find(({ name }) => name === 'ci.yml rust')!;
-    const shim = rust.job.steps.find(isMbxShim);
-    expect(shim?.['continue-on-error']).toBe(true);
+  test('M4: every Cargo shim step outside the benchmark falls back and publishes the path last', () => {
+    const shims = workflowSteps.filter(({ step }) => isMbxShim(step));
+    expect(shims.length).toBeGreaterThan(0);
+    for (const { name, step } of shims) {
+      const benchmark = name.startsWith('rust-cache-benchmark.yml ');
+      expect(step['continue-on-error'], name).toBe(benchmark ? undefined : true);
+      const commands = step.run.trim().split('\n');
+      expect(commands.slice(0, -1), name).toContain('mbx setup --yes');
+      expect(commands.slice(0, -1), name).toContain('test -x "$shims/cargo"');
+      expect(commands.filter((command: string) => /GITHUB_PATH|GITHUB_ENV/.test(command)), name).toEqual([commands.at(-1)]);
+      expect(commands.at(-1), name).toBe('echo "$shims" >> "$GITHUB_PATH"');
+    }
   });
 
   test('M13: benchmark workflow actions are pinned to full commit SHAs', () => {
