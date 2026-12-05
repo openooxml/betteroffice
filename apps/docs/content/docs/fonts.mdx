@@ -66,6 +66,13 @@ lay out and paint with the generic family until those editors measure with the f
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
+The presentation and spreadsheet editors also take `loadFontFace`, called with
+`{ family, bold, italic }` when text needs a face they don't have. The bytes it returns are used
+for that family before bundled or remote faces; `null` falls back to them. Return TrueType or
+OpenType bytes of at most 64 MiB: larger bytes, bytes the editor cannot read, and a reply that
+takes longer than 5 seconds fall back too. Their `fontFamilies` prop sets the families the font
+menu lists.
+
 ## Fully offline
 
 Install the font packs, serve them from your own origin (the default, or your own `baseUrl`;

@@ -128,6 +128,7 @@ export * from './inputPositionMap';
 /** @internal */
 export { subscribeYrsSelection, withYrsSelectionCause, yrsSelectionCause } from './selectionChanges';
 export * from './storyPlainText';
+export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
@@ -190,6 +191,8 @@ export {
   normalizeSeedError,
 } from './documentToYrs';
 export { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
+/** @internal */
+export { marksKeyToYrsAttrs, yrsAttrsToMarksKey } from './yrsToDocument';
 export * from './paragraphIdentity';
 export {
   proposalRevisionPreview,
@@ -1226,7 +1229,7 @@ export interface YrsSession extends CollaborationReplica {
     to: number
   ): string;
   /** Read a glyph outline from the session's resident font store. */
-  outlineGlyphJson(fontId: number, glyphId: number): string;
+  outlineGlyphJson(fontId: number, glyphId: number, syntheticBold?: boolean): string;
 
   // -- lifecycle --
 
@@ -1238,6 +1241,15 @@ export interface YrsSession extends CollaborationReplica {
     metadata: Uint8Array,
     source: Uint8Array | undefined,
     host: YrsDocxHost,
+    options?: YrsOpeningOptions
+  ): YrsDocxHost;
+  /** @internal */
+  bootstrapPeerWithProvenance(
+    state: Uint8Array,
+    metadata: Uint8Array,
+    source: Uint8Array | undefined,
+    host: YrsDocxHost,
+    sidecar: Uint8Array,
     options?: YrsOpeningOptions
   ): YrsDocxHost;
   /** Parses a DOCX, seeds its stories, and returns thin host metadata; see {@link openDocx}. */
@@ -1321,6 +1333,8 @@ export interface YrsSession extends CollaborationReplica {
   encodeStateVector(): Uint8Array;
   /** Full state, or only the state missing from a peer vector. */
   encodeStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
+  /** @internal */
+  encodeEditProvenanceForTransfer(bytes: Uint8Array, base?: Uint8Array): Uint8Array;
   /**
    * The state missing from a peer vector as ordered updates of at most `maxChunkBytes` each: one update when it fits,
    * otherwise causally ordered structs and then the delete set alone. Only an update holding a single larger struct
@@ -1333,6 +1347,8 @@ export interface YrsSession extends CollaborationReplica {
   applyUpdateChunks(updates: readonly Uint8Array[]): void;
   /** Apply a same-user worker update under the local undo origin. @internal */
   applyLocalUpdate(update: Uint8Array): void;
+  /** @internal */
+  applyLocalUpdateWithProvenance(update: Uint8Array, sidecar: Uint8Array): void;
   /** Adopt another replica's host batch outside undo history. @internal */
   applyHostUpdate(update: Uint8Array, stories?: readonly string[]): void;
   /**
@@ -1569,6 +1585,16 @@ export interface YrsSession extends CollaborationReplica {
   paragraphSpans(story: string): YrsParagraphLength[];
   /** The raw formatted-segment view (the render bridge's input). */
   storySegments(story: string): YrsStorySegment[];
+  /** The first matching paragraph's segments, including leading embeds and its pilcrow. Null for a missing paragraph. @internal */
+  paragraphSegments(story: string, paraId: string): YrsStorySegment[] | null;
+  /** Cumulative work counts for the current replica. @internal */
+  workCounts(): {
+    wholeStoryReads: number;
+    paragraphReads: number;
+    storyIndexBuilds: number;
+    provenanceCaptures: number;
+    provenanceStoryScans: number;
+  };
   /**
    * The current story revision and the sorted ids of the stories created,
    * edited, or deleted after revision `since` (0 lists every story).
@@ -1614,6 +1640,8 @@ export interface YrsSession extends CollaborationReplica {
   storyParagraphIds(story: string): Array<string | null>;
   /** The paragraph IDs a save of the session applies. @internal */
   paragraphSavePlan(): DocxParagraphSavePlan;
+  /** @internal */
+  paragraphSavePlanWithLocalProvenance(): DocxParagraphSavePlan;
   /**
    * Publishes the `[owner, paraId]` pairs a save captured and returns those
    * whose binding changed since. @internal

@@ -25,6 +25,7 @@ fn range_png_options(args: &str) -> Result<RenderOptions, String> {
         scale: args.scale.unwrap_or(1.0),
         max_width: args.max_width,
         max_height: args.max_height,
+        ..RenderOptions::default()
     })
 }
 

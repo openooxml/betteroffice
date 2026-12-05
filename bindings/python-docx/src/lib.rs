@@ -85,6 +85,16 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
 fn map_error(error: CoreError) -> PyErr {
     let message = error.to_string();
     match error {
+        CoreError::Parse(docx_parse::ParseError::ResourceLimit {
+            kind: "nestingDepth",
+            ..
+        }) => {
+            let error = ParseError::new_err(message);
+            Python::attach(|py| {
+                let _ = error.value(py).setattr("code", "nestingDepth");
+            });
+            error
+        }
         CoreError::Parse(_) => ParseError::new_err(message),
         CoreError::Edit(_) | CoreError::Operation(_) => EditError::new_err(message),
         CoreError::ParagraphNotFound(_) | CoreError::AmbiguousParagraph(_) => {
@@ -1632,7 +1642,10 @@ impl PyDocument {
         let target = betteroffice_docx::PngTarget {
             page: png_target_index(target)?,
         };
-        let options = betteroffice_docx::RenderOptions { scale };
+        let options = betteroffice_docx::RenderOptions {
+            scale,
+            fonts: betteroffice_docx::FontPolicy::Strict,
+        };
         let rendered = py
             .detach(|| self.inner.render_png(target, &options))
             .map_err(map_error)?;
@@ -1651,8 +1664,15 @@ impl PyDocument {
         #[pyo3(from_py_with = extract_page_index)] page: usize,
     ) -> PyResult<PyPng> {
         let list = &display_list.inner;
+        let options = betteroffice_docx::RenderOptions {
+            fonts: betteroffice_docx::FontPolicy::Strict,
+            ..Default::default()
+        };
         let rendered = py
-            .detach(|| self.inner.render_display_list_png(list, page))
+            .detach(|| {
+                self.inner
+                    .render_display_list_png_with_options(list, page, &options)
+            })
             .map_err(map_error)?;
         Ok(PyPng {
             data: rendered.bytes,

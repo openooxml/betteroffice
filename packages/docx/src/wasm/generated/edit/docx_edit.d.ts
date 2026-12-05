@@ -112,6 +112,10 @@ export class EditSession {
      */
     apply_local_update(update: Uint8Array): void;
     /**
+     * @internal
+     */
+    apply_local_update_with_provenance(update: Uint8Array, sidecar: Uint8Array): void;
+    /**
      * Applies a paragraph style and rebases inherited character formatting, preserving direct
      * formatting. Without a source package, only `pStyle` changes.
      */
@@ -144,18 +148,18 @@ export class EditSession {
      */
     apply_seed_raw_ops(story: string, ops_json: string): void;
     /**
+     * Applies a remote or incremental yrs v1 update. It commits without a
+     * local origin, so this replica's undo manager never claims it. Errors on
+     * a malformed update.
+     */
+    apply_update(update: Uint8Array): void;
+    /**
      * Applies the ordered updates of one sync in a single remote transaction,
      * so the result matches [`EditSession::apply_update`] on the whole diff.
      * Errors on a non-`Uint8Array` entry or a malformed or oversized update,
      * before applying any.
      */
     apply_update_chunks(updates: Array<any>): void;
-    /**
-     * Applies a remote or incremental yrs v1 update. It commits without a
-     * local origin, so this replica's undo manager never claims it. Errors on
-     * a malformed update.
-     */
-    apply_update(update: Uint8Array): void;
     /**
      * [`EditSession::apply_update`] plus an inference about where the peer
      * that authored it is typing, for caret presence. Returns
@@ -180,6 +184,10 @@ export class EditSession {
      */
     begin_shared_reads(): void;
     bootstrap_peer(state: Uint8Array, metadata: Uint8Array, source?: Uint8Array | null): void;
+    /**
+     * @internal
+     */
+    bootstrap_peer_with_provenance(state: Uint8Array, metadata: Uint8Array, source: Uint8Array | null | undefined, sidecar: Uint8Array): void;
     /**
      * Display-only input JSON in, one binary `FrameDelta` v1 out (exposed as
      * a transferable `Uint8Array`). `expected_frame_epoch` is the epoch of the
@@ -381,23 +389,51 @@ export class EditSession {
      */
     drain_update_event(): Uint8Array;
     /**
+     * The faces of each character of `alphabet` typed into the laid-out text run
+     * at display position `position`: `{"faces":[[display,measured,metrics],…],
+     * "latin","eastAsia"}`, each face null where that path would not take the
+     * character as plain text; undefined before a region pass or off any text run.
+     */
+    echo_faces_json(position: number, alphabet: string, line_start: number, line_end: number): string | undefined;
+    /**
      * Typing echo model of one font at one shaping size from this session's
      * resident font store: `{"horizontal","glyphIds","advances","kerning",
      * "unsafePairs"}`, indexed by the characters of `alphabet`. `kern` is the
-     * run's kerning gate. Errors for an unknown font or a non-positive size.
+     * run's kerning gate and `language` its BCP-47 shaping language (absent for
+     * none). With `known`, the pairs are only those with a character from
+     * `known` on, for a caller that holds the pairs of the first `known`.
+     * Errors for an unknown font or a non-positive size.
      */
-    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string): string;
+    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string, language?: string | null, known?: number | null): string;
     /**
      * A plain local text edit that the resident lowering records, so the next
      * [`Self::layout_document_with_regions_after_edit`] re-lowers and
      * re-measures only its paragraph: inserts `text` at the collapsed range,
-     * or deletes `[start, end)` without it. The document changes exactly as
-     * through [`Self::insert_text`] or [`Self::delete_range`] without an
-     * author, and the receipt is theirs. An empty insertion, an edit that
-     * spans paragraphs, or one whose paragraph resident input is not ready
-     * for goes through them instead and records nothing for the relayout.
+     * types it over `[start, end)`, or deletes `[start, end)` without it. The
+     * document changes exactly as through [`Self::insert_text`],
+     * [`Self::replace_range`] or [`Self::delete_range`] without an author,
+     * and the receipt is theirs. An empty text, an edit that spans
+     * paragraphs, or one whose paragraph resident input is not ready for goes
+     * through them instead and records nothing for the relayout.
      */
     edit_text_resident(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, text?: string | null): string;
+    /**
+     * Internal: the worker's input-method typing path, not for hosts.
+     * [`Self::edit_text_resident`] of `text` typed at the cursor with the
+     * cursor formatting `delta_json` (a [`Self::format_range`] delta), as
+     * one edit that leaves what typing it and then formatting it with the
+     * delta would. `undefined`, changing nothing, where it cannot go so (an
+     * empty text, a delta that sets nothing or is refused, an edit that
+     * spans paragraphs or whose paragraph resident input is not ready): the
+     * caller then types and formats it as two edits.
+     */
+    edit_text_resident_marked(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, text: string, delta_json: string): string | undefined;
+    /**
+     * The yrs v1 update carrying everything this replica has that the peer
+     * described by `remote_state_vector` does not. Errors on a malformed
+     * state vector.
+     */
+    encode_diff(remote_state_vector: Uint8Array): Uint8Array;
     /**
      * [`EditSession::encode_diff`] as ordered updates for a sync that must
      * travel in bounded frames: the whole diff when it fits
@@ -408,11 +444,9 @@ export class EditSession {
      */
     encode_diff_chunks(remote_state_vector: Uint8Array, max_chunk_bytes: number): Array<any>;
     /**
-     * The yrs v1 update carrying everything this replica has that the peer
-     * described by `remote_state_vector` does not. Errors on a malformed
-     * state vector.
+     * @internal
      */
-    encode_diff(remote_state_vector: Uint8Array): Uint8Array;
+    encode_edit_provenance_for_transfer(bytes: Uint8Array, base?: Uint8Array | null): Uint8Array;
     encode_peer_metadata(): Uint8Array;
     /**
      * The full document state as one yrs v1 update. Hand it to
@@ -443,17 +477,17 @@ export class EditSession {
      */
     end_shared_reads(): void;
     /**
-     * As `ensure_list_definition` for a paragraph of a selection whose first paragraph is `lead`:
-     * it goes on the list `lead` is on when that is of `kind`.
-     */
-    ensure_list_definition_after(story: string, para_id: string, kind: string, lead?: string | null): string;
-    /**
      * The paragraph attributes, as JSON, that put a paragraph on a list of `kind`, `bullet` or
      * `numbered`: its own list when that is of that kind, else the list of the paragraph directly
      * above, else below, else a created list of that kind no paragraph names, else one this call
      * creates; a paragraph already on a list keeps its own level.
      */
     ensure_list_definition(story: string, para_id: string, kind: string): string;
+    /**
+     * As `ensure_list_definition` for a paragraph of a selection whose first paragraph is `lead`:
+     * it goes on the list `lead` is on when that is of `kind`.
+     */
+    ensure_list_definition_after(story: string, para_id: string, kind: string, lead?: string | null): string;
     /**
      * [`EditSession::export_structured_json`] rendered as Markdown from the same read:
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
@@ -838,9 +872,10 @@ export class EditSession {
      * `{"upem":n,"cmds":[{"t":"M"|"L"|"Q"|"C"|"Z", …}]}` — commands in font
      * units, y-up. `font_id` comes from
      * [`EditSession::register_measure_font`] and `glyph_id` from shaping.
-     * Errors when the glyph cannot be extracted.
+     * `synthetic_bold` widens the contours of a regular face that has no bold
+     * cut without changing metrics. Errors when the glyph cannot be extracted.
      */
-    outline_glyph_json(font_id: number, glyph_id: number): string;
+    outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
     /**
      * The text each of `pages` shows in the retained layout, built or not, as
      * `[{"pageIndex","paragraphs":[{"text","level"?,"inTable"?}]}]`: body
@@ -872,6 +907,14 @@ export class EditSession {
      * with their ordinals.
      */
     paragraph_save_plan(): string;
+    /**
+     * @internal
+     */
+    paragraph_save_plan_with_local_provenance(): string;
+    /**
+     * @internal
+     */
+    paragraph_segments(story: string, para_id: string): string;
     /**
      * Compact paragraph-position projection built in one story traversal:
      * `[{"paraId","length"}, …]` in document order, where `length` counts the
@@ -930,6 +973,14 @@ export class EditSession {
      * stories: 0 once the states are known, 1 when more slices are needed, 2 when declined.
      */
     prime_save_seed_states_slice(paragraphs: number, inflated: number, max_bytes: number): number;
+    /**
+     * @internal
+     */
+    project_document_json(input_json: string): string;
+    /**
+     * @internal
+     */
+    project_story_json(story_id: string, input_json: string): string;
     proposal_revision_ranges_json(ids_json: string): string;
     /**
      * Versioned paragraph texts:
@@ -1101,6 +1152,12 @@ export class EditSession {
      */
     select_story(story: string): void;
     /**
+     * This peer's current selection as `{"anchor":{"story","paraId","offset"},
+     * "head":{…}}`, or `"null"` before [`EditSession::set_selection`] is
+     * called. Errors when an endpoint no longer resolves.
+     */
+    selection(): string;
+    /**
      * Aggregated toolbar and accessibility state over `[start, end)`:
      *
      * ```json
@@ -1124,12 +1181,6 @@ export class EditSession {
      * pending tracked change.
      */
     selection_context(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number): string;
-    /**
-     * This peer's current selection as `{"anchor":{"story","paraId","offset"},
-     * "head":{…}}`, or `"null"` before [`EditSession::set_selection`] is
-     * called. Errors when an endpoint no longer resolves.
-     */
-    selection(): string;
     /**
      * Accepted-view texts around a paragraph-keyed selection:
      * `{"paraId","selectedText","paragraphText","before","after"}`, with
@@ -1177,6 +1228,14 @@ export class EditSession {
      */
     set_comment_ranges(comment_id: string, ranges_json: string): void;
     /**
+     * Sets the authored `value` (any JSON) on the content-control embed
+     * carrying `embed_id`, searching every story. A plain- or rich-text
+     * control takes a string, which fills its content as one
+     * version-checked batch step instead. Errors when no embed has that id
+     * and when a fill is refused.
+     */
+    set_content_control_value(embed_id: string, value_json: string): void;
+    /**
      * Sets the authored `value` on the content-control embed at
      * `(story, para_id, offset)` — the way to reach a control with no
      * authored `w:id` or tag, which
@@ -1185,14 +1244,6 @@ export class EditSession {
      * position holds no embed.
      */
     set_content_control_value_at(story: string, para_id: string, offset: number, value_json: string): void;
-    /**
-     * Sets the authored `value` (any JSON) on the content-control embed
-     * carrying `embed_id`, searching every story. A plain- or rich-text
-     * control takes a string, which fills its content as one
-     * version-checked batch step instead. Errors when no embed has that id
-     * and when a fill is refused.
-     */
-    set_content_control_value(embed_id: string, value_json: string): void;
     set_content_control_value_index(story: string, index: number, json: string): void;
     /**
      * Apply admitted paragraph-local text batches directly. Off by default.
@@ -1222,13 +1273,6 @@ export class EditSession {
      */
     set_hyperlink(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, hyperlink_json: string, author_name?: string | null, author_date?: string | null): void;
     /**
-     * [`EditSession::set_image_geometry`] for the image embed at
-     * `(story, para_id, offset)` — the way to reach one of several images
-     * sharing a relationship id, which the id variant resolves to the first.
-     * Errors when that position holds no image.
-     */
-    set_image_geometry_at(story: string, para_id: string, offset: number, geometry_json: string): void;
-    /**
      * Writes geometry fields onto the image embed carrying `embed_id` in one
      * transaction. Every key of the `geometry_json` object becomes a payload
      * entry, with `null` clearing it; the entries of a nested `"other"`
@@ -1237,6 +1281,13 @@ export class EditSession {
      * has that id.
      */
     set_image_geometry(embed_id: string, geometry_json: string): void;
+    /**
+     * [`EditSession::set_image_geometry`] for the image embed at
+     * `(story, para_id, offset)` — the way to reach one of several images
+     * sharing a relationship id, which the id variant resolves to the first.
+     * Errors when that position holds no image.
+     */
+    set_image_geometry_at(story: string, para_id: string, offset: number, geometry_json: string): void;
     /**
      * Let an eligible resident text edit re-lower only its paragraph. Off by default.
      */
@@ -1447,15 +1498,15 @@ export class EditSession {
      */
     unavailable_tables_from(roots_json: string): string;
     /**
-     * Current undo grouping policy.
-     */
-    undo_capture_mode(): string;
-    /**
      * Reverts the latest local-origin step and reports whether anything was
      * reverted. Remote and system transactions are excluded by the manager's
      * tracked-origin policy; `false` before tracking starts.
      */
     undo(): boolean;
+    /**
+     * Current undo grouping policy.
+     */
+    undo_capture_mode(): string;
     update_comment_metadata_json(comment_id: string, patch_json: string): void;
     /**
      * Replaces the outlines of measurement font `font_id` with `bytes`, a face
@@ -1475,6 +1526,10 @@ export class EditSession {
      * document or its retained source is replaced.
      */
     version(): string;
+    /**
+     * @internal
+     */
+    work_counts(): string;
     /**
      * The Word paragraph IDs a DOCX package holds, as JSON mapping each XML
      * part URI to its paragraphs' IDs in document order, in canonical form.
@@ -1637,10 +1692,12 @@ export function open_display_list(display_list: string): number;
  * `{"upem":2048,"cmds":[{"t":"M","x":..,"y":..},{"t":"L","x":..,"y":..},
  * {"t":"Q","cx":..,"cy":..,"x":..,"y":..},
  * {"t":"C","c1x":..,"c1y":..,"c2x":..,"c2y":..,"x":..,"y":..},{"t":"Z"}]}`.
- * The canvas caches this per `(fontId, glyphId)` and scales by `size/upem`,
- * flipping y at draw time. `cmds` is empty for a blank glyph (space).
+ * The canvas caches normal and synthetic-bold outlines separately and scales
+ * them by `size/upem`, flipping y at draw time. Blank glyphs have no commands.
+ * `synthetic_bold` widens the contours of a regular face that has no bold cut
+ * (it does not change metrics); the widened path is lines only.
  */
-export function outline_glyph_json(font_id: number, glyph_id: number): string;
+export function outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
 
 export function paragraphPatchWriterVersion(): number;
 
@@ -1890,6 +1947,7 @@ export interface InitOutput {
     readonly editsession_apply_input_profile_json: (a: number) => [number, number];
     readonly editsession_apply_input_profiled: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_apply_local_update: (a: number, b: number, c: number) => [number, number];
+    readonly editsession_apply_local_update_with_provenance: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_apply_paragraph_style: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number];
     readonly editsession_apply_raw_ops: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_apply_seed_raw_ops: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -1900,6 +1958,7 @@ export interface InitOutput {
     readonly editsession_begin_region_layout: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_begin_shared_reads: (a: number) => void;
     readonly editsession_bootstrap_peer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly editsession_bootstrap_peer_with_provenance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly editsession_build_display_list_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_build_display_list_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_build_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -1935,10 +1994,13 @@ export interface InitOutput {
     readonly editsession_display_vertical_move_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_document_properties_json: (a: number) => [number, number];
     readonly editsession_drain_update_event: (a: number) => [number, number];
-    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly editsession_echo_faces_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_edit_text_resident: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+    readonly editsession_edit_text_resident_marked: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_encode_diff: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_encode_diff_chunks: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly editsession_encode_edit_provenance_for_transfer: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_encode_peer_metadata: (a: number) => [number, number, number, number];
     readonly editsession_encode_state: (a: number) => [number, number];
     readonly editsession_encode_state_vector: (a: number) => [number, number];
@@ -2008,11 +2070,13 @@ export interface InitOutput {
     readonly editsession_open_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly editsession_open_docx_preview: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_open_docx_preview_with_budget: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly editsession_outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_outline_glyph_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_identities: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_save_plan_with_local_provenance: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_segments: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_paragraph_spans: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_style_numbers: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_unit: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -2023,6 +2087,8 @@ export interface InitOutput {
     readonly editsession_prime_last_slice_cost: (a: number) => number;
     readonly editsession_prime_save_seed_states: (a: number, b: number, c: number) => number;
     readonly editsession_prime_save_seed_states_slice: (a: number, b: number, c: number, d: number) => number;
+    readonly editsession_project_document_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_project_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_proposal_revision_ranges_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_paragraphs_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_stories_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2054,6 +2120,7 @@ export interface InitOutput {
     readonly editsession_run_inheritance: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
+    readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_seed_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_seed_from_docx: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_seed_opaque_sequences: (a: number, b: number, c: number) => [number, number];
@@ -2119,6 +2186,7 @@ export interface InitOutput {
     readonly editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_validate_table_fragment: (a: number, b: number, c: number) => [number, number];
     readonly editsession_version: (a: number) => [number, number];
+    readonly editsession_work_counts: (a: number) => [number, number];
     readonly editsession_written_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_yrs_blocks_for_story: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -2134,7 +2202,7 @@ export interface InitOutput {
     readonly measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;
     readonly open_display_list: (a: number, b: number) => [number, number, number];
-    readonly outline_glyph_json: (a: number, b: number) => [number, number, number, number];
+    readonly outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly paragraphPatchWriterVersion: () => number;
     readonly parse_docx_relationships: (a: number, b: number) => [number, number, number, number];
     readonly parse_docx_s2: (a: number, b: number) => [number, number, number, number];

@@ -185,13 +185,23 @@ pub struct ShapeAdd {
     pub name: String,
     pub geometry: String,
     pub text_box: bool,
+    pub connector: bool,
     pub x: i64,
     pub y: i64,
     pub width: i64,
     pub height: i64,
+    pub rotation_deg: f64,
+    pub flip_h: bool,
+    pub flip_v: bool,
     pub adjust_values: BTreeMap<String, f64>,
     pub fill: Option<ShapeFill>,
     pub outline: Option<ShapeOutline>,
+    pub placeholder: Option<crate::Placeholder>,
+    pub autofit: Option<TextAutofit>,
+    pub inset_left: Option<i64>,
+    pub inset_top: Option<i64>,
+    pub inset_right: Option<i64>,
+    pub inset_bottom: Option<i64>,
     pub paragraphs: Option<Vec<ParagraphWrite>>,
     /// A picture instead of an autoshape; mints its own media part and relationship.
     pub picture: Option<PictureAdd>,
@@ -2635,6 +2645,22 @@ pub fn text_paragraph_xml(
         .collect())
 }
 
+/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
+/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
+/// properties (language, links) from text it never held.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
+    paragraph.children.retain(
+        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
+    );
+    Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
+}
+
 fn table_cell_mut(element: &mut XmlElement, row: usize, cell: usize) -> Option<&mut XmlElement> {
     element
         .child_mut("graphic")
@@ -3031,6 +3057,10 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
         && source.strike == target.strike
         && source.caps == target.caps
         && source.font_family == target.font_family
+        && target
+            .east_asian_font_family
+            .as_ref()
+            .is_none_or(|ea| source.east_asian_font_family.as_ref() == Some(ea))
         && resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
             == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
 }
@@ -3676,22 +3706,35 @@ fn apply_run_properties(
             XmlNode::Element(XmlElement::new(prefixes.drawing("solidFill")).with_child(color)),
         );
     }
-    let Some(family) = &properties.font_family else {
+    if let Some(family) = &properties.font_family {
+        set_typeface_child(base, "latin", family, &POST_LATIN_ELEMENTS, prefixes);
+    } else {
         base.children.retain(|child| {
             !matches!(
                 child,
                 XmlNode::Element(element) if element.local_name() == "latin"
             )
         });
-        return;
-    };
-    if let Some(latin) = base.child_mut("latin") {
-        if latin.attribute("typeface") != Some(family.as_str()) {
+    }
+    if let Some(family) = &properties.east_asian_font_family {
+        set_typeface_child(base, "ea", family, &POST_LATIN_ELEMENTS[1..], prefixes);
+    }
+}
+
+fn set_typeface_child(
+    base: &mut XmlElement,
+    local_name: &str,
+    family: &str,
+    post_elements: &[&str],
+    prefixes: &Prefixes,
+) {
+    if let Some(existing) = base.child_mut(local_name) {
+        if existing.attribute("typeface") != Some(family) {
             // panose, pitchFamily and charset describe the old face.
-            latin
+            existing
                 .attributes
                 .retain(|name, _| name == "xmlns" || name.starts_with("xmlns:"));
-            latin.set_attribute("typeface", family.clone());
+            existing.set_attribute("typeface", family.to_owned());
         }
     } else {
         let position = base
@@ -3700,16 +3743,15 @@ fn apply_run_properties(
             .position(|child| {
                 matches!(
                     child,
-                    XmlNode::Element(element)
-                        if POST_LATIN_ELEMENTS.contains(&element.local_name())
+                    XmlNode::Element(element) if post_elements.contains(&element.local_name())
                 )
             })
             .unwrap_or(base.children.len());
         base.children.insert(
             position,
             XmlNode::Element(
-                XmlElement::new(prefixes.drawing("latin"))
-                    .with_attribute("typeface", family.clone()),
+                XmlElement::new(prefixes.drawing(local_name))
+                    .with_attribute("typeface", family.to_owned()),
             ),
         );
     }
@@ -3844,6 +3886,12 @@ fn run_properties_element(properties: &RunProperties, prefixes: &Prefixes) -> Op
         );
         present = true;
     }
+    if let Some(family) = &properties.east_asian_font_family {
+        element = element.with_child(
+            XmlElement::new(prefixes.drawing("ea")).with_attribute("typeface", family.clone()),
+        );
+        present = true;
+    }
     present.then_some(element)
 }
 
@@ -3866,6 +3914,23 @@ fn shape_element(
     if add.text_box {
         non_visual_properties.set_attribute("txBox", "1");
     }
+    let mut nv_pr = XmlElement::new(prefixes.presentation("nvPr"));
+    if let Some(placeholder) = &add.placeholder {
+        let mut ph = XmlElement::new(prefixes.presentation("ph"));
+        if let Some(kind) = &placeholder.placeholder_type {
+            ph.set_attribute("type", kind.clone());
+        }
+        if let Some(index) = placeholder.index {
+            ph.set_attribute("idx", index.to_string());
+        }
+        if let Some(orientation) = &placeholder.orientation {
+            ph.set_attribute("orient", orientation.clone());
+        }
+        if let Some(size) = &placeholder.size {
+            ph.set_attribute("sz", size.clone());
+        }
+        nv_pr = nv_pr.with_child(ph);
+    }
     let non_visual = XmlElement::new(prefixes.presentation("nvSpPr"))
         .with_child(
             XmlElement::new(prefixes.presentation("cNvPr"))
@@ -3873,32 +3938,24 @@ fn shape_element(
                 .with_attribute("name", add.name.clone()),
         )
         .with_child(non_visual_properties)
-        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
-    let transform = XmlElement::new(prefixes.drawing("xfrm"))
-        .with_child(
-            XmlElement::new(prefixes.drawing("off"))
-                .with_attribute("x", add.x.to_string())
-                .with_attribute("y", add.y.to_string()),
-        )
-        .with_child(
-            XmlElement::new(prefixes.drawing("ext"))
-                .with_attribute("cx", add.width.to_string())
-                .with_attribute("cy", add.height.to_string()),
-        );
-    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
-    for (name, value) in &add.adjust_values {
-        adjust_list = adjust_list.with_child(
-            XmlElement::new(prefixes.drawing("gd"))
-                .with_attribute("name", name.clone())
-                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
-        );
+        .with_child(nv_pr);
+    let mut properties = XmlElement::new(prefixes.presentation("spPr"));
+    if add.placeholder.is_none() || !add.geometry.is_empty() {
+        let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
+        for (name, value) in &add.adjust_values {
+            adjust_list = adjust_list.with_child(
+                XmlElement::new(prefixes.drawing("gd"))
+                    .with_attribute("name", name.clone())
+                    .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
+            );
+        }
+        let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
+            .with_attribute("prst", add.geometry.clone())
+            .with_child(adjust_list);
+        properties = properties
+            .with_child(shape_add_transform(add, prefixes))
+            .with_child(geometry);
     }
-    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
-        .with_attribute("prst", add.geometry.clone())
-        .with_child(adjust_list);
-    let mut properties = XmlElement::new(prefixes.presentation("spPr"))
-        .with_child(transform)
-        .with_child(geometry);
     if let Some(fill) = &add.fill {
         properties = properties.with_child(fill_element(fill, prefixes, part)?);
     }
@@ -3909,8 +3966,45 @@ fn shape_element(
         .with_child(non_visual)
         .with_child(properties);
     if let Some(paragraphs) = &add.paragraphs {
+        let mut body_properties = XmlElement::new(prefixes.drawing("bodyPr"));
+        if let Some(left) = add.inset_left {
+            body_properties.set_attribute("lIns", left.to_string());
+        }
+        if let Some(top) = add.inset_top {
+            body_properties.set_attribute("tIns", top.to_string());
+        }
+        if let Some(right) = add.inset_right {
+            body_properties.set_attribute("rIns", right.to_string());
+        }
+        if let Some(bottom) = add.inset_bottom {
+            body_properties.set_attribute("bIns", bottom.to_string());
+        }
+        match &add.autofit {
+            Some(TextAutofit::Normal {
+                font_scale,
+                line_space_reduction,
+            }) => {
+                let mut autofit = XmlElement::new(prefixes.drawing("normAutofit"));
+                if let Some(scale) = font_scale {
+                    autofit.set_attribute("fontScale", format_fixed(scale * 100_000.0));
+                }
+                if let Some(reduction) = line_space_reduction {
+                    autofit.set_attribute("lnSpcReduction", format_fixed(reduction * 100_000.0));
+                }
+                body_properties = body_properties.with_child(autofit);
+            }
+            Some(TextAutofit::None) => {
+                body_properties =
+                    body_properties.with_child(XmlElement::new(prefixes.drawing("noAutofit")));
+            }
+            Some(TextAutofit::Shape) => {
+                body_properties =
+                    body_properties.with_child(XmlElement::new(prefixes.drawing("spAutoFit")));
+            }
+            None => {}
+        }
         let mut body = XmlElement::new(prefixes.presentation("txBody"))
-            .with_child(XmlElement::new(prefixes.drawing("bodyPr")))
+            .with_child(body_properties)
             .with_child(XmlElement::new(prefixes.drawing("lstStyle")));
         for paragraph in paragraphs {
             body = body.with_child(build_paragraph(paragraph, None, None, prefixes));
@@ -3924,6 +4018,93 @@ fn shape_element(
 }
 
 /// A new shape, or a picture that also needs a media part and relationship.
+fn shape_add_transform(add: &ShapeAdd, prefixes: &Prefixes) -> XmlElement {
+    let mut transform = XmlElement::new(prefixes.drawing("xfrm"))
+        .with_child(
+            XmlElement::new(prefixes.drawing("off"))
+                .with_attribute("x", add.x.to_string())
+                .with_attribute("y", add.y.to_string()),
+        )
+        .with_child(
+            XmlElement::new(prefixes.drawing("ext"))
+                .with_attribute("cx", add.width.to_string())
+                .with_attribute("cy", add.height.to_string()),
+        );
+    if add.rotation_deg != 0.0 {
+        transform.set_attribute("rot", format_fixed(add.rotation_deg * 60_000.0));
+    }
+    if add.flip_h {
+        transform.set_attribute("flipH", "1");
+    }
+    if add.flip_v {
+        transform.set_attribute("flipV", "1");
+    }
+    transform
+}
+
+/// `p:spPr` of a new connector, which never inherits a placeholder's geometry.
+fn connector_properties_element(
+    add: &ShapeAdd,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
+    for (name, value) in &add.adjust_values {
+        adjust_list = adjust_list.with_child(
+            XmlElement::new(prefixes.drawing("gd"))
+                .with_attribute("name", name.clone())
+                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
+        );
+    }
+    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
+        .with_attribute("prst", add.geometry.clone())
+        .with_child(adjust_list);
+    let mut properties = XmlElement::new(prefixes.presentation("spPr"))
+        .with_child(shape_add_transform(add, prefixes))
+        .with_child(geometry);
+    if let Some(fill) = &add.fill {
+        properties = properties.with_child(fill_element(fill, prefixes, part)?);
+    }
+    if let Some(outline) = &add.outline {
+        properties = properties.with_child(outline_element(outline, prefixes));
+    }
+    Ok(properties)
+}
+
+fn connector_shape_element(
+    add: &ShapeAdd,
+    next_shape_id: &mut Option<u32>,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    if matches!(add.geometry.as_str(), "custom" | "group") {
+        return Err(write_error(
+            part,
+            format!(
+                "unsupported geometry {:?} for a new connector",
+                add.geometry
+            ),
+        ));
+    }
+    if add.paragraphs.is_some() {
+        return Err(write_error(part, "connectors cannot carry a text body"));
+    }
+    let shape_id = alloc_shape_id(next_shape_id, part)?;
+    let non_visual = XmlElement::new(prefixes.presentation("nvCxnSpPr"))
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvPr"))
+                .with_attribute("id", shape_id.to_string())
+                .with_attribute("name", add.name.clone()),
+        )
+        .with_child(XmlElement::new(prefixes.presentation("cNvCxnSpPr")))
+        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
+    let properties = connector_properties_element(add, prefixes, part)?;
+    Ok(XmlElement::new(prefixes.presentation("cxnSp"))
+        .with_child(non_visual)
+        .with_child(properties))
+}
+
+/// A new shape, connector, or picture that also needs a media part and relationship.
 fn add_shape_element(
     add: &ShapeAdd,
     next_shape_id: &mut Option<u32>,
@@ -3936,6 +4117,7 @@ fn add_shape_element(
         Some(picture) => {
             picture_shape_element(add, picture, next_shape_id, prefixes, part, sink, budget)
         }
+        None if add.connector => connector_shape_element(add, next_shape_id, prefixes, part),
         None => shape_element(add, next_shape_id, prefixes, part),
     }
 }
@@ -4105,17 +4287,7 @@ fn picture_shape_element(
             XmlElement::new(prefixes.drawing("stretch"))
                 .with_child(XmlElement::new(prefixes.drawing("fillRect"))),
         );
-    let transform = XmlElement::new(prefixes.drawing("xfrm"))
-        .with_child(
-            XmlElement::new(prefixes.drawing("off"))
-                .with_attribute("x", add.x.to_string())
-                .with_attribute("y", add.y.to_string()),
-        )
-        .with_child(
-            XmlElement::new(prefixes.drawing("ext"))
-                .with_attribute("cx", add.width.to_string())
-                .with_attribute("cy", add.height.to_string()),
-        );
+    let transform = shape_add_transform(add, prefixes);
     let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
         .with_attribute("prst", "rect")
         .with_child(XmlElement::new(prefixes.drawing("avLst")));
@@ -4232,13 +4404,23 @@ mod tests {
             name: "Labelled ellipse".to_owned(),
             geometry: "ellipse".to_owned(),
             text_box: false,
+            connector: false,
             x: 0,
             y: 0,
             width: 1_000_000,
             height: 500_000,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
             adjust_values: BTreeMap::new(),
             fill: None,
             outline: None,
+            placeholder: None,
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
             paragraphs: Some(vec![ParagraphWrite {
                 source_paragraphs: Vec::new(),
                 source_index: None,
@@ -5270,6 +5452,96 @@ mod tests {
         assert!(
             matches!(error, crate::PptxError::Write { ref message, .. } if message.contains("preset geometry")),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn connector_shape_element_writes_cxn_sp_flips_dash_and_line_ends() {
+        let prefixes = Prefixes {
+            presentation: "p".to_owned(),
+            drawing: "a".to_owned(),
+            relationship: "r".to_owned(),
+        };
+        let add = ShapeAdd {
+            name: "Flow Arrow".to_owned(),
+            geometry: "line".to_owned(),
+            text_box: false,
+            connector: true,
+            x: 100_000,
+            y: 200_000,
+            width: 500_000,
+            height: 300_000,
+            rotation_deg: 0.0,
+            flip_h: true,
+            flip_v: true,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: Some(ShapeOutline {
+                width: Some(25_400.0),
+                style: Some("dash".to_owned()),
+                color: Some(ColorValue {
+                    rgb: Some("1D4ED8".to_owned()),
+                    ..ColorValue::default()
+                }),
+                head_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "oval".to_owned(),
+                    width: Some("sm".to_owned()),
+                    length: Some("sm".to_owned()),
+                }),
+                tail_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "stealth".to_owned(),
+                    width: Some("lg".to_owned()),
+                    length: Some("med".to_owned()),
+                }),
+                ..ShapeOutline::default()
+            }),
+            placeholder: None,
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: None,
+            picture: None,
+        };
+        let mut next_id = Some(7);
+        let element =
+            connector_shape_element(&add, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .unwrap();
+        let xml = String::from_utf8(serialize_xml_fragment(&element)).unwrap();
+        assert!(xml.starts_with("<p:cxnSp><p:nvCxnSpPr>"), "{xml}");
+        assert!(
+            xml.contains(r#"<p:cNvPr id="7" name="Flow Arrow"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("<p:cNvCxnSpPr/>"), "{xml}");
+        assert!(xml.contains(r#"<a:xfrm flipH="1" flipV="1">"#), "{xml}");
+        assert!(xml.contains(r#"<a:off x="100000" y="200000"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:ext cx="500000" cy="300000"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:ln w="25400">"#), "{xml}");
+        assert!(xml.contains(r#"<a:srgbClr val="1D4ED8"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:prstDash val="dash"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:headEnd len="sm" type="oval" w="sm"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:tailEnd len="med" type="stealth" w="lg"/>"#),
+            "{xml}"
+        );
+        assert!(xml.ends_with("</p:cxnSp>"), "{xml}");
+
+        let with_text = ShapeAdd {
+            paragraphs: Some(Vec::new()),
+            ..add
+        };
+        assert!(
+            connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .is_err()
         );
     }
 }

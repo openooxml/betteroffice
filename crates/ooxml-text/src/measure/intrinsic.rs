@@ -117,16 +117,17 @@ pub fn measure_intrinsic_widths(
         indent.validate()?;
     }
     let stops = attrs.and_then(|attrs| attrs.tabs.as_deref()).unwrap_or(&[]);
+    let default_tab_twips = if request.authoritative_shaping {
+        tabs::default_interval_twips(attrs.and_then(|attrs| attrs.default_tab_stop_twips))
+    } else {
+        tabs::DEFAULT_TAB_INTERVAL_TWIPS
+    };
     input::validate_tabs(stops)?;
     let left = indent.and_then(|indent| indent.left).unwrap_or(0.0);
     let right = indent.and_then(|indent| indent.right).unwrap_or(0.0);
     let hanging = indent.and_then(|indent| indent.hanging).unwrap_or(0.0);
-    let marker = match attrs {
-        Some(attrs) if hanging == 0.0 => {
-            list_marker::list_marker_inline_width(store, request, attrs)?
-        }
-        _ => 0.0,
-    };
+    let marker = list_marker::measure_inline_list_marker(store, request, f32::INFINITY, false)?
+        .map_or(0.0, |marker| marker.advance);
     let visible_marker = attrs.is_some_and(|attrs| {
         !attrs.list_marker_hidden
             && attrs
@@ -175,6 +176,7 @@ pub fn measure_intrinsic_widths(
                     tabs::px_to_twips(left),
                     following_width(&prepared[index + 1..]),
                     f32::MAX,
+                    default_tab_twips,
                 )
                 .width;
                 widths.add(advance, advance > 0.0);

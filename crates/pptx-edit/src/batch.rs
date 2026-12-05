@@ -15,8 +15,8 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    normalized_background, shape_fill, stroked_outline, validate_adjustments, validate_background,
-    validate_rect,
+    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -920,6 +920,8 @@ fn patch_changes(
                     || differs(&style.font_size_pt, &patch.font_size_pt)
                     || differs(&style.color, &patch.color)
                     || differs(&style.font_family, &patch.font_family)
+                    || (patch.font_family.is_some()
+                        && crate::story::uses_east_asian_slot(&run.text))
                     || differs(&style.underline, &patch.underline)
                     || strike_changed
                     || differs(&style.spacing_pt, &patch.spacing_pt)
@@ -1253,7 +1255,8 @@ fn plan_rect(
             &requested,
         ));
     }
-    validate_rect(rect).map_err(|error| invalid(error, &requested))?;
+    validate_shape_rect(rect, is_connector_geometry(&shape.geometry))
+        .map_err(|error| invalid(error, &requested))?;
     let effect = (current != rect).then_some(Effect::Rect(rect));
     Ok(Planned::property(
         index,
@@ -1446,10 +1449,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
                 text,
                 style,
             }) => {
-                stage.delete_text(&context, story, *start, *end)?;
-                if !text.is_empty() {
-                    stage.insert_text(&context, story, *start, text, style)?;
-                }
+                stage.replace_text(&context, story, *start, *end, text, style)?;
             }
             Some(Effect::Delete { start, end }) => {
                 stage.delete_text(&context, story, *start, *end)?;
@@ -1629,7 +1629,10 @@ impl DeckSession {
                 );
             }
         };
-        if staged == plan.before {
+        if staged == plan.before
+            && crate::save::collect_east_asian_fonts(&stage.doc, &staged)?
+                == crate::save::collect_east_asian_fonts(&self.doc, &plan.before)?
+        {
             return Ok(Ok(None));
         }
         for planned in plan.steps.iter().filter(|planned| planned.effect.is_some()) {

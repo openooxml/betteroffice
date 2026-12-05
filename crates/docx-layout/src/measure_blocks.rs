@@ -8,7 +8,9 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
+use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
+use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
     ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
     grow_content_sized_columns, has_unknown_content_widths, legacy_preferred_width_px,
@@ -241,6 +243,13 @@ pub struct FontRequirement {
         skip_serializing_if = "FontCharacters::is_empty"
     )]
     pub characters: FontCharacters,
+    /// Text runs that draw with this family and style.
+    #[serde(skip_serializing_if = "is_zero_runs")]
+    pub runs: u32,
+}
+
+fn is_zero_runs(runs: &u32) -> bool {
+    *runs == 0
 }
 
 #[derive(Clone, Debug)]
@@ -378,6 +387,7 @@ pub struct FontRequirementCollector {
     used: HashSet<String>,
     preferred_cjk: Option<&'static str>,
     chart_families: HashSet<String>,
+    runs: HashMap<String, u32>,
 }
 
 /// Distinct families charts may add to a document's requirements. Past it a page
@@ -584,20 +594,24 @@ impl FontRequirementCollector {
     /// The requirements measurement can reach, keyed as
     /// [`collect_font_requirements`] keys them, and the family a compound or
     /// quoted name paints under, which only the rasterizer looks up.
-    pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+    pub fn finish(mut self) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
+        let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
         add_painted_aliases(&mut requirements);
         prefer_cjk_script(&mut requirements, preferred);
+        count_runs(&mut requirements, &runs);
         requirements
     }
 
-    fn finish_measured(self) -> BTreeMap<String, FontRequirement> {
+    fn finish_measured(mut self) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
+        let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
         prefer_cjk_script(&mut requirements, preferred);
+        count_runs(&mut requirements, &runs);
         requirements
     }
 
@@ -623,6 +637,7 @@ impl FontRequirementCollector {
             used,
             preferred_cjk: _,
             chart_families: _,
+            runs: _,
         } = self;
         for (key, requirement) in implicit {
             if let Some(named) = named.get_mut(&key) {
@@ -662,6 +677,16 @@ impl FontRequirementCollector {
     }
 
     /// A family and style measurement resolves a slot the text leaves unnamed to.
+    fn count_run(&mut self, family: &str, bold: bool, italic: bool) {
+        let key = format!(
+            "{}|{}|{}",
+            family.to_lowercase(),
+            u8::from(bold),
+            u8::from(italic)
+        );
+        *self.runs.entry(key).or_insert(0) += 1;
+    }
+
     fn reach(&mut self, family: &str, bold: bool, italic: bool, scripts: &[String]) {
         let key = add_font_requirement(family, bold, italic, scripts, &mut self.implicit);
         self.used.insert(key);
@@ -820,6 +845,12 @@ fn walk_shape_paragraphs(shape: &ShapeBlock, visit: &mut impl FnMut(&ParagraphBl
     }
 }
 
+fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashMap<String, u32>) {
+    for (key, requirement) in requirements {
+        requirement.runs = runs.get(key).copied().unwrap_or(0);
+    }
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -842,6 +873,7 @@ fn add_font_requirement(
             italic,
             scripts: Vec::new(),
             characters: FontCharacters::default(),
+            runs: 0,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -859,6 +891,8 @@ fn collect_paragraph_font_requirements(
     fallback_family: &str,
     collector: &mut FontRequirementCollector,
 ) {
+    use ooxml_text::math::MathItem;
+
     let default_family = paragraph
         .attrs
         .as_ref()
@@ -870,6 +904,22 @@ fn collect_paragraph_font_requirements(
             Run::Text(text) => (&text.fmt, Some(text)),
             Run::Tab(tab) => (&tab.fmt, None),
             Run::Field(field) => (&field.fmt, None),
+            Run::Image(image) => {
+                let Some(math) = &image.inline_math else {
+                    continue;
+                };
+                for item in &math.items {
+                    if let MathItem::Glyph {
+                        text, bold, italic, ..
+                    } = item
+                    {
+                        let scripts =
+                            ooxml_text::paragraph_scripts_with_han_fallback([text.as_str()], false);
+                        collector.name("Cambria Math", *bold, *italic, &scripts, true);
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         let include_regular = text.is_some();
@@ -890,9 +940,11 @@ fn collect_paragraph_font_requirements(
         let mut characters: [FontCharacters; 4] =
             std::array::from_fn(|_| FontCharacters::default());
         let mut slot_use = FontSlotUse::default();
+        let mut slot_seen = [false; 4];
         for (ch, slot) in
             ooxml_text::font_slot_characters(content, complex_script && text.is_some(), hint)
         {
+            slot_seen[slot] = true;
             if text.is_some() {
                 slot_use.east_asia |= slot == 2;
                 slot_use.complex_script |= slot == 3;
@@ -1005,6 +1057,28 @@ fn collect_paragraph_font_requirements(
                 (bold, italic)
             };
             collector.characters(family, bold, italic, characters);
+        }
+        if text.is_some() {
+            let mut drawn: Vec<(String, bool, bool)> = Vec::new();
+            for slot in (0..4).filter(|slot| slot_seen[*slot]) {
+                let selected = slots.and_then(|slots| match slot {
+                    0 => slots.ascii.as_deref(),
+                    1 => slots.h_ansi.as_deref(),
+                    2 => slots.east_asia.as_deref(),
+                    _ => slots.cs.as_deref(),
+                });
+                let family = selected.unwrap_or(text_unnamed);
+                let (bold, italic) = if slot == 3 {
+                    (cs_bold, cs_italic)
+                } else {
+                    (bold, italic)
+                };
+                let key = (family.to_lowercase(), bold, italic);
+                if !drawn.contains(&key) {
+                    collector.count_run(family, bold, italic);
+                    drawn.push(key);
+                }
+            }
         }
     }
     if let Some(attrs) = &paragraph.attrs
@@ -1183,15 +1257,13 @@ pub fn measure_blocks_without_table_compat_shift(
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Result<Vec<BlockExtent>, String> {
+    let measurement = TableCellMeasurement {
+        config,
+        suppress_contextual_spacing: false,
+    };
     blocks
         .iter_mut()
-        .map(|block| match block {
-            LayoutBlock::Table(table) => {
-                measure_table_with_compat_shift(table, content_width, config, false)
-                    .map(BlockExtent::Table)
-            }
-            _ => measure_block(block, content_width, config),
-        })
+        .map(|block| measurement.measure_block(block, content_width, false))
         .collect()
 }
 
@@ -1365,12 +1437,33 @@ pub fn floating_zone_kinds_with_width_policy(
     config: &MeasurementConfig,
     page_geometry: Option<&FloatPageGeometry>,
 ) -> Result<(bool, bool), String> {
+    floating_zone_kinds_with_column_frames(
+        blocks,
+        content_width,
+        widths,
+        width_policy,
+        &[],
+        config,
+        page_geometry,
+    )
+}
+
+#[doc(hidden)]
+pub fn floating_zone_kinds_with_column_frames(
+    blocks: &[LayoutBlock],
+    content_width: f64,
+    widths: &[f64],
+    width_policy: FloatWidthPolicy,
+    frames: &[TableMeasurementFrame],
+    config: &MeasurementConfig,
+    page_geometry: Option<&FloatPageGeometry>,
+) -> Result<(bool, bool), String> {
     let (zones, _) = extract_floating_zones_recorded(
         blocks,
         content_width,
         widths,
         width_policy,
-        &[] as &[bool],
+        frames,
         config,
         page_geometry,
         &BTreeMap::new(),
@@ -1729,7 +1822,7 @@ fn measure_float_flow_recorded(
 }
 
 /// Where the float flow stands between two blocks.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct FlowState {
     cumulative_y: f64,
     active_zones: Vec<FloatingZone>,
@@ -1749,15 +1842,35 @@ impl FlowState {
         section_break_marks: &[bool],
         column_bands: Option<&[ColumnWidthBand]>,
     ) -> Result<BlockExtent, String> {
+        self.enter(
+            resets_float_flow(block),
+            paragraph_zones.get(&index).map(Vec::as_slice),
+            zones_by_anchor.get(&index).map(Vec::as_slice),
+        );
+        self.measure_entered(
+            block,
+            widths.get(index).copied().unwrap_or(default_width),
+            config,
+            section_break_marks.get(index).copied().unwrap_or(false),
+            column_bands,
+        )
+    }
+
+    fn enter(
+        &mut self,
+        resets: bool,
+        paragraph_zones: Option<&[FloatingZone]>,
+        margin_zones: Option<&[FloatingZone]>,
+    ) {
         let Self {
             cumulative_y,
             active_zones,
         } = self;
-        if resets_float_flow(block) {
+        if resets {
             active_zones.clear();
             *cumulative_y = 0.0;
         }
-        if let Some(zones) = paragraph_zones.get(&index) {
+        if let Some(zones) = paragraph_zones {
             // A paragraph-anchored band hangs off its own anchor, which sits at
             // `cumulative_y` in the frame the earlier bands were measured in.
             if active_zones.len() + zones.len() <= MAX_ACTIVE_ZONES {
@@ -1768,19 +1881,35 @@ impl FlowState {
                 }));
             } else {
                 *cumulative_y = 0.0;
-                active_zones.clone_from(zones);
+                active_zones.clear();
+                active_zones.extend_from_slice(zones);
             }
         }
-        if let Some(zones) = zones_by_anchor.get(&index) {
+        if let Some(zones) = margin_zones {
             // Anchors the flow has not advanced past share one origin.
             if *cumulative_y == 0.0 && active_zones.len() + zones.len() <= MAX_ACTIVE_ZONES {
                 active_zones.extend(zones.iter().cloned());
             } else {
                 *cumulative_y = 0.0;
-                active_zones.clone_from(zones);
+                active_zones.clear();
+                active_zones.extend_from_slice(zones);
             }
         }
-        let mut width = widths.get(index).copied().unwrap_or(default_width);
+    }
+
+    fn measure_entered(
+        &mut self,
+        block: &mut LayoutBlock,
+        width: f64,
+        config: &MeasurementConfig,
+        section_break_mark: bool,
+        column_bands: Option<&[ColumnWidthBand]>,
+    ) -> Result<BlockExtent, String> {
+        let Self {
+            cumulative_y,
+            active_zones,
+        } = self;
+        let mut width = width;
         let column_bands = match column_bands {
             Some(bands)
                 if active_zones.len() + bands.iter().filter(|band| band.width < width).count()
@@ -1811,7 +1940,7 @@ impl FlowState {
         } else {
             active_zones.as_slice()
         };
-        let mut extent = if section_break_marks.get(index).copied().unwrap_or(false) {
+        let mut extent = if section_break_mark {
             BlockExtent::Paragraph(ParagraphExtent {
                 lines: Vec::new(),
                 total_height: 0.0,
@@ -1851,6 +1980,157 @@ impl FlowState {
         }
         Ok(extent)
     }
+
+    fn same_as(&self, other: &Self) -> bool {
+        self.cumulative_y.to_bits() == other.cumulative_y.to_bits()
+            && self.active_zones.len() == other.active_zones.len()
+            && self
+                .active_zones
+                .iter()
+                .zip(&other.active_zones)
+                .all(|(left, right)| left.same_as(right))
+    }
+}
+
+impl FloatingZone {
+    fn same_as(&self, other: &Self) -> bool {
+        self.left_margin.to_bits() == other.left_margin.to_bits()
+            && self.right_margin.to_bits() == other.right_margin.to_bits()
+            && self.top_y.to_bits() == other.top_y.to_bits()
+            && self.bottom_y.to_bits() == other.bottom_y.to_bits()
+            && self.full_width_block == other.full_width_block
+            && self.segments.len() == other.segments.len()
+            && self
+                .segments
+                .iter()
+                .zip(&other.segments)
+                .all(|(left, right)| {
+                    left.left_offset.to_bits() == right.left_offset.to_bits()
+                        && left.available_width.to_bits() == right.available_width.to_bits()
+                })
+    }
+}
+
+/// A block's replay record for [`FloatFlowReplay`].
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct FloatFlowStep {
+    starts: bool,
+    zones: Vec<FloatingZone>,
+    cumulative_y: f64,
+}
+
+impl FloatFlowStep {
+    /// Whether this block starts a float flow segment.
+    pub fn starts(&self) -> bool {
+        self.starts
+    }
+}
+
+/// The state of an earlier float flow, rebuilt one [`FloatFlowStep`] at a time.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct FloatFlowReplay {
+    state: FlowState,
+    started: bool,
+}
+
+impl FloatFlowReplay {
+    /// Moves past the block `step` was taken at.
+    pub fn advance(&mut self, step: &FloatFlowStep) {
+        self.state.enter(
+            step.starts,
+            (!step.zones.is_empty()).then_some(step.zones.as_slice()),
+            None,
+        );
+        self.state.cumulative_y = step.cumulative_y;
+        self.started = true;
+    }
+}
+
+/// Incremental measurement of a float flow segment.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct FloatSegmentFlow {
+    state: FlowState,
+    started: bool,
+}
+
+impl FloatSegmentFlow {
+    /// A flow at the segment's first block.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resumes measurement from the replayed float state.
+    pub fn resume(replay: &FloatFlowReplay) -> Self {
+        Self {
+            state: replay.state.clone(),
+            started: replay.started,
+        }
+    }
+
+    /// Measures the next block, returning `Ok(None)` for margin-relative zones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure(
+        &mut self,
+        block: &mut LayoutBlock,
+        width: f64,
+        default_width: f64,
+        width_policy: FloatWidthPolicy,
+        table_frame: impl Copy + Into<TableMeasurementFrame>,
+        config: &MeasurementConfig,
+        page_geometry: Option<&FloatPageGeometry>,
+        section_break_mark: bool,
+    ) -> Result<Option<(BlockExtent, FontChainDependencies, FloatFlowStep)>, String> {
+        let (extracted, zone_dependencies) = extract_floating_zones_recorded(
+            std::slice::from_ref(block),
+            default_width,
+            &[width],
+            width_policy,
+            &[table_frame],
+            config,
+            page_geometry,
+            &BTreeMap::new(),
+            true,
+        )?;
+        if extracted.iter().any(|zone| zone.margin_relative) {
+            return Ok(None);
+        }
+        let zones = extracted
+            .into_iter()
+            .map(|anchored| anchored.zone)
+            .collect::<Vec<_>>();
+        let resets = resets_float_flow(block);
+        let starts = resets || !self.started;
+        self.started = true;
+        let state = &mut self.state;
+        let (extent, mut reads) = FontChainDependencies::capture(|| {
+            state.enter(
+                resets,
+                (!zones.is_empty()).then_some(zones.as_slice()),
+                None,
+            );
+            state.measure_entered(block, width, config, section_break_mark, None)
+        });
+        let zone_reads = zone_dependencies
+            .into_iter()
+            .next()
+            .unwrap_or_else(FontChainDependencies::unknown);
+        reads.extend(&zone_reads);
+        zone_reads.record();
+        let step = FloatFlowStep {
+            starts,
+            zones,
+            cumulative_y: self.state.cumulative_y,
+        };
+        Ok(Some((extent?, reads, step)))
+    }
+
+    /// Whether the current and replayed float states match bit for bit.
+    pub fn matches(&self, replay: &FloatFlowReplay) -> bool {
+        self.state.same_as(&replay.state)
+    }
 }
 
 /// [`measure_blocks_with_floats`] a few blocks at a time. The floating zones
@@ -1865,6 +2145,7 @@ pub struct FloatFlow {
     measured: Vec<BlockExtent>,
     font_dependencies: Vec<FontChainDependencies>,
     zone_dependencies: Vec<FontChainDependencies>,
+    steps: Option<Vec<FloatFlowStep>>,
 }
 
 impl FloatFlow {
@@ -1934,7 +2215,18 @@ impl FloatFlow {
             measured: Vec::with_capacity(blocks.len()),
             font_dependencies: Vec::with_capacity(blocks.len()),
             zone_dependencies,
+            steps: None,
         })
+    }
+
+    /// Enables replay recording before measurement, except for margin-relative zones.
+    #[doc(hidden)]
+    pub fn record_steps(mut self) -> Self {
+        assert!(self.measured.is_empty(), "enable replay before measuring");
+        if self.zones_by_anchor.is_empty() {
+            self.steps = Some(Vec::with_capacity(self.measured.capacity()));
+        }
+        self
     }
 
     /// Blocks measured so far.
@@ -1951,6 +2243,18 @@ impl FloatFlow {
         &self.font_dependencies
     }
 
+    /// Replay records for measured blocks, if recording is enabled.
+    #[doc(hidden)]
+    pub fn steps(&self) -> Option<&[FloatFlowStep]> {
+        self.steps.as_deref()
+    }
+
+    /// Takes the replay records and stops recording.
+    #[doc(hidden)]
+    pub fn take_steps(&mut self) -> Option<Vec<FloatFlowStep>> {
+        self.steps.take()
+    }
+
     /// Measures the next blocks up to `end`, exclusive. `blocks` and `widths`
     /// are the ones the flow was created for.
     pub fn measure_until(
@@ -1961,6 +2265,7 @@ impl FloatFlow {
         end: usize,
     ) -> Result<(), String> {
         for index in self.measured.len()..end.min(blocks.len()) {
+            let starts = self.steps.is_some() && (index == 0 || resets_float_flow(&blocks[index]));
             let (extent, mut dependencies) = FontChainDependencies::capture(|| {
                 self.state.measure(
                     index,
@@ -1978,6 +2283,17 @@ impl FloatFlow {
             dependencies.record();
             self.measured.push(extent?);
             self.font_dependencies.push(dependencies);
+            if let Some(steps) = self.steps.as_mut() {
+                steps.push(FloatFlowStep {
+                    starts,
+                    zones: self
+                        .paragraph_zones
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_default(),
+                    cumulative_y: self.state.cumulative_y,
+                });
+            }
         }
         Ok(())
     }
@@ -2207,6 +2523,25 @@ fn extent_weight(extent: &ParagraphExtent) -> usize {
                         .as_ref()
                         .map_or(0, |v| v.capacity() * size_of::<TypesetBidiSlice>())
                     + row.glyph_runs.as_ref().map_or(0, String::capacity)
+                    + row
+                        .inline_list_marker
+                        .as_ref()
+                        .and_then(|marker| marker.shape.as_deref())
+                        .map_or(0, |shape| {
+                            std::mem::size_of_val(shape)
+                                + shape.family.capacity()
+                                + shape.runs.capacity()
+                                    * size_of::<ooxml_text::measure::InlineListMarkerRun>()
+                                + shape
+                                    .runs
+                                    .iter()
+                                    .map(|run| {
+                                        run.text.capacity()
+                                            + run.glyphs.capacity()
+                                                * size_of::<ooxml_text::ShapedGlyph>()
+                                    })
+                                    .sum::<usize>()
+                        })
             })
             .sum::<usize>()
 }
@@ -2573,6 +2908,48 @@ fn synthetic_text_width(
         * horizontal_scale
 }
 
+fn synthetic_inline_marker(
+    paragraph: &ParagraphBlock,
+    default_font_size: f64,
+    content_width: f64,
+) -> Option<ooxml_text::measure::InlineListMarker<f64>> {
+    let attrs = paragraph.attrs.as_ref()?;
+    let marker = attrs
+        .list_marker
+        .as_deref()
+        .filter(|marker| !marker.is_empty())?;
+    let hanging = attrs.indent.as_ref().and_then(|indent| indent.hanging);
+    if attrs.list_marker_hidden == Some(true) || hanging.unwrap_or(0.0) != 0.0 {
+        return None;
+    }
+    let first_text = paragraph.runs.iter().find_map(|run| match run {
+        Run::Text(text) => Some(&text.fmt),
+        _ => None,
+    });
+    let size_pt = valid_font_size(
+        attrs
+            .list_marker_font_size
+            .or_else(|| first_text.and_then(|fmt| fmt.font_size)),
+        default_font_size,
+    );
+    let size_px = (size_pt * 96.0 / 72.0) as f32;
+    let space = size_px * SYNTHETIC_ADVANCE_EM as f32;
+    let attrs = crate::typed_measure::attrs_in(attrs)?;
+    let marker = ooxml_text::measure::inline_list_marker(
+        &attrs,
+        marker.chars().count() as f32 * space,
+        space,
+        size_px,
+        content_width as f32,
+    )
+    .ok()?;
+    Some(ooxml_text::measure::InlineListMarker {
+        width: f64::from(marker.width),
+        advance: f64::from(marker.advance),
+        shape: None,
+    })
+}
+
 pub(crate) fn synthetic_inline_image_width(image: &crate::types::ImageRun) -> f64 {
     let floating = matches!(
         image.wrap_type.as_deref(),
@@ -2789,6 +3166,8 @@ fn synthetic_paragraph_extent(paragraph: &ParagraphBlock, content_width: f64) ->
         font_px,
         rule.as_ref(),
     ));
+    lines[0].inline_list_marker =
+        synthetic_inline_marker(paragraph, default_font_size, content_width);
 
     ParagraphExtent {
         total_height: spacing.and_then(|value| value.before).unwrap_or(0.0)
@@ -2831,14 +3210,20 @@ fn wrapped_synthetic_paragraph_extent(
     let left = indent.and_then(|indent| indent.left).unwrap_or(0.0);
     let hanging = indent.and_then(|indent| indent.hanging).unwrap_or(0.0);
     let first_line = indent.and_then(|indent| indent.first_line).unwrap_or(0.0);
+    let inline_marker = synthetic_inline_marker(paragraph, default_font_size, content_width);
     let marker_inset = |is_first_line| {
+        let (inset_left, inset_first) = if inline_marker.is_some() {
+            (left, first_line)
+        } else {
+            (left.max(0.0), first_line.max(0.0))
+        };
         let (padding, shift) = crate::display_list::line_text_insets(
-            left.max(0.0),
+            inset_left,
             hanging.max(0.0),
-            first_line.max(0.0),
+            inset_first,
             is_first_line,
             true,
-            0.0,
+            inline_marker.as_ref().map_or(0.0, |marker| marker.advance),
         );
         padding + shift - left
     };
@@ -2928,7 +3313,8 @@ fn wrapped_synthetic_paragraph_extent(
         _ => 1,
     });
     rows.finish(tail_run, tail_char);
-    let lines = rows.lines;
+    let mut lines = rows.lines;
+    lines[0].inline_list_marker = inline_marker;
 
     ParagraphExtent {
         total_height: spacing.and_then(|value| value.before).unwrap_or(0.0)
@@ -3579,36 +3965,26 @@ fn emu_to_pixels(value: f64) -> f64 {
     value / 9_525.0
 }
 
-/// One inset of the shape's text body in px, as the display list reads it, so
-/// the wrap width measured here is the width the text is later emitted into.
-fn text_body_inset(shape: &ShapeBlock, side: &str) -> f64 {
-    shape
-        .text_body_properties
-        .as_ref()
-        .and_then(|properties| properties.get("margins"))
-        .and_then(|margins| margins.get(side))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-}
-
 fn measure_shape(
     shape: &mut ShapeBlock,
     config: &MeasurementConfig,
 ) -> Result<ShapeExtent, String> {
-    let vertical = shape
-        .text_body_properties
+    let properties = shape.text_body_properties.as_ref();
+    let stroke = shape
+        .stroke
         .as_ref()
+        .and_then(|stroke| ShapeStrokeIn::deserialize(stroke).ok());
+    let [left, right, top, bottom] = shape_text_insets(properties, stroke.as_ref());
+    let vertical = properties
         .and_then(|properties| properties.get("vertical"))
         .and_then(Value::as_str);
     let inner_width = if matches!(vertical, Some("vertical" | "vertical270")) {
-        shape.height - text_body_inset(shape, "top") - text_body_inset(shape, "bottom")
+        shape.height - top - bottom
     } else {
-        shape.width - text_body_inset(shape, "left") - text_body_inset(shape, "right")
+        shape.width - left - right
     }
     .max(1.0);
-    let inner_width = if shape
-        .text_body_properties
-        .as_ref()
+    let inner_width = if properties
         .and_then(|properties| properties.get("wrap"))
         .and_then(Value::as_str)
         == Some("none")
@@ -3645,8 +4021,9 @@ fn measure_shape(
 fn measure_cell_blocks_with_table_floats(
     blocks: &mut [LayoutBlock],
     content_width: f64,
-    config: &MeasurementConfig,
+    measurement: TableCellMeasurement<'_>,
 ) -> Result<Vec<BlockExtent>, String> {
+    let config = measurement.config;
     let mut measured = Vec::with_capacity(blocks.len());
     let mut zones = Vec::new();
     let mut y = 0.0_f64;
@@ -3677,7 +4054,7 @@ fn measure_cell_blocks_with_table_floats(
                     y,
                 )?)
             }
-            _ => measure_block(block, content_width, config)?,
+            _ => measurement.measure_block(block, content_width, true)?,
         };
         if let (LayoutBlock::Table(table), BlockExtent::Table(measure)) = (&*block, &extent)
             && let Some(floating) = table.floating.as_ref()
@@ -3716,9 +4093,28 @@ fn paragraph_content_width(
         .attrs
         .as_ref()
         .and_then(|attrs| attrs.indent.as_ref());
+    let extent = measure_paragraph(paragraph, budget, config)?;
+    if let Some(marker) = extent
+        .lines
+        .first()
+        .and_then(|line| line.inline_list_marker.as_ref())
+    {
+        let edge = |value: Option<f64>| value.unwrap_or(0.0);
+        let first_line = indent.map_or(0.0, |indent| edge(indent.first_line));
+        let sides = indent.map_or(0.0, |indent| edge(indent.left) + edge(indent.right));
+        let first_line_advance = first_line + marker.advance;
+        return Ok(extent
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                sides + line.width + if index == 0 { first_line_advance } else { 0.0 }
+            })
+            .fold(0.0_f64, f64::max));
+    }
+
     let edge = |value: Option<f64>| value.unwrap_or(0.0).max(0.0);
     let first_line = indent.map_or(0.0, |indent| edge(indent.first_line));
-    let extent = measure_paragraph(paragraph, budget, config)?;
     let widest = extent
         .lines
         .iter()
@@ -3959,8 +4355,9 @@ fn measure_table_cells(
     content_width: f64,
     target_width: f64,
     unknown: bool,
-    config: &MeasurementConfig,
+    measurement: TableCellMeasurement<'_>,
 ) -> Result<Vec<TableRowExtent>, String> {
+    let config = measurement.config;
     let mut rows = Vec::with_capacity(table.rows.len());
 
     for (row_index, row) in table.rows.iter_mut().enumerate() {
@@ -4016,19 +4413,8 @@ fn measure_table_cells(
             } else {
                 cell_width - left - right
             };
-            let has_table_floats = cell.blocks.iter().any(|block| {
-                matches!(block, LayoutBlock::Table(table)
-                    if nested_table_float_offset(table.floating.as_ref()).is_some())
-            });
-            let mut measures = if has_table_floats {
-                measure_cell_blocks_with_table_floats(
-                    &mut cell.blocks,
-                    measure_width.max(1.0),
-                    config,
-                )?
-            } else {
-                measure_blocks(&mut cell.blocks, measure_width.max(1.0), config)?
-            };
+            let mut measures =
+                measurement.measure_cell(&mut cell.blocks, measure_width.max(1.0))?;
             if rotated
                 && (config.font_chains.values().all(Vec::is_empty)
                     || config
@@ -4291,20 +4677,81 @@ fn column_content_minimums(
     minimums
 }
 
+#[derive(Clone, Copy)]
+struct TableCellMeasurement<'a> {
+    config: &'a MeasurementConfig,
+    suppress_contextual_spacing: bool,
+}
+
+impl TableCellMeasurement<'_> {
+    fn measure_block(
+        self,
+        block: &mut LayoutBlock,
+        width: f64,
+        apply_compat_shift: bool,
+    ) -> Result<BlockExtent, String> {
+        match block {
+            LayoutBlock::Table(table) => {
+                measure_table_with_compat_shift(table, width, self, apply_compat_shift)
+                    .map(BlockExtent::Table)
+            }
+            _ => measure_block(block, width, self.config),
+        }
+    }
+
+    fn for_cell(self, blocks: &[LayoutBlock]) -> Self {
+        Self {
+            suppress_contextual_spacing: self.suppress_contextual_spacing
+                && !blocks.iter().any(
+                    |block| matches!(block, LayoutBlock::Table(table) if table.floating.is_some()),
+                ),
+            ..self
+        }
+    }
+
+    fn measure_cell(
+        self,
+        blocks: &mut [LayoutBlock],
+        width: f64,
+    ) -> Result<Vec<BlockExtent>, String> {
+        let measurement = self.for_cell(blocks);
+        if cell_wraps_nested_table(blocks) {
+            measure_cell_blocks_with_table_floats(blocks, width, measurement)
+        } else {
+            blocks
+                .iter_mut()
+                .map(|block| measurement.measure_block(block, width, true))
+                .collect()
+        }
+    }
+}
+
+fn cell_wraps_nested_table(blocks: &[LayoutBlock]) -> bool {
+    blocks.iter().any(|block| {
+        matches!(block, LayoutBlock::Table(table)
+            if nested_table_float_offset(table.floating.as_ref()).is_some())
+    })
+}
+
 fn measure_table(
     table: &mut TableBlock,
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Result<TableExtent, String> {
-    measure_table_with_compat_shift(table, content_width, config, true)
+    let measurement = TableCellMeasurement {
+        config,
+        suppress_contextual_spacing: true,
+    };
+    measure_table_with_compat_shift(table, content_width, measurement, true)
 }
 
 fn measure_table_with_compat_shift(
     table: &mut TableBlock,
     content_width: f64,
-    config: &MeasurementConfig,
+    measurement: TableCellMeasurement<'_>,
     apply_compat_shift: bool,
 ) -> Result<TableExtent, String> {
+    let config = measurement.config;
     for row in &mut table.rows {
         for cell in &mut row.cells {
             crate::paragraph_spacing::apply_list_auto_spacing_blocks(&mut cell.blocks);
@@ -4366,7 +4813,7 @@ fn measure_table_with_compat_shift(
         content_width,
         target_width,
         unknown,
-        config,
+        measurement,
     )?;
     if !content_fitted && fits_columns_to_words(table) && table_breaks_inside_a_word(table, &rows) {
         let before = column_widths.clone();
@@ -4381,7 +4828,7 @@ fn measure_table_with_compat_shift(
                 content_width,
                 target_width,
                 unknown,
-                config,
+                measurement,
             )?;
             if spanning_cell_newly_breaks_a_word(
                 table,
@@ -4404,14 +4851,29 @@ fn measure_table_with_compat_shift(
         let mut max_border_height = 0.0_f64;
         for (cell_index, measured_cell) in measured_row.cells.iter_mut().enumerate() {
             let source_cell = &source_row.cells[cell_index];
-            let has_table_floats = source_cell.blocks.iter().any(|block| {
-                matches!(block, LayoutBlock::Table(table)
-                    if nested_table_float_offset(table.floating.as_ref()).is_some())
-            });
+            let has_table_floats = cell_wraps_nested_table(&source_cell.blocks);
+            let blocks = source_cell.blocks.iter().zip(&measured_cell.blocks);
+            let suppress_contextual_spacing = measurement
+                .for_cell(&source_cell.blocks)
+                .suppress_contextual_spacing
+                && blocks.clone().all(|(block, measure)| {
+                    let (LayoutBlock::Paragraph(paragraph), BlockExtent::Paragraph(extent)) =
+                        (block, measure)
+                    else {
+                        return true;
+                    };
+                    cell_paragraph_covers_placement(
+                        paragraph,
+                        extent,
+                        table_cell_block_height(block, measure),
+                    )
+                });
             let mut content_height = 0.0_f64;
             let mut previous_after = 0.0_f64;
+            let mut previous_paragraph = None;
             let mut float_bottom = 0.0_f64;
-            for (block, measure) in source_cell.blocks.iter().zip(&measured_cell.blocks) {
+            for (block, measure) in blocks {
+                let preceding = previous_paragraph.take();
                 if let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, measure)
                     && let Some(offset) = nested_table_float_offset(table.floating.as_ref())
                 {
@@ -4442,7 +4904,24 @@ fn measure_table_with_compat_shift(
                 };
                 let before = spacing.and_then(|value| value.before).unwrap_or(0.0);
                 let after = spacing.and_then(|value| value.after).unwrap_or(0.0);
-                content_height += previous_after.max(before) + visual - before - after;
+                let mut gap_before = before;
+                if suppress_contextual_spacing
+                    && let (LayoutBlock::Paragraph(current), BlockExtent::Paragraph(_)) =
+                        (block, measure)
+                {
+                    if let Some(previous) = preceding {
+                        let (suppress_after, suppress_before) =
+                            contextual_spacing_suppression(previous, current);
+                        if suppress_after {
+                            previous_after = 0.0;
+                        }
+                        if suppress_before {
+                            gap_before = 0.0;
+                        }
+                    }
+                    previous_paragraph = Some(current);
+                }
+                content_height += previous_after.max(gap_before) + visual - before - after;
                 previous_after = after;
             }
             if is_rotated(source_cell) {
@@ -4525,16 +5004,8 @@ fn measure_table_with_compat_shift(
                 .as_ref()
                 .map_or(0.0, |padding| padding.top + padding.bottom);
             let length = (spanned - padding).max(1.0);
-            let has_table_floats = cell.blocks.iter().any(|block| {
-                matches!(block, LayoutBlock::Table(table)
-                    if nested_table_float_offset(table.floating.as_ref()).is_some())
-            });
             let measured = &mut rows[row_index].cells[cell_index];
-            measured.blocks = if has_table_floats {
-                measure_cell_blocks_with_table_floats(&mut cell.blocks, length, config)?
-            } else {
-                measure_blocks(&mut cell.blocks, length, config)?
-            };
+            measured.blocks = measurement.measure_cell(&mut cell.blocks, length)?;
             measured.height = longest_line_width(&measured.blocks) + padding;
             let deficit = measured.height + cell_border_height(cell) - spanned;
             let mut target = last;
@@ -4611,28 +5082,51 @@ fn is_rotated(cell: &crate::types::TableCell) -> bool {
     matches!(cell.text_direction.as_deref(), Some("btLr" | "tbRl"))
 }
 
+fn cell_paragraph_covers_placement(
+    paragraph: &ParagraphBlock,
+    extent: &ParagraphExtent,
+    measured_height: f64,
+) -> bool {
+    let attrs = paragraph.attrs.as_ref();
+    if extent.total_height == 0.0
+        && attrs.is_some_and(|attrs| attrs.suppress_empty_paragraph_height == Some(true))
+    {
+        return false;
+    }
+    let spacing = attrs.and_then(|attrs| attrs.spacing.as_ref());
+    let spacing_height = spacing.and_then(|value| value.before).unwrap_or(0.0)
+        + spacing.and_then(|value| value.after).unwrap_or(0.0);
+    let placed_height: f64 = extent
+        .lines
+        .iter()
+        .map(|line| line.line_height + line.float_skip_before.unwrap_or(0.0))
+        .sum();
+    measured_height + 1e-4 >= spacing_height + placed_height
+}
+
 fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
     let (LayoutBlock::Paragraph(paragraph), BlockExtent::Paragraph(extent)) = (block, measure)
     else {
         return extent_height(measure);
     };
-    if paragraph
-        .attrs
-        .as_ref()
-        .is_some_and(|attrs| attrs.leading_inline_box.is_some())
-    {
+    let attrs = paragraph.attrs.as_ref();
+    if attrs.is_some_and(|attrs| attrs.leading_inline_box.is_some()) {
         return extent.total_height;
     }
+    let [line] = extent.lines.as_slice() else {
+        return extent.total_height;
+    };
     let non_empty: Vec<_> = paragraph
         .runs
         .iter()
         .filter(|run| !matches!(run, Run::Text(text) if text.text.is_empty()))
         .collect();
-    let image_only = extent.lines.len() == 1
-        && !non_empty.is_empty()
-        && non_empty
-            .iter()
-            .all(|run| matches!(run, Run::Image(_) | Run::Reserved(_)));
+    let image_only = !non_empty.is_empty()
+        && non_empty.iter().all(|run| match run {
+            Run::Image(image) => image.inline_math.is_none(),
+            Run::Reserved(_) => true,
+            _ => false,
+        });
     if !image_only {
         return extent.total_height;
     }
@@ -4646,22 +5140,23 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
             _ => None,
         })
         .fold(0.0_f64, f64::max);
-    let spacing = paragraph
-        .attrs
-        .as_ref()
-        .and_then(|attrs| attrs.spacing.as_ref());
-    // A multiple rule adds its room below an image alone on its line.
-    let added = match synthetic_line_rule(spacing) {
-        Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240 => {
-            extent.lines.first().map_or(0.0, |line| {
-                (line.line_height - line.ascent - line.descent).max(0.0)
-            })
-        }
-        _ => 0.0,
+    let spacing = attrs.and_then(|attrs| attrs.spacing.as_ref());
+    let rule = synthetic_line_rule(spacing);
+    let grid_active = attrs.is_some_and(|attrs| {
+        attrs.snap_to_grid != Some(false)
+            && attrs
+                .doc_grid_pitch_px
+                .is_some_and(|pitch| pitch > 0.0 && pitch <= 100_000.0)
+    }) && matches!(rule, None | Some(LineSpacingRule::Auto { .. }));
+    let content_height = if grid_active && line.synthetic_fallback != Some(true) {
+        line.line_height.max(image_height) + line.float_skip_before.unwrap_or(0.0)
+    } else if matches!(rule, Some(LineSpacingRule::Auto { line_240ths }) if line_240ths > 240) {
+        image_height + (line.line_height - line.ascent - line.descent).max(0.0)
+    } else {
+        image_height
     };
     spacing.and_then(|value| value.before).unwrap_or(0.0)
-        + image_height
-        + added
+        + content_height
         + spacing.and_then(|value| value.after).unwrap_or(0.0)
 }
 
@@ -5505,6 +6000,196 @@ mod tests {
     }
 
     #[test]
+    fn float_flow_does_not_record_replay_steps_by_default() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+            "kind": "paragraph", "id": "p", "runs": [{"kind": "text", "text": "Plain text"}]
+        }]))
+        .unwrap();
+        let widths = [400.0];
+        let mut flow = FloatFlow::new(&blocks, &widths, &config, None).unwrap();
+        flow.measure_until(&mut blocks, &widths, &config, 1)
+            .unwrap();
+        assert_eq!(flow.measured(), 1);
+        assert!(flow.steps().is_none());
+    }
+
+    #[test]
+    fn float_segment_flow_resumed_from_empty_replay_starts_a_segment() {
+        let mut block = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "mark", "runs": []
+        }))
+        .unwrap();
+        let config = MeasurementConfig::default();
+        let mut measure = |replay: &FloatFlowReplay| {
+            let (_, _, step) = FloatSegmentFlow::resume(replay)
+                .measure(
+                    &mut block,
+                    400.0,
+                    400.0,
+                    FloatWidthPolicy::FirstBlock,
+                    false,
+                    &config,
+                    None,
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+            step
+        };
+        let mut replay = FloatFlowReplay::default();
+        let first = measure(&replay);
+        assert!(first.starts());
+        replay.advance(&first);
+        assert!(!measure(&replay).starts());
+    }
+
+    #[test]
+    fn margin_relative_float_disables_replay_and_leaves_segment_unchanged() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+            "kind": "paragraph", "id": "p",
+            "runs": [{"kind": "image", "src": "image", "width": 120, "height": 60,
+                      "wrapType": "square",
+                      "position": {"horizontal": {"relativeTo": "column", "align": "left"},
+                                   "vertical": {"relativeTo": "margin", "posOffset": 0}}}]
+        }]))
+        .unwrap();
+        let width = 400.0;
+        let mut flow = FloatFlow::new(&blocks, &[width], &config, None)
+            .unwrap()
+            .record_steps();
+        let mut segment = FloatSegmentFlow::new();
+        let original = blocks[0].clone();
+        assert!(
+            segment
+                .measure(
+                    &mut blocks[0],
+                    width,
+                    width,
+                    FloatWidthPolicy::FirstBlock,
+                    false,
+                    &config,
+                    None,
+                    false,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(blocks[0], original);
+        assert!(segment.matches(&FloatFlowReplay::default()));
+        assert!(!segment.started);
+        flow.measure_until(&mut blocks, &[width], &config, 1)
+            .unwrap();
+        assert_eq!(flow.measured(), 1);
+        assert!(flow.steps().is_none());
+    }
+
+    #[test]
+    fn a_float_segment_flow_resumed_from_earlier_steps_measures_as_the_whole_segment() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = cache_measurement_config();
+        // A wrapped image in every paragraph: the 201st zone re-seats the flow.
+        let blocks: Vec<LayoutBlock> = (0..260)
+            .map(|index| {
+                serde_json::from_value(json!({
+                    "kind": "paragraph", "id": format!("p{index}"),
+                    "runs": [
+                        {"kind": "text", "text": format!("Paragraph {index} wraps beside its image.")},
+                        {"kind": "image", "src": "image", "width": 120,
+                         "height": if index % 7 == 0 { 60 } else { 8 },
+                         "wrapType": "square", "distLeft": 12, "distRight": 12,
+                         "position": {"horizontal": {"relativeTo": "column", "align": "left"},
+                                      "vertical": {"relativeTo": "paragraph", "posOffset": 0}}}
+                    ]
+                }))
+                .unwrap()
+            })
+            .collect();
+        let widths = vec![400.0; blocks.len()];
+        let marks = section_break_marks(&blocks);
+        let policy = FloatWidthPolicy::for_document(blocks.iter());
+        let extent_json = |extent: &BlockExtent| serde_json::to_string(extent).unwrap();
+        let mut whole = blocks.clone();
+        let mut flow =
+            FloatFlow::with_width_policy(&whole, &widths, policy, &[] as &[bool], &config, None)
+                .unwrap()
+                .record_steps();
+        flow.measure_until(&mut whole, &widths, &config, blocks.len())
+            .unwrap();
+        let steps = flow.take_steps().unwrap();
+        let extents = flow.into_extents();
+        let (segment, _) = measure_float_segment_with_width_policy(
+            &mut blocks.clone(),
+            &widths,
+            400.0,
+            policy,
+            &[] as &[bool],
+            &config,
+            None,
+            &marks,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            segment.iter().map(extent_json).collect::<Vec<_>>(),
+            extents.iter().map(extent_json).collect::<Vec<_>>()
+        );
+        for start in [0, 1, 150, 199, 200, 201, 259] {
+            let mut replay = FloatFlowReplay::default();
+            for step in &steps[..start] {
+                replay.advance(step);
+            }
+            if start > 200 {
+                assert_eq!(replay.state.active_zones.len(), start - 200);
+            }
+            let mut resumed = FloatSegmentFlow::resume(&replay);
+            for (index, expected) in extents.iter().enumerate().skip(start) {
+                let mut block = blocks[index].clone();
+                let (extent, _, step) = resumed
+                    .measure(
+                        &mut block,
+                        widths[index],
+                        400.0,
+                        policy,
+                        false,
+                        &config,
+                        None,
+                        marks[index],
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    extent_json(&extent),
+                    extent_json(expected),
+                    "{start} {index}"
+                );
+                assert_eq!(step.starts, steps[index].starts);
+                assert_eq!(
+                    step.cumulative_y.to_bits(),
+                    steps[index].cumulative_y.to_bits()
+                );
+                replay.advance(&steps[index]);
+                assert!(resumed.matches(&replay), "{start} {index}");
+            }
+        }
+        // A flow a block taller stands elsewhere.
+        let mut replay = FloatFlowReplay::default();
+        replay.advance(&steps[0]);
+        let mut taller = steps[1].clone();
+        taller.cumulative_y += 1.0;
+        let mut moved = replay.clone();
+        moved.advance(&taller);
+        replay.advance(&steps[1]);
+        assert!(!FloatSegmentFlow::resume(&moved).matches(&replay));
+    }
+
+    #[test]
     fn wrapped_sections_extract_image_zones_at_the_current_section_width() {
         let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
             {"kind": "paragraph", "id": "cover", "runs": []},
@@ -5744,8 +6429,11 @@ mod tests {
                 {"kind": "paragraph", "id": "text", "runs": [{"kind": "text", "text": "short line"}]}
             ]))
             .unwrap();
-            let measures =
-                measure_cell_blocks_with_table_floats(&mut blocks, 600.0, &config).unwrap();
+            let measurement = TableCellMeasurement {
+                config: &config,
+                suppress_contextual_spacing: false,
+            };
+            let measures = measurement.measure_cell(&mut blocks, 600.0).unwrap();
             let BlockExtent::Paragraph(paragraph) = &measures[1] else {
                 panic!()
             };
@@ -7452,6 +8140,410 @@ mod tests {
         }
     }
 
+    const CELL_PARAGRAPH_SPACE: f64 = 2.4 * 4.0 / 3.0;
+
+    fn cell_spacing_table(
+        styles: &[&str],
+        contextual_spacing: bool,
+        allow_space_of_same_style_in_table: bool,
+        before: f64,
+        after: f64,
+    ) -> TableBlock {
+        let blocks: Vec<_> = styles
+            .iter()
+            .enumerate()
+            .map(|(index, &style)| {
+                json!({
+                    "kind": "paragraph", "id": index,
+                    "runs": [{"kind": "text", "text": "Cell text"}],
+                    "attrs": {
+                        "styleId": (index != 0).then_some(style),
+                        "effectiveStyleId": style,
+                        "contextualSpacing": contextual_spacing && !allow_space_of_same_style_in_table,
+                        "spacing": {"before": before, "after": after}
+                    }
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "id": "table", "columnWidths": [200],
+            "rows": [{"id": "row", "cells": [{
+                "id": "cell", "padding": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+                "blocks": blocks
+            }]}]
+        }))
+        .unwrap()
+    }
+
+    fn assert_cell_row_spacing(row: &TableRowExtent, spacing: f64) {
+        let cell = &row.cells[0];
+        let line_height: f64 = cell
+            .blocks
+            .iter()
+            .map(|block| {
+                let BlockExtent::Paragraph(paragraph) = block else {
+                    panic!("expected a cell paragraph");
+                };
+                assert_eq!(paragraph.lines.len(), 1);
+                paragraph.lines[0].line_height
+            })
+            .sum();
+        let expected = line_height + spacing;
+        assert!(
+            (cell.height - expected).abs() < 1e-4,
+            "{} != {expected}",
+            cell.height
+        );
+        assert_eq!(row.height, cell.height);
+    }
+
+    fn measure_contextual_cell(
+        styles: &[&str],
+        allow_space_of_same_style_in_table: bool,
+    ) -> TableExtent {
+        let mut table = cell_spacing_table(
+            styles,
+            true,
+            allow_space_of_same_style_in_table,
+            CELL_PARAGRAPH_SPACE,
+            CELL_PARAGRAPH_SPACE,
+        );
+        measure_table(&mut table, 200.0, &MeasurementConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn same_effective_style_collapses_cell_paragraph_gaps() {
+        let measured = measure_contextual_cell(&["Normal"; 3], false);
+        assert_cell_row_spacing(&measured.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+    }
+
+    #[test]
+    fn allow_space_of_same_style_in_table_keeps_cell_paragraph_gaps() {
+        let styles = ["Normal"; 3];
+        let enabled = measure_contextual_cell(&styles, true);
+        assert_cell_row_spacing(&enabled.rows[0], 4.0 * CELL_PARAGRAPH_SPACE);
+        let default = measure_contextual_cell(&styles, false);
+        let added = enabled.rows[0].height - default.rows[0].height;
+        assert!((added - 2.0 * CELL_PARAGRAPH_SPACE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixed_styles_keep_cell_paragraph_gaps() {
+        let mixed = measure_contextual_cell(&["Normal", "Other", "Normal"], false);
+        assert_cell_row_spacing(&mixed.rows[0], 4.0 * CELL_PARAGRAPH_SPACE);
+        let same = measure_contextual_cell(&["Normal"; 3], false);
+        let added = mixed.rows[0].height - same.rows[0].height;
+        assert!((added - 2.0 * CELL_PARAGRAPH_SPACE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn single_cell_paragraph_keeps_spacing_at_both_edges() {
+        let single = measure_contextual_cell(&["Normal"], false);
+        assert_cell_row_spacing(&single.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+        let pair = measure_contextual_cell(&["Normal"; 2], false);
+        let BlockExtent::Paragraph(added) = &pair.rows[0].cells[0].blocks[1] else {
+            panic!("expected a cell paragraph");
+        };
+        let added_height = pair.rows[0].height - single.rows[0].height;
+        assert!((added_height - added.lines[0].line_height).abs() < 1e-4);
+    }
+
+    fn exact_line_cell(styles: &[&str], before: f64, after: f64) -> TableBlock {
+        let mut table = cell_spacing_table(styles, true, false, before, after);
+        for block in &mut table.rows[0].cells[0].blocks {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a cell paragraph");
+            };
+            let spacing = paragraph.attrs.as_mut().unwrap().spacing.as_mut().unwrap();
+            spacing.line = Some(16.0);
+            spacing.line_rule = Some("exact".to_owned());
+        }
+        table
+    }
+
+    #[test]
+    fn zero_height_cell_paragraph_keeps_adjacent_gaps_in_measurement() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut table = exact_line_cell(&["Normal"; 3], 12.0, 12.0);
+        let LayoutBlock::Paragraph(empty) = &mut table.rows[0].cells[0].blocks[1] else {
+            panic!("expected a cell paragraph");
+        };
+        empty.runs.clear();
+        empty
+            .attrs
+            .as_mut()
+            .unwrap()
+            .suppress_empty_paragraph_height = Some(true);
+
+        let measure = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
+        let row = &measure.rows[0];
+        let BlockExtent::Paragraph(empty) = &row.cells[0].blocks[1] else {
+            panic!("expected a cell paragraph extent");
+        };
+        assert_eq!(empty.total_height, 0.0);
+        assert_cell_row_spacing(row, 24.0);
+    }
+
+    #[test]
+    fn short_image_measurement_keeps_adjacent_gaps_in_measurement() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut table = exact_line_cell(&["Normal"; 3], 16.0, 16.0);
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let LayoutBlock::Paragraph(picture) = &mut blocks[1] else {
+            panic!("expected a cell paragraph");
+        };
+        picture.runs = serde_json::from_value(json!([
+            {"kind": "image", "src": "", "width": 1, "height": 1}
+        ]))
+        .unwrap();
+
+        let measure = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let row = &measure.rows[0];
+        let cell = &row.cells[0];
+        let BlockExtent::Paragraph(picture) = &cell.blocks[1] else {
+            panic!("expected a cell paragraph extent");
+        };
+        assert_eq!(picture.lines[0].line_height, 16.0);
+        crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+        let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(&cell.blocks), 0.0);
+        assert_eq!(placed.content_height, 80.0);
+        assert_eq!(row.height, 97.0);
+    }
+
+    fn assert_cell_keeps_all_paragraph_gaps(
+        paragraphs: &[(serde_json::Value, f64, f64)],
+        measured_height: f64,
+        placed_height: f64,
+    ) {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut table = exact_line_cell(&vec!["Normal"; paragraphs.len()], 0.0, 0.0);
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        for (block, (runs, before, after)) in blocks.iter_mut().zip(paragraphs) {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a cell paragraph");
+            };
+            paragraph.runs = serde_json::from_value(runs.clone()).unwrap();
+            let attrs = paragraph.attrs.as_mut().unwrap();
+            attrs.suppress_empty_paragraph_height = paragraph.runs.is_empty().then_some(true);
+            let spacing = attrs.spacing.as_mut().unwrap();
+            spacing.before = Some(*before);
+            spacing.after = Some(*after);
+        }
+
+        let measured = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
+        let cell = &measured.rows[0].cells[0];
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+        let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(&cell.blocks), 0.0);
+        assert_eq!(cell.height, measured_height);
+        assert_eq!(placed.content_height, placed_height);
+        assert!(cell.height >= placed.content_height);
+    }
+
+    #[test]
+    fn cell_with_leading_zero_height_paragraph_keeps_all_gaps() {
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (json!([]), 12.0, 12.0),
+                (json!([{"kind": "text", "text": "A"}]), 12.0, 12.0),
+                (json!([{"kind": "text", "text": "B"}]), 12.0, 0.0),
+            ],
+            44.0,
+            44.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_consecutive_zero_height_paragraphs_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (text.clone(), 0.0, 5.0),
+                (json!([]), 5.0, 5.0),
+                (json!([]), 5.0, 5.0),
+                (text.clone(), 5.0, 5.0),
+                (text, 5.0, 0.0),
+            ],
+            48.0,
+            48.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_leading_short_inline_image_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        let image = json!([{"kind": "image", "src": "", "width": 1, "height": 1}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (image, 0.0, 10.0),
+                (text.clone(), 10.0, 10.0),
+                (text, 10.0, 0.0),
+            ],
+            53.0,
+            48.0,
+        );
+    }
+
+    #[test]
+    fn cell_with_interior_short_inline_image_keeps_all_gaps() {
+        let text = json!([{"kind": "text", "text": "A"}]);
+        let image = json!([{"kind": "image", "src": "", "width": 1, "height": 1}]);
+        assert_cell_keeps_all_paragraph_gaps(
+            &[
+                (text.clone(), 0.0, 5.0),
+                (image, 5.0, 5.0),
+                (text.clone(), 5.0, 5.0),
+                (text, 5.0, 0.0),
+            ],
+            64.0,
+            64.0,
+        );
+    }
+
+    #[test]
+    fn empty_paragraph_before_inline_table_keeps_measured_after_spacing() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut table = exact_line_cell(&["Normal"], 0.0, 12.0);
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let LayoutBlock::Paragraph(empty) = &mut blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        empty.runs.clear();
+        blocks.push(LayoutBlock::Table(exact_line_cell(&["Normal"], 0.0, 0.0)));
+
+        let measure = measure_table(&mut table, 200.0, &cache_measurement_config()).unwrap();
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let cell = &measure.rows[0].cells[0];
+        crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+        let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(&cell.blocks), 0.0);
+        assert_eq!(placed.content_height, 32.0);
+        assert_eq!(cell.height, 44.0);
+    }
+
+    fn contextual_cell_with_floating_table() -> TableBlock {
+        let mut table = exact_line_cell(&["Normal"; 2], 0.0, 0.0);
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let LayoutBlock::Paragraph(first) = &mut blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        first
+            .attrs
+            .as_mut()
+            .unwrap()
+            .spacing
+            .as_mut()
+            .unwrap()
+            .after = Some(16.0);
+        let floating: LayoutBlock = serde_json::from_value(json!({
+            "kind": "table", "id": "float", "columnWidths": [200], "layoutMode": "fixed",
+            "floating": {"horzAnchor": "text", "vertAnchor": "text", "tblpX": 0, "tblpY": 20},
+            "rows": [{"id": "float-row", "height": 40, "heightRule": "exact", "cells": []}]
+        }))
+        .unwrap();
+        blocks.insert(0, floating);
+        table
+    }
+
+    #[test]
+    fn cells_with_floating_tables_keep_the_gap_used_for_float_probes() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut table = contextual_cell_with_floating_table();
+        let measure = measure_table(&mut table, 200.0, &config).unwrap();
+        assert_eq!(measure.rows[0].height, 76.0);
+    }
+
+    #[test]
+    fn contextual_placement_moves_a_line_above_its_float_clearance() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut table = contextual_cell_with_floating_table();
+        let measure = measure_table(&mut table, 200.0, &config).unwrap();
+        let blocks = &mut table.rows[0].cells[0].blocks;
+        let measures = &measure.rows[0].cells[0].blocks;
+        let uncollapsed =
+            crate::cell_layout::layout_cell_content(Some(blocks), Some(measures), 0.0);
+        crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+        let placed = crate::cell_layout::layout_cell_content(Some(blocks), Some(measures), 0.0);
+        assert_eq!(uncollapsed.flat_bottoms[0], 60.0);
+        assert_eq!(uncollapsed.line_tops[2], [60.0]);
+        assert_eq!(placed.line_tops[2], [44.0]);
+    }
+
+    #[test]
+    fn contextual_bulleted_list_collapses_cell_paragraph_gaps() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut table = cell_spacing_table(
+            &["ListParagraph"; 3],
+            true,
+            false,
+            CELL_PARAGRAPH_SPACE,
+            CELL_PARAGRAPH_SPACE,
+        );
+        for block in &mut table.rows[0].cells[0].blocks {
+            let LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected a cell paragraph");
+            };
+            let attrs = paragraph.attrs.as_mut().unwrap();
+            attrs.num_pr = Some(crate::types::ListNumPr {
+                num_id: Some(1.0),
+                ilvl: Some(0.0),
+            });
+            attrs.list_marker = Some("•".to_owned());
+            attrs.list_is_bullet = Some(true);
+        }
+        let measured = measure_table(&mut table, 200.0, &config).unwrap();
+        assert_cell_row_spacing(&measured.rows[0], 2.0 * CELL_PARAGRAPH_SPACE);
+    }
+
+    #[test]
+    fn measured_cell_height_matches_placed_paragraph_extent() {
+        for contextual in [false, true] {
+            for middle_style in ["Normal", "Other"] {
+                for before in [0.0, CELL_PARAGRAPH_SPACE] {
+                    for after in [0.0, CELL_PARAGRAPH_SPACE] {
+                        for allow in [false, true] {
+                            let mut table = cell_spacing_table(
+                                &["Normal", middle_style, "Normal"],
+                                contextual,
+                                allow,
+                                before,
+                                after,
+                            );
+                            let measured =
+                                measure_table(&mut table, 200.0, &MeasurementConfig::default())
+                                    .unwrap();
+                            let blocks = &mut table.rows[0].cells[0].blocks;
+                            let cell = &measured.rows[0].cells[0];
+                            crate::paragraph_spacing::apply_contextual_spacing_blocks(blocks);
+                            let placed = crate::cell_layout::layout_cell_content(
+                                Some(blocks),
+                                Some(&cell.blocks),
+                                0.0,
+                            );
+                            assert!(
+                                (cell.height - placed.content_height).abs() < 1e-4,
+                                "contextual={contextual}, middle style={middle_style}, \
+                                 before={before}, after={after}, allow={allow}: {} != {}",
+                                cell.height,
+                                placed.content_height
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rotated_image_only_cells_use_the_visual_height() {
         for (rotation, expected) in [(None, 102.0), (Some(90), 52.0), (Some(270), 52.0)] {
@@ -7471,6 +8563,88 @@ mod tests {
             assert_eq!(measured.rows[0].height, expected);
             assert_eq!(measured.rows[0].cells[0].height, expected);
         }
+    }
+
+    #[test]
+    fn inline_math_only_cells_keep_the_measured_paragraph_height() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        for (pitch, multiplier, height, depth) in
+            [(Some(24.0), 0.5, 32.0, 10.0), (None, 1.0, 8.0, 2.0)]
+        {
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":"table", "columnWidths":[100],
+                "rows":[{"id":"row", "cells":[{
+                    "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                    "blocks":[{"kind":"paragraph","id":"equation",
+                        "attrs":{"docGridPitchPx":pitch,
+                            "spacing":{"line":multiplier,"lineUnit":"multiplier","lineRule":"auto"}},
+                        "runs":[{"kind":"image","src":"","width":30,"height":height,
+                            "baselineDepth":depth,"inlineMath":{
+                                "width":30,"ascent":height - depth,"depth":depth,"items":[]
+                            }}]}]
+                }]}]
+            }))
+            .unwrap();
+            let measured = measure_table(&mut table, 100.0, &config).unwrap();
+            let row = &measured.rows[0];
+            let [BlockExtent::Paragraph(paragraph)] = row.cells[0].blocks.as_slice() else {
+                panic!("expected one paragraph extent");
+            };
+            assert_eq!(paragraph.lines.len(), 1);
+            if pitch.is_some() {
+                assert_eq!(paragraph.total_height, 24.0);
+            } else {
+                assert!(paragraph.total_height > height);
+            }
+            assert_eq!(row.height, paragraph.total_height, "pitch {pitch:?}");
+        }
+    }
+
+    #[test]
+    fn grid_snapped_image_paragraph_reserves_room_for_the_following_cell_block() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut block: LayoutBlock = serde_json::from_value(json!({
+            "kind":"table", "id":"table", "columnWidths":[100],
+            "rows":[{"id":"row", "cells":[{
+                "id":"cell", "padding":{"top":0,"bottom":0,"left":0,"right":0},
+                "blocks":[
+                    {"kind":"paragraph","id":"picture",
+                        "attrs":{"spacing":{"line":1.5,"lineUnit":"multiplier"}},
+                        "runs":[{"kind":"image","src":"","width":10,"height":20}]},
+                    {"kind":"paragraph","id":"caption","runs":[{"kind":"text","text":"Caption"}]}
+                ]
+            }]}]
+        }))
+        .unwrap();
+        crate::paragraph_spacing::resolve_doc_grid_pitch(&mut block, Some(24.0));
+        let BlockExtent::Table(table) = measure_block(&mut block, 100.0, &config).unwrap() else {
+            panic!("expected a table extent");
+        };
+        let row = &table.rows[0];
+        let [
+            BlockExtent::Paragraph(picture),
+            BlockExtent::Paragraph(caption),
+        ] = row.cells[0].blocks.as_slice()
+        else {
+            panic!("expected two paragraph extents");
+        };
+        assert_eq!(picture.lines[0].line_height, 36.0);
+        assert_eq!(caption.lines[0].line_height, 24.0);
+        let lines_height = picture
+            .lines
+            .iter()
+            .chain(&caption.lines)
+            .map(|line| line.line_height)
+            .sum::<f64>();
+        assert!(
+            row.height >= lines_height,
+            "{} < {lines_height}",
+            row.height
+        );
     }
 
     #[test]

@@ -178,6 +178,8 @@ pub struct Stroke {
     #[serde(default, skip_serializing_if = "is_false")]
     pub dashed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paint: Option<Paint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<String>,
@@ -391,6 +393,11 @@ pub enum Primitive {
         shape_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         story_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder_type: Option<String>,
+        #[doc(hidden)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder_prompt: Option<String>,
         x: f32,
         y: f32,
         w: f32,

@@ -289,6 +289,22 @@ pub fn apply_list_auto_spacing_blocks(blocks: &mut [LayoutBlock]) {
     }
 }
 
+pub(crate) fn contextual_spacing_suppression(
+    previous: &ParagraphBlock,
+    next: &ParagraphBlock,
+) -> (bool, bool) {
+    if effective_style_id(previous) != effective_style_id(next) {
+        return (false, false);
+    }
+    let contextual = |paragraph: &ParagraphBlock| {
+        paragraph
+            .attrs
+            .as_ref()
+            .is_some_and(|attrs| attrs.contextual_spacing == Some(true))
+    };
+    (contextual(previous), contextual(next))
+}
+
 pub(crate) fn contextual_spacing_pair(curr: &mut LayoutBlock, next: &mut LayoutBlock) {
     let LayoutBlock::Paragraph(c) = curr else {
         return;
@@ -309,20 +325,15 @@ pub(crate) fn contextual_spacing_pair(curr: &mut LayoutBlock, next: &mut LayoutB
         }
         _ => return,
     };
-    let same_style = effective_style_id(c) == effective_style_id(n);
-    if !same_style {
-        return;
-    }
-    if let Some(ca) = &mut c.attrs
-        && ca.contextual_spacing.unwrap_or(false)
-        && let Some(spacing) = &mut ca.spacing
+    let (suppress_after, suppress_before) = contextual_spacing_suppression(c, n);
+    if suppress_after
+        && let Some(spacing) = c.attrs.as_mut().and_then(|attrs| attrs.spacing.as_mut())
     {
         spacing.after = Some(0.0);
     }
     if !next_is_table
-        && let Some(na) = &mut n.attrs
-        && na.contextual_spacing.unwrap_or(false)
-        && let Some(spacing) = &mut na.spacing
+        && suppress_before
+        && let Some(spacing) = n.attrs.as_mut().and_then(|attrs| attrs.spacing.as_mut())
     {
         spacing.before = Some(0.0);
     }
@@ -345,7 +356,10 @@ pub fn apply_contextual_spacing_blocks(blocks: &mut [LayoutBlock]) {
     }
 }
 
-pub(crate) fn apply_contextual_spacing_measured(measured: &mut [MeasuredBlock]) {
+/// Zeroes the spacing that contextual, list and break rules suppress, as placement
+/// does before it reads any spacing. Applying it again changes nothing.
+#[doc(hidden)]
+pub fn apply_contextual_spacing_measured(measured: &mut [MeasuredBlock]) {
     let flow = flow_indices(measured, |entry| &entry.block);
     if let Some(&first) = flow.first() {
         suppress_document_auto_before(&mut measured[first].block);
@@ -371,6 +385,92 @@ pub(crate) fn apply_contextual_spacing_measured(measured: &mut [MeasuredBlock]) 
                 }
             }
         }
+    }
+}
+
+/// Spacing before and after, as one paragraph carries it.
+type SpacingPair = (Option<f64>, Option<f64>);
+
+/// The spacing of every paragraph that placement may zero in place (see
+/// [`apply_contextual_spacing_measured`]): flow paragraphs, and the paragraphs in
+/// table cells at any depth. Recorded before placement, it turns the placed blocks
+/// back into the blocks placement started from, without copying them first.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlacementSpacing(Vec<SpacingPair>);
+
+impl PlacementSpacing {
+    pub fn record<'a>(blocks: impl IntoIterator<Item = &'a LayoutBlock>) -> Self {
+        fn visit(block: &LayoutBlock, recorded: &mut Vec<SpacingPair>) {
+            match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    if let Some(spacing) = paragraph
+                        .attrs
+                        .as_ref()
+                        .and_then(|attrs| attrs.spacing.as_ref())
+                    {
+                        recorded.push((spacing.before, spacing.after));
+                    }
+                }
+                LayoutBlock::Table(table) => {
+                    for block in table
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.cells)
+                        .flat_map(|cell| &cell.blocks)
+                    {
+                        visit(block, recorded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut recorded = Vec::new();
+        for block in blocks {
+            visit(block, &mut recorded);
+        }
+        Self(recorded)
+    }
+
+    /// Puts the recorded spacing back into `blocks`, the blocks it was recorded
+    /// from as placement left them.
+    pub fn restore<'a>(&self, blocks: impl IntoIterator<Item = &'a mut LayoutBlock>) {
+        fn visit(block: &mut LayoutBlock, recorded: &mut std::slice::Iter<'_, SpacingPair>) {
+            match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    if let Some(spacing) = paragraph
+                        .attrs
+                        .as_mut()
+                        .and_then(|attrs| attrs.spacing.as_mut())
+                    {
+                        let (before, after) = recorded
+                            .next()
+                            .expect("spacing restored into the blocks it was recorded from");
+                        spacing.before = *before;
+                        spacing.after = *after;
+                    }
+                }
+                LayoutBlock::Table(table) => {
+                    for block in table
+                        .rows
+                        .iter_mut()
+                        .flat_map(|row| &mut row.cells)
+                        .flat_map(|cell| &mut cell.blocks)
+                    {
+                        visit(block, recorded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut recorded = self.0.iter();
+        for block in blocks {
+            visit(block, &mut recorded);
+        }
+        debug_assert!(
+            recorded.next().is_none(),
+            "spacing restored into the blocks it was recorded from"
+        );
     }
 }
 
@@ -536,6 +636,81 @@ mod tests {
             serde_json::to_value(&once).unwrap(),
             serde_json::to_value(&twice).unwrap()
         );
+    }
+
+    #[test]
+    fn recorded_placement_spacing_turns_placed_blocks_back_into_the_unplaced_ones() {
+        let paragraph = |id: &str, attrs: Value| json!({"kind": "paragraph", "id": id, "runs": [], "attrs": attrs});
+        let contextual = |id: &str| {
+            paragraph(
+                id,
+                json!({"styleId": "Normal", "contextualSpacing": true, "spacing": {"before": 6, "after": 6}}),
+            )
+        };
+        let listed = |id: &str| {
+            paragraph(
+                id,
+                json!({"numPr": {"numId": 3}, "spacing": {"before": 14, "after": 14, "beforeAuto": true, "afterAuto": true}}),
+            )
+        };
+        let table = |id: &str, blocks: Vec<Value>| json!({"kind": "table", "id": id, "rows": [{"id": format!("{id}r"), "cells": [{"id": format!("{id}c"), "blocks": blocks}]}]});
+        let blocks = vec![
+            paragraph(
+                "first",
+                json!({"spacing": {"before": 14, "beforeAuto": true}}),
+            ),
+            contextual("c1"),
+            contextual("c2"),
+            // An empty paragraph's contextual spacing reaches into the first cell.
+            contextual("c3"),
+            table(
+                "outer",
+                vec![
+                    contextual("cell1"),
+                    contextual("cell2"),
+                    listed("l1"),
+                    listed("l2"),
+                    table("inner", vec![contextual("deep1"), contextual("deep2")]),
+                ],
+            ),
+            paragraph(
+                "broken",
+                json!({"pageBreakBefore": true, "spacing": {"before": 14, "after": 4, "beforeAuto": true}}),
+            ),
+            paragraph("plain", json!({})),
+            listed("l3"),
+            listed("l4"),
+        ];
+        let mut measured = blocks
+            .into_iter()
+            .map(|block| crate::types::MeasuredBlock {
+                block: serde_json::from_value(block).unwrap(),
+                measure: crate::types::BlockExtent::Paragraph(crate::types::ParagraphExtent {
+                    lines: Vec::new(),
+                    total_height: 0.0,
+                }),
+            })
+            .collect::<Vec<_>>();
+        let unplaced = serde_json::to_value(&measured).unwrap();
+        let spacing = PlacementSpacing::record(measured.iter().map(|measured| &measured.block));
+        apply_contextual_spacing_measured(&mut measured);
+        let placed = serde_json::to_value(&measured).unwrap();
+        for zeroed in [
+            &placed[0]["block"]["attrs"]["spacing"]["before"],
+            &placed[1]["block"]["attrs"]["spacing"]["after"],
+            &placed[3]["block"]["attrs"]["spacing"]["after"],
+            &placed[4]["block"]["rows"][0]["cells"][0]["blocks"][0]["attrs"]["spacing"]["after"],
+            &placed[4]["block"]["rows"][0]["cells"][0]["blocks"][1]["attrs"]["spacing"]["before"],
+            &placed[4]["block"]["rows"][0]["cells"][0]["blocks"][2]["attrs"]["spacing"]["after"],
+            &placed[4]["block"]["rows"][0]["cells"][0]["blocks"][4]["rows"][0]["cells"][0]["blocks"]
+                [0]["attrs"]["spacing"]["after"],
+            &placed[5]["block"]["attrs"]["spacing"]["before"],
+            &placed[7]["block"]["attrs"]["spacing"]["after"],
+        ] {
+            assert_eq!(zeroed, 0.0, "placement zeroes each kind of spacing");
+        }
+        spacing.restore(measured.iter_mut().map(|measured| &mut measured.block));
+        assert_eq!(serde_json::to_value(&measured).unwrap(), unplaced);
     }
 
     #[test]

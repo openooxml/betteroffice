@@ -1,7 +1,13 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { defaultFontInstaller, type DefaultFontInstallation, type DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import { withinTestBudget } from '../../../../shared/office-session/testing/loadBudget';
+import { isClientMessage, isHostMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
+import {
+  defaultFontInstaller, fontFaceLoader, type DefaultFontInstallation, type DefaultFontPayload, type FontFaceLoading,
+} from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import * as progressive from '@betteroffice/fonts/progressive';
 import * as wasm from '../wasm/loader';
 import * as requests from '../wasm/fontRequests';
@@ -46,6 +52,9 @@ function connection(initial = ['active', 'target']) {
     ids = [...next]; version++; changed.resolve();
     return { applied: true, changedSlideIds: ids, deckSizeChanged: false, slideOrderChanged: true };
   };
+  const registerFont = (face: { family: string; bytes: Uint8Array | ArrayBuffer }) => {
+    registered.push(face.family); faces.push(face); return registered.length;
+  };
   const handle = {
     version: () => `v${version}`, onUpdate: () => () => {}, setUndoCaptureMode() {},
     readCommandContent: () => ({ ok: true, version: `v${version}`, slides: ids.map((id) => ({ id })), stories: [], sources: [] }),
@@ -53,7 +62,7 @@ function connection(initial = ['active', 'target']) {
     canUndo: () => true, canRedo: () => true, addUndoBoundary() {},
     historyStep: receipt, applyUpdate: receipt, deleteSlide: receipt,
     snapshot: () => ({ slides: ids.map((id) => ({ id, shapes: [] })) }),
-    registerFont: (face: { family: string; bytes: Uint8Array | ArrayBuffer }) => { registered.push(face.family); faces.push(face); return registered.length; },
+    registerFont, registerFallbackFont: registerFont,
     replaceExportFace: (family: string) => { replaced.push(family); },
     renderPng: async (_: unknown, options: { fonts?: { family: string }[] }) => {
       pngFonts.push(...(options.fonts ?? []).map((face) => face.family));
@@ -83,7 +92,7 @@ function connection(initial = ['active', 'target']) {
     messages.push(message); pair.host.post(message, transfer);
   } }, { initWasm: async () => {} });
   restorers.push(() => pair.client.close());
-  return { transport: pair.client, messages, registered, faces, replaced, pngFonts, changed: changed.promise, collect, layout, coverage,
+  return { transport: pair.client, messages, registered, faces, replaced, pngFonts, changed: changed.promise, collect, layout, coverage, provider,
     replace(value: string[]) { next = value; } };
 }
 
@@ -164,6 +173,23 @@ test('app registration overtakes a pending browser default without blocking its 
   await client.dispatch({ kind: 'activateSlide', payload: { slideId: 'target' } });
   expect(wire.registered).toEqual(['Cambria']);
   expect(wire.coverage).not.toHaveBeenCalled();
+});
+
+test('app font registration accepts 64 MiB and refuses larger faces', async () => {
+  const wire = connection(['active']);
+  const client = await createPresentationCommandClient(Uint8Array.of(0),
+    { session: 'fonts', incarnation: 'worker', fonts: [], defaultFonts: false }, wire.transport);
+  clients.push(client);
+
+  const maxFontBytes = 64 * 1024 * 1024;
+  const atLimit = await client.dispatch({ kind: 'registerFont', payload: { inputTime: 1, undoGroup: 'app-font',
+    font: { family: 'Boundary', bytes: new ArrayBuffer(maxFontBytes) } } });
+  expect(atLimit.outcomes[0].status).toBe('applied');
+
+  const oversized = await client.dispatch({ kind: 'registerFont', payload: { inputTime: 2, undoGroup: 'app-font',
+    font: { family: 'Oversized', bytes: new ArrayBuffer(maxFontBytes + 1) } } });
+  expect(oversized.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  expect(wire.registered).toEqual(['Boundary']);
 });
 
 test('expired module imports acknowledge open, then load arriving requests and repaint', async () => {
@@ -361,31 +387,98 @@ test('app supplied families keep their faces while other document families load 
   expect(wire.coverage).toHaveBeenCalledTimes(1);
 });
 
+test('a font face loader serves missing faces before bundled ones, per face of supplied families', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockImplementation(() => [
+    regular, { ...regular, bold: true }, { ...regular, family: 'Brand Sans' }, { ...regular, family: 'Times New Roman' },
+  ]);
+  const resolved: string[] = [];
+  const provider = spyOn(fontModule.commandFontProvider, 'load').mockResolvedValue({
+    resolve: (family: string) => { resolved.push(family); return async () => bytes; },
+    resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
+    resolveLastResort: () => { throw new Error('Unexpected substitution'); },
+  });
+  restorers.push(() => provider.mockRestore());
+  const hosted = Uint8Array.of(9, 9).buffer;
+  const requested: FontFaceRequest[] = [];
+  const installed: string[] = [];
+  const options = Object.assign({ session: 'fonts', incarnation: 'worker', fonts: [{ ...regular, bytes }] }, {
+    [defaultFontInstaller]: async (additions: readonly { family: string; bold: boolean }[]) => {
+      installed.push(...additions.map((face) => `${face.family}${face.bold ? ' Bold' : ''}`));
+    },
+  } satisfies DefaultFontInstallation, {
+    [fontFaceLoader]: async (request: FontFaceRequest) => {
+      requested.push(request);
+      return request.family === 'Times New Roman' ? null : hosted;
+    },
+  } satisfies FontFaceLoading);
+  const client = await createPresentationCommandClient(Uint8Array.of(0), options, wire.transport);
+  clients.push(client);
+  await client.flush();
+  expect(requested.map((face) => face.family).sort()).toEqual(['Brand Sans', 'Calibri', 'Times New Roman']);
+  expect(requested.find((face) => face.family === 'Calibri')).toEqual({ ...regular, bold: true });
+  expect(resolved).toEqual(['Times New Roman']);
+  expect(installed.sort()).toEqual(['Brand Sans', 'Calibri Bold', 'Times New Roman']);
+  const faces = wire.faces as unknown as { family: string; bold?: boolean; bytes: Uint8Array }[];
+  const brand = faces.find((face) => face.family === 'Brand Sans');
+  const bold = faces.find((face) => face.family === 'Calibri' && face.bold);
+  expect([...brand!.bytes]).toEqual([9, 9]);
+  expect([...bold!.bytes]).toEqual([9, 9]);
+  expect([...faces.find((face) => face.family === 'Times New Roman')!.bytes]).toEqual([1, 2, 3]);
+});
+
+test('an oversized host face is sent to the worker as null', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockReturnValue([regular]);
+  const replies: unknown[] = [];
+  const client = await createPresentationCommandClient(Uint8Array.of(0), Object.assign({
+    session: 'fonts', incarnation: 'worker', fonts: [],
+  }, {
+    [fontFaceLoader]: async () => new ArrayBuffer(64 * 1024 * 1024 + 1),
+  } satisfies FontFaceLoading), {
+    ...wire.transport,
+    post(message, transfer) {
+      if (message && typeof message === 'object' && 'kind' in message && message.kind === 'pptx-font-face') {
+        replies.push('bytes' in message ? message.bytes : undefined);
+      }
+      wire.transport.post(message, transfer);
+    },
+  });
+  clients.push(client);
+  await client.flush();
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toBeNull();
+  expect(wire.registered).toEqual(['Calibri']);
+});
+
 test('invalid default font options are refused', async () => {
   const wire = connection();
   await expect(createPresentationCommandClient(Uint8Array.of(0),
     { session: 'fonts', incarnation: 'worker', fonts: [], defaultFonts: 'no' as unknown as boolean }, wire.transport)).rejects.toThrow();
 });
 
-function slicedCapableBrowser() {
+function setBrowser(userAgent: string) {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
-    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36' } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent } });
+  restorers.push(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+}
+
+function slicedCapableBrowser() {
+  setBrowser(chromiumUserAgent);
   const open = spyOn(progressive, 'openSlicedFace').mockRejectedValue(new Error('Network disabled'));
   const load = Object.assign(async () => bytes, { slices: { ref: { format: 1, index: 'x', indexSha256: '' } } });
   spyOn(fontModule.commandFontProvider, 'load').mockResolvedValue({
     resolve: () => load, resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
     resolveLastResort: () => { throw new Error('Unexpected substitution'); },
   } as never);
-  restorers.push(() => {
-    open.mockRestore();
-    if (original) Object.defineProperty(globalThis, 'navigator', original);
-    else Reflect.deleteProperty(globalThis, 'navigator');
-  });
+  restorers.push(() => open.mockRestore());
   return open;
 }
 
-async function openWith(wire: ReturnType<typeof connection>, options: { slicedFonts?: boolean }) {
+async function openWith(wire: ReturnType<typeof connection>, options: { defaultFonts?: boolean; slicedFonts?: boolean }) {
   const sent: unknown[] = [];
   const client = await createPresentationCommandClient(Uint8Array.of(0), Object.assign({ session: 'fonts', incarnation: 'worker',
     fonts: [], ...options }, { [defaultFontInstaller]: async () => {} }),
@@ -394,6 +487,107 @@ async function openWith(wire: ReturnType<typeof connection>, options: { slicedFo
   await client.flush();
   return { client, sent };
 }
+
+test.each(['opened', 'disposed'] as const)('a delayed coverage prefetch stops when its worker has %s', async (state) => {
+  const wire = connection(['target']);
+  const started = deferred<void>();
+  const provider = deferred<Awaited<ReturnType<typeof fontModule.commandFontProvider.load>>>();
+  const load = mock(async () => bytes);
+  wire.provider.mockImplementation(() => { started.resolve(); return provider.promise; });
+  const prefetch: ClientMessage = { protocol: 1, kind: 'call', id: 99, method: 'prefetchCoverageFonts', args: [['cjk-jp'], false] };
+  wire.transport.post(prefetch);
+  await withinTestBudget(started.promise, 'prepared font provider');
+  if (state === 'opened') await openWith(wire, { defaultFonts: false });
+  else {
+    wire.transport.post({ protocol: 1, kind: 'dispose' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  provider.resolve({
+    resolve: () => undefined, resolveFamily: () => undefined, resolveScriptFallback: () => load,
+    resolveLastResort: () => { throw new Error('Unexpected substitution'); },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(load).not.toHaveBeenCalled();
+});
+
+function namedFont(family: string): ArrayBuffer {
+  const font = new ArrayBuffer(46 + family.length * 2);
+  const view = new DataView(font);
+  view.setUint16(4, 1);
+  view.setUint32(12, 0x6e616d65);
+  view.setUint32(20, 28);
+  view.setUint32(24, font.byteLength - 28);
+  view.setUint16(30, 1);
+  view.setUint16(32, 18);
+  view.setUint16(34, 3);
+  view.setUint16(40, 1);
+  view.setUint16(42, family.length * 2);
+  for (let index = 0; index < family.length; index++) view.setUint16(46 + index * 2, family.charCodeAt(index));
+  return font;
+}
+
+const chromiumUserAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36';
+const safariUserAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
+
+test.each([
+  ['Chromium with slices', chromiumUserAgent, true, true],
+  ['Chromium with opt-out', chromiumUserAgent, false, false],
+  ['Safari with slices requested', safariUserAgent, true, false],
+  ['a worker without page rendering capabilities', chromiumUserAgent, undefined, false],
+] as const)('prepared CJK coverage follows editor opening in %s', async (_, userAgent, slicedFonts, useSlices) => {
+  const wire = connection(['target']);
+  setBrowser(userAgent);
+  let canvasChecks = 0;
+  if (slicedFonts === undefined) {
+    const canvas = Object.getOwnPropertyDescriptor(globalThis, 'HTMLCanvasElement');
+    Object.defineProperty(globalThis, 'HTMLCanvasElement', { configurable: true, get() { canvasChecks++; return undefined; } });
+    restorers.push(() => {
+      if (canvas) Object.defineProperty(globalThis, 'HTMLCanvasElement', canvas);
+      else Reflect.deleteProperty(globalThis, 'HTMLCanvasElement');
+    });
+  }
+  const requested = deferred<void>();
+  const font = namedFont('Noto Sans SC');
+  const ensureText = mock(async (_text: string) => 2);
+  const load = Object.assign(mock(async () => { requested.resolve(); return font; }), {
+    slices: { ref: { format: 1, index: 'sc', indexSha256: '' } },
+  });
+  const open = spyOn(progressive, 'openSlicedFace').mockImplementation(async () => {
+    requested.resolve();
+    return { revision: 1, bytes: () => font.slice(0), ensureText, prefetch() {},
+      chunksOf: () => [], loadedChunks: () => new Set<number>() } as never;
+  });
+  restorers.push(() => open.mockRestore());
+  wire.collect.mockReturnValue([{ ...regular, scripts: ['cjk-sc'] }]);
+  wire.provider.mockResolvedValue({
+    resolve: () => undefined, resolveFamily: () => undefined, resolveScriptFallback: () => load as never,
+    resolveLastResort: () => undefined as never,
+  });
+  const prefetch: ClientMessage = { protocol: 1, kind: 'call', id: 99, method: 'prefetchCoverageFonts',
+    args: slicedFonts === undefined ? [['cjk-sc']] : [['cjk-sc'], slicedFonts] };
+  wire.transport.post(prefetch);
+  await withinTestBudget(requested.promise, 'prepared CJK coverage');
+  const prefetched = open.mock.calls.length ? 'sliced' : 'whole';
+  const { client } = await openWith(wire, { slicedFonts });
+  expect(canvasChecks).toBe(0);
+  expect(wire.registered).toEqual(['Noto Sans SC']);
+  expect({
+    prefetched,
+    opened: client.state.slicedFamilies?.length ? 'sliced' : 'whole',
+  }).toEqual(useSlices ? { prefetched: 'sliced', opened: 'sliced' } : { prefetched: 'whole', opened: 'whole' });
+  if (useSlices) {
+    expect(client.state.slicedFamilies).toEqual(['Noto Sans SC']);
+    const read = await client.readCoverageFont!('Noto Sans SC', '汉字', null);
+    expect(read?.revision).toBe(2);
+    expect(new Uint8Array(read!.bytes!)).toEqual(new Uint8Array(font));
+    expect(ensureText).toHaveBeenCalledWith('汉字');
+    expect(load).not.toHaveBeenCalled();
+  } else {
+    expect(open).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalled();
+    expect(new Uint8Array(wire.faces[0]!.bytes)).toEqual(new Uint8Array(font));
+  }
+});
 
 test('a session that does not ask for sliced faces loads, registers and exports whole faces, with nothing new on the wire', async () => {
   const wire = connection(['target']);
@@ -408,6 +602,39 @@ test('a session that does not ask for sliced faces loads, registers and exports 
   expect(JSON.stringify([sent, wire.messages]).toLowerCase()).not.toContain('sliced');
   expect(JSON.stringify([sent, wire.messages])).not.toContain('CoverageFont');
 });
+
+for (const opening of ['explicit', 'unset'] as const) {
+  test(`opening a command editor with ${opening} CDN config invalidates the prefetched implicit provider`, async () => {
+    const previous = getFontCdnConfiguration();
+    const restore = withBrowserFontGlobals(false);
+    const implicit = { baseUrl: 'https://cdn.jsdelivr.net/npm/', timeoutMs: 10_000, implicit: true } as const;
+    const fontCdn = opening === 'explicit' ? { baseUrl: implicit.baseUrl, timeoutMs: implicit.timeoutMs } : undefined;
+    const wire = connection(['target']);
+    const prefetched = deferred<void>();
+    wire.provider.mockImplementation(async (configuration) => {
+      setFontCdnConfiguration(configuration);
+      prefetched.resolve();
+      return { resolve: () => async () => bytes, resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
+        resolveLastResort: () => { throw new Error('Unexpected substitution'); } };
+    });
+    const prefetch: ClientMessage = { protocol: 1, kind: 'call', id: 99, method: 'prefetchCoverageFonts',
+      args: [['cjk-jp'], false, implicit] };
+    let client: PresentationCommandClient | undefined;
+    try {
+      wire.transport.post(prefetch);
+      await withinTestBudget(prefetched.promise, 'the implicit CDN prefetch');
+      client = await createPresentationCommandClient(Uint8Array.of(0),
+        { session: 'fonts', incarnation: 'worker', fontCdn, defaultFonts: opening === 'explicit' }, wire.transport);
+      expect(wire.provider.mock.calls.map(([configuration]) => configuration))
+        .toEqual(opening === 'explicit' ? [implicit, fontCdn] : [implicit]);
+      expect(getFontCdnConfiguration()).toEqual(fontCdn);
+    } finally {
+      await client?.dispose();
+      restore();
+      setFontCdnConfiguration(previous);
+    }
+  });
+}
 
 test('a session that asks for sliced faces tries them first', async () => {
   const wire = connection(['target']);

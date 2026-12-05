@@ -27,6 +27,7 @@ if (
       '--',
       '.',
       ':!README.md',
+      ':!scripts/office-quality/large-set.json',
     ])
   ).trim()
 )
@@ -52,7 +53,7 @@ async function checkoutPlan() {
     : await preparePlan(process.env, { download, command, ...registryLoaders(download) });
   const [sourceSha, commit] = await Promise.all([
     command('git', ['rev-parse', 'HEAD']),
-    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md']),
+    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md', ':!scripts/office-quality/large-set.json']),
   ]);
   if (sourceSha.trim() !== plan.source_sha || commit.trim() !== plan.commit)
     throw new Error('Fidelity plan does not match this checkout');

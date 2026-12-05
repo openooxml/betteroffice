@@ -272,7 +272,7 @@ fn a_field_edited_before_seeding_is_written_from_the_model() {
     .unwrap();
     field_in(&mut envelope).instruction = "DATE".to_owned();
     let doc = EditingDoc::new(1);
-    seed_from_parsed_docx(&doc, envelope, parts, &bytes).unwrap();
+    seed_from_parsed_docx(&doc, envelope, parts, &bytes, 0).unwrap();
     let field = seeded_field(&doc);
     let mut main = field.clone();
     without_source(&mut main);

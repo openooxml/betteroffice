@@ -154,6 +154,7 @@ export declare class TextMeasureFontRegistry {
      */
     private bufferIds;
     private loaderIds;
+    private slicedIds;
     private scriptIds;
     /** Settled per-script, per-requested-family results for the synchronous view. */
     private scriptResults;
@@ -169,6 +170,7 @@ export declare class TextMeasureFontRegistry {
     private viewBases;
     private readonly progressive?;
     private readonly standInTail;
+    private readonly baseLatinStandIn;
     /** `progressive` opens sliced faces, which register from their skeleton and core. */
     constructor(sink: TextEngineFontSink, opts?: {
         bundled?: BundledFontProviderSource;
@@ -176,6 +178,7 @@ export declare class TextMeasureFontRegistry {
         progressive?: (slices: SliceLocation) => Promise<ProgressiveFontFace>;
         /** Explicit stand-ins always append the last-resort face. */
         standInTail?: boolean;
+        baseLatinStandIn?: boolean;
     });
     /** The sliced faces registered from their skeleton and core, by font id. */
     progressiveFaces(): ReadonlyMap<number, ProgressiveFontFace>;
@@ -207,6 +210,8 @@ export declare class TextMeasureFontRegistry {
     prepareBaseLatin(family: string, bold: boolean, italic: boolean, characters: readonly string[], earlier: readonly number[], key?: string): Promise<boolean>;
     /** Resolves unique script fallbacks in order; stable misses cache and failures retry. */
     getScriptFallbackIds(scripts: FontScript[], family?: string): Promise<number[]>;
+    /** Registers the sliced face of each script's bundled fallback; a fallback that is not sliced or does not open is skipped, never loaded whole. */
+    getSlicedScriptFallbackIds(scripts: readonly FontScript[]): Promise<number[]>;
     /** Synchronous settled view; retryable results are evicted after one pass. */
     getCachedScriptFallbackIds(scripts: FontScript[], consumeRetryable?: boolean, family?: string): readonly number[] | undefined;
     /**
@@ -242,7 +247,7 @@ export declare class TextMeasureFontRegistry {
     private registerBuffer;
     /** Replaces a known lower bound by the face's exact coverage. */
     private exactCoverage;
-    /** Registers a sliced face's skeleton and core when progressive loading is on, else the whole face. */
+    /** Registers a sliced face's skeleton and core when progressive loading is on, else the whole face; `whole` false fails instead. */
     private registerFaceLoader;
     private registerLoader;
     private registerFace;
