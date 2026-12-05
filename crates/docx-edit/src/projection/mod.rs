@@ -23,6 +23,7 @@ mod story;
 mod tables_dispatch;
 
 pub(crate) use marker_index::MarkerIndex;
+pub(crate) use markers_dispatch::fnv53;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -458,7 +459,7 @@ impl ProjectionCache {
                 let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
                     index.bytes(),
                     index.package_digest().to_owned(),
-                    &docx_parse::ParseLimits::default(),
+                    &index.parse_limits,
                 )
                 .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))

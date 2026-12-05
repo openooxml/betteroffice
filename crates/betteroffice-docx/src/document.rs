@@ -500,7 +500,10 @@ impl Document {
             wire_version: 1,
             document: S9DocumentWire {
                 package: S9PackageWire {
-                    document: S9DocumentBodyWire::from(self.with_authored_ids(model.body)),
+                    document: S9DocumentBodyWire::from(Self::with_authored_ids(
+                        model.body,
+                        &self.authored_ids,
+                    )),
                     styles: model.styles,
                     theme: model.theme,
                     numbering: model.numbering,
@@ -712,7 +715,7 @@ impl Document {
     ) -> S13SaveRequest {
         S13SaveRequest {
             determinism,
-            document: self.with_authored_ids(self.model.body.clone()),
+            document: Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
@@ -874,12 +877,15 @@ impl Document {
 
     /// `body` as it saves: a paragraph still at its ordinal with its fresh ID
     /// keeps its authored ID.
-    fn with_authored_ids(&self, mut body: DocumentBody) -> DocumentBody {
-        if !self.authored_ids.is_empty() {
+    fn with_authored_ids(
+        mut body: DocumentBody,
+        authored_ids: &BTreeMap<usize, (String, String)>,
+    ) -> DocumentBody {
+        if !authored_ids.is_empty() {
             let mut ordinal = 0usize;
             visit_paragraphs_mut(&mut body.content, &mut |paragraph| {
                 ordinal += 1;
-                let Some((fresh, authored)) = self.authored_ids.get(&(ordinal - 1)) else {
+                let Some((fresh, authored)) = authored_ids.get(&(ordinal - 1)) else {
                     return;
                 };
                 if paragraph.para_id.as_ref() == Some(fresh) {

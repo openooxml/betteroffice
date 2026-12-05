@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use docx_edit::save::session::SessionSaveOptions;
+use docx_edit::save::session::{SessionSaveError, SessionSaveOptions};
 use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditOperation, EditRefusal, EditRequest, EditValidation, EditingDoc,
@@ -12,7 +12,9 @@ use docx_edit::{
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
 use docx_parse::paragraph::Paragraph;
-use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds};
+use docx_parse::serializer::{
+    S13ParagraphId, S13ParagraphIds, S13SaveRequest, write_docx_s13_parts_with_report,
+};
 
 use super::{
     Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
@@ -143,6 +145,11 @@ enum Outcome {
     Resolved(Receipt),
 }
 
+struct PreparedSave {
+    request: S13SaveRequest,
+    authored_ids: BTreeMap<usize, (String, String)>,
+}
+
 fn resolve_context() -> EditCtx {
     EditCtx::local(String::new(), String::new())
 }
@@ -177,10 +184,7 @@ impl Document {
                 {
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
-                replica
-                    .doc
-                    .save_docx_request(&SessionSaveOptions::default())
-                    .map_err(Error::SessionSave)?;
+                self.prepare_session_save(&replica.doc)?;
             }
             Ok(Ok(validation))
         })
@@ -307,26 +311,17 @@ impl Document {
             {
                 return Ok(outcome);
             }
-            let checkpoint = replica.doc.checkpoint(&replica.base)?;
-            let Some(mut request) = replica
-                .doc
-                .save_docx_request(&SessionSaveOptions::default())
-                .map_err(Error::SessionSave)?
+            let Some(PreparedSave {
+                request,
+                authored_ids,
+            }) = self.prepare_session_save(&replica.doc)?
             else {
                 return Ok(outcome);
             };
-            let source = self.session_source_body()?;
-            let body_part = body_part(&replica.doc.paragraph_identities());
-            let mut body = keep_source_blocks(
-                request.document,
-                request.paragraph_ids.as_ref(),
-                &body_part,
-                source,
-            );
-            self.authored_ids =
-                self.adopt_paragraph_ids(&mut body, &mut request.paragraph_ids, &body_part)?;
+            let checkpoint = replica.doc.checkpoint(&replica.base)?;
+            self.authored_ids = authored_ids;
             let model = &mut self.model;
-            model.body = body;
+            model.body = request.document;
             model.headers = request.header_entries;
             model.footers = request.footer_entries;
             model.footnotes = request.footnotes;
@@ -343,6 +338,39 @@ impl Document {
             self.generation += 1;
             Ok(outcome)
         })
+    }
+
+    fn prepare_session_save(&self, session: &EditingDoc) -> Result<Option<PreparedSave>> {
+        let Some(mut request) = session
+            .save_docx_request(&SessionSaveOptions::default())
+            .map_err(Error::SessionSave)?
+        else {
+            return Ok(None);
+        };
+        let source = self.session_source_body()?;
+        let body_part = body_part(&session.paragraph_identities());
+        request.document = keep_source_blocks(
+            request.document,
+            request.paragraph_ids.as_ref(),
+            &body_part,
+            source,
+        );
+        let authored_ids = self.adopt_paragraph_ids(
+            &mut request.document,
+            &mut request.paragraph_ids,
+            &body_part,
+        )?;
+        let mut write_request = request.clone();
+        write_request.document = Self::with_authored_ids(write_request.document, &authored_ids);
+        write_request
+            .numbering
+            .get_or_insert_with(|| self.model.numbering.clone());
+        write_docx_s13_parts_with_report(write_request, &self.original_parts, Some(&self.source))
+            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        Ok(Some(PreparedSave {
+            request,
+            authored_ids,
+        }))
     }
 
     /// The editing session of the current state: the source seeded as a save seeds it, then
@@ -663,7 +691,8 @@ mod tests {
     use docx_parse::document::get_paragraph_text;
     use serde_json::{Value, json};
 
-    use super::{Document, Outcome, SessionOp};
+    use super::{Document, Outcome, SessionOp, SessionSaveError};
+    use crate::Error;
     use crate::document::collect_paragraphs;
 
     thread_local! {
@@ -745,6 +774,43 @@ mod tests {
             }
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn mf07_writer_cap_refuses_a_session_edit_before_adoption() {
+        let mut parts = ooxml_opc::unzip_parts(&package()).unwrap();
+        parts.push((
+            "word/Numbering.xml".to_owned(),
+            concat!(
+                r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+                r#"<w:abstractNum w:abstractNumId="0"/>"#,
+                "</w:numbering>",
+            )
+            .as_bytes()
+            .to_vec(),
+        ));
+        parts.extend((parts.len()..5000).map(|index| (format!("opaque/{index}.bin"), Vec::new())));
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let SessionOp::Batch(mut request) = batch(json!([{
+            "op": "insertText", "target": paragraph("1A000001"), "at": "end", "text": " appended",
+        }])) else {
+            unreachable!();
+        };
+        request.expect_version = version.clone();
+        for result in [
+            document.validate_edits(&request).map(|_| ()),
+            document.apply_edits(&request).map(|_| ()),
+        ] {
+            assert!(
+                matches!(&result, Err(Error::SessionSave(SessionSaveError::Write(message)))
+                    if message.contains("zip entry count exceeds")),
+                "{result:?}"
+            );
+        }
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
     }
 
     /// Step `step` of a cycle of edits, built from what the session reported for earlier steps.

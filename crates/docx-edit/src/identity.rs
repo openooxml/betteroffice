@@ -463,6 +463,8 @@ pub(crate) struct SourceIndex {
     package_sha256: String,
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
+    #[serde(skip)]
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -771,6 +773,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
@@ -920,7 +923,8 @@ impl SourceIndex {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories(&scratch, &self.bytes).is_err() {
+        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
+        {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();

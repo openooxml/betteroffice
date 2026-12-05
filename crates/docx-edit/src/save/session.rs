@@ -238,7 +238,7 @@ impl EditingDoc {
     ) -> Result<SessionSave, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
-        let Some(request) = self.save_docx_request_inner(options, false)? else {
+        let Some((request, _)) = self.save_docx_request_inner(options, false)? else {
             return Ok(SessionSave {
                 bytes: source.to_vec(),
                 report: SessionSaveReport::default(),
@@ -268,14 +268,20 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
-        self.save_docx_request_inner(options, true)
+        let version = self.version();
+        Ok(self
+            .save_docx_request_inner(options, true)?
+            .map(|(request, ids)| {
+                *self.saved_revision_ids.lock().unwrap() = Some((version, ids));
+                request
+            }))
     }
 
     fn save_docx_request_inner(
         &self,
         options: &SessionSaveOptions,
         retain_plain_text_edits: bool,
-    ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
+    ) -> Result<Option<(S13SaveRequest, BTreeMap<u32, u64>)>, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = source.bytes();
         if self.unchanged_since_seeded()
@@ -340,7 +346,7 @@ impl EditingDoc {
             },
             plan.into(),
         )?;
-        assign_session_revision_ids(&mut request, &session_revision_placeholders)
+        let ids = assign_session_revision_ids(&mut request, &session_revision_placeholders)
             .map_err(SessionSaveError::RevisionIds)?;
         if check_retained_write {
             let parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
@@ -355,7 +361,12 @@ impl EditingDoc {
                 return Err(Unsupported::WholePart { part: body_part }.into());
             }
         }
-        Ok(Some(request))
+        Ok(Some((
+            request,
+            ids.into_iter()
+                .map(|(placeholder, id)| (id, placeholder))
+                .collect(),
+        )))
     }
 
     fn retained_paragraph_text(

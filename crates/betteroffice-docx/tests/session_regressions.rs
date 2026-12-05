@@ -311,9 +311,12 @@ fn mf05_session_key_cannot_use_another_paragraphs_plain_text_guard() {
 #[test]
 fn mf06_session_projection_respects_raised_parse_limits() {
     let limit = ParseLimits::default().max_attributes_per_element;
-    let attributes: String = (0..limit).map(|index| format!(r#" a{index}="""#)).collect();
+    let attributes: String = (0..limit)
+        .map(|index| format!(r#" w14:a{index}="""#))
+        .collect();
     let body = PRIMARY.replacen("<w:p ", &format!("<w:p{attributes} "), 1);
     let source = package(&body);
+    assert!(matches!(Document::open(&source), Err(Error::Parse(_))));
     let limits = ParseLimits {
         max_attributes_per_element: limit + 1,
         ..ParseLimits::default()
@@ -326,6 +329,11 @@ fn mf06_session_projection_respects_raised_parse_limits() {
         matches!(&validation, Ok(Ok(result)) if result.would_apply)
             && matches!(&application, Ok(Ok(result)) if result.applied),
         "validation: {validation:?}, application: {application:?}",
+    );
+    let reopened = Document::open_with_limits(&document.save().unwrap(), &limits).unwrap();
+    assert_eq!(
+        get_paragraph_text(reopened.paragraph("1A000001").unwrap()),
+        "Alpha appended",
     );
 }
 

@@ -17,6 +17,7 @@ pub struct SessionCheckpoint {
     base: StateVector,
     update: Vec<u8>,
     ids: BTreeMap<u64, Arc<SessionIds>>,
+    saved_revision_ids: Option<BTreeMap<u32, u64>>,
     seen: Option<SeenIds>,
     provenance: Provenance,
 }
@@ -46,6 +47,13 @@ impl EditingDoc {
             base: vector,
             update,
             ids: clients,
+            saved_revision_ids: self
+                .saved_revision_ids
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|(version, _)| *version == self.version())
+                .map(|(_, ids)| ids.clone()),
             seen: self.seen_ids(),
             provenance: self.provenance_checkpoint(),
         })
@@ -72,6 +80,10 @@ impl EditingDoc {
             self.reserve_seen(seen);
         }
         self.restore_provenance(checkpoint.provenance.clone());
+        *self.saved_revision_ids.lock().unwrap() = checkpoint
+            .saved_revision_ids
+            .clone()
+            .map(|ids| (self.version(), ids));
         Ok(())
     }
 
