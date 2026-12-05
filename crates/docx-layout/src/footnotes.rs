@@ -452,8 +452,16 @@ pub fn map_note_anchors_to_pages(
                 continue;
             }
             // the references `start <= position < end` holds for
-            let first = positioned.partition_point(|(position, _)| *position < start);
-            let last = positioned.partition_point(|(position, _)| *position < end);
+            let first = positioned.partition_point(|(position, _)| {
+                #[cfg(test)]
+                record_anchor_visit();
+                *position < start
+            });
+            let last = positioned.partition_point(|(position, _)| {
+                #[cfg(test)]
+                record_anchor_visit();
+                *position < end
+            });
             let mut slot = unanchored(&mut skip, first);
             while slot < last {
                 let index = positioned[slot].1;
@@ -2303,7 +2311,7 @@ mod tests {
 
     /// Reference implementation of [`AnchorPages::page`]: the page of the first anchor entry holding
     /// `map_id`, found by scanning the entries and the pages.
-    fn page_by_scan<'a>(
+    pub(super) fn page_by_scan<'a>(
         pages: &'a [Page],
         anchors: &OrderedMap<u32, Vec<i64>>,
         map_id: i64,
@@ -2524,17 +2532,28 @@ mod tests {
         };
         // the pages a note shows on and is numbered on, for every placement of the notes
         let same_pages = |refs: &[NoteRefLocation], label: &str| {
+            let anchor_bits = |anchor: &NoteAnchor| {
+                (
+                    anchor.doc_start.map(f64::to_bits),
+                    anchor.doc_end.map(f64::to_bits),
+                )
+            };
             for regions in [&DocumentRegions::default(), &sections] {
                 assert_eq!(
                     map_notes_to_pages(&pages, refs, regions).entries,
                     notes_to_pages_by_scan(&pages, refs, regions),
                     "{label}"
                 );
-                assert_eq!(
-                    build_note_presentations(refs, &pages, regions),
-                    presentations_by_scan(&pages, refs, regions),
-                    "{label}"
-                );
+                let actual = build_note_presentations(refs, &pages, regions);
+                let expected = presentations_by_scan(&pages, refs, regions);
+                assert_eq!(actual, expected, "{label}");
+                for ((id, actual), (_, expected)) in actual.iter().zip(expected.iter()) {
+                    assert_eq!(
+                        anchor_bits(&actual.anchor),
+                        anchor_bits(&expected.anchor),
+                        "{label}, note {id}"
+                    );
+                }
             }
         };
         same_pages(&refs, "all references");
