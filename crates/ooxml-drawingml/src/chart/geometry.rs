@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::ChartSpace;
+use super::model::{ChartSpace, ChartUserShape};
+
+mod user_shapes;
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
@@ -315,6 +317,8 @@ pub struct PlotChart<'a> {
     pub fill: Option<PlotFill<'a>>,
     /// `c:plotArea/c:layout/c:manualLayout`, as fractions of the frame.
     pub plot_layout: Option<PlotRect>,
+    /// The `c:userShapes` part, drawn over everything else.
+    pub user_shapes: &'a [ChartUserShape],
 }
 
 /// The paint of a `c:spPr`.
@@ -660,6 +664,7 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
                 w: layout.w,
                 h: layout.h,
             }),
+            user_shapes: &space.user_shapes,
         }
     }
 }
@@ -1227,6 +1232,17 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
     if let Some(band) = legend {
         emit_legend(ops, chart, band, legend_style);
     }
+
+    user_shapes::emit_user_shapes(
+        ops,
+        chart.user_shapes,
+        PlotRect {
+            x,
+            y,
+            w: width,
+            h: height,
+        },
+    );
 }
 
 /// Every family the chart plots, in draw order, each over its own views.

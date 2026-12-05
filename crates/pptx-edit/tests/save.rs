@@ -283,6 +283,7 @@ fn fill_and_stroke_survive_reopen() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: Some(2.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -328,6 +329,7 @@ fn a_width_only_stroke_edit_keeps_a_gradient_outline() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -377,6 +379,7 @@ fn a_colour_stroke_edit_replaces_a_gradient_outline() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: None,
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -976,6 +979,7 @@ fn width_edits_preserve_authored_gradient_geometry() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();

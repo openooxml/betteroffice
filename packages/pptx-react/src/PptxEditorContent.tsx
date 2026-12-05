@@ -3049,7 +3049,7 @@ export function PptxEditorContent({
                           ? 'crosshair'
                           : hoverTarget === 'text'
                             ? 'text'
-                            : hoverTarget === 'shape'
+                            : !readOnly && hoverTarget === 'shape'
                               ? 'move'
                               : 'default',
                     }}
@@ -3082,7 +3082,9 @@ export function PptxEditorContent({
                   {!canvasReview.reviewing && overlaysVisible && <>
                   <SelectionOverlay
                     frame={model.frame}
-                    selection={selection}
+                    selection={
+                      readOnly && selection && selection.anchor === selection.focus ? null : selection
+                    }
                     scale={scale}
                     focused={stageFocused}
                   />
@@ -3103,7 +3105,7 @@ export function PptxEditorContent({
                       {t('presence.moreSelections', { count: remoteShapePresence.overflow })}
                     </span>
                   ) : null}
-                  {selectionBox ? (
+                  {!readOnly && selectionBox ? (
                     <>
                       <span
                         style={{
@@ -3115,7 +3117,7 @@ export function PptxEditorContent({
                         }}
                         aria-hidden="true"
                       />
-                      {!readOnly && selectedShape && canResizeShape(selectedShape)
+                      {selectedShape && canResizeShape(selectedShape)
                         ? RESIZE_HANDLES.map((handle) => {
                             const anchor = handleAnchor(selectionBox, handle);
                             return (
@@ -3139,7 +3141,7 @@ export function PptxEditorContent({
                         : null}
                     </>
                   ) : null}
-                  {editedShapeBounds ? (
+                  {!readOnly && editedShapeBounds ? (
                     <span
                       style={{
                         ...styles.textEditOutline,
@@ -3222,7 +3224,7 @@ export function PptxEditorContent({
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
         <ProposalNotesDiff diff={canvasReview.diff} slideId={activeSlide.id} />
-      ) : activeSlide ? (
+      ) : activeSlide && (!readOnly || activeSlide.notes) ? (
         <NotesPanel
           key={activeSlide.id}
           value={activeSlide.notes ?? ''}

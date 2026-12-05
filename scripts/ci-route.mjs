@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const GITHUB_HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
+const SELF_HOSTED_MAC = /^kyora-macos(?:-[\w.-]+)?$/;
 export const LABEL = 'ubuntu-latest';
 export const ROUTER = 'Route runners';
 export const BATCH_RUNS = 10;
@@ -62,6 +63,7 @@ async function runnerLoad(api, repository, { capacity, checkSelfHosted, selfHost
       for (const job of jobs) {
         if (job.name === ROUTER || job.labels?.length !== 1) continue;
         if (job.status !== 'queued' && job.status !== 'in_progress') continue;
+        if (SELF_HOSTED_MAC.test(job.labels[0])) continue;
         if (GITHUB_HOSTED.test(job.labels[0])) {
           busy++;
         } else {

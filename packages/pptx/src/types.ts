@@ -343,6 +343,53 @@ export interface ShapeDraft {
   textInsets?: TextInsets;
 }
 
+export interface ShapePoint {
+  x: number;
+  y: number;
+}
+
+export type PresetLineDash =
+  | 'solid'
+  | 'dot'
+  | 'dash'
+  | 'lgDash'
+  | 'dashDot'
+  | 'lgDashDot'
+  | 'lgDashDotDot'
+  | 'sysDash'
+  | 'sysDot'
+  | 'sysDashDot'
+  | 'sysDashDotDot';
+
+export type LineEndType = 'none' | 'triangle' | 'stealth' | 'diamond' | 'oval' | 'arrow';
+export type LineEndSize = 'sm' | 'med' | 'lg';
+
+export interface StrokeLineEnd {
+  type: LineEndType;
+  width?: LineEndSize | null;
+  length?: LineEndSize | null;
+}
+
+export type ConnectorGeometry =
+  | 'line'
+  | 'straightConnector1'
+  | 'bentConnector2'
+  | 'bentConnector3'
+  | 'bentConnector4'
+  | 'bentConnector5'
+  | 'curvedConnector2'
+  | 'curvedConnector3'
+  | 'curvedConnector4'
+  | 'curvedConnector5';
+
+export interface LineDraft {
+  name?: string;
+  from: ShapePoint;
+  to: ShapePoint;
+  geometry?: ConnectorGeometry;
+  stroke?: ShapeStroke;
+}
+
 export interface PresetShapeDraft {
   name: string;
   geometry: string;
@@ -362,6 +409,9 @@ export interface PictureDraft {
 export interface ShapeStroke {
   color?: string;
   widthPt?: number;
+  dash?: PresetLineDash;
+  headEnd?: StrokeLineEnd;
+  tailEnd?: StrokeLineEnd;
 }
 
 export interface ShapeFillReceipt {
@@ -462,6 +512,7 @@ export interface Stroke {
   color: string;
   width: number;
   dashed?: boolean;
+  dashStyle?: string;
   paint?: Paint;
   join?: 'round' | 'bevel' | 'miter';
   headEnd?: StrokeEnd;
