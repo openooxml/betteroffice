@@ -212,12 +212,18 @@ function checkCutoffs(before: number, after: number): void {
 
 function listRuns(repo: string, workflow: string, branch: string, created: string, limit: number, includeDispatch: boolean): any[] {
   const runs: any[] = [];
+  const seen = new Set<number>();
   const perPage = Math.min(100, limit);
   for (let page = 1; runs.length < limit; page++) {
     const query = new URLSearchParams({ branch, status: 'success', created, per_page: String(perPage), page: String(page) });
     if (!includeDispatch) query.set('event', 'push');
     const batch = gh(`repos/${repo}/actions/workflows/${workflow}/runs?${query}`).workflow_runs ?? [];
-    runs.push(...(includeDispatch ? batch.filter((run: any) => run.event === 'push' || run.event === 'workflow_dispatch') : batch));
+    for (const run of batch) {
+      if (includeDispatch && run.event !== 'push' && run.event !== 'workflow_dispatch') continue;
+      if (seen.has(run.id)) continue;
+      seen.add(run.id);
+      runs.push(run);
+    }
     if (batch.length < perPage) break;
   }
   return runs.slice(0, limit);
@@ -277,8 +283,19 @@ function readPhases(file: string, next?: Pick<Phase, 'phase' | 'tool'>): Phase[]
   } finally {
     closeSync(fd);
   }
+  const invalidRows = `${file}: expected a JSON array of phase rows`;
   if (!Array.isArray(parsed) || parsed.some((row) => row === null || typeof row !== 'object' || Array.isArray(row))) {
-    throw new Error(`${file}: expected a JSON array of phase rows`);
+    throw new Error(invalidRows);
+  }
+  for (const { phase, tool, seconds, ok, mbx } of parsed) {
+    if (typeof phase !== 'string' || phase.length === 0 || (tool !== 'cargo' && tool !== 'mbx') ||
+        !Number.isFinite(seconds) || seconds < 0 || typeof ok !== 'boolean') {
+      throw new Error(invalidRows);
+    }
+    if (mbx !== undefined && (mbx === null || typeof mbx !== 'object' || Object.getPrototypeOf(mbx) !== Object.prototype ||
+        ![mbx.hits, mbx.misses, mbx.unconsulted, mbx.bypasses, mbx.avoidedSeconds].every(Number.isFinite))) {
+      throw new Error(invalidRows);
+    }
   }
   const phases: Phase[] = parsed;
   const pairs = new Set<string>();

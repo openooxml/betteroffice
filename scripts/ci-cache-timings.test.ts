@@ -381,6 +381,20 @@ test('runs rejects overlapping cutoffs after resolving a SHA', () => {
   });
 });
 
+test('runs counts a run repeated across pages once before applying the limit', () => {
+  const firstPage = Array.from({ length: 100 }, (_, i) => workflowRun(i + 1, cutoff, 10));
+  withCli({
+    runs: [...firstPage, firstPage[0], workflowRun(101, cutoff, 20)],
+    jobs: { 1: [successful('Repeated run', 5)], 101: [successful('Next unique run', 10)] },
+  }, (cli) => {
+    const result = cli.run(...runsArgs(), '--limit', '101');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Before: 0 runs; after: 101 runs.');
+    expect(result.stdout).toContain('| Repeated run | 0 | - | - | 1 | 5s | 5s |');
+    expect(result.stdout).toContain('| Next unique run | 0 | - | - | 1 | 10s | 10s |');
+  });
+});
+
 test.each([
   ['report', ['missing.json']],
   ['compare', ['cargo.json', 'missing.json']],
@@ -634,7 +648,7 @@ test('M12: time refuses to append a duplicate phase and tool', () => {
   });
 });
 
-test.each(['"x"', '[null]', '["x"]', '[[]]'])('time refuses invalid phase rows (%s) before running the command', (data) => {
+test.each(['"x"', '[null]', '["x"]', '[[]]', '[{}]'])('time refuses invalid phase rows (%s) before running the command', (data) => {
   withCli({}, (cli) => {
     const file = cli.path('timings.json');
     writeFileSync(file, data);
@@ -643,6 +657,30 @@ test.each(['"x"', '[null]', '["x"]', '[[]]'])('time refuses invalid phase rows (
     expect(result.stderr).toContain('timings.json: expected a JSON array of phase rows');
     expect(cli.calls('cargo')).toEqual([]);
     expect(readFileSync(file, 'utf8')).toBe(data);
+  });
+});
+
+test.each([
+  ['an empty row', {}],
+  ['a string ok value', { ...cargo[0], ok: 'false' }],
+  ['a string seconds value', { ...cargo[0], seconds: 'bad' }],
+  ['a string mbx value', { ...mbx[0], mbx: 'bad' }],
+] as const)('report refuses %s', (_label, row) => {
+  withCli({}, (cli) => {
+    writeFileSync(cli.path('phases.json'), JSON.stringify([row]));
+    const result = cli.run('report', 'phases.json');
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('phases.json: expected a JSON array of phase rows');
+  });
+});
+
+test('compare refuses a cargo row containing only the tool', () => {
+  withCli({}, (cli) => {
+    writeFileSync(cli.path('cargo.json'), '[{"tool":"cargo"}]');
+    writeFileSync(cli.path('mbx.json'), JSON.stringify(mbx));
+    const result = cli.run('compare', 'cargo.json', 'mbx.json');
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('cargo.json: expected a JSON array of phase rows');
   });
 });
 
