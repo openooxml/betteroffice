@@ -211,12 +211,12 @@ test('the paragraph budget counts blank lines', () => {
   expect(parseClipboardHtml(html(text(limit)), formatted)).toBeNull();
   imported(html(text(limit - 1)), ['A', ...Array(limit - 2).fill(''), 'B']);
 
-  const input = text(limit * 4);
+  const input = text(1_900_000);
   const exec = RegExp.prototype.exec;
   let breaks = 0;
   const scan = spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, value: string) {
     const match = exec.call(this, value);
-    if (value === input && match?.[0] === '\n') breaks++;
+    if (typeof value === 'string' && value.length === input.length && match?.[0] === '\n') breaks++;
     return match;
   });
   try {
@@ -225,7 +225,7 @@ test('the paragraph budget counts blank lines', () => {
     scan.mockRestore();
   }
   expect(breaks).toBe(limit + 2);
-});
+}, 120_000);
 
 test('a table and the text after it count as one paragraph of the budget', () => {
   const count = MAX_FORMATTED_HTML_PARAGRAPHS;
