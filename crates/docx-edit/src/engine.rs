@@ -6040,8 +6040,12 @@ fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usi
             LayoutBlock::Paragraph(block) => [block.pm_start, None, None, None],
             LayoutBlock::Table(block) => [block.pm_start, block.pm_end, None, None],
             LayoutBlock::Image(block) => [block.pm_start, block.pm_end, None, None],
-            LayoutBlock::Shape(block) => [block.pm_start, block.pm_end, block.doc_start, block.doc_end],
-            LayoutBlock::Chart(block) => [block.pm_start, block.pm_end, block.doc_start, block.doc_end],
+            LayoutBlock::Shape(block) => {
+                [block.pm_start, block.pm_end, block.doc_start, block.doc_end]
+            }
+            LayoutBlock::Chart(block) => {
+                [block.pm_start, block.pm_end, block.doc_start, block.doc_end]
+            }
             LayoutBlock::TextBox(block) => [block.pm_start, block.pm_end, None, None],
             LayoutBlock::SectionBreak(_)
             | LayoutBlock::PageBreak(_)
@@ -6051,13 +6055,49 @@ fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usi
         }
     }
 
+    fn position_is_safe(position: Option<f64>) -> bool {
+        const POSITION_LIMIT: f64 = (1_u64 << 53) as f64;
+        position.is_none_or(|value| {
+            value.is_finite() && value.fract() == 0.0 && value.abs() < POSITION_LIMIT
+        })
+    }
+
+    fn paragraph_positions_are_safe(block: &LayoutBlock) -> bool {
+        let LayoutBlock::Paragraph(paragraph) = block else {
+            return true;
+        };
+        position_is_safe(paragraph.pm_end)
+            && paragraph.runs.iter().all(|run| {
+                let has_nested_positions = match run {
+                    Run::Image(run) => run.inline_shape.is_some() || run.inline_chart.is_some(),
+                    Run::Text(run) => run.inline_sdt_widget.is_some(),
+                    Run::Tab(_)
+                    | Run::LineBreak(_)
+                    | Run::Field(_)
+                    | Run::Reserved(_)
+                    | Run::Unsupported => false,
+                };
+                !has_nested_positions
+                    && position_is_safe(run.pm_start())
+                    && position_is_safe(run.pm_end())
+            })
+    }
+
     previous
         .measured
         .get(..end)
         .zip(next.measured.get(..end))
         .is_some_and(|(previous, next)| {
             previous.iter().zip(next).all(|(previous, next)| {
-                fragment_positions(&previous.block) == fragment_positions(&next.block)
+                let previous_positions = fragment_positions(&previous.block);
+                let next_positions = fragment_positions(&next.block);
+                previous_positions == next_positions
+                    && previous_positions
+                        .into_iter()
+                        .chain(next_positions)
+                        .all(position_is_safe)
+                    && paragraph_positions_are_safe(&previous.block)
+                    && paragraph_positions_are_safe(&next.block)
             })
         })
 }

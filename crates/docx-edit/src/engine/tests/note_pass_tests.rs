@@ -304,13 +304,9 @@ fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
         .unwrap();
     assert!(engine.pagination.borrow().note_passes.is_some());
     let (full_before, resumed_before) = NOTE_PASS_PLACEMENTS.with(Cell::get);
-    NOTE_PASS_FULL_CHECK.with(|check| {
-        let previous = check.replace(false);
-        let result = engine.layout_document_with_regions_after_edit(&shifted, None);
-        check.set(previous);
-        result
-    })
-    .unwrap();
+    engine
+        .layout_document_with_regions_after_edit(&shifted, None)
+        .unwrap();
     let (full_after, resumed_after) = NOTE_PASS_PLACEMENTS.with(Cell::get);
     assert_eq!(resumed_after, resumed_before);
     assert!(full_after > full_before);
@@ -327,6 +323,38 @@ fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
         engine.retained_layout_json().unwrap(),
         full_note_passes.retained_layout_json().unwrap()
     );
+}
+
+#[test]
+fn note_pass_does_not_resume_after_inline_chart_position_shift() {
+    let mut initial: serde_json::Value =
+        serde_json::from_str(&shifted_note_layout_request(0, None)).unwrap();
+    initial["measured"][1]["block"]["runs"][0] = json!({
+        "kind": "image", "src": "", "width": 10, "height": 10, "wrapType": "inline",
+        "pmStart": 4, "pmEnd": 5,
+        "inlineChart": {
+            "id": "chart:inline", "width": 10, "height": 10, "docStart": 4, "docEnd": 5,
+            "chart": {"chartType": "column", "series": [{
+                "name": "North", "categories": ["Q1"], "values": [2.0]
+            }]}
+        }
+    });
+    let mut edited = initial.clone();
+    edited["measured"][1]["block"]["runs"][0]["inlineChart"]["docStart"] = json!(3);
+    edited["measured"][3]["block"]["runs"][0]["text"] = json!("y");
+
+    let engine = EngineSession::new(95112);
+    engine
+        .layout_document_with_regions_retained(&initial.to_string())
+        .unwrap();
+    assert!(engine.pagination.borrow().note_passes.is_some());
+    let (full_before, resumed_before) = NOTE_PASS_PLACEMENTS.with(Cell::get);
+    engine
+        .layout_document_with_regions_after_edit(&edited.to_string(), None)
+        .unwrap();
+    let (full_after, resumed_after) = NOTE_PASS_PLACEMENTS.with(Cell::get);
+    assert_eq!(resumed_after, resumed_before);
+    assert!(full_after > full_before);
 }
 
 #[test]
