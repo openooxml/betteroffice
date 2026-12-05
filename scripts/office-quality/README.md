@@ -6,6 +6,8 @@ Compare DOCX, PPTX, and XLSX renders against Microsoft Office. Inputs and genera
 
 SSIM is the mean page-penalized grayscale score at 150 DPI, without resampling or alignment correction. DOCX uses recorded page bounds with at most a one-pixel edge adjustment. Missing or extra pages are penalized. Exact page counts are the documents whose rendered page count equals the reference; absolute page error sums the per-document difference. BetterOffice browser renders use pinned CDN fonts; native DOCX and LibreOffice share bundled fonts in CI. XLSX uses recorded print ranges and scale; its score measures range rendering, not automatic print pagination. Means cover successful comparisons only; failed or missing comparisons have no score. Compare coverage alongside SSIM because the channels may score different subsets.
 
+A rendered page that differs from the reference page at the same index by more than one pixel on either axis scores zero. The document stays in the average so the wrong-size page counts against the engine that produced it. BetterOffice and LibreOffice use the same rule.
+
 ## Private DOCX layout gate
 
 `node scripts/office-quality/private-ssim.mjs --source <docx> --reference-pdf <word.pdf> --reference-dir <dir> --package-root packages/docx --react-root packages/docx-react --fonts-dist packages/fonts/dist --out <dir> [--baseline <score.json>]` scores a local document against its Word PDF without leaving the machine: page-penalized and text-aligned SSIM at 150 DPI, page and break agreement, and the first diverging page; it exits 1 when a baseline comparison regresses.
@@ -166,7 +168,7 @@ Add `&pptxWorker=arial`, `bundled` or `none` to a PPTX capture URL to render thr
 
 `reference.py` exports no Visio references and the benchmark run covers DOCX, PPTX, and XLSX only, so captured VSDX pages have no baseline to score against. `apps/demo/public/betteroffice-demo.vsdx` is a committed diagram to capture. Pages composite onto white because Visio pages carry no painted background.
 
-DOCX references record each PDF page's physical and raster bounds. The capture profile permits a one-pixel canvas extent difference on each axis, adding white space or clipping at the right/bottom edge without moving or resampling rendered content. Larger differences fail; extra renderer pages retain their native bounds. Captures record the original and output dimensions for each page.
+DOCX references record each PDF page's physical and raster bounds. The capture profile permits a one-pixel canvas extent difference on each axis, adding white space or clipping at the right/bottom edge without moving or resampling rendered content. Pages with larger differences and extra renderer pages retain their native bounds. Captures record the original and output dimensions for each page.
 
 For DOCX and XLSX, load the reference profile before running the capture command. Collection runs do this automatically:
 
@@ -181,7 +183,7 @@ export QUALITY_CAPTURE_CONFIG="$(jq -c '.capture_profile // null' .source/office
 open .source/office-quality/example/diff/index.html
 ```
 
-Inputs may be PDFs or directories of `page_0001.png`, etc. The comparator checks available source hashes, render status, page counts, and DPI, then writes `score.json` and an HTML image diff. SSIM uses grayscale pixels at 150 DPI; missing or extra pages reduce the score. Dimensions must match unless `--resize` is explicitly requested. The benchmark does not resize or align captures.
+Inputs may be PDFs or directories of `page_0001.png`, etc. The comparator checks available source hashes, render status, page counts, and DPI, then writes `score.json` and an HTML image diff. For differences of up to one pixel per axis, the comparator pads or crops the rendered page at the right or bottom edge. Larger differences score zero and the gallery shows the two pages at their original sizes. For local comparisons, `--resize` explicitly resamples pages to match the reference dimensions.
 
 ## Public corpus
 
@@ -229,7 +231,7 @@ Budgeted independent workers (at least four) render every selected XLSX, includi
 
 Each recorded range is exported separately through `calc_pdf_Export`. A temporary copy selects its worksheet, hides the others, and applies the reference's print area, fixed scale, landscape paper size, margins, gridlines, and empty headers/footers and print titles. Source cells, formulas, and cached values are retained. LibreOffice may recalculate on import. [Print ranges](https://help.libreoffice.org/latest/en-GB/text/scalc/guide/printranges.html) constrain the export; whole-sheet export and fit-to-page scaling are disabled. Recorded Letter, Legal, A3 and A4 paper dimensions are supported; an unknown size fails explicitly.
 
-Each range must produce exactly one PDF page at the recorded physical dimensions. Overflow, a missing range, or a larger raster-size mismatch fails the workbook comparison and reduces scored/total. Raster rounding permits at most one pixel of right/bottom edge adjustment; no resizing or alignment correction is applied. SSIM averages successful workbook comparisons only, so compare coverage too.
+Capture requires exactly one PDF page per recorded range at the recorded physical dimensions and checks the reference PNG against the profile. The rendered PNG must match the reference after at most one pixel of right/bottom edge adjustment per axis. A failed capture reduces scored/total. Successful captures use the shared SSIM comparator.
 
 The final reconciler requires every XLSX render shard, including explicit failures, and matching plan, source, font and LibreOffice identities. It rejects a different LibreOffice build between fidelity and recalculation. `xlsx-fidelity-diagnostics-*` retains the prepared range workbooks, PDF exports, PNGs, logs and source/prepared hashes for seven days. No generated assets are committed.
 
