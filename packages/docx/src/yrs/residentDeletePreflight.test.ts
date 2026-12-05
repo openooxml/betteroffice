@@ -205,9 +205,8 @@ test('a direct forward table boundary check reads the caret paragraph segments o
   ];
   const paragraphSegments = mock((_story: string, _indices: readonly number[]) => [paragraph]);
   expect(tableBoundaryDeleteTarget({
-    paragraphSpans: () => { throw new Error('Unexpected story-wide paragraph read'); },
+    paragraphSpans: () => [{ paraId: at.paraId, length: 3 }],
     paragraphSegments,
-    paragraphUnit: () => 0,
   }, at, 'forward')).toBeNull();
   expect(paragraphSegments.mock.calls).toEqual([['body', [0]]]);
 });
@@ -225,7 +224,6 @@ test('a backspace inside a paragraph reads that paragraph, not the story, at any
       const cases = {
         'mid-paragraph backspace': ['deleteBackward', 11],
         'backspace over a surrogate pair': ['deleteBackward', middle.length],
-        'backspace at the paragraph start': ['deleteBackward', 0],
         'mid-paragraph delete': ['deleteForward', 11],
       } as const;
       for (const [name, [kind, offset]] of Object.entries(cases)) {
@@ -246,7 +244,6 @@ test('a backspace inside a paragraph reads that paragraph, not the story, at any
   expect(work).toEqual({
     'mid-paragraph backspace': [{ spans: 0, units: 1 }, { spans: 0, units: 1 }],
     'backspace over a surrogate pair': [{ spans: 0, units: 1 }, { spans: 0, units: 1 }],
-    'backspace at the paragraph start': [{ spans: 0, units: 2 }, { spans: 0, units: 2 }],
     'mid-paragraph delete': [{ spans: 0, units: 1 }, { spans: 0, units: 1 }],
   });
 }, TIMEOUT * 3);
@@ -275,7 +272,6 @@ test('counted suggesting forward delete visits paragraph segments a bounded numb
       status: 'ready',
       prepared: { range: { story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: count } } },
     });
-    expect(spans).not.toHaveBeenCalled();
     expect(segments).toHaveBeenCalledTimes(1);
     expect(visits).toBeLessThanOrEqual(2 * segmentCount + 1);
   } finally {

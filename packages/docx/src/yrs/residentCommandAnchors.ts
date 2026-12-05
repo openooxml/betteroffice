@@ -1,4 +1,4 @@
-import type { YrsLoc, YrsStickyPosition, YrsStoryRange } from './index';
+import type { YrsLoc, YrsParagraphSpan, YrsStickyPosition, YrsStoryRange } from './index';
 import type {
   DocxCommandApplyContext,
   DocxCommandEnvelope,
@@ -39,22 +39,10 @@ function position(value: unknown): value is DocxCommandPosition {
     (at.sticky === undefined || (at.sticky instanceof Uint8Array && at.sticky.length > 0));
 }
 
-/**
- * Whether two paragraphs sit side by side, as a backspace at a paragraph start spans, leaving none
- * between them whose ids need checking. Found by id, without reading the story's spans.
- */
-function adjacentParagraphs(
-  engine: Partial<Pick<DocxWorkerCommandEngine, 'paragraphUnit'>>, anchor: YrsLoc, focus: YrsLoc
-): boolean {
-  if (!engine.paragraphUnit) return false;
-  const first = engine.paragraphUnit(anchor.story, anchor.paraId);
-  const second = engine.paragraphUnit(focus.story, focus.paraId);
-  return first >= 0 && second >= 0 && Math.abs(first - second) === 1;
-}
-
 export function commandSelectionRange(
-  engine: Pick<DocxWorkerCommandEngine, 'geometryReader'> & Partial<Pick<DocxWorkerCommandEngine, 'paragraphUnit'>>,
-  selected: DocxCommandSelection
+  engine: Pick<DocxWorkerCommandEngine, 'geometryReader'>,
+  selected: DocxCommandSelection,
+  onInteriorCaret?: (length: number) => void
 ): YrsStoryRange | null {
   if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
     Object.keys(selected).some((key) => !['anchor', 'focus'].includes(key)) ||
@@ -63,7 +51,7 @@ export function commandSelectionRange(
   const { anchor, focus } = selected;
   if (!engine.geometryReader.hasStory(anchor.story)) return null;
   if ([anchor, focus].some((at) => engine.geometryReader.paragraphIdCount(at.story, at.paraId) !== 1)) return null;
-  if (anchor.paraId !== focus.paraId && !adjacentParagraphs(engine, anchor, focus)) {
+  if (anchor.paraId !== focus.paraId) {
     const paragraphs = engine.geometryReader.paragraphSpans(anchor.story);
     const indices = [anchor, focus].map((at) => paragraphs.findIndex(({ paraId }) => paraId === at.paraId));
     if (indices.some((index) => index < 0)) return null;
@@ -71,9 +59,16 @@ export function commandSelectionRange(
       if (engine.geometryReader.paragraphIdCount(anchor.story, paragraph.paraId) !== 1) return null;
     }
   }
+  let caretSpan: YrsParagraphSpan | undefined;
   const offsets = [anchor, focus].map((at) => {
-    const span = engine.geometryReader.locateParagraph(at.story, at.paraId);
-    return at.offset <= span.end - span.start ? span.start + at.offset : -1;
+    const span = caretSpan ?? engine.geometryReader.locateParagraph(at.story, at.paraId);
+    const length = span.end - span.start;
+    if (!caretSpan && onInteriorCaret && anchor.paraId === focus.paraId && anchor.offset === focus.offset &&
+      anchor.offset > 0 && anchor.offset < length) {
+      caretSpan = span;
+      onInteriorCaret(length);
+    }
+    return at.offset <= length ? span.start + at.offset : -1;
   });
   if (offsets.some((offset) => offset < 0)) return null;
   const [start, end] = offsets[0]! <= offsets[1]! ? [anchor, focus] : [focus, anchor];
@@ -88,7 +83,8 @@ export function readCommandSelection(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
   selected = state.selection,
-  requireSticky = false
+  requireSticky = false,
+  onInteriorCaret?: (length: number) => void
 ): ResolvedDocxCommandSelection {
   if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
     Object.keys(selected).some((key) => !['anchor', 'focus'].includes(key)) ||
@@ -105,7 +101,7 @@ export function readCommandSelection(
   const focus = resolve(selected.focus);
   if (!anchor || !focus) return { ok: false, reason: 'stale-anchor' };
   const selection = { anchor, focus };
-  const range = commandSelectionRange(engine, selection);
+  const range = commandSelectionRange(engine, selection, onInteriorCaret);
   return range ? { ok: true, selection, range } : { ok: false, reason: 'invalid-selection' };
 }
 
@@ -136,7 +132,8 @@ export function resolveCommandSelection(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
   command: DocxCommandEnvelope,
-  context: DocxCommandApplyContext
+  context: DocxCommandApplyContext,
+  onInteriorCaret?: (length: number) => void
 ): ResolvedDocxCommandSelection {
   if (!command.basis || !Number.isSafeInteger(command.basis.epoch) || command.basis.epoch < 0 ||
     !Number.isSafeInteger(command.basis.version) || command.basis.version < 0 ||
@@ -157,5 +154,5 @@ export function resolveCommandSelection(
     return { ok: false, reason: 'stale-anchor' };
   }
   const selected = payload.selection !== undefined ? payload.selection : dependent ? context.predecessorSelection : state.selection;
-  return readCommandSelection(engine, state, selected, stale && !dependent);
+  return readCommandSelection(engine, state, selected, stale && !dependent, onInteriorCaret);
 }
