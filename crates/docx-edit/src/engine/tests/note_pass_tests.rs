@@ -258,6 +258,79 @@ fn settling_docx() -> Vec<u8> {
 }
 
 #[test]
+fn resumed_pass_keeps_notes_when_positions_shift_before_dirty_page() {
+    let request = |shift: u32, last_note: Option<i64>| {
+        let mut request = super::note_area_layout_request();
+        let template = request["measured"][0].clone();
+        let measured: Vec<_> = (0..4)
+            .map(|index| {
+                let start = shift + 3 * index;
+                let mut paragraph = template.clone();
+                let block = &mut paragraph["block"];
+                block["id"] = json!(format!("p{index}"));
+                block["pmStart"] = json!(start);
+                block["pmEnd"] = json!(start + 2);
+                block["attrs"] = json!({"pageBreakBefore": index >= 2});
+                let run = &mut block["runs"][0];
+                run["pmStart"] = json!(start + 1);
+                run["pmEnd"] = json!(start + 2);
+                run["footnoteRefId"] = json!(match index {
+                    0 => Some(7),
+                    3 => last_note,
+                    _ => None,
+                });
+                if index < 2 {
+                    paragraph["measure"]["lines"][0]["ascent"] = json!(43);
+                    paragraph["measure"]["lines"][0]["lineHeight"] = json!(45);
+                    paragraph["measure"]["totalHeight"] = json!(45);
+                }
+                paragraph
+            })
+            .collect();
+        request["measured"] = json!(measured);
+        request["options"]["noteSeparatorHeights"] = json!({"footnote": {"0": 0}});
+        request["notes"]["contents"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 8, "height": 0}));
+        request.to_string()
+    };
+
+    let engine = EngineSession::new(95112);
+    engine
+        .layout_document_with_regions_retained(&request(0, None))
+        .unwrap();
+    let shifted = request(10_000, Some(8));
+    NOTE_PASS_FULL_CHECK.with(|check| {
+        let previous = check.replace(false);
+        let result = engine.layout_document_with_regions_after_edit(&shifted, None);
+        check.set(previous);
+        result
+    })
+    .unwrap();
+
+    let cold = EngineSession::new(95113);
+    cold.layout_document_with_regions_after_edit(&shifted, None)
+        .unwrap();
+    let cold_notes = page_notes(&cold);
+    assert_eq!(cold_notes.len(), 4);
+    assert_eq!(
+        cold_notes
+            .iter()
+            .flatten()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![7, 8]
+    );
+    assert_eq!(
+        engine.stats().retained_pages,
+        cold_notes.len(),
+        "resumed page count differs from cold placement"
+    );
+    assert_eq!(page_notes(&engine), cold_notes);
+}
+
+#[test]
 fn keys_beside_notes_resume_every_note_pass_and_match_a_cold_layout() {
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();
