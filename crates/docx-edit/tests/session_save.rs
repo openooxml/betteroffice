@@ -1118,6 +1118,26 @@ fn suggested_insertion_reserves_utf16_header_ids_and_ignores_binary_parts() {
 }
 
 #[test]
+fn native_save_skips_ids_only_the_byte_scan_sees_unlike_the_typescript_save() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    source.insert(
+        "word/styles.xml".to_owned(),
+        format!(r#"<w:styles {NS}><!-- w:id="40" --></w:styles>"#).into_bytes(),
+    );
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 41)]);
+}
+
+#[test]
 fn repro_m3_preserves_source_insertion_date_utc_when_typing_beside_it() {
     let source = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
     let (session, zeta) = tracked_session(&package(source));
