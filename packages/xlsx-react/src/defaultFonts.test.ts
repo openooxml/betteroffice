@@ -994,14 +994,15 @@ test('remote fonts off, a last resort face does not count as the family installe
   expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
 });
 
-test('a remote provider replaces the last resort face registered while remote fonts were off', async () => {
+test('a remote provider loads over the last resort face registered while remote fonts were off', async () => {
   const { added } = browser();
   const { remoteLoads } = provider();
   await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma' }));
   expect(added.map((face) => face.family)).toEqual(['Tahoma']);
   await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma' }));
   expect(remoteLoads).toHaveBeenCalledTimes(1);
-  expect(added.map((face) => 'remote' in face)).toEqual([true]);
+  // added after it, the remote face takes the characters its slices cover; the substitute keeps the rest.
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
 });
 
 test('remote fonts off, a family with no bundled face draws in the last resort face unless the machine has it', async () => {

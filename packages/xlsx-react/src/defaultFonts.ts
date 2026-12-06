@@ -26,8 +26,8 @@ interface RemoteTask {
 
 const remoteFaces = new Map<string, RemoteTask>();
 let remoteFontSet: FontFaceSet | undefined;
-/** Last resort faces the editor registered, by weight and style: never a host's or the machine's own font. */
-const substituteFaces = new WeakMap<FontFace, string>();
+/** Last resort faces the editor registered: never a host's or the machine's own font. */
+const substituteFaces = new WeakSet<FontFace>();
 const substituteFamilies = new Set<string>();
 
 function installedLocally(family: string): boolean {
@@ -43,15 +43,11 @@ function installedLocally(family: string): boolean {
   });
 }
 
-function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
+function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
   const wanted = family.toLowerCase();
-  return typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
+  const registered = typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
     : [];
-}
-
-function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
-  const registered = facesOf(fontSet, family);
   const own = registered.filter((face) => !substituteFaces.has(face));
   if (own.length > 0) return own.some((face) => !isRemote(face));
   // a family the editor substituted was not installed when it was substituted.
@@ -89,10 +85,6 @@ async function loadRemoteFace(
       await remote.loadRemoteFontFaces(fontFamily, fontFamily,
         { weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal' }, fontSet,
         { provider, signal: controller.signal, text });
-      const replaced = substituteKey(bold ? 700 : 400, italic ? 'italic' : 'normal');
-      for (const face of facesOf(fontSet, fontFamily.trim())) {
-        if (substituteFaces.get(face) === replaced) fontSet.delete(face);
-      }
       return { success: true, partial: false };
     })().catch((error: unknown) => ({
       success: false, partial: ((error as { faces?: unknown[] } | null)?.faces?.length ?? 0) > 0,
@@ -155,10 +147,6 @@ interface FrameFontRequests {
   faces: Map<string, FrameFontRequest>;
 }
 
-function substituteKey(weight: number | string, style: string): string {
-  return `${weight}/${style}`;
-}
-
 function adoptFontSet(fontSet: FontFaceSet): void {
   if (activeFontSet === fontSet) return;
   registeredFaces.clear();
@@ -193,7 +181,7 @@ function registerFace(
       if (!current()) return false;
       fontSet.add(loaded);
       if (substitute) {
-        substituteFaces.set(loaded, substituteKey(descriptors.weight ?? '400', descriptors.style ?? 'normal'));
+        substituteFaces.add(loaded);
         substituteFamilies.add(family.trim().toLowerCase());
       }
       return true;
