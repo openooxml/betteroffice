@@ -261,6 +261,22 @@ test('a split release whose Latin pack has no exports map refuses to start, nami
   })).rejects.toThrow(`@betteroffice/fonts-latin at ${latin} has no exports map to alias`);
 });
 
+test('a split release whose Latin pack exports a single entry point aliases it as the package root', async () => {
+  const root = resolve('/tmp/quality-packages');
+  const latin = resolve(root, 'fonts-latin');
+  const config = await serverConfiguration({
+    QUALITY_FORMAT: 'docx',
+    QUALITY_FONTS_ROOT: resolve(root, 'fonts'),
+    QUALITY_FONTS_CJK_ROOT: resolve(root, 'fonts-cjk'),
+    QUALITY_FONTS_LATIN_ROOT: latin,
+  }, {
+    [resolve(root, 'fonts/package.json')]: JSON.stringify({ exports: { './cdn': './dist/cdn.js' } }),
+    [resolve(latin, 'package.json')]: JSON.stringify({ exports: './dist/index.js' }),
+  });
+  expect(Array.from(config.resolve.alias, (alias: any) => `${String(alias.find)} ${alias.replacement}`))
+    .toContain(`${String(/^@betteroffice\/fonts-latin$/)} ${resolve(latin, 'dist/index.js')}`);
+});
+
 test('a docx commit capture takes the checkout font sources and the workspace font assets', async () => {
   const assets = resolve('/tmp/quality-font-assets');
   const config = await serverConfiguration({ QUALITY_FORMAT: 'docx', QUALITY_FONT_ASSETS: assets, QUALITY_FONTS_CJK_ROOT: resolve('/tmp/ignored') });

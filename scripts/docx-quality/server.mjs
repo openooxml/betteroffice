@@ -23,9 +23,10 @@ for (const [name, override] of [
 ]) {
   if (!override) continue;
   const manifest = JSON.parse(readFileSync(resolve(override, 'package.json')));
-  if (typeof manifest.exports !== 'object' || manifest.exports === null)
+  const exports = typeof manifest.exports === 'string' ? { '.': manifest.exports } : manifest.exports;
+  if (typeof exports !== 'object' || exports === null)
     throw new Error(`@betteroffice/${name} at ${override} has no exports map to alias`);
-  for (const [key, value] of Object.entries(manifest.exports)) {
+  for (const [key, value] of Object.entries(exports)) {
     const target = typeof value === 'string' ? value : value.import ?? value.default;
     if (typeof target !== 'string') continue;
     aliases.push({
