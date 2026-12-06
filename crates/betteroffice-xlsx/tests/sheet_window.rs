@@ -124,3 +124,20 @@ fn a_save_keeps_the_sheet_view() {
         944.0 * 20.0
     );
 }
+
+#[test]
+fn a_recovered_session_keeps_the_sheet_view() {
+    let workbook = Workbook::open(&source()).unwrap();
+    let checkpoint = workbook.recovery_checkpoint(0, None).unwrap();
+    let (restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+    let info = restored.sheet_info_for(SheetId(0)).unwrap();
+    assert_eq!((info.frozen_rows, info.zoom_scale), (6, Some(70)));
+    assert_eq!(opening_frame(&restored, 0).grid.start_row, 5);
+    assert_eq!(
+        restored
+            .sheet_info_for(SheetId(1))
+            .unwrap()
+            .initial_scroll_y,
+        944.0 * 20.0
+    );
+}
