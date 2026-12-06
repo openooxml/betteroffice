@@ -40,7 +40,7 @@ test('a disposed page paint waits for its reply and drops the stale revision', a
     expect(await painting).toBe(name);
     expect(settledBeforeReply).toBe(0);
     expect(add).not.toHaveBeenCalled();
-    expect(coverage.latest(name)).toBeUndefined();
+    expect(coverage.latest?.(name)).toBeUndefined();
     expect(await coverage.prepare(name, '本')).toMatch(/^Noto Sans JP s\d+ r3$/);
     expect(readCoverageFont.mock.calls).toEqual([[name, '日', null], [name, '本', null]]);
     expect(add).toHaveBeenCalledTimes(1);
