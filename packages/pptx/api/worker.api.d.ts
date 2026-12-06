@@ -179,7 +179,7 @@ export type PptxEditStep = {
 } | {
     op: 'setSlideBackground';
     target: PptxSlideTarget;
-    /** A solid or gradient fill; `null` removes the slide's own background. */
+    /** A solid, gradient, or pattern fill. `null` removes the slide's own background. */
     background: ShapeFill | null;
     /** The effective background, as `snapshot()` reports it. */
     expect?: {
@@ -3454,11 +3454,17 @@ export interface ShapeGradient {
         color: ColorValue;
     }>;
 }
+export interface PatternFill {
+    preset: string;
+    fg: ColorValue;
+    bg: ColorValue;
+}
 /** An authored fill as the deck stores it. */
 export interface ShapeFill {
     type: string;
     color?: ColorValue;
     gradient?: ShapeGradient;
+    pattern?: PatternFill;
 }
 export interface ShapeLineEnd {
     type: string;
