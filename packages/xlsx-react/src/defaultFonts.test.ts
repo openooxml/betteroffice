@@ -96,12 +96,15 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>;
   const imported = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(module);
   const remoteGate = { wait: Promise.resolve() as Promise<void> };
+  /** What the look-alike serves: the requested face, only its regular face, or nothing. */
+  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'none' };
   const remoteLoads = mock(async (family: string, alias: string, face: { weight: number; style: string }, fontSet: FontFaceSet,
     options: { provider?: unknown; signal?: AbortSignal }) => {
-    if (family !== 'Tahoma') return [];
+    if (family !== 'Tahoma' || remoteServes.faces === 'none') return [];
     await remoteGate.wait;
     options.signal?.throwIfAborted();
-    const font = { family: alias, remote: 'Open Sans', weight: face.weight, style: face.style, provider: options.provider };
+    const served = remoteServes.faces === 'regular' ? { weight: 400, style: 'normal' } : face;
+    const font = { family: alias, remote: 'Open Sans', weight: served.weight, style: served.style, provider: options.provider };
     fontSet.add(font as unknown as FontFace);
     return [font as unknown as FontFace];
   });
@@ -112,7 +115,7 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.loadRemote>>;
   const remoteImported = spyOn(xlsxDefaultFontManager, 'loadRemote').mockResolvedValue(remote);
   restorers.push(() => imported.mockRestore(), () => remoteImported.mockRestore());
-  return { imported, create, metric, bundled, lastResort, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate };
+  return { imported, create, metric, bundled, lastResort, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate, remoteServes };
 }
 
 function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Array([0, 1, 0, 0]).buffer })); }
@@ -1003,6 +1006,33 @@ test('a remote provider loads over the last resort face registered while remote 
   expect(remoteLoads).toHaveBeenCalledTimes(1);
   // added after it, the remote face takes the characters its slices cover; the substitute keeps the rest.
   expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+});
+
+test('a look-alike without the requested style replaces that style\'s last resort face until remote fonts are off again', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  const faces = () => added.map((face) => 'remote' in face
+    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
+  const paintBold = (options: { remoteFonts?: 'off' }) =>
+    createDefaultFontPainter(decoder(), mock(() => {}), options).load(display({ family: 'Tahoma', bold: true }));
+  await paintBold({ remoteFonts: 'off' });
+  expect(faces()).toEqual(['last resort 700']);
+  // as on a page opened with remote fonts on, bold cells draw the remote regular face, emboldened.
+  await paintBold({});
+  expect(faces()).toEqual(['remote 400']);
+  await paintBold({ remoteFonts: 'off' });
+  expect(faces()).toEqual(['remote 400', 'last resort 700']);
+});
+
+test('a remote load that brings no face keeps the last resort face', async () => {
+  const { added } = browser();
+  const { remoteLoads, remoteServes } = provider();
+  remoteServes.faces = 'none';
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma', bold: true }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(added.map((face) => face.descriptors.weight)).toEqual(['700']);
 });
 
 test('remote fonts off, a family with no bundled face draws in the last resort face unless the machine has it', async () => {

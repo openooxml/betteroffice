@@ -24,10 +24,16 @@ interface RemoteTask {
   controller: AbortController;
 }
 
+interface SubstituteFace {
+  key: string;
+  weight: number;
+  style: string;
+}
+
 const remoteFaces = new Map<string, RemoteTask>();
 let remoteFontSet: FontFaceSet | undefined;
-/** Last resort faces the editor registered: never a host's or the machine's own font. */
-const substituteFaces = new WeakSet<FontFace>();
+/** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
+const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
 const substituteFamilies = new Set<string>();
 
 function installedLocally(family: string): boolean {
@@ -43,11 +49,15 @@ function installedLocally(family: string): boolean {
   });
 }
 
-function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
   const wanted = family.toLowerCase();
-  const registered = typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
+  return typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
     : [];
+}
+
+function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+  const registered = facesOf(fontSet, family);
   const own = registered.filter((face) => !substituteFaces.has(face));
   if (own.length > 0) return own.some((face) => !isRemote(face));
   // a family the editor substituted was not installed when it was substituted.
@@ -82,9 +92,19 @@ async function loadRemoteFace(
       if (providedElsewhere(fontSet, fontFamily.trim(), (face) => remote.isRemoteFontFace?.(face) ?? false)) {
         return { success: false, partial: false };
       }
-      await remote.loadRemoteFontFaces(fontFamily, fontFamily,
-        { weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal' }, fontSet,
+      const weight = bold ? 700 : 400;
+      const style = italic ? 'italic' : 'normal';
+      const faces = await remote.loadRemoteFontFaces(fontFamily, fontFamily, { weight, style }, fontSet,
         { provider, signal: controller.signal, text });
+      // a look-alike without this style serves its regular face, which a substitute of this style would hide.
+      if (faces.length > 0 && !faces.some((face) => Number(face.weight) === weight && face.style === style)) {
+        for (const face of facesOf(fontSet, fontFamily.trim())) {
+          const substitute = substituteFaces.get(face);
+          if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
+          fontSet.delete(face);
+          registeredFaces.delete(substitute.key);
+        }
+      }
       return { success: true, partial: false };
     })().catch((error: unknown) => ({
       success: false, partial: ((error as { faces?: unknown[] } | null)?.faces?.length ?? 0) > 0,
@@ -168,7 +188,7 @@ function shareRegistration(key: string, owners: Set<symbol>, registration: Promi
 
 function registerFace(
   family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
-  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute = false,
+  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute?: SubstituteFace,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
@@ -181,7 +201,7 @@ function registerFace(
       if (!current()) return false;
       fontSet.add(loaded);
       if (substitute) {
-        substituteFaces.add(loaded);
+        substituteFaces.set(loaded, substitute);
         substituteFamilies.add(family.trim().toLowerCase());
       }
       return true;
@@ -316,7 +336,7 @@ export function createDefaultFontPainter(
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
         registration = shareRegistration(key, owners, registerFace(family, loadBytes,
           { weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}) },
-          fontSet, owners, face.byteLength, substitute));
+          fontSet, owners, face.byteLength, substitute ? { key, weight: face.weight, style: face.style } : undefined));
       }
       if (owners) {
         owners.add(owner);
