@@ -3,4 +3,4 @@
 '@betteroffice/xlsx-react': patch
 ---
 
-The worker editor paints worksheet pictures. A workbook session gains `mediaBytes(assetId)`, which reads the image part a picture's draw command names.
+The worker editor paints PNG, JPEG, GIF, BMP, and WebP worksheet pictures by default and skips other formats. A workbook session gains `mediaBytes(assetId)` to read a worksheet picture's image part.

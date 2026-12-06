@@ -1,10 +1,27 @@
-import { afterEach, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { sheetPictures } from './sheetPictures';
 
 const decodeImage = globalThis.createImageBitmap;
+const requestFrame = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+
+function stubDecoder(decode: (blob: Blob) => Promise<ImageBitmap>): void {
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true, value: decode });
+}
+
+function stubRequestFrame(request?: typeof requestAnimationFrame): void {
+  Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, writable: true, value: request });
+}
+
+function settlePictures(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+beforeEach(() => stubRequestFrame());
 
 afterEach(() => {
-  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true, value: decodeImage });
+  stubDecoder(decodeImage);
+  if (requestFrame) Object.defineProperty(globalThis, 'requestAnimationFrame', requestFrame);
+  else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
 });
 
 test('a picture part is read once, decoded, and resolved on the repaint', async () => {
@@ -53,4 +70,148 @@ test('dispose closes the decoded pictures, and one decoded after it', async () =
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(closed).toEqual(['first', 'second']);
   expect(resolveImage('xl/media/image1.png')).toBeNull();
+});
+
+test('evicts the least recently used bitmap and reads it again on demand', async () => {
+  const first = { width: 8192, height: 4096, close: mock(() => {}) };
+  const second = { width: 8192, height: 4096, close: mock(() => {}) };
+  const third = { width: 8192, height: 4096, close: mock(() => {}) };
+  const reloaded = { ...second, close: mock(() => {}) };
+  const decode = mock(async (_blob: Blob) => reloaded)
+    .mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(third);
+  stubDecoder(decode);
+  const read = mock(async (_assetId: string) => new ArrayBuffer(1));
+  const resolveImage = sheetPictures(read, () => {});
+
+  resolveImage('first.png');
+  resolveImage('second.png');
+  await settlePictures();
+  expect(resolveImage('first.png')).toBe(first);
+  resolveImage('third.png');
+  await settlePictures();
+
+  expect(second.close).toHaveBeenCalledTimes(1);
+  expect(first.close).not.toHaveBeenCalled();
+  expect(resolveImage('second.png')).toBeNull();
+  await settlePictures();
+  expect(read.mock.calls).toEqual([['first.png'], ['second.png'], ['third.png'], ['second.png']]);
+  expect(resolveImage('second.png')).toBe(reloaded);
+  resolveImage.dispose();
+});
+
+test('closes a bitmap that exceeds the entire cache budget', async () => {
+  const bitmap = { width: 8192, height: 8193, close: mock(() => {}) };
+  stubDecoder(async () => bitmap);
+  const read = mock(async (_assetId: string) => new ArrayBuffer(1));
+  const repaint = mock(() => {});
+  const resolveImage = sheetPictures(read, repaint);
+  resolveImage('large.png');
+  await settlePictures();
+
+  expect(bitmap.close).toHaveBeenCalledTimes(1);
+  expect(resolveImage('large.png')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(repaint).not.toHaveBeenCalled();
+  resolveImage.dispose();
+});
+
+test('caches an oversized part as failed without decoding it', async () => {
+  const decode = mock(async () => ({ width: 2, height: 2, close() {} }));
+  stubDecoder(decode);
+  const read = mock(async (_assetId: string) => new ArrayBuffer(64 * 1024 * 1024 + 1));
+  const repaint = mock(() => {});
+  const resolveImage = sheetPictures(read, repaint);
+  resolveImage('large.png');
+  await settlePictures();
+
+  expect(resolveImage('large.png')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(decode).not.toHaveBeenCalled();
+  expect(repaint).not.toHaveBeenCalled();
+  resolveImage.dispose();
+});
+
+test('coalesces repaint by animation frame and suppresses it after disposal', async () => {
+  const frames: FrameRequestCallback[] = [];
+  stubRequestFrame((callback) => frames.push(callback));
+  stubDecoder(async () => ({ width: 2, height: 2, close() {} }));
+  const repaint = mock(() => {});
+  const resolveImage = sheetPictures(async () => new ArrayBuffer(1), repaint);
+  resolveImage('first.png');
+  resolveImage('second.png');
+  await settlePictures();
+  expect(repaint).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(1);
+  frames.shift()!(0);
+  expect(repaint).toHaveBeenCalledTimes(1);
+
+  resolveImage('third.png');
+  await settlePictures();
+  expect(frames).toHaveLength(1);
+  resolveImage.dispose();
+  frames.shift()!(0);
+  expect(repaint).toHaveBeenCalledTimes(1);
+});
+
+test('coalesces repaint in a microtask without animation frames', async () => {
+  stubDecoder(async () => ({ width: 2, height: 2, close() {} }));
+  const repaint = mock(() => {});
+  const resolveImage = sheetPictures(async () => new ArrayBuffer(1), repaint);
+  resolveImage('first.png');
+  resolveImage('second.png');
+  await settlePictures();
+  expect(repaint).toHaveBeenCalledTimes(1);
+  resolveImage.dispose();
+});
+
+test('queues reads in request order and drops queued reads on disposal', async () => {
+  const pending = new Map<string, () => void>();
+  const read = mock((assetId: string) => new Promise<ArrayBuffer>((resolve) => {
+    pending.set(assetId, () => resolve(new ArrayBuffer(1)));
+  }));
+  const decode = mock(async () => ({ width: 2, height: 2, close() {} }));
+  stubDecoder(decode);
+  const resolveImage = sheetPictures(read, () => {});
+  const assets = ['one.png', 'two.png', 'three.png', 'four.png', 'five.png', 'six.png', 'seven.png'];
+  for (const asset of assets) resolveImage(asset);
+  expect(read.mock.calls.map(([asset]) => asset)).toEqual(assets.slice(0, 4));
+
+  pending.get('three.png')!();
+  pending.get('one.png')!();
+  await settlePictures();
+  expect(read.mock.calls.map(([asset]) => asset)).toEqual(assets.slice(0, 6));
+  expect(decode).toHaveBeenCalledTimes(2);
+  resolveImage.dispose();
+  for (const finish of pending.values()) finish();
+  await settlePictures();
+  expect(read).toHaveBeenCalledTimes(6);
+  expect(decode).toHaveBeenCalledTimes(2);
+});
+
+test('retries a rejected read once on demand and caches decode failures', async () => {
+  const bitmap = { width: 2, height: 2, close() {} };
+  stubDecoder(async (blob) => {
+    if (blob.size === 2) throw new Error('Cannot decode');
+    return bitmap;
+  });
+  let transientAttempts = 0;
+  const read = mock(async (assetId: string) => {
+    if (assetId === 'permanent.png' || (assetId === 'transient.png' && transientAttempts++ === 0)) {
+      throw new Error('Cannot read');
+    }
+    return new ArrayBuffer(assetId === 'decode.png' ? 2 : 1);
+  });
+  const resolveImage = sheetPictures(read, () => {});
+  const assets = ['transient.png', 'permanent.png', 'decode.png'];
+  for (const asset of assets) expect(resolveImage(asset)).toBeNull();
+  await settlePictures();
+  expect(read.mock.calls.map(([asset]) => asset)).toEqual(assets);
+
+  for (const asset of assets) expect(resolveImage(asset)).toBeNull();
+  await settlePictures();
+  expect(resolveImage('transient.png')).toBe(bitmap);
+  expect(resolveImage('permanent.png')).toBeNull();
+  expect(resolveImage('decode.png')).toBeNull();
+  expect(read.mock.calls.map(([asset]) => asset)).toEqual([...assets, 'transient.png', 'permanent.png']);
+  resolveImage.dispose();
 });

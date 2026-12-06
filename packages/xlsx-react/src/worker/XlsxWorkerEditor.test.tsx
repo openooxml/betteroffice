@@ -38,6 +38,7 @@ import { selectionWindow } from '../../../../e2e/browser/plugin-host/selection-c
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 const { act, cleanup, fireEvent, getConfig, render, waitFor, within } = await import('@testing-library/react');
+const paintDisplayList = xlsx.paintDisplayList;
 const restorers: (() => void)[] = [];
 const file = new Uint8Array([1, 2, 3]);
 let animationFrames: Map<number, FrameRequestCallback>;
@@ -9355,34 +9356,74 @@ it('peerless host props set initial zoom and root style and notify versions', as
   expect(changes).toEqual([host.session.confirmedBasis.version]);
 });
 
-it('peerless paints pictures through a resolveImage that reads the image part from the session', async () => {
+function peerlessPictureHarness() {
   const host = peerlessHarness();
-  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([137, 80, 78, 71]).buffer);
-  (host.session.call as unknown as { mediaBytes: typeof mediaBytes }).mediaBytes = mediaBytes;
-  const bitmap = { width: 2, height: 2 } as ImageBitmap;
-  const decoded = deferred<ImageBitmap>();
-  const decodeImage = globalThis.createImageBitmap;
-  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
-    value: mock(() => decoded.promise) });
-  restorers.push(() => Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
-    value: decodeImage }));
-  // each paint draws the frame's picture, as the painter does for an image command.
-  const drawn: unknown[] = [];
-  const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation((_context, _list, _dpr, _origin, options) => {
-    drawn.push(options?.resolveImage?.('xl/media/image1.png'));
+  const assetId = 'xl/media/image1.png';
+  const frame = host.frame.getMockImplementation()!;
+  host.frame.mockImplementation(async (...args) => {
+    const result = await frame(...args);
+    return { ...result, displayList: { ...result.displayList,
+      commands: [{ op: 'image', assetId, x: 10, y: 20, w: 30, h: 40 }] } };
   });
+  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([137, 80, 78, 71]).buffer);
+  Object.assign(host.session.call, { mediaBytes });
+  const bitmap = { width: 2, height: 2, close: mock(() => {}) };
+  const decoded = deferred<ImageBitmap>();
+  const decodeImage = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
+    value: mock<() => Promise<ImageBitmap>>(async () => ({ width: 2, height: 2, close() {} }))
+      .mockReturnValueOnce(decoded.promise) });
+  restorers.push(() => {
+    if (decodeImage) Object.defineProperty(globalThis, 'createImageBitmap', decodeImage);
+    else Reflect.deleteProperty(globalThis, 'createImageBitmap');
+  });
+  const drawImage = mock((..._args: Parameters<CanvasRenderingContext2D['drawImage']>) => {});
+  const context = {
+    save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {}, clearRect() {}, drawImage,
+  } as unknown as CanvasRenderingContext2D;
+  const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation((_context, list, dpr, origin, options) =>
+    paintDisplayList(context, list, dpr, origin, options));
   restorers.push(() => paint.mockRestore());
+  return { ...host, assetId, mediaBytes, bitmap, decoded, drawImage };
+}
+
+it('peerless paints pictures through a resolveImage that reads the image part from the session', async () => {
+  const host = peerlessPictureHarness();
   await host.mount();
-  await waitFor(() => expect(mediaBytes).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(host.mediaBytes).toHaveBeenCalledTimes(1));
   await act(async () => { for (const command of [...host.sent]) host.ack(command); });
   await advance();
-  const before = drawn.length;
-  expect(drawn).not.toContain(bitmap);
-  await act(async () => { decoded.resolve(bitmap); });
+  expect(host.drawImage).not.toHaveBeenCalled();
+  await act(async () => { host.decoded.resolve(host.bitmap); });
   await advance();
-  expect(drawn.slice(before)).toContain(bitmap);
-  expect(mediaBytes.mock.calls).toEqual([['xl/media/image1.png']]);
+  expect(host.drawImage).toHaveBeenCalledWith(host.bitmap, 0, 0, 2, 2, 10, 20, 30, 40);
+  expect(host.mediaBytes.mock.calls).toEqual([[host.assetId]]);
 });
+
+for (const event of ['session failure', 'workbook replacement', 'unmount'] as const) {
+  it(`peerless disposes worksheet pictures on ${event}`, async () => {
+    const host = peerlessPictureHarness();
+    const view = await host.mount();
+    await act(async () => { host.decoded.resolve(host.bitmap); });
+    await advance();
+    expect(host.bitmap.close).not.toHaveBeenCalled();
+
+    if (event === 'workbook replacement') {
+      host.open.mockResolvedValueOnce({ ...host.session, commandIdentity: { session: 'replacement', incarnation: 'worker' } });
+    }
+    await act(async () => {
+      if (event === 'session failure') host.fail(new SessionFailure('crash', 'Worker stopped'));
+      else if (event === 'workbook replacement') host.replace(view);
+      else view.unmount();
+    });
+    expect(host.bitmap.close).toHaveBeenCalledTimes(1);
+    if (event === 'workbook replacement') {
+      await advance();
+      expect(host.ready).toHaveBeenCalledTimes(2);
+      expect(host.mediaBytes.mock.calls).toEqual([[host.assetId], [host.assetId]]);
+    }
+  });
+}
 
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
