@@ -143,6 +143,7 @@ export type {
   Paint,
   ParagraphAlignment,
   ParagraphSnapshot,
+  PatternFill,
   PictureDraft,
   PlaceholderPrimitive,
   PositionedGlyph,

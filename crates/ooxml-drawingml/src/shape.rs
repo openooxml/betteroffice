@@ -11,6 +11,8 @@ pub struct ShapeFill {
     pub color: Option<ColorValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient: Option<GradientFill>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pattern: Option<PatternFill>,
 }
 
 impl ShapeFill {
@@ -19,6 +21,7 @@ impl ShapeFill {
             fill_type: fill_type.to_owned(),
             color: None,
             gradient: None,
+            pattern: None,
         }
     }
 }
@@ -36,6 +39,14 @@ pub struct GradientFill {
 pub struct GradientStop {
     pub position: f64,
     pub color: ColorValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatternFill {
+    pub preset: String,
+    pub fg: ColorValue,
+    pub bg: ColorValue,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

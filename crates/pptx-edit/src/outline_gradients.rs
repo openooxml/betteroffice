@@ -83,14 +83,24 @@ fn merge_gradients(target: &mut Value, source: &Value) -> bool {
     let mut changed = false;
     match (target, source) {
         (Value::Object(target), Value::Object(source)) => {
+            let mut style = source.get("style").cloned();
+            if source
+                .get("fill")
+                .and_then(|fill| fill.get("pattern"))
+                .is_some()
+                && let Value::Object(style) =
+                    style.get_or_insert_with(|| Value::Object(Default::default()))
+            {
+                style.insert("fillDisabled".into(), Value::Bool(true));
+            }
             if source
                 .get("outline")
                 .and_then(|outline| outline.get("gradient"))
                 .is_some()
-                && target.get("style") != source.get("style")
+                && target.get("style") != style.as_ref()
             {
-                if let Some(style) = source.get("style") {
-                    target.insert("style".into(), style.clone());
+                if let Some(style) = style {
+                    target.insert("style".into(), style);
                 } else {
                     target.remove("style");
                 }

@@ -58,7 +58,28 @@ fn parses_theme_matrix_slots_references_and_explicit_fill_barriers() {
         3
     );
     assert!(shape(15).style.as_ref().unwrap().line_disabled);
-    assert!(shape(17).style.as_ref().unwrap().fill_disabled);
+    let xml =
+        std::str::from_utf8(package.part_bytes(&package.slides[0].part_path).unwrap()).unwrap();
+    let unsupported = xml
+        .split_once(r#"name="UnsupportedFill""#)
+        .unwrap()
+        .1
+        .split("</p:sp>")
+        .next()
+        .unwrap();
+    assert!(unsupported.contains("<a:pattFill"));
+    let explicit_colors = unsupported.contains("<a:fgClr") && unsupported.contains("<a:bgClr");
+    assert_eq!(
+        shape(17)
+            .fill
+            .as_ref()
+            .is_some_and(|fill| fill.pattern.is_some()),
+        explicit_colors
+    );
+    assert_eq!(
+        shape(17).style.as_ref().unwrap().fill_disabled,
+        !explicit_colors
+    );
     assert!(shape(17).style.as_ref().unwrap().line_disabled);
     let picture = package.slides[0]
         .shapes

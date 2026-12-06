@@ -115,11 +115,18 @@ export interface ShapeGradient {
   stops: Array<{ position: number; color: ColorValue }>;
 }
 
+export interface PatternFill {
+  preset: string;
+  fg: ColorValue;
+  bg: ColorValue;
+}
+
 /** An authored fill as the deck stores it. */
 export interface ShapeFill {
   type: string;
   color?: ColorValue;
   gradient?: ShapeGradient;
+  pattern?: PatternFill;
 }
 
 export interface ShapeLineEnd {
