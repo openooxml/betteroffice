@@ -9355,6 +9355,28 @@ it('peerless host props set initial zoom and root style and notify versions', as
   expect(changes).toEqual([host.session.confirmedBasis.version]);
 });
 
+it('peerless paints pictures through a resolveImage that reads the image part from the session', async () => {
+  const host = peerlessHarness();
+  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([137, 80, 78, 71]).buffer);
+  (host.session.call as unknown as { mediaBytes: typeof mediaBytes }).mediaBytes = mediaBytes;
+  const bitmap = { width: 2, height: 2 } as ImageBitmap;
+  const decodeImage = globalThis.createImageBitmap;
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
+    value: mock(async () => bitmap) });
+  restorers.push(() => Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
+    value: decodeImage }));
+  let resolveImage: ((assetId: string) => unknown) | undefined;
+  const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation((_context, _list, _dpr, _origin, options) => {
+    resolveImage = options?.resolveImage;
+  });
+  restorers.push(() => paint.mockRestore());
+  await host.mount();
+  await waitFor(() => expect(resolveImage).toBeDefined());
+  expect(resolveImage!('xl/media/image1.png')).toBeNull();
+  await waitFor(() => expect(resolveImage!('xl/media/image1.png')).toBe(bitmap));
+  expect(mediaBytes.mock.calls).toEqual([['xl/media/image1.png']]);
+});
+
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
 ] as const) {
