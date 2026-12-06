@@ -19,10 +19,12 @@ use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::serializer::s13::element_span;
+use docx_parse::serializer::xml_writer::js_number;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
     write_docx_s13_parts_with_report,
 };
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -522,6 +524,7 @@ impl Document {
                     request.paragraph_ids.as_ref()?,
                     &identities,
                     &body_part,
+                    &self.parse_limits,
                 )
             });
         if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
@@ -883,6 +886,7 @@ fn keeps_body_source(
     plan: &S13ParagraphIds,
     identities: &ParagraphIdentities,
     body_part: &str,
+    limits: &ParseLimits,
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
@@ -935,6 +939,37 @@ fn keeps_body_source(
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
         return Some(false);
+    }
+    let before =
+        edited_revision_paragraphs(original, &original_paragraphs, &edited_original, limits)?;
+    let mut source_revisions: BTreeMap<_, (usize, BTreeSet<_>)> = BTreeMap::new();
+    for revision in revision_elements(&before) {
+        let (count, attributes) = source_revisions
+            .entry((revision.local_name(), revision_id(revision)))
+            .or_default();
+        *count += 1;
+        attributes.extend(revision.attributes.iter());
+    }
+    if !source_revisions.is_empty() {
+        let after = edited_revision_paragraphs(saved, &saved_paragraphs, &edited_saved, limits)?;
+        for revision in revision_elements(&after) {
+            let id = revision.attribute(Some("w"), "id").unwrap_or("0");
+            let mut key = (revision.local_name(), id.to_owned());
+            if !source_revisions.contains_key(&key) {
+                key.1 = revision_id(revision);
+            }
+            let Some((remaining, attributes)) = source_revisions.get_mut(&key) else {
+                continue;
+            };
+            if *remaining == 0
+                || attributes
+                    .iter()
+                    .any(|&(name, value)| revision.attributes.get(name) != Some(value))
+            {
+                return Some(false);
+            }
+            *remaining -= 1;
+        }
     }
     let patched;
     let (original, original_paragraphs) = if ids.is_empty() {
@@ -1002,6 +1037,66 @@ fn keeps_body_source(
     original_slices[0] = original_slices[0].get(original_child.start..)?;
     saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
     Some(same_bytes(&original_slices, &saved_slices))
+}
+
+const REVISION_ELEMENTS: [&str; 6] = ["ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange"];
+
+fn edited_revision_paragraphs(
+    xml: &str,
+    paragraphs: &[ParagraphOccurrence],
+    edited: &BTreeSet<u32>,
+    limits: &ParseLimits,
+) -> Option<Vec<XmlDocument>> {
+    let mut result = Vec::new();
+    let mut end = 0;
+    for &ordinal in edited {
+        let start = paragraphs.get(ordinal as usize)?.tag.start;
+        if start < end {
+            continue;
+        }
+        end = start + element_span(&xml[start..], &[])?.end;
+        let paragraph = &xml[start..end];
+        if REVISION_ELEMENTS
+            .iter()
+            .any(|&name| paragraph.contains(name))
+        {
+            result.push(
+                parse_xml(
+                    paragraph.as_bytes(),
+                    "paragraph",
+                    &mut ParseBudget::new(limits),
+                )
+                .ok()?,
+            );
+        }
+    }
+    Some(result)
+}
+
+fn revision_elements(paragraphs: &[XmlDocument]) -> Vec<&XmlElement> {
+    let mut pending: Vec<_> = paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.roots)
+        .collect();
+    let mut revisions = Vec::new();
+    while let Some(element) = pending.pop() {
+        if REVISION_ELEMENTS
+            .iter()
+            .any(|name| element.matches_name("w", name))
+        {
+            revisions.push(element);
+        }
+        pending.extend(element.child_elements());
+    }
+    revisions
+}
+
+fn revision_id(element: &XmlElement) -> String {
+    let id = element
+        .parse_numeric_attribute(Some("w"), "id", 1.0)
+        .filter(|&id| id > 0.0)
+        .unwrap_or_default();
+    js_number(id)
 }
 
 fn unedited_body_slices<'a>(
@@ -1254,6 +1349,50 @@ mod tests {
             Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
                 if part == body_part
         ));
+    }
+
+    #[test]
+    fn m1_checks_surviving_revision_attributes_and_counts() {
+        let part = "word/document.xml";
+        let plan = serde_json::from_value(json!({
+            "splicedParts": [{ "part": part, "sha256": "", "changed": [0] }],
+        }))
+        .unwrap();
+        let identities = super::ParagraphIdentities {
+            session_id: String::new(),
+            package_sha256: None,
+            paragraphs: Vec::new(),
+        };
+        let wrap = |content: &str| {
+            format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>{content}</w:p></w:body></w:document>"#
+            )
+        };
+        for kind in ["ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange"] {
+            let revision = format!(
+                r#"<w:{kind} w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"/>"#,
+            );
+            let original = wrap(&revision);
+            for modified in [
+                revision.repeat(2),
+                revision.replace(r#"w:id="12""#, r#"w:id="+12""#),
+                revision.replace(r#" w:author="Source""#, ""),
+                revision.replace(r#" w:date="2025-01-01T00:00:00Z""#, ""),
+            ] {
+                assert_eq!(
+                    super::keeps_body_source(
+                        original.as_bytes(),
+                        wrap(&modified).as_bytes(),
+                        &plan,
+                        &identities,
+                        part,
+                        &super::ParseLimits::default(),
+                    ),
+                    Some(false),
+                    "{modified}"
+                );
+            }
+        }
     }
 
     #[test]

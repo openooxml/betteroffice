@@ -18,6 +18,12 @@ const DUPLICATE_IDS: &str = concat!(
     r#"<w:p w14:paraId="1A2B3C4D"><w:r><w:t>First</w:t></w:r></w:p>"#,
     r#"<w:p w14:paraId="1A2B3C4D"><w:r><w:t>Second</w:t></w:r></w:p>"#,
 );
+const TRACKED_REVISIONS: &str = concat!(
+    r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+    r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+    r#"<w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
+    r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+);
 const REVIEWER: &str = "Reviewer";
 const DATE: &str = "2026-01-01T00:00:00Z";
 
@@ -87,13 +93,7 @@ fn append(document: &mut Document) {
 
 #[test]
 fn m1_resolve_one_of_two_source_revisions() {
-    let tracked = concat!(
-        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
-        r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
-        r#"<w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
-        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
-    );
-    let source = package(&format!("{PRIMARY}{tracked}"));
+    let source = package(&format!("{PRIMARY}{TRACKED_REVISIONS}"));
     for (resolved, surviving) in [("11", "12"), ("12", "11")] {
         for accept in [true, false] {
             let mut document = Document::open(&source).unwrap();
@@ -128,6 +128,74 @@ fn m1_resolve_one_of_two_source_revisions() {
             };
             assert_eq!(text, expected);
         }
+    }
+}
+
+#[test]
+fn m1_keep_surviving_revision_attributes() {
+    let tracked = TRACKED_REVISIONS.replace(
+        r#"<w:del w:id="12""#,
+        r#"<w:del w:id="12" w16du:dateUtc="2025-01-02T03:04:05Z""#,
+    );
+    let source = with_document_xml(&package(&format!("{PRIMARY}{tracked}")), |xml| {
+        xml.replacen(
+            "<w:document ",
+            r#"<w:document xmlns:w16du="http://schemas.microsoft.com/office/word/2023/word16du" "#,
+            1,
+        )
+    });
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    assert!(matches!(
+        document.accept_change(&ChangeTarget::Revision("11".to_owned())),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
+            if part == "word/document.xml"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+    let removed = document
+        .accept_change(&ChangeTarget::Revision("12".to_owned()))
+        .unwrap();
+    assert_eq!(removed.revision_ids, ["12"]);
+}
+
+#[test]
+fn m1_unknown_revision_attribute_is_never_dropped() {
+    let tracked =
+        TRACKED_REVISIONS.replace(r#"<w:del w:id="12""#, r#"<w:del w:id="12" zz:mark="7""#);
+    let source = with_document_xml(&package(&format!("{PRIMARY}{tracked}")), |xml| {
+        xml.replacen(
+            "<w:document ",
+            r#"<w:document xmlns:zz="urn:example:unknown" "#,
+            1,
+        )
+    });
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    match document.accept_change(&ChangeTarget::Revision("11".to_owned())) {
+        Ok(receipt) => {
+            assert_eq!(receipt.revision_ids, ["11"]);
+            let body = parts_of(&document.save().unwrap())
+                .into_iter()
+                .find(|(part, _)| part == "word/document.xml")
+                .unwrap()
+                .1;
+            let xml = std::str::from_utf8(&body).unwrap();
+            assert!(xml.contains(r#"xmlns:zz="urn:example:unknown""#));
+            let mut deletions = xml
+                .split("<w:del ")
+                .skip(1)
+                .map(|tail| tail.split_once('>').unwrap().0)
+                .filter(|attributes| attributes.contains(r#"w:id="12""#));
+            assert!(deletions.next().unwrap().contains(r#"zz:mark="7""#));
+            assert!(deletions.next().is_none());
+        }
+        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part }))) => {
+            assert_eq!(part, "word/document.xml");
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+        Err(error) => panic!("unexpected refusal: {error:?}"),
     }
 }
 
