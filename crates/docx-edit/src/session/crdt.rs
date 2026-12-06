@@ -262,6 +262,14 @@ impl EditSessionCore {
         })
     }
 
+    /// [`EditingDoc::save_docx_with_options`] for this session's document.
+    pub fn save_docx(
+        &self,
+        options: &crate::save::session::SessionSaveOptions,
+    ) -> Result<crate::save::session::SessionSave, crate::save::session::SessionSaveError> {
+        self.on_stack(|| self.engine.doc().save_docx_with_options(options))
+    }
+
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSessionCore::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
