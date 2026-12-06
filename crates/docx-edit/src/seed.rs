@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use docx_parse::serializer::{XmlWriter, js_number};
+use docx_parse::serializer::{XmlWriter, escape_xml, js_number};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ use crate::identity::{
     OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC, SeededParagraph, SourceIndex,
     SourcePackage, SourcePartInput, SourceStory, SourceStoryKind,
 };
+use crate::list_marker::{LEVELS, numbering_level};
+use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
     CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
@@ -364,6 +366,8 @@ pub(crate) struct SourceMetadata {
 struct PatchParagraphStyles {
     defaults_supported: bool,
     unsupported: BTreeSet<String>,
+    numbered_defaults_supported: bool,
+    numbered_styles: BTreeMap<String, bool>,
 }
 
 impl PatchParagraphStyles {
@@ -402,6 +406,16 @@ impl PatchParagraphStyles {
             .child("w", "docDefaults")
             .and_then(|defaults| defaults.child("w", "pPrDefault"))
             .and_then(|defaults| defaults.child("w", "pPr"));
+        let run_defaults = root
+            .child("w", "docDefaults")
+            .and_then(|defaults| defaults.child("w", "rPrDefault"));
+        let mut numbered_styles = BTreeMap::new();
+        for style in root.children_named("w", "style") {
+            if let Some(id) = style.attribute(Some("w"), "styleId") {
+                let supported = numbered_style_properties_supported(Some(style));
+                *numbered_styles.entry(id.to_owned()).or_insert(true) &= supported;
+            }
+        }
         let unsupported = root
             .children_named("w", "style")
             .filter(|style| !supported(style.child("w", "pPr")))
@@ -410,8 +424,97 @@ impl PatchParagraphStyles {
         Some(Self {
             defaults_supported: supported(defaults),
             unsupported,
+            numbered_defaults_supported: numbered_paragraph_properties_supported(defaults)
+                && numbered_style_properties_supported(run_defaults),
+            numbered_styles,
         })
     }
+}
+
+fn numbered_run_properties_supported(run: &docx_parse::XmlElement) -> bool {
+    run.child_elements().all(|property| {
+        property.namespace_prefix() == Some("w")
+            && matches!(property.local_name(), "b" | "i" | "sz" | "lang")
+    })
+}
+
+fn numbered_paragraph_properties_supported(properties: Option<&docx_parse::XmlElement>) -> bool {
+    properties.is_none_or(|properties| {
+        properties.child_elements().all(|property| {
+            property.namespace_prefix() == Some("w")
+                && match property.local_name() {
+                    "rPr" => numbered_run_properties_supported(property),
+                    "contextualSpacing"
+                    | "ind"
+                    | "keepLines"
+                    | "keepNext"
+                    | "numPr"
+                    | "outlineLvl"
+                    | "pBdr"
+                    | "shd"
+                    | "snapToGrid"
+                    | "spacing"
+                    | "suppressAutoHyphens"
+                    | "suppressLineNumbers"
+                    | "tabs" => true,
+                    _ => false,
+                }
+        })
+    })
+}
+
+fn numbered_style_properties_supported(style: Option<&docx_parse::XmlElement>) -> bool {
+    style.is_none_or(|style| {
+        style
+            .children_named("w", "rPr")
+            .all(numbered_run_properties_supported)
+            && style
+                .children_named("w", "pPr")
+                .all(|properties| numbered_paragraph_properties_supported(Some(properties)))
+    })
+}
+
+fn bounded_insert_numbering(
+    numbering: &docx_parse::NumberingMap,
+    properties: &docx_parse::NumberingProperties,
+) -> Option<()> {
+    const MAX_DEFINITIONS: usize = 256;
+    const MAX_LEVEL_TEXT_BYTES: usize = 256;
+
+    let num_id = properties.num_id.filter(|id| *id != 0.0)?;
+    let ilvl = properties.ilvl.unwrap_or(0.0);
+    numbering_level(ilvl)?;
+    if numbering.definitions.nums.len() > MAX_DEFINITIONS
+        || numbering.definitions.abstract_nums.len() > MAX_DEFINITIONS
+    {
+        return None;
+    }
+    let instance = numbering.get_instance(num_id)?;
+    let overrides = instance.level_overrides.as_deref().unwrap_or_default();
+    let abstract_numbering = numbering.get_abstract(instance.abstract_num_id)?;
+    if overrides.len() > LEVELS
+        || abstract_numbering.levels.len() > LEVELS
+        || (abstract_numbering.levels.is_empty()
+            && abstract_numbering
+                .num_style_link
+                .as_ref()
+                .is_some_and(|link| !link.is_empty()))
+    {
+        return None;
+    }
+    let level = |ilvl| {
+        overrides
+            .iter()
+            .find(|value| value.ilvl == ilvl)
+            .and_then(|value| value.lvl.as_ref())
+            .or_else(|| numbering.get_abstract_level(instance.abstract_num_id, ilvl))
+    };
+    level(ilvl)?;
+    (0..LEVELS)
+        .all(|ilvl| {
+            level(ilvl as f64).is_none_or(|level| level.lvl_text.len() <= MAX_LEVEL_TEXT_BYTES)
+        })
+        .then_some(())
 }
 
 /// A paragraph's style-derived pilcrow properties and run formatting.
@@ -811,6 +914,179 @@ impl SourceMetadata {
             properties: payload(para_attrs_to_ppr(attrs))?,
             run: payload(inherited_run_attrs(&self.styles, style_id, None))?,
         })
+    }
+
+    pub(crate) fn numbered_insert_styles(
+        &self,
+        style_id: &str,
+        source: &SourceIndex,
+    ) -> Option<docx_parse::StyleMap> {
+        const INHERITED: &[&str] = &[
+            "afterAutospacing",
+            "beforeAutospacing",
+            "borders",
+            "contextualSpacing",
+            "hangingIndent",
+            "hangingIndentChars",
+            "indentFirstLine",
+            "indentFirstLineChars",
+            "indentLeft",
+            "indentLeftChars",
+            "indentRight",
+            "indentRightChars",
+            "keepLines",
+            "keepNext",
+            "lineSpacing",
+            "lineSpacingRule",
+            "numPr",
+            "outlineLevel",
+            "runProperties",
+            "shading",
+            "snapToGrid",
+            "spaceAfter",
+            "spaceAfterLines",
+            "spaceBefore",
+            "spaceBeforeLines",
+            "spacingExplicit",
+            "suppressAutoHyphens",
+            "suppressLineNumbers",
+            "tabs",
+        ];
+        let run_supported = |run| {
+            object(run).is_none_or(|properties| {
+                properties
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "bold" | "italic" | "fontSize" | "language"))
+            })
+        };
+        let supported = |style| {
+            let ppr = field(style, "pPr");
+            run_supported(field(style, "rPr"))
+                && run_supported(field(ppr, "runProperties"))
+                && array(field(ppr, "tabs")).len() <= 64
+                && ppr.and_then(Value::as_object).is_none_or(|properties| {
+                    properties
+                        .keys()
+                        .all(|key| INHERITED.contains(&key.as_str()))
+                })
+        };
+        let defaults = self.styles.doc_defaults.as_ref();
+        let raw = self
+            .patch_paragraph_styles
+            .get_or_init(|| PatchParagraphStyles::from_source(source))
+            .as_ref()?;
+        if !raw.numbered_defaults_supported
+            || field(field(defaults, "pPr"), "numPr").is_some()
+            || !supported(defaults)
+            || !supported(self.styles.default_style("character"))
+        {
+            return None;
+        }
+        let raw_supported = |id: &str| raw.numbered_styles.get(id) == Some(&true);
+        let mut current = self.styles.default_character.as_deref();
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) || !raw_supported(id) {
+                return None;
+            }
+            current = string(field(self.styles.style(id), "basedOn"));
+        }
+        let mut current = Some(style_id);
+        let mut chain = Vec::new();
+        seen.clear();
+        while let Some(id) = current {
+            let style = self.styles.style(id)?;
+            if id.len() > 256
+                || id.chars().any(char::is_control)
+                || !seen.insert(id)
+                || !raw_supported(id)
+                || !supported(Some(style))
+            {
+                return None;
+            }
+            chain.push((id, style));
+            current = string(field(Some(style), "basedOn"));
+        }
+        let styles: docx_parse::StyleMap = chain
+            .into_iter()
+            .map(|(id, style)| {
+                let p_pr = field(Some(style), "pPr")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .ok()?;
+                Some((
+                    id.to_owned(),
+                    docx_parse::Style {
+                        style_id: id.to_owned(),
+                        style_type: "paragraph".to_owned(),
+                        based_on: string(field(Some(style), "basedOn")).map(str::to_owned),
+                        p_pr,
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect::<Option<_>>()?;
+        let properties = styles.get(style_id)?.p_pr.as_ref()?.num_pr.as_ref()?;
+        bounded_insert_numbering(&self.read.numbering, properties)?;
+        Some(styles)
+    }
+
+    pub(crate) fn numbered_paragraph(
+        &self,
+        styles: &docx_parse::StyleMap,
+        style_id: &str,
+        text: &str,
+        budget: &mut docx_parse::ParseBudget<'_>,
+        ids: &mut docx_parse::HexIdAllocator,
+    ) -> Result<Option<ParagraphRecord>, docx_parse::ParseError> {
+        let xml = format!(
+            r#"<w:p xmlns:w="{}"><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+            docx_parse::namespaces::W,
+            escape_xml(style_id),
+            escape_xml(text),
+        );
+        let part = &self.read.document_part;
+        let xml = docx_parse::parse_xml(xml.as_bytes(), part, budget)?;
+        let Some(root) = xml.root() else {
+            return Ok(None);
+        };
+        let paragraph = docx_parse::parse_paragraph(
+            root,
+            None,
+            None,
+            Some(styles),
+            None,
+            Some(&self.read.numbering),
+            part,
+            budget,
+            ids,
+            None,
+            false,
+            0,
+        )?;
+        Ok((|| {
+            paragraph.list_rendering.as_ref()?;
+            let paragraph = serde_json::to_value(paragraph).ok()?;
+            let seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+            let num_pr = seeded.ppr.get("numPr")?;
+            if field(seeded.ppr.get("_originalFormatting"), "numPrFromStyle") != Some(num_pr) {
+                return None;
+            }
+            let [unit]: [InlineUnit; 1] = seeded.units.try_into().ok()?;
+            let UnitContent::Text(content) = unit.content else {
+                return None;
+            };
+            (content == text).then_some(ParagraphRecord {
+                text: String::new(),
+                runs: vec![OverlayRun {
+                    text: content,
+                    overlay: payload(unit.attrs).ok()?,
+                }],
+                properties: payload(seeded.ppr).ok()?,
+                run: Vec::new(),
+            })
+        })())
     }
 
     /// The run formatting typed text takes in a paragraph of `style_id` inside a content control

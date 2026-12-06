@@ -5,6 +5,8 @@ export const CORPUS_ORIGIN = 'https://corpus.betteroffice.dev';
 export const DEFAULT_COLLECTION = 'office-quality';
 export const MAX_SAMPLES = 8000;
 
+export class PrivateCollectionManifestNotFound extends Error {}
+
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function isFolderName(value) {
@@ -53,9 +55,15 @@ export async function selectSamples(environment, download) {
   if (environment.QUALITY_SAMPLES?.trim())
     return validateSamples(JSON.parse(environment.QUALITY_SAMPLES), 'QUALITY_SAMPLES');
 
-  const manifest = JSON.parse(
-    await download(`${origin}/collections/${id}.json`, 2 * 1024 * 1024)
-  );
+  let bytes;
+  try {
+    bytes = await download(`${origin}/collections/${id}.json`, 2 * 1024 * 1024);
+  } catch (error) {
+    if (error?.status === 404 && privateMode(environment))
+      throw new PrivateCollectionManifestNotFound('Private collection manifest not found', { cause: error });
+    throw error;
+  }
+  const manifest = JSON.parse(bytes);
   if (manifest?.schema_version !== 1 || manifest.id !== id)
     throw new Error(`Invalid corpus collection: ${id}`);
   return validateSamples(manifest.samples, `Collection ${id}`);
