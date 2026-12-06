@@ -5,15 +5,37 @@
 
 use docx_layout::display_list::{
     DecoKind, DisplayList, Primitive, RevisionKind, build_display_list_json,
+    build_display_list_json_with_fonts,
 };
+use ooxml_text::FontStore;
 use serde_json::{Value, json};
+
+const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
 const INSERTED: &str = "June";
 const DELETED: &str = "May";
 
 /// One line holding a deleted run and an inserted run by `Ada`, with these comment authors.
 fn display_list(authors: Value) -> DisplayList {
-    let input = json!({
+    let json = build_display_list_json(&input(authors, json!({})).to_string()).expect("builds");
+    serde_json::from_str(&json).expect("valid display list")
+}
+
+/// The same line in a registered face, so its words are shaped glyph runs.
+fn shaped_display_list(authors: Value) -> DisplayList {
+    let mut fonts = FontStore::new();
+    let font = fonts
+        .register(LIBERATION.to_vec())
+        .expect("fixture registers");
+    let face = json!({ "fontFamily": "Liberation Sans", "fontSize": 12.0 });
+    let mut input = input(authors, face);
+    input["fontChains"] = json!({ "liberation sans|0|0": [font.to_u32()] });
+    let json = build_display_list_json_with_fonts(&input.to_string(), &fonts).expect("builds");
+    serde_json::from_str(&json).expect("valid display list")
+}
+
+fn input(authors: Value, face: Value) -> Value {
+    let mut input = json!({
         "measured": [{
             "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 9, "runs": [
                 { "kind": "text", "text": DELETED, "pmStart": 1, "pmEnd": 4,
@@ -35,8 +57,15 @@ fn display_list(authors: Value) -> DisplayList {
             ] }
         ] }
     });
-    let json = build_display_list_json(&input.to_string()).expect("builds");
-    serde_json::from_str(&json).expect("valid display list")
+    for run in input["measured"][0]["block"]["runs"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for (key, value) in face.as_object().unwrap() {
+            run[key] = value.clone();
+        }
+    }
+    input
 }
 
 /// The color the run holding `text` paints its words in.
@@ -106,4 +135,25 @@ fn a_known_author_colors_each_change_words_rule_and_strike() {
     );
     assert_eq!(words_color(&dl, DELETED), "#123456");
     assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, "#123456");
+}
+
+#[test]
+fn a_known_author_colors_shaped_words_too() {
+    let dl =
+        shaped_display_list(json!([{ "id": "reviewer-1", "name": "Ada", "color": "#123456" }]));
+    let shaped: Vec<(String, String)> = dl.pages[0]
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::GlyphRun(g) => Some((g.text.to_string(), g.color.to_string())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shaped,
+        [
+            (DELETED.to_owned(), "#123456".to_owned()),
+            (INSERTED.to_owned(), "#123456".to_owned())
+        ]
+    );
 }
