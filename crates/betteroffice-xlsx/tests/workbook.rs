@@ -2834,9 +2834,9 @@ fn hyperlinks_survive_the_facade_and_reach_the_display_list() {
         DrawCmd::Text {
             text,
             color,
-            underline: false,
+            underline: true,
             ..
-        } if &**text == "Website" && &**color == "#000000"
+        } if &**text == "Website" && &**color == "#0563c1"
     )));
     let (x, y) = workbook
         .cell_scroll_position(SheetId(0), cell("D4"))

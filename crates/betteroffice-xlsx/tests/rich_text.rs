@@ -738,5 +738,6 @@ fn a_hyperlink_cell_keeps_its_own_font_over_its_runs() {
         .collect();
     assert_eq!(look.len(), 2);
     assert!(look.iter().all(|(_, underline)| !underline));
+    assert_eq!(&*look[0].0, "#000000");
     assert_eq!(&*look[1].0, "#000000");
 }

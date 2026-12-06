@@ -169,10 +169,16 @@ pub fn has_right_to_left(text: &str) -> bool {
 }
 
 /// A cell's source runs as its text command carries them: UTF-16 offsets into
-/// `text`, colours resolved by `styles` as the cell font's is; a hyperlink
-/// cell keeps them, as Excel draws it. A run keeps its size only when it is a
-/// valid Excel font size in points.
-pub(crate) fn cell_runs(text: &str, runs: &[RichRun], styles: &Stylesheet) -> Vec<TextRun> {
+/// `text`, colours resolved by `styles` as the cell font's is. A link cell
+/// without a font of its own draws in the link style over the whole cell, so
+/// its runs carry no colour or underline. A run keeps its size only when it is
+/// a valid Excel font size in points.
+pub(crate) fn cell_runs(
+    text: &str,
+    runs: &[RichRun],
+    styles: &Stylesheet,
+    use_link_style: bool,
+) -> Vec<TextRun> {
     let mut offsets = Utf16Offsets::new(text);
     runs.iter()
         .filter_map(|run| {
@@ -182,7 +188,7 @@ pub(crate) fn cell_runs(text: &str, runs: &[RichRun], styles: &Stylesheet) -> Ve
                 return None;
             }
             let style = &run.style;
-            let underline = style.underline;
+            let underline = style.underline.filter(|_| !use_link_style);
             Some(TextRun {
                 start,
                 end,
@@ -203,6 +209,7 @@ pub(crate) fn cell_runs(text: &str, runs: &[RichRun], styles: &Stylesheet) -> Ve
                 color: style
                     .color
                     .as_ref()
+                    .filter(|_| !use_link_style)
                     .and_then(|color| styles.resolve_color(color))
                     .map(Arc::from),
                 baseline: match style.baseline {
