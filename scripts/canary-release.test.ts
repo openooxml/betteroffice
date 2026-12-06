@@ -333,10 +333,30 @@ test('counts new top-level changeset files from the commit trees in a shallow ch
     write('nested.md/ignored.md');
     const sha = commit('Add pending changesets');
 
+    git(origin, 'switch', '-c', 'sibling', base);
+    write('sibling.md');
+    const siblingSha = commit('Add a changeset on a sibling branch');
+    git(origin, 'switch', 'main');
+
     git(directory, 'clone', '--no-tags', '--depth=1', pathToFileURL(origin).href, checkout);
     expect(git(checkout, 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
     rmSync(join(checkout, '.changeset', 'new.md'));
-    expect(canaryChangesetCounter(sha, (args: string[]) => git(checkout, ...args))(base)).toBe(1);
+    const countAdded = canaryChangesetCounter(sha, (args: string[]) => git(checkout, ...args));
+    expect(countAdded(base)).toBe(1);
+
+    const decide = (head: string) => canaryDecision({ heads: [['@x/a', head]], sha, event: 'schedule', dryRun: false, countAdded });
+    git(checkout, 'fetch', '--no-tags', 'origin', 'sibling');
+    expect(countAdded(siblingSha)).toBeUndefined();
+    expect(decide(siblingSha)).toEqual({
+      fresh: true, build: true,
+      message: `::notice::The changeset threshold was not applied because @x/a@canary gitHead (${siblingSha.slice(0, 7)}) could not be verified as an ancestor of ${sha.slice(0, 7)}.`
+    });
+
+    const missingSha = 'f'.repeat(40);
+    expect(() => countAdded(missingSha)).toThrow();
+    const decision = decide(missingSha);
+    expect(decision).toMatchObject({ fresh: true, build: true });
+    expect(decision.message).toStartWith('::notice::The changeset threshold was not applied because Git could not compare');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
