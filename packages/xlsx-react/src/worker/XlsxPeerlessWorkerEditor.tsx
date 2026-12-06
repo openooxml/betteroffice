@@ -209,6 +209,11 @@ function guardEntries(entries: readonly OverflowMenuEntry[], ready: () => boolea
       : entry.kind === 'group' ? { ...entry, entries: guardEntries(entry.entries, ready) } : entry);
 }
 
+/** The sheets that get a tab and Ctrl+PageUp/PageDown: hidden ones stay out, except the active one. */
+function shownSheets(sheets: WorkbookSheetSummary[], active: number): WorkbookSheetSummary[] {
+  return sheets.filter((sheet) => !sheet.hidden || sheet.index === active);
+}
+
 export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const { t, lang } = useTranslation();
   const [cellClipboard] = useState(() => new CellClipboard());
@@ -2133,7 +2138,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       event.preventDefault(); return;
     }
     if (event.ctrlKey && !event.metaKey && (event.key === 'PageDown' || event.key === 'PageUp')) {
-      const sheetList = catalogRef.current;
+      const sheetList = shownSheets(catalogRef.current, activeRef.current);
       const position = sheetList.findIndex((sheet) => sheet.index === activeRef.current);
       const next = sheetList[position + (event.key === 'PageDown' ? 1 : -1)];
       if (position >= 0 && next) navigate(next.index);
@@ -2188,7 +2193,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!selectionNavigation.defer(navigationContext(), act, false)) act();
   };
 
-  const sheets = catalog.filter((sheet) => !sheet.hidden || sheet.index === active);
+  const sheets = catalog;
+  const tabs = shownSheets(catalog, active);
   const defaultToolbar = useMemo(() => <PeerlessDefaultToolbar />, []);
   const reviewToolbar = props.allowHostProposals && isProposalsAvailable() ? <ToolbarCommandButton id="proposalsPanel" /> : null;
   const toolbar = props.showToolbar === false ? null : props.toolbar === undefined ? props.readOnly ? reviewToolbar : defaultToolbar : props.toolbar;
@@ -2282,9 +2288,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         </div>}
         {error && sheets.length > 0 && <WorkbookFailure kind="stopped" details={error.message} />}
         {gridMenu.element}{tabMenu.element}{headerMenu.element}
-        {sheets.length > 0 && <div ref={tabsRef} data-testid="xlsx-sheet-tabs" role="tablist" aria-label={t('editor.sheetTabsLabel')}
+        {tabs.length > 0 && <div ref={tabsRef} data-testid="xlsx-sheet-tabs" role="tablist" aria-label={t('editor.sheetTabsLabel')}
           style={{ display: 'flex', gap: 2, padding: '4px 6px', borderTop: '1px solid #e0e0e0', background: '#fafafa', overflowX: 'auto' }}>
-          {sheets.map((sheet, position) => renaming === sheet.index ? <input key={sheet.id} data-testid="xlsx-sheet-rename"
+          {tabs.map((sheet, position) => renaming === sheet.index ? <input key={sheet.id} data-testid="xlsx-sheet-rename"
             aria-label={t('editor.renameSheetLabel')} defaultValue={sheet.name} maxLength={31} autoFocus
             onFocus={(event) => event.currentTarget.select()}
             onKeyDown={(event) => {
@@ -2300,10 +2306,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             onDoubleClick={() => { if (commands.store.getState('renameSheet').enabled) void commands.store.execute('renameSheet', null); }}
             onKeyDown={(event) => {
               if (event.target !== event.currentTarget) return;
-              const next = sheetTabTarget(event.key, position, sheets.length);
+              const next = sheetTabTarget(event.key, position, tabs.length);
               if (next === null) return;
               event.preventDefault();
-              navigate(sheets[next].index);
+              navigate(tabs[next].index);
               (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
             }}
             style={{ border: 'none', padding: '4px 12px', cursor: 'pointer', background: sheet.index === active ? '#ffffff' : 'transparent',

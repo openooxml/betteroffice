@@ -9365,6 +9365,30 @@ it('peerless shows no tab for a sheet the edit state marks hidden', async () => 
   expect(view.getByRole('tab', { name: 'First' })).not.toBeNull();
 });
 
+const hiddenBetween = [
+  { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  { id: 'sheet:2', index: 2, name: 'Third' },
+];
+
+it('peerless Ctrl+PageDown steps over a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.filter((command) => command.kind === 'setActiveSheet')).toHaveLength(1));
+  const switched = host.sent.find((command) => command.kind === 'setActiveSheet')!;
+  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  expect(switched.payload.args).toEqual([2]);
+});
+
+it('peerless names the grid for the active sheet when a hidden sheet comes before it', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[]; activeSheet?: number }).sheets = hiddenBetween;
+  (host.session.editState as { activeSheet?: number }).activeSheet = 2;
+  const view = await host.mount(undefined, false, { i18n: { a11y: { gridLabel: 'Grid of {sheet}' } } });
+  await waitFor(() => expect(view.getByRole('grid', { name: 'Grid of Third' })).not.toBeNull());
+});
+
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
 ] as const) {
