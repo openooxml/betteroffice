@@ -161,6 +161,12 @@
       "id": 6630442,
       "signed_at": "2026-12-05T19:57:08Z",
       "pull_request_no": 3029
+    },
+    {
+      "name": "discordwell",
+      "id": 2106325,
+      "signed_at": "2026-12-06T10:03:16Z",
+      "pull_request_no": 3052
     }
   ]
 }
