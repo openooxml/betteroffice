@@ -9382,6 +9382,26 @@ it('peerless opens each sheet at its own saved zoom the first time it is shown',
   await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
 });
 
+it('peerless keys a saved zoom to the sheet, not its place, when the sheets are reordered', async () => {
+  const host = peerlessHarness();
+  const zoomAt = [70, 150];
+  host.sheetView.mockImplementation(async (sheet: number) => ({
+    sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
+    frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, zoomScale: zoomAt[sheet],
+  }));
+  const view = await host.mount();
+  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(0.7));
+  // First moves after Second: Second now sits where First opened.
+  zoomAt.reverse();
+  await act(async () => host.push({ throughSeq: 0, version: 'v1', statuses: [], editState: { activeSheet: 1, sheets: [
+    { id: 'sheet:1', index: 0, name: 'Second' }, { id: 'sheet:0', index: 1, name: 'First' }] } }));
+  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
+  const switched = host.sent[host.sent.length - 1]!;
+  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+  await act(async () => host.ack(switched, { selection: switched.payload.selection, paint: true }));
+  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
+});
+
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
 ] as const) {
