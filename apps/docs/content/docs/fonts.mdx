@@ -78,8 +78,8 @@ menu lists.
 
 In every editor, call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` before the
 first editor mounts and before any font preparation such as `preparePresentationFontDecoder`. It is
-one setting for the whole page, workers included, and stops only the CDN fallback for packs you have
-not installed; it does not stop a remote font provider.
+one setting for the whole page, workers included, and stops only the CDN fallback for packs, and pack
+files, you have not installed; it does not stop a remote font provider.
 
 | Editor | To keep font requests on your origin |
 | --- | --- |
@@ -87,10 +87,5 @@ not installed; it does not stop a remote font provider.
 | Spreadsheet | Set `remoteFonts="off"` on each editor or viewer. |
 | Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
 
-Serve installed font assets and any fonts your app loads from your origin, install the font packs at
-the same version as the editors (an older pack can miss assets the CDN would fill), and avoid
+Serve installed font assets and any fonts your app loads from your origin, and avoid
 `@betteroffice/fonts/cdn`, which ignores this setting and uses its own CDN URLs by default.
-
-For no font requests from the editors themselves, use `defaultFonts={false}` for spreadsheet editing
-or viewing and pass `fonts: []` to spreadsheet `renderPng`, or use `defaultFonts={false}` with
-`fonts={[]}` or font bytes in the presentation editor.
