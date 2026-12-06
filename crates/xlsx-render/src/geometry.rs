@@ -362,20 +362,14 @@ fn autofit_font_size(styles: &Stylesheet, style: Option<u32>, normal: NormalFace
         .unwrap_or(normal.size_pt)
 }
 
-/// the height a cell's font contributes to row autofit, if any: a declared
-/// `defaultRowHeight` makes every styled cell count on screen, otherwise only
-/// fonts taller than the sheet default grow a row; in print only a font larger
-/// than the normal one does.
-fn autofit_height(
-    size: f64,
-    default_pt: f64,
-    cached_default: bool,
-    normal: NormalFace<'_>,
-    fit: RowFit,
-) -> Option<f64> {
+/// the height a cell's font contributes to row autofit, if any: on screen only
+/// a font taller than the sheet default grows a row, as excel keeps a declared
+/// `defaultRowHeight` under smaller text; in print only a font larger than the
+/// normal one does.
+fn autofit_height(size: f64, default_pt: f64, normal: NormalFace<'_>, fit: RowFit) -> Option<f64> {
     let height = fit.natural(size);
     let grows = match fit {
-        RowFit::Screen => cached_default || height > default_pt,
+        RowFit::Screen => height > default_pt,
         RowFit::Print { .. } => size > normal.size_pt && height > default_pt,
     };
     grows.then_some(height)
@@ -406,7 +400,6 @@ pub fn autofit_relevant(
     autofit_height(
         autofit_font_size(styles, style, normal),
         default_pt,
-        sheet.format.default_row_height_pt.is_some(),
         normal,
         RowFit::Screen,
     )
@@ -502,10 +495,8 @@ fn taller(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 /// rows excel auto-fits, with the height each takes: every row that carries no
-/// `ht` and is not pinned by `sheetFormatPr/@customHeight`. a declared
-/// `defaultRowHeight` is a cached hint excel recomputes, so a row with content
-/// takes its fitted height outright; without one the sheet default is already
-/// the normal font's fitted height and only taller content grows a row.
+/// `ht` and is not pinned by `sheetFormatPr/@customHeight`. only content taller
+/// than the sheet default grows a row.
 fn autofit_rows(
     sheet: &Sheet,
     styles: &Stylesheet,
@@ -523,7 +514,6 @@ fn autofit_rows(
         return (default_pt, fitted);
     }
     let provisional_pt = arial_default_pt.unwrap_or(default_pt);
-    let cached_default = fit == RowFit::Screen && sheet.format.default_row_height_pt.is_some();
     let mut has_taller_font = false;
     let mut font_height = |row, style| {
         let size = autofit_font_size(styles, style, normal);
@@ -534,7 +524,7 @@ fn autofit_rows(
         {
             has_taller_font = true;
         }
-        autofit_height(size, provisional_pt, cached_default, normal, fit)
+        autofit_height(size, provisional_pt, normal, fit)
     };
     for &row in sheet.row_styles.keys() {
         xlsx_model::open_timing! {
@@ -568,7 +558,7 @@ fn autofit_rows(
             continue;
         }
         let wrapped = wrapped_height(styles, style, cell, column_px(at.col), inset, normal, fit)
-            .filter(|height| cached_default || *height > provisional_pt)
+            .filter(|height| *height > provisional_pt)
             .filter(|_| !anchors.contains(&(at.row, at.col)));
         if let Some(height) = taller(height, wrapped) {
             let entry = fitted.entry(at.row).or_insert(height);
@@ -1173,7 +1163,6 @@ impl GridGeometry {
                     autofit_height(
                         autofit_font_size(styles, Some(style), normal),
                         default_pt,
-                        sheet.format.default_row_height_pt.is_some(),
                         normal,
                         RowFit::Screen,
                     )
@@ -1185,7 +1174,6 @@ impl GridGeometry {
                         continue;
                     }
                     let style = sheet.effective_style(at);
-                    let cached_default = sheet.format.default_row_height_pt.is_some();
                     let wrapped = wrapped_height(
                         styles,
                         style,
@@ -1195,13 +1183,12 @@ impl GridGeometry {
                         normal,
                         RowFit::Screen,
                     )
-                    .filter(|height| cached_default || *height > default_pt)
+                    .filter(|height| *height > default_pt)
                     .filter(|_| !self.anchors.contains(&(at.row, at.col)));
                     if let Some(height) = taller(
                         autofit_height(
                             autofit_font_size(styles, style, normal),
                             default_pt,
-                            cached_default,
                             normal,
                             RowFit::Screen,
                         ),
@@ -1590,6 +1577,38 @@ mod tests {
     }
 
     #[test]
+    fn smaller_text_keeps_the_declared_default_row_height() {
+        // excel draws a row of verdana 9 text at the sheet's declared 15pt.
+        let mut styles = normal_styles("Calibri", 11.0);
+        styles.fonts.push(Font {
+            name: Some("Verdana".into()),
+            size_pt: Some(9.0),
+            ..Font::default()
+        });
+        styles.cell_xfs = vec![
+            Xf::default(),
+            Xf {
+                font: Some(1),
+                ..Xf::default()
+            },
+        ];
+        let mut sheet = Sheet::new("S");
+        sheet.format.default_row_height_pt = Some(15.0);
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::workbook::Cell {
+                value: CellValue::Text {
+                    value: "Instruction".into(),
+                },
+                style: Some(1),
+                ..Default::default()
+            },
+        );
+        let grid = GridGeometry::new(&sheet, &styles);
+        assert!((grid.row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
+    }
+
+    #[test]
     fn an_unstyled_row_fits_the_normal_size_not_eleven_points() {
         let mut styles = Stylesheet::default();
         styles.fonts.push(Font {
@@ -1602,7 +1621,7 @@ mod tests {
             ..Xf::default()
         });
         let mut sheet = Sheet::new("S");
-        sheet.format.default_row_height_pt = Some(12.75);
+        sheet.format.default_row_height_pt = Some(12.0);
         sheet.set_cell(
             CellRef::new(0, 0),
             xlsx_model::workbook::Cell {

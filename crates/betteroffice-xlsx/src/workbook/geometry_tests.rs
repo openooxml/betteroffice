@@ -5,7 +5,7 @@ use xlsx_render::geometry::{geometry_counters, geometry_prefix_counters, reset_g
 
 fn model(rows: u32, cols: u32) -> WorkbookModel {
     let mut sheet = Sheet::new("Data");
-    sheet.format.default_row_height_pt = Some(15.0);
+    sheet.format.default_row_height_pt = Some(12.75);
     for row in 0..rows {
         for col in 0..cols {
             sheet.set_cell(
@@ -364,7 +364,7 @@ fn changing_row_height_updates_only_logarithmic_prefixes() {
             assert!(queries <= 84, "queried {queries} nodes");
             let actual = workbook.sheet_geometry(sheet).unwrap();
             let change = if input.is_empty() {
-                xlsx_render::geometry::row_pt_to_px(15.0)
+                xlsx_render::geometry::row_pt_to_px(12.75)
                     - xlsx_render::geometry::row_pt_to_px(14.0)
             } else {
                 0.0
@@ -373,8 +373,8 @@ fn changing_row_height_updates_only_logarithmic_prefixes() {
             assert!((actual.row_y(at.row + 1) - after - change).abs() < 0.25);
             assert!((actual.row_y(rows) - bottom - change).abs() < 0.25);
             if input.is_empty() {
-                assert!(actual.row_y(at.row + 1) > after);
-                assert!(actual.row_y(rows) > bottom);
+                assert!(actual.row_y(at.row + 1) < after);
+                assert!(actual.row_y(rows) < bottom);
             }
             assert_eq!(retained.row_y(rows), bottom);
         }
@@ -775,8 +775,8 @@ fn warm_edit_height_keeps_storage_and_bounds() {
         let after = warm_edit_reads(&workbook, at);
         assert_eq!(warm_edit_counters(), (0, 0, 0));
         if input.is_empty() {
-            assert!(after.1.h > before.1.h);
-            assert!(after.0.content_height > before.0.content_height);
+            assert!(after.1.h < before.1.h);
+            assert!(after.0.content_height < before.0.content_height);
         } else {
             assert_eq!(after, before);
         }
