@@ -1734,6 +1734,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     captureFormat(sheet: number, range: string): CapturedFormat;
     sheets(): WorkbookSheetSummary[];
     calculationStatus(): CalculationStatus;
+    /** The image part an `image` draw command names by `assetId`. */
+    mediaBytes(assetId: string): ArrayBuffer;
     renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
@@ -1775,6 +1777,7 @@ export declare const WORKBOOK_SESSION_METHODS: {
     captureFormat: true;
     sheets: true;
     calculationStatus: true;
+    mediaBytes: true;
     renderPng: true;
     renderPngFonts: true;
     exportStructured: true;

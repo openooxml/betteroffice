@@ -95,6 +95,7 @@ function session() {
     exportMarkdown: mock<WorkbookSession['call']['exportMarkdown']>(async () => { throw new Error('Unexpected export'); }),
     printDisplayList: mock<WorkbookSession['call']['printDisplayList']>(async () => { throw new Error('Unexpected export'); }),
     sheets: async () => sheets, calculationStatus: async () => ({ limitedCells: [] }),
+    mediaBytes: mock<WorkbookSession['call']['mediaBytes']>(async () => { throw new Error('Unexpected picture read'); }),
     save: async () => new Uint8Array([8, 9]).buffer,
     saveWithWarnings: async () => ({ bytes: new Uint8Array([8, 9]).buffer, warnings: [] }),
   };
