@@ -1,5 +1,79 @@
 # @betteroffice/docx-react
 
+## 0.7.0
+
+### Minor Changes
+
+- 23623af: Adds opt-in `EditorToolbar.InsertMenu` and its `InsertMenuProps` type for custom formatting rails, with Insert actions available in More when space is tight. Table and Break choices stay reachable near viewport edges in the rail and menu bar.
+- 2fe9952: Adds `preloadFontScripts` to the worker editor: the bundled sliced fallback face for the named scripts loads whole in the background, so newly typed text in those scripts does not wait for its outlines. Off by default.
+- 2336a61: Add `readRevisions()` to the editor ref, listing pending tracked changes by revision id with kind, author, date, preview and per-site ranges. `scrollToChange` now also accepts a string revision id.
+
+### Patch Changes
+
+- e16a8d9: Accept All in the editor now resolves a document's tracked changes in a few steps instead of one step per change, so it stays fast on long documents, and it undoes as a single step.
+- 721a04b: Toolbar character formatting (size, font, bold, italic, underline, strikethrough, superscript, subscript, color, highlight, clear) now applies to every cell of a multi-cell table selection. Mixed sizes take the chosen size, and each action undoes in one step.
+- 149c353: The worker editor's typing echo now also draws Hangul and lines that mix fonts, in the body and in table cells, before the worker frame arrives, wherever it can match the engine's pixels. On by default.
+- a86f55f: New links take the document's existing Hyperlink character style. A link inserted at a bare caret uses the URL as its text, with the caret after it. A link whose underline is turned off keeps that when saved.
+- 46434b2: Text composed with an input method is now typed into the document as it is composed, in the document's font, instead of drawn in an overlay. `insertText` takes an optional `replaceBefore`, the text to replace right before a collapsed caret.
+- e5f10da: Word pages stay sharp at fractional device pixel ratios, such as 125 % and 150 % display scaling, instead of being smoothed by the browser.
+- 177a64b: On a phone the DOCX editor opens fitted to the screen width when no initial zoom is given, and a two-finger pinch zooms the page. Desktop layouts where the page fits are unchanged.
+- ff84562: A plugin overlay over a reservation now stays mounted through a relayout that changes no document content, such as a font finishing loading. It still drops at once when its reservation is removed, changed or moves to another page.
+- 375547c: DOCX bold requests thicken glyph outlines when no bold face is available, without changing text layout. The editor keeps the same weight while typing.
+- 81e5bb8: The worker DOCX editor announces unbuilt page ranges to screen readers while their text is still loading, and loads that text within a bounded time on a busy main thread instead of waiting for idle time without limit.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- Updated dependencies [f711c55]
+- Updated dependencies [ac216da]
+- Updated dependencies [0069752]
+- Updated dependencies [82bd620]
+- Updated dependencies [45e96dc]
+- Updated dependencies [bee9d4d]
+- Updated dependencies [3a1ad43]
+- Updated dependencies [721a04b]
+- Updated dependencies [212e046]
+- Updated dependencies [509604d]
+- Updated dependencies [d046643]
+- Updated dependencies [0af4409]
+- Updated dependencies [149c353]
+- Updated dependencies [1656bef]
+- Updated dependencies [c9a261c]
+- Updated dependencies [94e792d]
+- Updated dependencies [a86f55f]
+- Updated dependencies [46434b2]
+- Updated dependencies [7155bfd]
+- Updated dependencies [e54268e]
+- Updated dependencies [a4afeff]
+- Updated dependencies [58aca69]
+- Updated dependencies [99a3e9b]
+- Updated dependencies [9cd8351]
+- Updated dependencies [ea9805e]
+- Updated dependencies [370925b]
+- Updated dependencies [5da49cf]
+- Updated dependencies [1ccddd8]
+- Updated dependencies [c03b83e]
+- Updated dependencies [44ff013]
+- Updated dependencies [6f36d31]
+- Updated dependencies [a52db54]
+- Updated dependencies [1c277dc]
+- Updated dependencies [5f07dd7]
+- Updated dependencies [375547c]
+- Updated dependencies [b3b8b9a]
+- Updated dependencies [d38f47b]
+- Updated dependencies [f613d62]
+- Updated dependencies [85fd7fc]
+- Updated dependencies [1cfb642]
+- Updated dependencies [15366f8]
+- Updated dependencies [1576799]
+- Updated dependencies [504f163]
+- Updated dependencies [305d381]
+- Updated dependencies [2fe9952]
+- Updated dependencies [2a7580d]
+- Updated dependencies [2336a61]
+- Updated dependencies [662a971]
+- Updated dependencies [b74719a]
+- Updated dependencies [59a9c66]
+  - @betteroffice/docx@0.7.0
+  - @betteroffice/docx-i18n@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

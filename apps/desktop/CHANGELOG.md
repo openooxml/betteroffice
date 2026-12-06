@@ -1,5 +1,116 @@
 # @betteroffice/desktop
 
+## 0.1.12
+
+### Patch Changes
+
+- 0095db2: Saving right after an edit or an undo whose acknowledgement is still pending no longer leaves the document marked Edited: the save waits for pending input before it records the saved revision.
+- Updated dependencies [f711c55]
+- Updated dependencies [ac216da]
+- Updated dependencies [e16a8d9]
+- Updated dependencies [0069752]
+- Updated dependencies [82bd620]
+- Updated dependencies [45e96dc]
+- Updated dependencies [bee9d4d]
+- Updated dependencies [3a1ad43]
+- Updated dependencies [721a04b]
+- Updated dependencies [212e046]
+- Updated dependencies [509604d]
+- Updated dependencies [d046643]
+- Updated dependencies [0af4409]
+- Updated dependencies [149c353]
+- Updated dependencies [1656bef]
+- Updated dependencies [c9a261c]
+- Updated dependencies [94e792d]
+- Updated dependencies [a86f55f]
+- Updated dependencies [46434b2]
+- Updated dependencies [7155bfd]
+- Updated dependencies [e54268e]
+- Updated dependencies [a4afeff]
+- Updated dependencies [58aca69]
+- Updated dependencies [99a3e9b]
+- Updated dependencies [9cd8351]
+- Updated dependencies [ea9805e]
+- Updated dependencies [370925b]
+- Updated dependencies [5da49cf]
+- Updated dependencies [1ccddd8]
+- Updated dependencies [c03b83e]
+- Updated dependencies [e5f10da]
+- Updated dependencies [44ff013]
+- Updated dependencies [177a64b]
+- Updated dependencies [ff84562]
+- Updated dependencies [23623af]
+- Updated dependencies [6f36d31]
+- Updated dependencies [a52db54]
+- Updated dependencies [1c277dc]
+- Updated dependencies [5f07dd7]
+- Updated dependencies [375547c]
+- Updated dependencies [b3b8b9a]
+- Updated dependencies [d38f47b]
+- Updated dependencies [f613d62]
+- Updated dependencies [85fd7fc]
+- Updated dependencies [1cfb642]
+- Updated dependencies [81e5bb8]
+- Updated dependencies [15366f8]
+- Updated dependencies [1576799]
+- Updated dependencies [504f163]
+- Updated dependencies [305d381]
+- Updated dependencies [ba183f0]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [3ffe6ad]
+- Updated dependencies [dc42992]
+- Updated dependencies [af30d36]
+- Updated dependencies [d24ea08]
+- Updated dependencies [e163044]
+- Updated dependencies [ca8b6c1]
+- Updated dependencies [fc72c4a]
+- Updated dependencies [2a7580d]
+- Updated dependencies [20d5f79]
+- Updated dependencies [e14e1f3]
+- Updated dependencies [4208ebb]
+- Updated dependencies [06b9ec0]
+- Updated dependencies [a12beb4]
+- Updated dependencies [08094a4]
+- Updated dependencies [6a3e2d8]
+- Updated dependencies [2c06c15]
+- Updated dependencies [8996c46]
+- Updated dependencies [c91e3b4]
+- Updated dependencies [a672c00]
+- Updated dependencies [01cd2da]
+- Updated dependencies [fd324a2]
+- Updated dependencies [2336a61]
+- Updated dependencies [662a971]
+- Updated dependencies [b74719a]
+- Updated dependencies [59a9c66]
+- Updated dependencies [af30d36]
+- Updated dependencies [352eda1]
+- Updated dependencies [e92a4b2]
+- Updated dependencies [287ef07]
+- Updated dependencies [ae9c605]
+- Updated dependencies [2258d36]
+- Updated dependencies [185d71f]
+- Updated dependencies [8e80c3d]
+- Updated dependencies [8e97b12]
+- Updated dependencies [6cda493]
+- Updated dependencies [372e1e3]
+- Updated dependencies [3bafc1a]
+- Updated dependencies [948544f]
+- Updated dependencies [d28d5c9]
+  - @betteroffice/docx@0.7.0
+  - @betteroffice/docx-react@0.7.0
+  - @betteroffice/pptx@0.7.0
+  - @betteroffice/pptx-react@0.7.0
+  - @betteroffice/xlsx@0.7.0
+  - @betteroffice/xlsx-react@0.7.0
+  - @betteroffice/fonts@0.5.1
+  - @betteroffice/pptx-i18n@0.7.0
+  - @betteroffice/docx-i18n@0.7.0
+  - @betteroffice/xlsx-i18n@0.7.0
+  - @betteroffice/fonts-cjk@0.5.1
+  - @betteroffice/fonts-intl@0.5.1
+  - @betteroffice/fonts-latin@0.5.1
+
 ## 0.1.11
 
 ### Patch Changes
