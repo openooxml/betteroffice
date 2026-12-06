@@ -9360,20 +9360,27 @@ it('peerless paints pictures through a resolveImage that reads the image part fr
   const mediaBytes = mock(async (_assetId: string) => new Uint8Array([137, 80, 78, 71]).buffer);
   (host.session.call as unknown as { mediaBytes: typeof mediaBytes }).mediaBytes = mediaBytes;
   const bitmap = { width: 2, height: 2 } as ImageBitmap;
+  const decoded = deferred<ImageBitmap>();
   const decodeImage = globalThis.createImageBitmap;
   Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
-    value: mock(async () => bitmap) });
+    value: mock(() => decoded.promise) });
   restorers.push(() => Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
     value: decodeImage }));
-  let resolveImage: ((assetId: string) => unknown) | undefined;
+  // each paint draws the frame's picture, as the painter does for an image command.
+  const drawn: unknown[] = [];
   const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation((_context, _list, _dpr, _origin, options) => {
-    resolveImage = options?.resolveImage;
+    drawn.push(options?.resolveImage?.('xl/media/image1.png'));
   });
   restorers.push(() => paint.mockRestore());
   await host.mount();
-  await waitFor(() => expect(resolveImage).toBeDefined());
-  expect(resolveImage!('xl/media/image1.png')).toBeNull();
-  await waitFor(() => expect(resolveImage!('xl/media/image1.png')).toBe(bitmap));
+  await waitFor(() => expect(mediaBytes).toHaveBeenCalledTimes(1));
+  await act(async () => { for (const command of [...host.sent]) host.ack(command); });
+  await advance();
+  const before = drawn.length;
+  expect(drawn).not.toContain(bitmap);
+  await act(async () => { decoded.resolve(bitmap); });
+  await advance();
+  expect(drawn.slice(before)).toContain(bitmap);
   expect(mediaBytes.mock.calls).toEqual([['xl/media/image1.png']]);
 });
 

@@ -1305,7 +1305,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     });
     sourceRef.current = source;
     const echo = new WorkerCellEcho({ source, context: () => canvasRef.current?.getContext('2d') ?? null,
-      withScriptFonts: paintWithDefaultFonts.withScriptFonts });
+      withScriptFonts: paintWithDefaultFonts.withScriptFonts, resolveImage });
     echoRef.current = echo;
     const sheet = run.session.editState.activeSheet ?? run.session.state.activeSheet;
     activeSheetId.current = sheetId(sheet);
@@ -1325,7 +1325,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     else void run.session.call.sheetView(sheet).then((next) => {
       openView(next); source.schedule();
     }).catch((error) => run.fail(error));
-    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); };
+    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
     return () => {
       cancelGestures(); presentation.cancel();
       echo.dispose(); source.dispose(); coordinator.retire(); draftController.dispose();
