@@ -9370,6 +9370,49 @@ const hiddenBetween = [
   { id: 'sheet:2', index: 2, name: 'Third' },
 ];
 
+it('peerless announces the position among shown tabs', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  const scroll = view.getByTestId('xlsx-scroll');
+  const region = view.getByTestId('xlsx-live-region');
+  await act(async () => { scroll.focus(); });
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('A1');
+  }, MOUNTED);
+  await act(async () => { fireEvent.keyDown(scroll, { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.some((entry) => entry.kind === 'setActiveSheet')).toBe(true), MOUNTED);
+  const command = host.sent.find((entry) => entry.kind === 'setActiveSheet');
+  if (!command || command.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  await act(async () => host.ack(command, { selection: command.payload.selection, paint: true }));
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('Third, sheet 2 of 2');
+  }, MOUNTED);
+});
+
+it('peerless prefetches the next shown sheet across a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  await host.mount();
+  await waitFor(async () => {
+    await advance();
+    expect(host.frame.mock.calls.some(([, options]) => options?.sheet === 2)).toBe(true);
+  }, MOUNTED);
+  expect(host.sheetView).not.toHaveBeenCalledWith(1);
+});
+
+it('peerless keeps the active hidden tab until navigating to a visible sheet', async () => {
+  const host = peerlessHarness();
+  Object.assign(host.session.editState, { sheets: hiddenBetween, activeSheet: 1 });
+  const view = await host.mount();
+  expect(view.getByRole('tab', { name: 'Second' }).getAttribute('aria-selected')).toBe('true');
+  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Third' })); });
+  expect(view.getByRole('tab', { name: 'Third' }).getAttribute('aria-selected')).toBe('true');
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+});
+
 it('peerless Ctrl+PageDown steps over a hidden sheet', async () => {
   const host = peerlessHarness();
   (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;

@@ -1589,7 +1589,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     neighborVersion.current = version;
     const live = () => revision === neighborRevision.current && settledFor(owner) &&
       owner.session.confirmedBasis.version === version && proposalState() === proposalsAt;
-    const sheets = catalogRef.current;
+    const sheets = shownSheets(catalogRef.current, activeRef.current);
     const at = sheets.findIndex((entry) => entry.index === activeRef.current);
     const neighbors = at < 0 ? [] : [sheets[at + 1], sheets[at - 1]].filter(
       (entry): entry is WorkbookSheetSummary => entry !== undefined);
@@ -2194,7 +2194,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
 
   const sheets = catalog;
-  const tabs = shownSheets(catalog, active);
+  const tabs = useMemo(() => shownSheets(catalog, active), [catalog, active]);
   const defaultToolbar = useMemo(() => <PeerlessDefaultToolbar />, []);
   const reviewToolbar = props.allowHostProposals && isProposalsAvailable() ? <ToolbarCommandButton id="proposalsPanel" /> : null;
   const toolbar = props.showToolbar === false ? null : props.toolbar === undefined ? props.readOnly ? reviewToolbar : defaultToolbar : props.toolbar;
@@ -2281,7 +2281,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           {props.file && !run?.ready && !error ? <LoadingLayer>{props.loadingIndicator}</LoadingLayer> : null}
         </div>
         <PeerlessWorkerAccessibility store={presentation} active={active} sheets={sheets} onFollowLink={followLinkFromMirror} />
-        <PeerlessWorkerAnnouncer store={presentation} active={active} sheets={sheets} focusTarget={scrollRef} announceRef={announceRef} />
+        <PeerlessWorkerAnnouncer store={presentation} active={active} sheets={tabs} focusTarget={scrollRef} announceRef={announceRef} />
         {refusal && <div data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.cause ? t(REFUSAL_CAUSE_KEYS[refusal.cause])
             : <>{commandReason(refusal.code, { translate: t }).message}{refusal.detail ? `: ${refusal.detail}` : ''}</>)}
