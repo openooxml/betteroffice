@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-Shapes with a light upward, light downward or wide upward diagonal pattern fill now draw the hatch, through the new `PatternFill` type and `ShapeFill.pattern` field; any preset with two equal opaque colours draws solid. Other cases and slide backgrounds keep their previous rendering.
+Single-path shapes with a light upward, light downward or wide upward diagonal pattern fill in two resolved opaque colours now draw the hatch, through the new `PatternFill` type and `ShapeFill.pattern` field; equal colours draw solid. Other shapes and slide backgrounds keep their previous rendering.
