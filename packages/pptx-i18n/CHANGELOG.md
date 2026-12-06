@@ -1,5 +1,11 @@
 # @betteroffice/pptx-i18n
 
+## 0.7.0
+
+### Minor Changes
+
+- 6a3e2d8: Adds opt-in `instantiatePlaceholders` to `insertSlide`, exposes `layouts` as `PresentationSlideLayoutSummary` in the worker command open result, and adds `placeholderType` to `TextBoxPrimitive`. In `PptxEditor`, inserting a slide now instantiates layout placeholders by default; untouched ones follow their layout and show its prompt or a localized guide.
+
 ## 0.6.1
 
 ## 0.6.0
