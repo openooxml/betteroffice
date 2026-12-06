@@ -1757,12 +1757,8 @@ fn native_compare_checks_hyphen_attributes_and_allows_xml_space_on_tabs() {
     let options = CompareOptions::new(AUTHOR, DATE);
     for name in ["softHyphen", "noBreakHyphen"] {
         let hyphen = format!(r#"<w:{name} xmlns:x="urn:compare-test" x:tag="keep"/>"#);
-        let result = compare_docx(
-            &input(&hyphen, "Beta"),
-            &input(&hyphen, "Gamma"),
-            &options,
-        )
-        .unwrap();
+        let result =
+            compare_docx(&input(&hyphen, "Beta"), &input(&hyphen, "Gamma"), &options).unwrap();
         let CompareResult::Refused { diagnostics } = result else {
             panic!("expected a refusal for the {name} attribute");
         };
@@ -1779,7 +1775,10 @@ fn native_compare_checks_hyphen_attributes_and_allows_xml_space_on_tabs() {
         &options,
     )
     .unwrap();
-    assert!(matches!(result, CompareResult::Compared { .. }), "{result:?}");
+    assert!(
+        matches!(result, CompareResult::Compared { .. }),
+        "{result:?}"
+    );
 }
 
 #[test]
