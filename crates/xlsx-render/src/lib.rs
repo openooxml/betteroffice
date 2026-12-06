@@ -1229,11 +1229,6 @@ where
         }) else {
             continue;
         };
-        let color = if hyperlink.is_some() {
-            hyperlink_color.clone()
-        } else {
-            color
-        };
 
         let Some(cell_box) = cell_box(geom, &rows, &cols, &merge_index, at) else {
             continue;
@@ -1277,7 +1272,7 @@ where
                             && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, hyperlink.is_some())
+                        text_runs::cell_runs(&text, runs, styles)
                     }
                     _ => Vec::new(),
                 }
@@ -1449,7 +1444,7 @@ where
             align,
             bold,
             italic,
-            underline: hyperlink.is_some() || underline,
+            underline: hyperlink_only || underline,
             underline_style,
             strike,
             highlight: None,
@@ -3458,7 +3453,7 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert!(text.contains(&("Website", HYPERLINK_COLOR, true)));
+        assert!(text.contains(&("Website", TEXT_COLOR, false)));
         assert!(text.contains(&("Jump", HYPERLINK_COLOR, true)));
     }
 

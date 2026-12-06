@@ -276,7 +276,52 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
 }
 
 #[test]
-fn a_hyperlink_cell_keeps_the_link_colour_and_underline() {
+fn a_hyperlink_cell_in_a_link_font_draws_that_font() {
+    let mut workbook = workbook(vec![("A1", styled("Open site", 1))]);
+    workbook.styles.fonts.extend([
+        Font {
+            name: Some("Calibri".into()),
+            size_pt: Some(11.0),
+            ..Font::default()
+        },
+        Font {
+            name: Some("Calibri".into()),
+            size_pt: Some(11.0),
+            underline: RunUnderline::Single,
+            color: colour("#1f4e79"),
+            ..Font::default()
+        },
+    ]);
+    workbook.styles.cell_xfs.extend([
+        Xf {
+            font: Some(0),
+            ..Xf::default()
+        },
+        Xf {
+            font: Some(1),
+            ..Xf::default()
+        },
+    ]);
+    workbook.sheets[0].hyperlinks.push(Hyperlink {
+        range: CellRange::parse_a1("A1").unwrap(),
+        external_target: Some("https://example.com".into()),
+        location: None,
+        tooltip: None,
+        display: None,
+    });
+    let list = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();
+    let DrawCmd::Text {
+        color, underline, ..
+    } = command(&list, "Open site")
+    else {
+        unreachable!();
+    };
+    assert!(*underline);
+    assert_eq!(&**color, "#1f4e79");
+}
+
+#[test]
+fn a_hyperlink_cell_keeps_its_own_font() {
     let mut workbook = workbook(vec![("A1", text("Open site"))]);
     workbook.sheets[0].hyperlinks.push(Hyperlink {
         range: CellRange::parse_a1("A1").unwrap(),
@@ -305,9 +350,11 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline() {
             font_size: Some(14.0),
             bold: Some(true),
             italic: Some(false),
+            underline: Some(true),
+            underline_style: Some(RunUnderline::Double),
             strike: Some(true),
+            color: Some("#ff0000".into()),
             baseline: Some(TextRunBaseline::Superscript),
-            ..TextRun::default()
         }]
     );
     let plain = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();
@@ -317,8 +364,8 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline() {
     else {
         unreachable!();
     };
-    assert!(*underline);
-    assert_ne!(&**color, "#000000");
+    assert!(!*underline);
+    assert_eq!(&**color, "#000000");
     let clip = clip_of(command(&plain, "Open site"));
     let baseline = crate::baseline_y(clip.y, clip.h, 14.0, None);
     assert_eq!(
