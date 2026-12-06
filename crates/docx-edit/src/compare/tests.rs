@@ -1594,6 +1594,31 @@ fn compare_preserves_section_properties_in_an_edited_paragraph() {
 }
 
 #[test]
+fn compare_writes_a_changed_paragraph_holding_a_tab() {
+    let body = |text| {
+        format!("<w:p><w:r><w:t>Alpha</w:t><w:tab/><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let original = docx(&body("Beta"));
+    let revised = docx(&body("Gamma"));
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+
+    let parts = unzip(&docx);
+    let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+    let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
+    assert_eq!(paragraph.matches("<w:tab/>").count(), 1, "{paragraph}");
+    let (_, deletion) = paragraph.split_once("<w:del ").unwrap();
+    let (deletion, _) = deletion.split_once("</w:del>").unwrap();
+    assert!(deletion.contains(">Beta</w:delText>"), "{paragraph}");
+    let (_, insertion) = paragraph.split_once("<w:ins ").unwrap();
+    let (insertion, _) = insertion.split_once("</w:ins>").unwrap();
+    assert!(insertion.contains(">Gamma</w:t>"), "{paragraph}");
+}
+
+#[test]
 fn compare_writes_the_main_part_from_the_package_relationship() {
     let renamed = |text| {
         let mut package = parts(&p(text));
