@@ -4,8 +4,7 @@ use docx_parse::paragraph::{Paragraph, TrackedChangeInfo};
 use yrs::Any;
 
 use super::{
-    Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, ProjectionMode,
-    StoryPosition,
+    Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, StoryPosition,
 };
 use crate::save::revision_ids::{SaveRevisionIds, js_space};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
@@ -96,8 +95,7 @@ impl ProjectionHooks for Hooks {
             ),
         ] {
             let value = props.and_then(|props| props.values.get(kind));
-            *marker = if context.mode == ProjectionMode::FacadeSave
-                || context.save_revision_ids.is_none()
+            *marker = if context.save_revision_ids.is_none()
                 || (!source_mark && is_session_revision(value))
             {
                 tracked_info(

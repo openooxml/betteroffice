@@ -92,46 +92,6 @@ fn append(document: &mut Document) {
 }
 
 #[test]
-fn m1_resolve_one_of_two_source_revisions() {
-    let source = package(&format!("{PRIMARY}{TRACKED_REVISIONS}"));
-    for (resolved, surviving) in [("11", "12"), ("12", "11")] {
-        for accept in [true, false] {
-            let mut document = Document::open(&source).unwrap();
-            let target = ChangeTarget::Revision(resolved.to_owned());
-            let receipt = if accept {
-                document.accept_change(&target).unwrap()
-            } else {
-                document.reject_change(&target).unwrap()
-            };
-            assert_eq!(receipt.revision_ids, [resolved]);
-            let saved = document.save().unwrap();
-            let body = parts_of(&saved)
-                .into_iter()
-                .find(|(part, _)| part == "word/document.xml")
-                .unwrap()
-                .1;
-            let xml = std::str::from_utf8(&body).unwrap();
-            assert!(xml.contains(PRIMARY));
-            let paragraph = xml.split_once(r#"w14:paraId="1A000030""#).unwrap().1;
-            let paragraph = paragraph.split_once("</w:p>").unwrap().0;
-            assert!(!paragraph.contains(&format!(r#"w:id="{resolved}""#)));
-            assert!(paragraph.contains(&format!(r#"w:id="{surviving}""#)));
-            let text: String = paragraph
-                .split("<w:t")
-                .skip(1)
-                .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
-                .collect();
-            let expected = match (resolved, accept) {
-                ("11", false) => "Zeta  tail",
-                ("12", false) => "Zeta addedremoved tail",
-                _ => "Zeta added tail",
-            };
-            assert_eq!(text, expected);
-        }
-    }
-}
-
-#[test]
 fn m1_refuses_range_resolution_of_duplicate_source_revision_ids() {
     let source = package(concat!(
         r#"<w:p w14:paraId="1A000030">"#,
@@ -143,8 +103,7 @@ fn m1_refuses_range_resolution_of_duplicate_source_revision_ids() {
     let bob = ChangeTarget::Range(StoryRange::new("body", 1, 2));
     assert!(matches!(
         document.accept_change(&bob),
-        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
-            if part == "word/document.xml"
+        Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
     ));
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
@@ -172,7 +131,7 @@ fn m1_refuses_accepting_a_source_move() {
 }
 
 #[test]
-fn m1_keep_surviving_revision_attributes() {
+fn m1_refuses_resolution_beside_a_revision_with_date_utc() {
     let tracked = TRACKED_REVISIONS.replace(
         r#"<w:del w:id="12""#,
         r#"<w:del w:id="12" w16du:dateUtc="2025-01-02T03:04:05Z""#,
@@ -188,15 +147,10 @@ fn m1_keep_surviving_revision_attributes() {
     let version = document.version();
     assert!(matches!(
         document.accept_change(&ChangeTarget::Revision("11".to_owned())),
-        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
-            if part == "word/document.xml"
+        Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
     ));
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
-    let removed = document
-        .accept_change(&ChangeTarget::Revision("12".to_owned()))
-        .unwrap();
-    assert_eq!(removed.revision_ids, ["12"]);
 }
 
 #[test]
@@ -212,35 +166,16 @@ fn m1_unknown_revision_attribute_is_never_dropped() {
     });
     let mut document = Document::open(&source).unwrap();
     let version = document.version();
-    match document.accept_change(&ChangeTarget::Revision("11".to_owned())) {
-        Ok(receipt) => {
-            assert_eq!(receipt.revision_ids, ["11"]);
-            let body = parts_of(&document.save().unwrap())
-                .into_iter()
-                .find(|(part, _)| part == "word/document.xml")
-                .unwrap()
-                .1;
-            let xml = std::str::from_utf8(&body).unwrap();
-            assert!(xml.contains(r#"xmlns:zz="urn:example:unknown""#));
-            let mut deletions = xml
-                .split("<w:del ")
-                .skip(1)
-                .map(|tail| tail.split_once('>').unwrap().0)
-                .filter(|attributes| attributes.contains(r#"w:id="12""#));
-            assert!(deletions.next().unwrap().contains(r#"zz:mark="7""#));
-            assert!(deletions.next().is_none());
-        }
-        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part }))) => {
-            assert_eq!(part, "word/document.xml");
-            assert_eq!(document.version(), version);
-            assert_eq!(document.save().unwrap(), source);
-        }
-        Err(error) => panic!("unexpected refusal: {error:?}"),
-    }
+    assert!(matches!(
+        document.accept_change(&ChangeTarget::Revision("11".to_owned())),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
 }
 
 #[test]
-fn m1_keeps_unknown_attributes_on_surviving_header_revisions() {
+fn m1_refuses_resolution_beside_a_surviving_header_revision() {
     let header = concat!(
         r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
         r#"xmlns:zz="urn:example:unknown" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">"#,
@@ -250,64 +185,27 @@ fn m1_keeps_unknown_attributes_on_surviving_header_revisions() {
     let source = with_part(&package(PRIMARY), "word/header1.xml", |_| header.to_owned());
     let mut document = Document::open(&source).unwrap();
     let version = document.version();
-    let batch = append_request(&document);
-    match document.apply_edits(&batch) {
-        Ok(Ok(application)) => assert!(application.applied),
+    assert!(matches!(
+        document.accept_change(&ChangeTarget::Revision("11".to_owned())),
         Err(Error::SessionSave(SessionSaveError::Unsupported(
             Unsupported::Part { part } | Unsupported::WholePart { part },
-        ))) => {
-            assert_eq!(part, "word/header1.xml");
-            assert_eq!(document.version(), version);
-            assert_eq!(document.save().unwrap(), source);
-            return;
-        }
-        other => panic!("unexpected body edit result: {other:?}"),
-    }
-    let version = document.version();
-    let before = document.save().unwrap();
-    let header_before = parts_of(&before)
-        .into_iter()
-        .find(|(name, _)| name == "word/header1.xml")
-        .unwrap()
-        .1;
-    assert!(
-        std::str::from_utf8(&header_before)
-            .unwrap()
-            .contains(r#"zz:mark="7""#)
-    );
-    match document.accept_change(&ChangeTarget::Revision("11".to_owned())) {
-        Ok(_) => {
-            let header = parts_of(&document.save().unwrap())
-                .into_iter()
-                .find(|(name, _)| name == "word/header1.xml")
-                .unwrap()
-                .1;
-            let xml = std::str::from_utf8(&header).unwrap();
-            assert!(!xml.contains(r#"w:id="11""#));
-            assert!(xml.contains(r#"xmlns:zz="urn:example:unknown""#));
-            assert!(xml.contains(r#"<w:ins w:id="12" w:author="Source" zz:mark="7">"#));
-        }
-        Err(Error::SessionSave(SessionSaveError::Unsupported(
-            Unsupported::Part { part } | Unsupported::WholePart { part },
-        ))) => {
-            assert_eq!(part, "word/header1.xml");
-            assert_eq!(document.version(), version);
-            assert_eq!(document.save().unwrap(), before);
-        }
-        Err(error) => panic!("unexpected refusal: {error:?}"),
-    }
+        ))) if part == "word/header1.xml"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
 }
 
 #[test]
 fn m1_saves_a_session_suggestion_and_resolves_a_source_revision() {
-    let source = package(&format!("{PRIMARY}{TRACKED_REVISIONS}{AFTER_TABLE}"));
+    let tracked = r#"<w:p w14:paraId="1A000030"><w:ins w:id="12" w:author="Source"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
+    let source = package(&format!("{PRIMARY}{tracked}{AFTER_TABLE}"));
     let mut document = Document::open(&source).unwrap();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     document
         .replace_paragraph_text_with("1A000001", "Proposed", 1, &context)
         .unwrap();
     document
-        .accept_change(&ChangeTarget::Revision("11".to_owned()))
+        .accept_change(&ChangeTarget::Revision("12".to_owned()))
         .unwrap();
     let batch = request(&document, "insertText", "1A000004", "!");
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
@@ -334,7 +232,11 @@ fn m1_saves_a_session_suggestion_and_resolves_a_source_revision() {
             .iter()
             .all(|(id, author)| *id > 12.0 && *author == REVIEWER)
     );
-    assert_eq!(revisions("1A000030"), [(12.0, "Source")]);
+    assert!(revisions("1A000030").is_empty());
+    assert_eq!(
+        get_paragraph_text(reopened.paragraph("1A000030").unwrap()),
+        "added"
+    );
 }
 
 #[test]

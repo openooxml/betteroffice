@@ -129,7 +129,9 @@ fn check_stamp(name: &str, bytes: &[u8]) {
 #[test]
 fn replace_paragraph_text() {
     let mut document = Document::open(&fixture()).unwrap();
-    document.replace_paragraph_text(PARAGRAPH_ID, EDITED).unwrap();
+    document
+        .replace_paragraph_text(PARAGRAPH_ID, EDITED)
+        .unwrap();
     check_text("replace_paragraph_text", &document.save().unwrap(), 0);
 }
 
@@ -237,8 +239,6 @@ fn save_report() {
 #[test]
 fn save_report_with_options() {
     let document = Document::open(&fixture()).unwrap();
-    let saved = document
-        .save_report_with_options(stamp_options())
-        .unwrap();
+    let saved = document.save_report_with_options(stamp_options()).unwrap();
     check_stamp("save_report_with_options", &saved.bytes);
 }

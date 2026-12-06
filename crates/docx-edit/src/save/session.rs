@@ -396,7 +396,7 @@ impl EditingDoc {
             .into());
         }
         let (mut output, source_model, save_revision_ids) =
-            self.project_document_for_native_save(previous_ids.is_some())?;
+            self.project_document_for_native_save()?;
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
             && source_body.content.iter().any(|block| {
