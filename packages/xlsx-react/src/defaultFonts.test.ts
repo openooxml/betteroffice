@@ -59,7 +59,7 @@ function display(...faces: { family: string; bold?: boolean; italic?: boolean }[
   } as TextCmd)) };
 }
 
-function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async (face) => new ArrayBuffer(face.byteLength)) {
+function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> = async (face) => new ArrayBuffer(face.byteLength)) {
   const face = (family: string, bold: boolean, italic: boolean): BundledFontFace => ({
     family, weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal',
     file: `${family}-${bold}-${italic}.ttf.zst`, byteLength: family === 'Noto Sans JP' ? 12 : 4,
@@ -1015,6 +1015,28 @@ test('remote fonts off probes an installed family only once across paints', asyn
   painter.paint(display({ family, bold: true }), () => {});
   await settled.promise;
   expect(getContext).toHaveBeenCalledTimes(1);
+});
+
+test('remote fonts off skips a substitute when the family is installed after a failed load', async () => {
+  const family = 'Local Font';
+  const { added } = browser();
+  let installed = false;
+  const { getContext } = installLocally(family, () => installed);
+  const load = mock(async (face: BundledFontFace) => installed ? new ArrayBuffer(face.byteLength) : null);
+  provider(load);
+  const settled = deferred<void>();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off', onSettled: () => settled.resolve() });
+  const frame = display({ family });
+  painter.paint(frame, () => {});
+  await settled.promise;
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(added).toEqual([]);
+
+  installed = true;
+  painter.paint(frame, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(added).toEqual([]);
+  expect(getContext).toHaveBeenCalledTimes(2);
 });
 
 test('the local font probe quotes a tab as a CSS escape', async () => {

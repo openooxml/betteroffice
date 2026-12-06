@@ -56,7 +56,7 @@ function installedLocallyForSubstitute(family: string): boolean {
   const cached = localFontAvailability.get(key);
   if (cached !== undefined) return cached;
   const installed = installedLocally(family, LOCAL_FONT_SAMPLES);
-  localFontAvailability.set(key, installed);
+  if (installed) localFontAvailability.set(key, installed);
   return installed;
 }
 
