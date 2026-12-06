@@ -1404,7 +1404,14 @@ fn compare_into_with_save_seed(
                     hunk.revised.clone()
                 }
             });
-            text::state_complex_script(doc, BODY, view, &paragraph.complex_script, changes);
+            text::state_complex_script(
+                doc,
+                BODY,
+                view,
+                &paragraph.complex_script,
+                native_save,
+                changes,
+            );
         }
     }
     let plan = plan_comparison(&inspection, &revised_doc, options);

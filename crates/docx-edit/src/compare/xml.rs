@@ -644,16 +644,16 @@ fn read_run(
             }
             Some(name @ ("tab" | "softHyphen" | "noBreakHyphen")) => {
                 if native_save
-                    && name == "tab"
                     && paragraph.blocker.is_none()
-                    && let Some((key, _)) = child
-                        .attributes
-                        .iter()
-                        .find(|(key, _)| key != "xmlns" && !key.starts_with("xmlns:"))
+                    && let Some((key, _)) = child.attributes.iter().find(|(key, _)| {
+                        key.as_str() != "xmlns"
+                            && !key.starts_with("xmlns:")
+                            && ns.resolve(key, true).0 != Some(XML)
+                    })
                 {
                     paragraph.blocker = Some(Blocker {
                         code: CompareDiagnosticCode::UnsupportedContent,
-                        message: format!("a tab carries attribute {key}"),
+                        message: format!("a {name} carries attribute {key}"),
                     });
                 }
                 let ch = match name {

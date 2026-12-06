@@ -179,33 +179,49 @@ pub(crate) fn state_complex_script(
     story: &str,
     paragraph: &ParagraphView,
     runs: &ComplexScript,
+    native_save: bool,
     changes: impl Iterator<Item = Range<u32>>,
 ) {
     let mut txn = doc.yrs_doc().transact_mut_with("system");
     let Some(text) = story_text(&txn, story) else {
         return;
     };
-    let mut changes = changes.filter(|range| !range.is_empty()).peekable();
+    let mut changes = changes.peekable();
+    let mut atoms = paragraph.atoms.iter().peekable();
+    let mut unchanged_atoms = paragraph
+        .text
+        .encode_utf16()
+        .zip(0..)
+        .filter_map(|(unit, offset)| {
+            let atom = atoms.next_if(|atom| atom.offset == offset).is_some();
+            if !atom && unit != u16::from(b'\t') {
+                return None;
+            }
+            while changes.next_if(|range| range.end <= offset).is_some() {}
+            (!changes.peek().is_some_and(|range| range.contains(&offset))).then_some(offset)
+        })
+        .peekable();
     let mut offset = 0;
     for &(units, [bold, italic]) in runs {
-        let start = offset;
-        offset += units;
-        if changes.peek().is_none() {
-            break;
-        }
-        while let Some(change) = changes.peek().filter(|change| change.start < offset) {
-            let attrs = Attrs::from([
-                (Arc::from(COMPLEX_SCRIPT_BOLD), Any::Bool(bold)),
-                (Arc::from(COMPLEX_SCRIPT_ITALIC), Any::Bool(italic)),
-            ]);
-            let range = change.start.max(start)..change.end.min(offset);
-            for raw in paragraph.raw_ranges(range) {
+        let attrs = Attrs::from([
+            (Arc::from(COMPLEX_SCRIPT_BOLD), Any::Bool(bold)),
+            (Arc::from(COMPLEX_SCRIPT_ITALIC), Any::Bool(italic)),
+        ]);
+        let end = offset + units;
+        while offset < end {
+            let atom = if native_save {
+                unchanged_atoms.next_if(|atom| *atom < end)
+            } else {
+                None
+            };
+            let text_end = atom.unwrap_or(end);
+            for raw in paragraph
+                .raw_ranges(offset..text_end)
+                .filter(|raw| !raw.is_empty())
+            {
                 text.format(&mut txn, raw.start, raw.end - raw.start, attrs.clone());
             }
-            if change.end > offset {
-                break;
-            }
-            changes.next();
+            offset = atom.map_or(end, |offset| offset + 1);
         }
     }
 }

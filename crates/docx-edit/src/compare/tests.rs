@@ -637,6 +637,63 @@ fn inserted_runs_carry_revised_formatting_and_deleted_runs_keep_theirs() {
 }
 
 #[test]
+fn compare_keeps_complex_script_bold_on_retained_text() {
+    let input = |prefix| {
+        docx(&format!(
+            r#"<w:p><w:r><w:t xml:space="preserve">{prefix}</w:t></w:r><w:r><w:rPr><w:bCs/></w:rPr><w:t>AB</w:t></w:r><w:r><w:t>C</w:t></w:r></w:p>"#
+        ))
+    };
+    let original = input("X ");
+    let revised = input("X AB ");
+    let resolved = options(r#","granularity":"word""#);
+    let (doc, outcome) = compare(&original, &revised, &resolved);
+    let CompareOutcome::Applied(applied) = outcome else {
+        panic!("expected a comparison with changes");
+    };
+    let manifest = &applied.manifest;
+    doc.retain_source_docx(original.as_slice());
+    let projection_input = serde_json::from_value(json!({
+        "rootStories": [BODY],
+        "revisionIds": manifest.revision_ids,
+    }))
+    .unwrap();
+    let projection = doc.project_document(&projection_input).unwrap();
+    let request = json!({
+        "determinism": {"seed": manifest.seed, "now": manifest.now},
+        "document": {"content": projection.document.package.document.content},
+        "options": {"updateModifiedDate": false},
+        "selective": {"sourceParagraphs": {
+            "partSha256": manifest.part_sha256,
+            "paragraphs": manifest.paragraphs,
+        }},
+    });
+    let saved = docx_parse::write_docx_s13_json(&request.to_string(), &original).unwrap();
+    let session_result = applied
+        .finish(&saved, &resolved.limits)
+        .unwrap()
+        .into_result(&original, Some(saved));
+
+    let mut typed = CompareOptions::new(AUTHOR, DATE);
+    typed.granularity = Granularity::Word;
+    let native_result = compare_docx(&original, &revised, &typed).unwrap();
+    for result in [session_result, native_result] {
+        let CompareResult::Compared { docx, .. } = result else {
+            panic!("comparison refused: {result:?}");
+        };
+        let parts = unzip(&docx);
+        let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+        let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
+        assert_eq!(paragraph.matches("<w:bCs/>").count(), 1, "{paragraph}");
+        assert!(
+            paragraph
+                .split("</w:r>")
+                .any(|run| run.contains("<w:bCs/>") && run.contains(">AB</w:t>")),
+            "{paragraph}"
+        );
+    }
+}
+
+#[test]
 fn fields_hyperlinks_and_objects_block_edits_to_their_paragraphs() {
     let link = |text: &str| {
         format!(
@@ -1618,17 +1675,43 @@ fn compare_writes_a_changed_paragraph_holding_a_tab() {
     assert!(insertion.contains(">Gamma</w:t>"), "{paragraph}");
 }
 
+fn many_unchanged_tabs() -> (Vec<u8>, Vec<u8>) {
+    let unchanged = "<w:t>A</w:t><w:tab/>".repeat(4096);
+    let input = |text| {
+        docx(&format!(
+            "<w:p><w:r>{unchanged}<w:t>{text}</w:t></w:r></w:p>"
+        ))
+    };
+    (input("Beta"), input("Gamma"))
+}
+
 #[test]
 fn compare_fits_staging_limit_with_many_unchanged_tabs() {
-    let unchanged = "<w:t>A</w:t><w:tab/>".repeat(4096);
-    let input = |text| docx(&format!("<w:p><w:r>{unchanged}<w:t>{text}</w:t></w:r></w:p>"));
+    let (original, revised) = many_unchanged_tabs();
+    let (_, outcome) = compare(
+        &original,
+        &revised,
+        &options(r#","limits":{"maxStagedBytes":65536}"#),
+    );
+    assert_eq!(applied(&outcome).0.len(), 1);
+}
+
+#[test]
+fn native_compare_refuses_typed_over_staging_limit_with_many_unchanged_tabs() {
+    let (original, revised) = many_unchanged_tabs();
     let mut options = CompareOptions::new(AUTHOR, DATE);
     options.limits.max_staged_bytes = 65_536;
-    let result = compare_docx(&input("Beta"), &input("Gamma"), &options).unwrap();
-    let CompareResult::Compared { changes, .. } = result else {
-        panic!("comparison refused: {result:?}");
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a staging limit refusal");
     };
-    assert_eq!(changes.len(), 1);
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::BatchRefused);
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("batches stage documents of at most 65536 bytes"),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
@@ -1657,8 +1740,46 @@ fn compare_refuses_unmodelled_tab_attribute_where_typescript_compare_drops_it() 
     let CompareResult::Refused { diagnostics } = result else {
         panic!("expected a refusal for the preserved tab attribute");
     };
-    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::UnsupportedContent);
+    assert_eq!(
+        diagnostics[0].code,
+        CompareDiagnosticCode::UnsupportedContent
+    );
     assert!(diagnostics[0].message.contains("x:tag"), "{diagnostics:?}");
+}
+
+#[test]
+fn native_compare_checks_hyphen_attributes_and_allows_xml_space_on_tabs() {
+    let input = |inline: &str, tail: &str| {
+        docx(&format!(
+            "<w:p><w:r><w:t>Alpha</w:t>{inline}<w:t>{tail}</w:t></w:r></w:p>"
+        ))
+    };
+    let options = CompareOptions::new(AUTHOR, DATE);
+    for name in ["softHyphen", "noBreakHyphen"] {
+        let hyphen = format!(r#"<w:{name} xmlns:x="urn:compare-test" x:tag="keep"/>"#);
+        let result = compare_docx(
+            &input(&hyphen, "Beta"),
+            &input(&hyphen, "Gamma"),
+            &options,
+        )
+        .unwrap();
+        let CompareResult::Refused { diagnostics } = result else {
+            panic!("expected a refusal for the {name} attribute");
+        };
+        assert_eq!(
+            diagnostics[0].code,
+            CompareDiagnosticCode::UnsupportedContent
+        );
+        assert!(diagnostics[0].message.contains("x:tag"), "{diagnostics:?}");
+    }
+
+    let result = compare_docx(
+        &input("<w:tab/>", "Beta"),
+        &input(r#"<w:tab xml:space="default"/>"#, "Gamma"),
+        &options,
+    )
+    .unwrap();
+    assert!(matches!(result, CompareResult::Compared { .. }), "{result:?}");
 }
 
 #[test]
