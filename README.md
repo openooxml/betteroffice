@@ -75,10 +75,10 @@ Upgrading from 0.4? See [Migrating to 0.5](https://docs.betteroffice.dev/docs/mi
 
 BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so line breaks and pagination match Office.
 
-- **Loads only what a document needs.** Browser editors fetch just the fonts a document uses, and the DOCX and PPTX editors load CJK fonts in slices. A small preflight WebAssembly module (`fontPreflight`, experimental) lists a document's fonts without the full engine.
+- **Loads only what a document needs.** Browser editors fetch just the fonts a document uses, and the DOCX and PPTX editors can load CJK fonts in slices. A small preflight WebAssembly module (`fontPreflight`, experimental) lists the fonts a document opens with, without the full engine.
 - **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
-- **Yours to control.** Browser editors load packs from jsDelivr by default: bundle them yourself, or call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to fetch none. The spreadsheet editor fetches open fonts outside the packs from Bunny Fonts; switch to Google Fonts or your own URL, or turn remote fonts off.
-- **Headless (`-native`, Python, Rust).** All fonts are included, nothing is fetched.
+- **Yours to control.** Browser editors load packs from jsDelivr by default: bundle them yourself, or call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to fetch no packs. The spreadsheet editor fetches open fonts outside the packs from Bunny Fonts; switch to Google Fonts or your own URL, or turn remote fonts off.
+- **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
 **Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).
 
