@@ -572,7 +572,7 @@ impl Document {
         let saved = ooxml_opc::unzip_parts_where(
             &bytes,
             ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
-            &check_part,
+            check_part,
         )
         .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
         let original = self
@@ -997,7 +997,7 @@ impl RevisionWrites {
         for (key, &original) in source {
             let before = current.get(key).copied().unwrap_or_default();
             let after = assigned.remove(key).unwrap_or_default();
-            if after > before || (after < before && !resolved.contains(&key.1)) {
+            if after > before || (after < before && (original > 1 || !resolved.contains(&key.1))) {
                 return None;
             }
             if original > after {
@@ -1221,6 +1221,9 @@ fn keeps_body_source(
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
+    if (original != saved || !revisions.is_empty()) && source_has_move_markup(original, limits)? {
+        return Some(false);
+    }
     let original_paragraphs = paragraph_occurrences(original)?;
     let saved_paragraphs = paragraph_occurrences(saved)?;
     let splice = plan
@@ -1408,6 +1411,9 @@ fn keeps_auxiliary_revision_markup(
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
+    if (original != saved || !revisions.is_empty()) && source_has_move_markup(original, limits)? {
+        return Some(false);
+    }
     if !has_revision_markup(original) && !has_revision_markup(saved) {
         return Some(revisions.is_empty());
     }
@@ -1463,6 +1469,31 @@ fn keeps_revision_markup<'a>(
         }
     }
     Some(removed == revisions.removed && assigned.values().all(|&count| count == 0))
+}
+
+fn source_has_move_markup(xml: &str, limits: &ParseLimits) -> Option<bool> {
+    if !xml.contains("moveFrom") && !xml.contains("moveTo") {
+        return Some(false);
+    }
+    let parsed = parse_xml(xml.as_bytes(), "story", &mut ParseBudget::new(limits)).ok()?;
+    let mut pending: Vec<_> = parsed.roots.iter().collect();
+    while let Some(element) = pending.pop() {
+        let name = element.local_name();
+        if matches!(
+            name,
+            "moveFrom"
+                | "moveTo"
+                | "moveFromRangeStart"
+                | "moveFromRangeEnd"
+                | "moveToRangeStart"
+                | "moveToRangeEnd"
+        ) && element.matches_name("w", name)
+        {
+            return Some(true);
+        }
+        pending.extend(element.child_elements());
+    }
+    Some(false)
 }
 
 fn is_revision_element(name: &str) -> bool {
@@ -1837,6 +1868,20 @@ mod tests {
             &super::ParseLimits::default(),
             revisions,
         )
+    }
+
+    #[test]
+    fn m1_refuses_displaced_source_move_range_end() {
+        let start = r#"<w:moveFromRangeStart w:id="12" w:name="move"/>"#;
+        let moved = r#"<w:moveFrom w:id="13" w:author="Ada"><w:r><w:delText>A</w:delText></w:r></w:moveFrom>"#;
+        let end = r#"<w:moveFromRangeEnd w:id="12"/>"#;
+        let text = "<w:r><w:t>B</w:t></w:r>";
+        let original = format!("{start}{moved}{end}{text}");
+        let displaced = format!("{start}{moved}{text}{end}");
+        assert_eq!(
+            check_revision_write(&original, &displaced, &super::RevisionWrites::default()),
+            Some(false)
+        );
     }
 
     #[test]

@@ -132,6 +132,46 @@ fn m1_resolve_one_of_two_source_revisions() {
 }
 
 #[test]
+fn m1_refuses_range_resolution_of_duplicate_source_revision_ids() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000030">"#,
+        r#"<w:ins w:id="12" w:author="Ada"><w:r><w:t>A</w:t></w:r></w:ins>"#,
+        r#"<w:ins w:id="12" w:author="Bob"><w:r><w:t>B</w:t></w:r></w:ins></w:p>"#,
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let bob = ChangeTarget::Range(StoryRange::new("body", 1, 2));
+    assert!(matches!(
+        document.accept_change(&bob),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
+            if part == "word/document.xml"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn m1_refuses_accepting_a_source_move() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000030">"#,
+        r#"<w:moveFromRangeStart w:id="1" w:name="move" w:author="Ada"/>"#,
+        r#"<w:moveFrom w:id="2" w:author="Ada"><w:r><w:delText>Moved</w:delText></w:r></w:moveFrom>"#,
+        r#"<w:moveFromRangeEnd w:id="1"/>"#,
+        r#"<w:moveToRangeStart w:id="3" w:name="move" w:author="Ada"/>"#,
+        r#"<w:moveTo w:id="4" w:author="Ada"><w:r><w:t>Moved</w:t></w:r></w:moveTo>"#,
+        r#"<w:moveToRangeEnd w:id="3"/></w:p>"#,
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    assert!(matches!(
+        document.accept_change(&ChangeTarget::Revision("4".to_owned())),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
 fn m1_keep_surviving_revision_attributes() {
     let tracked = TRACKED_REVISIONS.replace(
         r#"<w:del w:id="12""#,
