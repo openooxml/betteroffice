@@ -14,9 +14,15 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::paragraph::Paragraph;
+use docx_parse::header_footer::HeaderFooter;
+use docx_parse::inline::{InlineNode, Run, StructuredFieldContent};
+use docx_parse::notes::Note;
+use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedInline};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+};
+use docx_parse::relationships::{
+    Relationship, TargetMode, relationship_types, resolve_relative_path,
 };
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::xml_writer::js_number;
@@ -24,14 +30,15 @@ use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
     write_docx_s13_parts_with_report,
 };
-use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, parse_xml};
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, local_name, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    collect_paragraphs, part_path, plain_run_template, story_paragraph_range, visit_paragraphs_mut,
+    Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, SavedFields,
+    body_part, collect_paragraphs, part_path, plain_run_template, story_paragraph_range,
+    visit_paragraphs_mut,
 };
-use crate::{Error, Result};
+use crate::{DocumentModel, Error, Result};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -300,7 +307,7 @@ impl Document {
                     replica.model_ids.failure(&mut refusal.failure)?;
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
-                if self.prepare_session_save(&replica.doc)?.is_some() {
+                if self.prepare_session_save(&replica.doc, &[])?.is_some() {
                     replica.doc.checkpoint(&replica.base)?;
                     self.record_paragraph_ids(&replica.doc, &mut replica.model_ids)?;
                 }
@@ -436,7 +443,13 @@ impl Document {
             {
                 None
             } else {
-                self.prepare_session_save(&replica.doc)?
+                let resolved = match (&op, &outcome) {
+                    (SessionOp::Accept(_) | SessionOp::Reject(_), Outcome::Resolved(receipt)) => {
+                        receipt.revision_ids.as_slice()
+                    }
+                    _ => &[],
+                };
+                self.prepare_session_save(&replica.doc, resolved)?
             };
             if report_model_ids && let SessionOp::Batch(batch) = &op {
                 if prepared.is_some() {
@@ -474,7 +487,11 @@ impl Document {
         })
     }
 
-    fn prepare_session_save(&self, session: &EditingDoc) -> Result<Option<PreparedSave>> {
+    fn prepare_session_save(
+        &self,
+        session: &EditingDoc,
+        resolved: &[String],
+    ) -> Result<Option<PreparedSave>> {
         let Some(mut request) = session
             .save_docx_request(&SessionSaveOptions::default())
             .map_err(Error::SessionSave)?
@@ -500,23 +517,71 @@ impl Document {
         write_request
             .numbering
             .get_or_insert_with(|| self.model.numbering.clone());
+        let revisions =
+            RevisionWrites::new(source, &self.model.body, &write_request.document, resolved)
+                .ok_or_else(|| {
+                    Error::SessionSave(
+                        Unsupported::WholePart {
+                            part: body_part.clone(),
+                        }
+                        .into(),
+                    )
+                })?;
+        let auxiliary_revisions = auxiliary_revision_writes(
+            &body_part,
+            self.session_baseline
+                .as_ref()
+                .ok_or(Error::SessionConflict)?,
+            &self.model,
+            &write_request,
+            resolved,
+        )?;
+        let story_paths: BTreeSet<_> = self
+            .model
+            .relationships
+            .iter()
+            .chain(&write_request.relationship_entries)
+            .map(|(_, relationship)| relationship)
+            .filter(|relationship| {
+                relationship.target_mode != Some(TargetMode::External)
+                    && matches!(
+                        relationship.relationship_type.as_str(),
+                        relationship_types::HEADER
+                            | relationship_types::FOOTER
+                            | relationship_types::FOOTNOTES
+                            | relationship_types::ENDNOTES
+                            | relationship_types::COMMENTS
+                    )
+            })
+            .filter_map(|relationship| resolve_relative_path(&body_part, &relationship.target).ok())
+            .collect();
+        let check_part = |part: &str| {
+            part == body_part
+                || story_paths.contains(part)
+                || auxiliary_revisions.contains_key(part)
+                || part
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml"))
+        };
         let (bytes, report) = write_docx_s13_parts_with_report(
             write_request,
             &self.original_parts,
             Some(&self.source),
         )
         .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
-        let saved =
-            ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
-                part == body_part
-            })
-            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
+        let saved = ooxml_opc::unzip_parts_where(
+            &bytes,
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            &check_part,
+        )
+        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
         let original = self
             .original_parts
             .iter()
             .find(|(part, _)| part == &body_part);
+        let saved_body = saved.iter().find(|(part, _)| part == &body_part);
         let preserved = original
-            .zip(saved.first())
+            .zip(saved_body)
             .and_then(|((_, before), (_, after))| {
                 keeps_body_source(
                     before,
@@ -525,6 +590,7 @@ impl Document {
                     &identities,
                     &body_part,
                     &self.parse_limits,
+                    &revisions,
                 )
             });
         if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
@@ -532,6 +598,14 @@ impl Document {
                 Unsupported::WholePart { part: body_part }.into(),
             ));
         }
+        check_auxiliary_revisions(
+            &self.original_parts,
+            &saved,
+            &body_part,
+            check_part,
+            &self.parse_limits,
+            &auxiliary_revisions,
+        )?;
         if report
             .structure_dropped
             .iter()
@@ -880,6 +954,262 @@ fn keep_source_blocks(
     projected
 }
 
+type RevisionKey = (String, String);
+type RevisionCounts = BTreeMap<RevisionKey, usize>;
+
+#[derive(Default)]
+struct RevisionWrites {
+    assigned: RevisionCounts,
+    removed: RevisionCounts,
+}
+
+impl RevisionWrites {
+    fn is_empty(&self) -> bool {
+        self.assigned.is_empty() && self.removed.is_empty()
+    }
+
+    fn new(
+        source: &DocumentBody,
+        current: &DocumentBody,
+        request: &DocumentBody,
+        resolved: &[String],
+    ) -> Option<Self> {
+        Self::from_counts(
+            &model_revision_counts(&source.content),
+            &model_revision_counts(&current.content),
+            model_revision_counts(&request.content),
+            resolved,
+        )
+    }
+
+    fn from_counts(
+        source: &RevisionCounts,
+        current: &RevisionCounts,
+        mut assigned: RevisionCounts,
+        resolved: &[String],
+    ) -> Option<Self> {
+        let mut removed = BTreeMap::new();
+        let resolved: BTreeSet<_> = resolved
+            .iter()
+            .filter_map(|id| id.parse::<f64>().ok())
+            .map(js_number)
+            .collect();
+        for (key, &original) in source {
+            let before = current.get(key).copied().unwrap_or_default();
+            let after = assigned.remove(key).unwrap_or_default();
+            if after > before || (after < before && !resolved.contains(&key.1)) {
+                return None;
+            }
+            if original > after {
+                removed.insert(key.clone(), original - after);
+            }
+        }
+        let source_ids: BTreeSet<_> = source.keys().map(|(_, id)| id.as_str()).collect();
+        if assigned
+            .keys()
+            .any(|(_, id)| source_ids.contains(id.as_str()))
+        {
+            return None;
+        }
+        Some(Self { assigned, removed })
+    }
+}
+
+fn auxiliary_revision_writes(
+    body_part: &str,
+    source: &SavedFields,
+    current: &DocumentModel,
+    request: &S13SaveRequest,
+    resolved: &[String],
+) -> Result<BTreeMap<String, RevisionWrites>> {
+    let source = auxiliary_revision_counts(
+        body_part,
+        &source.relationships,
+        &source.headers,
+        &source.footers,
+        [&source.footnote_separators, &source.footnotes],
+        [&source.endnote_separators, &source.endnotes],
+    );
+    let current = auxiliary_revision_counts(
+        body_part,
+        &current.relationships,
+        &current.headers,
+        &current.footers,
+        [&current.footnote_separators, &current.footnotes],
+        [&current.endnote_separators, &current.endnotes],
+    );
+    let mut requested = auxiliary_revision_counts(
+        body_part,
+        &request.relationship_entries,
+        &request.header_entries,
+        &request.footer_entries,
+        [&request.footnote_separators, &request.footnotes],
+        [&request.endnote_separators, &request.endnotes],
+    );
+    let paths: BTreeSet<_> = source
+        .keys()
+        .chain(current.keys())
+        .chain(requested.keys())
+        .cloned()
+        .collect();
+    let empty = RevisionCounts::new();
+    let mut writes = BTreeMap::new();
+    for path in paths {
+        let revisions = RevisionWrites::from_counts(
+            source.get(&path).unwrap_or(&empty),
+            current.get(&path).unwrap_or(&empty),
+            requested.remove(&path).unwrap_or_default(),
+            resolved,
+        )
+        .ok_or_else(|| Error::SessionSave(Unsupported::WholePart { part: path.clone() }.into()))?;
+        if !revisions.is_empty() {
+            writes.insert(path, revisions);
+        }
+    }
+    Ok(writes)
+}
+
+fn auxiliary_revision_counts(
+    body_part: &str,
+    relationships: &[(String, Relationship)],
+    headers: &[(String, HeaderFooter)],
+    footers: &[(String, HeaderFooter)],
+    footnotes: [&[Note]; 2],
+    endnotes: [&[Note]; 2],
+) -> BTreeMap<String, RevisionCounts> {
+    let mut counts = BTreeMap::new();
+    for (kind, parts) in [
+        (relationship_types::HEADER, headers),
+        (relationship_types::FOOTER, footers),
+    ] {
+        for (id, story) in parts {
+            if let Some((_, relationship)) = relationships.iter().find(|(key, relationship)| {
+                key == id
+                    && relationship.relationship_type == kind
+                    && relationship.target_mode != Some(TargetMode::External)
+            }) && let Ok(path) = resolve_relative_path(body_part, &relationship.target)
+            {
+                counts
+                    .entry(path)
+                    .or_insert_with(|| model_revision_counts(&story.content));
+            }
+        }
+    }
+    for (path, notes) in [
+        ("word/footnotes.xml", footnotes),
+        ("word/endnotes.xml", endnotes),
+    ] {
+        let mut combined = RevisionCounts::new();
+        for note in notes.into_iter().flatten() {
+            for (key, count) in model_revision_counts(&note.content) {
+                *combined.entry(key).or_default() += count;
+            }
+        }
+        if !combined.is_empty() {
+            counts.insert(path.to_owned(), combined);
+        }
+    }
+    counts.retain(|_, revisions| !revisions.is_empty());
+    counts
+}
+
+fn model_revision_counts(blocks: &[BlockContent]) -> RevisionCounts {
+    fn tracked<'a>(
+        change: &'a TrackedInline,
+        pending: &mut Vec<&'a InlineNode>,
+        count: &mut impl FnMut(&'static str, f64),
+    ) {
+        let kind = match change.node_type.as_str() {
+            "insertion" => "ins",
+            "deletion" => "del",
+            "moveFrom" => "moveFrom",
+            "moveTo" => "moveTo",
+            _ => return,
+        };
+        count(kind, change.info.id);
+        pending.extend(&change.content);
+    }
+
+    fn field<'a>(
+        structured: Option<&'a StructuredFieldContent>,
+        plain: &'a [Run],
+        pending: &mut Vec<&'a InlineNode>,
+        runs: &mut Vec<&'a Run>,
+    ) {
+        if let Some(inline) = structured.and_then(|field| field.inline.as_ref()) {
+            pending.extend(inline);
+        } else {
+            runs.extend(plain);
+        }
+    }
+
+    let mut counts = BTreeMap::new();
+    let mut count = |kind: &'static str, id: f64| {
+        *counts
+            .entry((kind.to_owned(), js_number(id.max(0.0))))
+            .or_default() += 1;
+    };
+    let mut paragraphs = Vec::new();
+    collect_paragraphs(blocks, &mut paragraphs);
+    let mut pending = Vec::new();
+    let mut runs = Vec::new();
+    for paragraph in paragraphs {
+        if let Some(change) = &paragraph.p_pr_ins {
+            count("ins", change.id);
+        }
+        if let Some(change) = &paragraph.p_pr_del {
+            count("del", change.id);
+        }
+        for change in paragraph.property_changes.iter().flatten() {
+            count("pPrChange", change.info.id);
+        }
+        for item in &paragraph.content {
+            match item {
+                ParagraphContent::Inline(node) => pending.push(node),
+                ParagraphContent::Tracked(change) => tracked(change, &mut pending, &mut count),
+                _ => {}
+            }
+        }
+        while let Some(node) = pending.pop() {
+            match node {
+                InlineNode::Tracked(change) => tracked(change, &mut pending, &mut count),
+                InlineNode::Run(run) => runs.push(run),
+                InlineNode::Hyperlink(link) => {
+                    pending.extend(link.structured_children.as_ref().unwrap_or(&link.children));
+                }
+                InlineNode::InlineSdt(sdt) => pending.extend(&sdt.content),
+                InlineNode::SimpleField(simple) => field(
+                    simple.structured_result.as_ref(),
+                    &simple.content,
+                    &mut pending,
+                    &mut runs,
+                ),
+                InlineNode::ComplexField(complex) => {
+                    field(
+                        complex.structured_code.as_ref(),
+                        &complex.field_code,
+                        &mut pending,
+                        &mut runs,
+                    );
+                    field(
+                        complex.structured_result.as_ref(),
+                        &complex.field_result,
+                        &mut pending,
+                        &mut runs,
+                    );
+                }
+                _ => {}
+            }
+        }
+        for run in runs.drain(..) {
+            for change in run.property_changes.iter().flatten() {
+                count("rPrChange", change.info.id);
+            }
+        }
+    }
+    counts
+}
+
 fn keeps_body_source(
     original: &[u8],
     saved: &[u8],
@@ -887,6 +1217,7 @@ fn keeps_body_source(
     identities: &ParagraphIdentities,
     body_part: &str,
     limits: &ParseLimits,
+    revisions: &RevisionWrites,
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
@@ -913,6 +1244,8 @@ fn keeps_body_source(
         .peekable();
     let mut saved_order = saved_paragraphs.iter();
     let mut edited_saved = BTreeSet::new();
+    let mut revision_paragraphs = Vec::new();
+    let mut edited_end = 0;
     let mut ids = BTreeMap::new();
     for paragraph in &original_paragraphs {
         let ordinal = paragraph.ordinal;
@@ -920,56 +1253,46 @@ fn keeps_body_source(
             .next_if(|anchor| **anchor == S13SpliceAnchor::Before(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            let saved = saved_order.next()?.ordinal;
+            edited_saved.insert(saved);
+            revision_paragraphs.push((None, Some(saved)));
+        }
+        let edited = edited_original.contains(&ordinal) || paragraph.tag.start < edited_end;
+        if edited && paragraph.tag.start >= edited_end {
+            edited_end =
+                paragraph.tag.start + element_span(&original[paragraph.tag.start..], &[])?.end;
         }
         if !removed.contains(&ordinal) {
             let saved = saved_order.next()?;
-            if edited_original.contains(&ordinal) {
+            if edited {
                 edited_saved.insert(saved.ordinal);
+                revision_paragraphs.push((Some(ordinal), Some(saved.ordinal)));
             } else if paragraph.para_id != saved.para_id {
                 ids.insert(ordinal, saved.para_id.clone()?);
             }
+        } else {
+            revision_paragraphs.push((Some(ordinal), None));
         }
         while anchors
             .next_if(|anchor| **anchor == S13SpliceAnchor::After(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            let saved = saved_order.next()?.ordinal;
+            edited_saved.insert(saved);
+            revision_paragraphs.push((None, Some(saved)));
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
         return Some(false);
     }
-    let before =
-        edited_revision_paragraphs(original, &original_paragraphs, &edited_original, limits)?;
-    let mut source_revisions: BTreeMap<_, (usize, BTreeSet<_>)> = BTreeMap::new();
-    for revision in revision_elements(&before) {
-        let (count, attributes) = source_revisions
-            .entry((revision.local_name(), revision_id(revision)))
-            .or_default();
-        *count += 1;
-        attributes.extend(revision.attributes.iter());
-    }
-    if !source_revisions.is_empty() {
-        let after = edited_revision_paragraphs(saved, &saved_paragraphs, &edited_saved, limits)?;
-        for revision in revision_elements(&after) {
-            let id = revision.attribute(Some("w"), "id").unwrap_or("0");
-            let mut key = (revision.local_name(), id.to_owned());
-            if !source_revisions.contains_key(&key) {
-                key.1 = revision_id(revision);
-            }
-            let Some((remaining, attributes)) = source_revisions.get_mut(&key) else {
-                continue;
-            };
-            if *remaining == 0
-                || attributes
-                    .iter()
-                    .any(|&(name, value)| revision.attributes.get(name) != Some(value))
-            {
-                return Some(false);
-            }
-            *remaining -= 1;
-        }
+    let pairs = revision_paragraphs.into_iter().map(|(before, after)| {
+        Some((
+            paragraph_revision_markup(original, &original_paragraphs, before, limits)?,
+            paragraph_revision_markup(saved, &saved_paragraphs, after, limits)?,
+        ))
+    });
+    if !keeps_revision_markup(pairs, revisions)? {
+        return Some(false);
     }
     let patched;
     let (original, original_paragraphs) = if ids.is_empty() {
@@ -1039,56 +1362,190 @@ fn keeps_body_source(
     Some(same_bytes(&original_slices, &saved_slices))
 }
 
-const REVISION_ELEMENTS: [&str; 6] = ["ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange"];
-
-fn edited_revision_paragraphs(
-    xml: &str,
-    paragraphs: &[ParagraphOccurrence],
-    edited: &BTreeSet<u32>,
+fn check_auxiliary_revisions(
+    original: &[(String, Vec<u8>)],
+    saved: &[(String, Vec<u8>)],
+    body_part: &str,
+    check_part: impl Fn(&str) -> bool,
     limits: &ParseLimits,
-) -> Option<Vec<XmlDocument>> {
-    let mut result = Vec::new();
-    let mut end = 0;
-    for &ordinal in edited {
-        let start = paragraphs.get(ordinal as usize)?.tag.start;
-        if start < end {
-            continue;
-        }
-        end = start + element_span(&xml[start..], &[])?.end;
-        let paragraph = &xml[start..end];
-        if REVISION_ELEMENTS
-            .iter()
-            .any(|&name| paragraph.contains(name))
+    writes: &BTreeMap<String, RevisionWrites>,
+) -> Result<()> {
+    let mut parts: BTreeMap<_, (&[u8], &[u8])> = BTreeMap::new();
+    for (part, bytes) in original
+        .iter()
+        .filter(|(part, _)| part != body_part && check_part(part))
+    {
+        parts.entry(part.as_str()).or_default().0 = bytes;
+    }
+    for (part, bytes) in saved.iter().filter(|(part, _)| part != body_part) {
+        parts.entry(part.as_str()).or_default().1 = bytes;
+    }
+    for part in writes.keys() {
+        parts.entry(part.as_str()).or_default();
+    }
+    let unchanged = RevisionWrites::default();
+    for (part, (before, after)) in parts {
+        let revisions = writes.get(part).unwrap_or(&unchanged);
+        if (before != after || !revisions.is_empty())
+            && keeps_auxiliary_revision_markup(before, after, limits, revisions) != Some(true)
         {
-            result.push(
-                parse_xml(
-                    paragraph.as_bytes(),
-                    "paragraph",
-                    &mut ParseBudget::new(limits),
-                )
-                .ok()?,
-            );
+            return Err(Error::SessionSave(
+                Unsupported::WholePart {
+                    part: part.to_owned(),
+                }
+                .into(),
+            ));
         }
     }
-    Some(result)
+    Ok(())
 }
 
-fn revision_elements(paragraphs: &[XmlDocument]) -> Vec<&XmlElement> {
-    let mut pending: Vec<_> = paragraphs
-        .iter()
-        .flat_map(|paragraph| &paragraph.roots)
-        .collect();
-    let mut revisions = Vec::new();
-    while let Some(element) = pending.pop() {
-        if REVISION_ELEMENTS
-            .iter()
-            .any(|name| element.matches_name("w", name))
-        {
-            revisions.push(element);
-        }
-        pending.extend(element.child_elements());
+fn keeps_auxiliary_revision_markup(
+    original: &[u8],
+    saved: &[u8],
+    limits: &ParseLimits,
+    revisions: &RevisionWrites,
+) -> Option<bool> {
+    let original = std::str::from_utf8(original).ok()?;
+    let saved = std::str::from_utf8(saved).ok()?;
+    if !has_revision_markup(original) && !has_revision_markup(saved) {
+        return Some(revisions.is_empty());
     }
-    revisions
+    let original_paragraphs = paragraph_occurrences(original)?;
+    let saved_paragraphs = paragraph_occurrences(saved)?;
+    let outside = Some((
+        revision_markup(original, limits)?,
+        revision_markup(saved, limits)?,
+    ));
+    let count = original_paragraphs.len().max(saved_paragraphs.len());
+    let pairs = (0..count).map(|index| {
+        let before = original_paragraphs
+            .get(index)
+            .map(|paragraph| paragraph.ordinal);
+        let after = saved_paragraphs
+            .get(index)
+            .map(|paragraph| paragraph.ordinal);
+        Some((
+            paragraph_revision_markup(original, &original_paragraphs, before, limits)?,
+            paragraph_revision_markup(saved, &saved_paragraphs, after, limits)?,
+        ))
+    });
+    keeps_revision_markup(std::iter::once(outside).chain(pairs), revisions)
+}
+
+fn keeps_revision_markup<'a>(
+    pairs: impl IntoIterator<Item = Option<(Vec<RevisionMarkup<'a>>, Vec<RevisionMarkup<'a>>)>>,
+    revisions: &RevisionWrites,
+) -> Option<bool> {
+    let mut assigned = revisions.assigned.clone();
+    let mut removed = RevisionCounts::new();
+    for pair in pairs {
+        let (original, written) = pair?;
+        let mut surviving = BTreeMap::new();
+        for (markup, key) in original {
+            surviving.entry(markup).or_insert((key, 0usize)).1 += 1;
+        }
+        for (markup, key) in written {
+            let remaining = surviving
+                .get_mut(markup)
+                .map(|(_, count)| count)
+                .or_else(|| assigned.get_mut(&key));
+            let Some(remaining) = remaining else {
+                return Some(false);
+            };
+            if *remaining == 0 {
+                return Some(false);
+            }
+            *remaining -= 1;
+        }
+        for (key, count) in surviving.into_values().filter(|(_, count)| *count != 0) {
+            *removed.entry(key).or_default() += count;
+        }
+    }
+    Some(removed == revisions.removed && assigned.values().all(|&count| count == 0))
+}
+
+fn is_revision_element(name: &str) -> bool {
+    matches!(
+        name,
+        "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
+    ) || name.ends_with("Change")
+        || name
+            .strip_suffix("RangeStart")
+            .or_else(|| name.strip_suffix("RangeEnd"))
+            .is_some_and(|kind| {
+                matches!(kind, "moveFrom" | "moveTo") || kind.starts_with("customXml")
+            })
+}
+
+type RevisionMarkup<'a> = (&'a str, RevisionKey);
+
+fn element_name(markup: &str) -> &str {
+    markup
+        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .next()
+        .unwrap_or_default()
+}
+
+fn paragraph_revision_markup<'a>(
+    xml: &'a str,
+    paragraphs: &[ParagraphOccurrence],
+    ordinal: Option<u32>,
+    limits: &ParseLimits,
+) -> Option<Vec<RevisionMarkup<'a>>> {
+    let Some(ordinal) = ordinal else {
+        return Some(Vec::new());
+    };
+    let start = paragraphs.get(ordinal as usize)?.tag.start;
+    let tail = &xml[start..];
+    let paragraph = tail.get(element_span(tail, &[])?)?;
+    revision_markup(paragraph, limits)
+}
+
+fn has_revision_markup(xml: &str) -> bool {
+    xml.split('<')
+        .skip(1)
+        .any(|markup| is_revision_element(local_name(element_name(markup))))
+}
+
+fn revision_markup<'a>(xml: &'a str, limits: &ParseLimits) -> Option<Vec<RevisionMarkup<'a>>> {
+    fn collect<'a>(
+        element: &XmlElement,
+        markup: &'a str,
+        nested: bool,
+        revisions: &mut Vec<RevisionMarkup<'a>>,
+    ) -> Option<()> {
+        if nested && element.name == "w:p" {
+            return Some(());
+        }
+        let mut children = markup.strip_prefix('<')?;
+        if element_name(children) != element.name {
+            return None;
+        }
+        let kind = element.local_name();
+        if is_revision_element(kind) && element.matches_name("w", kind) {
+            revisions.push((markup, (kind.to_owned(), revision_id(element))));
+        }
+        for child in element.child_elements() {
+            let span = element_span(children, &[])?;
+            let end = span.end;
+            collect(child, children.get(span)?, true, revisions)?;
+            children = &children[end..];
+        }
+        Some(())
+    }
+
+    if !has_revision_markup(xml) {
+        return Some(Vec::new());
+    }
+    let parsed = parse_xml(xml.as_bytes(), "story", &mut ParseBudget::new(limits)).ok()?;
+    let [root] = parsed.roots.as_slice() else {
+        return None;
+    };
+    let xml = xml.get(element_span(xml, &[])?)?;
+    let mut revisions = Vec::new();
+    collect(root, xml, false, &mut revisions)?;
+    Some(revisions)
 }
 
 fn revision_id(element: &XmlElement) -> String {
@@ -1345,14 +1802,17 @@ mod tests {
         );
 
         assert!(matches!(
-            document.prepare_session_save(&replica.doc),
+            document.prepare_session_save(&replica.doc, &[]),
             Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
                 if part == body_part
         ));
     }
 
-    #[test]
-    fn m1_checks_surviving_revision_attributes_and_counts() {
+    fn check_revision_write(
+        original: &str,
+        written: &str,
+        revisions: &super::RevisionWrites,
+    ) -> Option<bool> {
         let part = "word/document.xml";
         let plan = serde_json::from_value(json!({
             "splicedParts": [{ "part": part, "sha256": "", "changed": [0] }],
@@ -1368,11 +1828,160 @@ mod tests {
                 r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>{content}</w:p></w:body></w:document>"#
             )
         };
+        super::keeps_body_source(
+            wrap(original).as_bytes(),
+            wrap(written).as_bytes(),
+            &plan,
+            &identities,
+            part,
+            &super::ParseLimits::default(),
+            revisions,
+        )
+    }
+
+    #[test]
+    fn m1_refuses_renumbering_a_surviving_revision() {
+        let revision = r#"<w:ins w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"/>"#;
+        let renumbered = revision.replace(r#"w:id="12""#, r#"w:id="99""#);
+        assert_eq!(
+            check_revision_write(revision, &renumbered, &super::RevisionWrites::default()),
+            Some(false)
+        );
+        let revisions = super::RevisionWrites {
+            assigned: [(("ins".to_owned(), "99".to_owned()), 1)].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_revision_write(revision, &renumbered, &revisions),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn m1_checks_revisions_in_written_auxiliary_parts() {
+        let body = "word/document.xml";
+        let header = "word/header1.xml";
+        let source = concat!(
+            r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:zz="urn:example:unknown">"#,
+            r#"<w:p><w:ins w:id="11" w:author="Source"><w:r><w:t>First</w:t></w:r></w:ins>"#,
+            r#"<w:ins w:id="12" w:author="Source" zz:mark="7"><w:r><w:t>Second</w:t></w:r></w:ins></w:p></w:hdr>"#,
+        );
+        let original = [
+            (body.to_owned(), b"original body".to_vec()),
+            (header.to_owned(), source.as_bytes().to_vec()),
+        ];
+        let saved = [
+            (body.to_owned(), b"edited body".to_vec()),
+            (
+                header.to_owned(),
+                source.replace(r#" zz:mark="7""#, "").into_bytes(),
+            ),
+        ];
+        let limits = super::ParseLimits::default();
+        let unchanged = std::collections::BTreeMap::new();
+        assert!(matches!(
+            super::check_auxiliary_revisions(
+                &original, &saved, body, |_| true, &limits, &unchanged,
+            ),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
+                if part == header
+        ));
+
+        let resolved = super::RevisionWrites {
+            removed: [(("ins".to_owned(), "11".to_owned()), 1)].into(),
+            ..Default::default()
+        };
+        let kept = source.replace(
+            r#"<w:ins w:id="11" w:author="Source"><w:r><w:t>First</w:t></w:r></w:ins>"#,
+            "",
+        );
+        let lost = kept.replace(r#" zz:mark="7""#, "");
+        let writes = [(header.to_owned(), resolved)].into();
+        for (written, expected) in [(kept, true), (lost, false)] {
+            let saved = [(header.to_owned(), written.into_bytes())];
+            assert_eq!(
+                super::check_auxiliary_revisions(
+                    &original,
+                    &saved,
+                    body,
+                    |_| true,
+                    &limits,
+                    &writes
+                )
+                .is_ok(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn m1_checks_exact_surviving_revision_markup() {
+        let deletion =
+            r#"<w:del w:id="12" w:author="Source"><w:r><w:delText>old</w:delText></w:r></w:del>"#;
+        let split = concat!(
+            r#"<w:ins w:id="12" w:author="Source"><w:r><w:t>A</w:t></w:r></w:ins>"#,
+            r#"<w:ins w:id="12" w:author="Source"><w:r><w:t>B</w:t></w:r></w:ins>"#,
+        );
+        let section = r#"<w:pPr><w:sectPr><w:sectPrChange w:id="12" w:author="Source"><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:sectPrChange></w:sectPr></w:pPr>"#;
+        let range = r#"<w:moveFromRangeStart w:id="12" w:name="Original"/>"#;
+        let run = r#"<w:r><w:rPr><w:rPrChange w:id="12" w:author="Source"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>Text</w:t></w:r>"#;
+        let authored = concat!(
+            r#"<w:ins w:id="11" w:author="Ada" w:date="2025-01-01T00:00:00Z"><w:r><w:t>A</w:t></w:r></w:ins>"#,
+            r#"<w:ins w:id="11" w:author="Bob" w:date="2025-01-02T00:00:00Z"><w:r><w:t>B</w:t></w:r></w:ins>"#,
+        );
+        let swapped = concat!(
+            r#"<w:ins w:id="11" w:author="Bob" w:date="2025-01-02T00:00:00Z"><w:r><w:t>A</w:t></w:r></w:ins>"#,
+            r#"<w:ins w:id="11" w:author="Ada" w:date="2025-01-01T00:00:00Z"><w:r><w:t>B</w:t></w:r></w:ins>"#,
+        );
+        let revisions = super::RevisionWrites::default();
+        for (case, source, written) in [
+            ("dropped deletion", deletion, String::new()),
+            (
+                "merged split insertions",
+                split,
+                split.replace(r#"</w:ins><w:ins w:id="12" w:author="Source">"#, ""),
+            ),
+            (
+                "changed section revision",
+                section,
+                section.replace("nextPage", "continuous"),
+            ),
+            (
+                "changed move range",
+                range,
+                range.replace("Original", "Changed"),
+            ),
+            (
+                "lost previous run formatting",
+                run,
+                run.replace("<w:i/>", ""),
+            ),
+            ("swapped revision metadata", authored, swapped.to_owned()),
+        ] {
+            assert_eq!(
+                check_revision_write(source, source, &revisions),
+                Some(true),
+                "{case}"
+            );
+            assert_eq!(
+                check_revision_write(source, &written, &revisions),
+                Some(false),
+                "{case}"
+            );
+        }
+        let resolved = super::RevisionWrites {
+            removed: [(("del".to_owned(), "12".to_owned()), 1)].into(),
+            ..Default::default()
+        };
+        assert_eq!(check_revision_write(deletion, "", &resolved), Some(true));
+    }
+
+    #[test]
+    fn m1_checks_surviving_revision_attributes_and_counts() {
         for kind in ["ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange"] {
             let revision = format!(
                 r#"<w:{kind} w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"/>"#,
             );
-            let original = wrap(&revision);
             for modified in [
                 revision.repeat(2),
                 revision.replace(r#"w:id="12""#, r#"w:id="+12""#),
@@ -1380,14 +1989,7 @@ mod tests {
                 revision.replace(r#" w:date="2025-01-01T00:00:00Z""#, ""),
             ] {
                 assert_eq!(
-                    super::keeps_body_source(
-                        original.as_bytes(),
-                        wrap(&modified).as_bytes(),
-                        &plan,
-                        &identities,
-                        part,
-                        &super::ParseLimits::default(),
-                    ),
+                    check_revision_write(&revision, &modified, &super::RevisionWrites::default(),),
                     Some(false),
                     "{modified}"
                 );

@@ -200,6 +200,104 @@ fn m1_unknown_revision_attribute_is_never_dropped() {
 }
 
 #[test]
+fn m1_keeps_unknown_attributes_on_surviving_header_revisions() {
+    let header = concat!(
+        r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+        r#"xmlns:zz="urn:example:unknown" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">"#,
+        r#"<w:p w14:paraId="44444444"><w:ins w:id="11" w:author="Source"><w:r><w:t>First</w:t></w:r></w:ins>"#,
+        r#"<w:ins w:id="12" w:author="Source" zz:mark="7"><w:r><w:t>Second</w:t></w:r></w:ins></w:p></w:hdr>"#,
+    );
+    let source = with_part(&package(PRIMARY), "word/header1.xml", |_| header.to_owned());
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let batch = append_request(&document);
+    match document.apply_edits(&batch) {
+        Ok(Ok(application)) => assert!(application.applied),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(
+            Unsupported::Part { part } | Unsupported::WholePart { part },
+        ))) => {
+            assert_eq!(part, "word/header1.xml");
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+            return;
+        }
+        other => panic!("unexpected body edit result: {other:?}"),
+    }
+    let version = document.version();
+    let before = document.save().unwrap();
+    let header_before = parts_of(&before)
+        .into_iter()
+        .find(|(name, _)| name == "word/header1.xml")
+        .unwrap()
+        .1;
+    assert!(
+        std::str::from_utf8(&header_before)
+            .unwrap()
+            .contains(r#"zz:mark="7""#)
+    );
+    match document.accept_change(&ChangeTarget::Revision("11".to_owned())) {
+        Ok(_) => {
+            let header = parts_of(&document.save().unwrap())
+                .into_iter()
+                .find(|(name, _)| name == "word/header1.xml")
+                .unwrap()
+                .1;
+            let xml = std::str::from_utf8(&header).unwrap();
+            assert!(!xml.contains(r#"w:id="11""#));
+            assert!(xml.contains(r#"xmlns:zz="urn:example:unknown""#));
+            assert!(xml.contains(r#"<w:ins w:id="12" w:author="Source" zz:mark="7">"#));
+        }
+        Err(Error::SessionSave(SessionSaveError::Unsupported(
+            Unsupported::Part { part } | Unsupported::WholePart { part },
+        ))) => {
+            assert_eq!(part, "word/header1.xml");
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), before);
+        }
+        Err(error) => panic!("unexpected refusal: {error:?}"),
+    }
+}
+
+#[test]
+fn m1_saves_a_session_suggestion_and_resolves_a_source_revision() {
+    let source = package(&format!("{PRIMARY}{TRACKED_REVISIONS}{AFTER_TABLE}"));
+    let mut document = Document::open(&source).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    document
+        .replace_paragraph_text_with("1A000001", "Proposed", 1, &context)
+        .unwrap();
+    document
+        .accept_change(&ChangeTarget::Revision("11".to_owned()))
+        .unwrap();
+    let batch = request(&document, "insertText", "1A000004", "!");
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let revisions = |id| {
+        reopened
+            .paragraph(id)
+            .unwrap()
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                ParagraphContent::Tracked(change) => {
+                    Some((change.info.id, change.info.author.as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let suggestion = revisions("1A000001");
+    assert_eq!(suggestion.len(), 2);
+    assert!(
+        suggestion
+            .iter()
+            .all(|(id, author)| *id > 12.0 && *author == REVIEWER)
+    );
+    assert_eq!(revisions("1A000030"), [(12.0, "Source")]);
+}
+
+#[test]
 fn m1_refuse_author_stamp_without_core_properties() {
     let mut document = Document::open(&package(PRIMARY)).unwrap();
     append(&mut document);
