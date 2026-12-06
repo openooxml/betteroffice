@@ -1,3 +1,4 @@
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -15,12 +16,13 @@ use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_report,
 };
-use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, parse_xml};
-use docx_parse::{BlockContent, S9DocumentWire};
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
+use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use yrs::{Map, ReadTxn, Transact};
 
-use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
+use super::parse_source_part;
+use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
 use crate::identity::{
     ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
     SplicedPart,
@@ -109,7 +111,7 @@ pub enum Unsupported {
         kind: String,
         paragraph: usize,
     },
-    /// The body holds markers the native projection does not lower yet, such as tracked changes.
+    /// The body holds markers the native projection does not lower yet, such as move ranges.
     Story {
         family: ProjectionFamily,
         kind: String,
@@ -298,6 +300,7 @@ impl EditingDoc {
         }
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written)?;
+        refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
@@ -318,23 +321,46 @@ impl EditingDoc {
             session_revision_placeholders,
             ..
         } = output;
-        let mut request = save_request(
-            document,
-            &keys,
-            &synthetic,
-            &written,
-            determinism,
-            S13SaveOptions {
-                update_modified_date: options.update_modified_date,
-                modified_by: options.modified_by.clone(),
-            },
-            plan.into(),
-        )?;
-        assign_session_revision_ids(&mut request, &session_revision_placeholders)
-            .map_err(SessionSaveError::RevisionIds)?;
         let (bytes, report) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            let body_xml = original_parts.iter().find(|(path, _)| path == &body_part);
+            let checked_part = plan.spliced_parts.iter().find(|part| {
+                part.part == body_part
+                    && !(part.changed.is_empty()
+                        && part.removed.is_empty()
+                        && part.inserted.is_empty())
+            });
+            if let (Some(part), Some((path, xml))) = (checked_part, body_xml)
+                && memchr::memmem::find(xml, b"<w:fldChar").is_some()
+            {
+                let mut budget = ParseBudget::new(&index.parse_limits);
+                budget.record_source_ordinals();
+                if let Some(body) = parse_source_part(xml, path, &mut budget)
+                    .map_err(|error| SessionSaveError::Write(error.to_string()))?
+                {
+                    refuse_source_spanning_fields(part, &body, &keys)?;
+                }
+            }
+            let mut request = save_request(
+                document,
+                &keys,
+                &synthetic,
+                &written,
+                determinism,
+                S13SaveOptions {
+                    update_modified_date: options.update_modified_date,
+                    modified_by: options.modified_by.clone(),
+                },
+                plan.into(),
+            )?;
+            if !session_revision_placeholders.is_empty() {
+                assign_projected_revision_ids(
+                    &mut request,
+                    &session_revision_placeholders,
+                    &original_parts,
+                )?;
+            }
             if stamping {
                 let core = &original_parts[core_properties_index(&original_parts)?].1;
                 core_stamp_source(core, options)?;
@@ -673,6 +699,140 @@ fn refuse_deferrals(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn refuse_spanning_fields(
+    output: &ProjectionOutput,
+    keys: &[String],
+    written: &WrittenParagraphs,
+) -> Result<(), Unsupported> {
+    let paragraphs =
+        output
+            .document
+            .package
+            .document
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                BlockContent::Paragraph(paragraph) => Some(paragraph),
+                _ => None,
+            });
+    for (paragraph_index, (paragraph, key)) in paragraphs.zip(keys).enumerate() {
+        if written.writes(key) && paragraph.content.iter().any(holds_spanning_field) {
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Fields,
+                kind: "spanningField".to_owned(),
+                paragraph: paragraph_index,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn holds_spanning_field(content: &ParagraphContent) -> bool {
+    let loose = |node: &InlineNode| match node {
+        InlineNode::Run(run) => run.content.iter().any(|content| {
+            matches!(
+                content,
+                RunContent::FieldChar { .. } | RunContent::InstrText { .. }
+            )
+        }),
+        InlineNode::ComplexField(field) => [&field.structured_code, &field.structured_result]
+            .into_iter()
+            .flatten()
+            .any(|content| content.block_count.is_some()),
+        _ => false,
+    };
+    match content {
+        ParagraphContent::Inline(node) => loose(node),
+        ParagraphContent::Tracked(change) => change.content.iter().any(loose),
+        _ => false,
+    }
+}
+
+fn refuse_source_spanning_fields(
+    part: &SplicedPart,
+    source: &XmlElement,
+    keys: &[String],
+) -> Result<(), Unsupported> {
+    let Some(body) = source.child("w", "body") else {
+        return Ok(());
+    };
+    let mut edits: BTreeSet<_> = part
+        .changed
+        .iter()
+        .chain(&part.removed)
+        .map(|&ordinal| (ordinal, Equal))
+        .collect();
+    edits.extend(part.inserted.iter().map(|anchor| {
+        let (ordinal, after) = anchor.position();
+        (ordinal, if after { Greater } else { Less })
+    }));
+    let paragraph_index = |ordinal| {
+        part.paragraphs
+            .iter()
+            .find(|(at, _)| *at == ordinal)
+            .and_then(|(_, key)| keys.iter().position(|live| live == key))
+            .unwrap_or_else(|| {
+                story_block_elements(body)
+                    .into_iter()
+                    .filter_map(|(_, block)| block.paragraph_ordinal)
+                    .take_while(|at| *at < ordinal)
+                    .count()
+            })
+    };
+    let field_error = |ordinal| Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "spanningField".to_owned(),
+        paragraph: paragraph_index(ordinal),
+    };
+    let mut openings = Vec::new();
+    let mut pending = vec![(body, None)];
+    while let Some((node, ordinal)) = pending.pop() {
+        if node.matches_name("w", "txbxContent") {
+            continue;
+        }
+        let ordinal = node.paragraph_ordinal.or(ordinal);
+        if node.matches_name("mc", "AlternateContent") {
+            if let Some(branch) = node
+                .child("mc", "Choice")
+                .or_else(|| node.child("mc", "Fallback"))
+            {
+                pending.push((branch, ordinal));
+            }
+        } else {
+            pending.extend(node.children.iter().rev().filter_map(|child| match child {
+                XmlNode::Element(child) => Some((child, ordinal)),
+                _ => None,
+            }));
+        }
+        let Some(ordinal) = ordinal else { continue };
+        if node.name != "w:fldChar" {
+            continue;
+        }
+        match node.attribute(Some("w"), "fldCharType") {
+            Some("begin") => openings.push(ordinal),
+            Some("end") => {
+                let affected = match openings.pop() {
+                    Some(begin) if begin != ordinal => edits
+                        .range((begin.min(ordinal), Equal)..=(begin.max(ordinal), Equal))
+                        .next(),
+                    None => edits.get(&(ordinal, Equal)),
+                    _ => None,
+                };
+                if let Some(&(affected, _)) = affected {
+                    return Err(field_error(affected));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(begin) = openings.into_iter().min()
+        && let Some(&(affected, _)) = edits.range((begin, Equal)..).next()
+    {
+        return Err(field_error(affected));
     }
     Ok(())
 }
