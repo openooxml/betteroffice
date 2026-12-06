@@ -7,11 +7,16 @@ const MAX_BITMAP_BYTES = 256 * 1024 * 1024;
 const MAX_PART_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
 
+/**
+ * A `resolveImage` that reads each picture's part through `read`, decodes it and calls `repaint` when it is
+ * ready and fits within the 256 MiB bitmap cache budget. A format a canvas cannot decode, such as EMF, is not
+ * read. `dispose` closes the decoded pictures.
+ */
 export function sheetPictures(
   read: (assetId: string) => Promise<ArrayBuffer>,
   repaint: () => void,
 ): ((assetId: string) => PictureSource | null) & { dispose(): void } {
-  const images = new Map<string, { bitmap: ImageBitmap; bytes: number }>();
+  const images = new Map<string, ImageBitmap>();
   const requests = new Map<string, 'pending' | 'retry' | 'failed'>();
   const queue = new Map<string, { type: string; retried: boolean }>();
   let bitmapBytes = 0;
@@ -30,33 +35,6 @@ export function sheetPictures(
     else queueMicrotask(flush);
   }
 
-  async function decode(assetId: string, type: string, bytes: ArrayBuffer): Promise<void> {
-    let bitmap: ImageBitmap;
-    try {
-      bitmap = await createImageBitmap(new Blob([bytes], { type }));
-    } catch {
-      if (!disposed) requests.set(assetId, 'failed');
-      return;
-    }
-
-    const size = bitmap.width * bitmap.height * 4;
-    if (disposed || size > MAX_BITMAP_BYTES) {
-      bitmap.close?.();
-      if (!disposed) requests.set(assetId, 'failed');
-      return;
-    }
-    for (const [oldest, image] of images) {
-      if (bitmapBytes + size <= MAX_BITMAP_BYTES) break;
-      images.delete(oldest);
-      bitmapBytes -= image.bytes;
-      image.bitmap.close?.();
-    }
-    images.set(assetId, { bitmap, bytes: size });
-    bitmapBytes += size;
-    requests.delete(assetId);
-    scheduleRepaint();
-  }
-
   async function load(assetId: string, type: string, retried: boolean): Promise<void> {
     let bytes: ArrayBuffer;
     try {
@@ -70,7 +48,25 @@ export function sheetPictures(
       requests.set(assetId, 'failed');
       return;
     }
-    void decode(assetId, type, bytes);
+
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    } catch {
+      if (!disposed) requests.set(assetId, 'failed');
+      return;
+    }
+
+    const size = bitmap.width * bitmap.height * 4;
+    if (disposed || bitmapBytes + size > MAX_BITMAP_BYTES) {
+      bitmap.close?.();
+      if (!disposed) requests.set(assetId, 'failed');
+      return;
+    }
+    images.set(assetId, bitmap);
+    bitmapBytes += size;
+    requests.delete(assetId);
+    scheduleRepaint();
   }
 
   function drainReads(): void {
@@ -88,15 +84,11 @@ export function sheetPictures(
   const resolve = (assetId: string): PictureSource | null => {
     if (disposed) return null;
     const image = images.get(assetId);
-    if (image) {
-      images.delete(assetId);
-      images.set(assetId, image);
-      return image.bitmap;
-    }
+    if (image) return image;
     const status = requests.get(assetId);
     if (status === 'pending' || status === 'failed') return null;
     const extension = assetId.slice(assetId.lastIndexOf('.') + 1).toLowerCase();
-    if (!Object.hasOwn(IMAGE_TYPES, extension) || typeof createImageBitmap !== 'function') {
+    if (!Object.prototype.hasOwnProperty.call(IMAGE_TYPES, extension) || typeof createImageBitmap !== 'function') {
       requests.set(assetId, 'failed');
       return null;
     }
@@ -110,7 +102,7 @@ export function sheetPictures(
       disposed = true;
       queue.clear();
       requests.clear();
-      for (const { bitmap } of images.values()) bitmap.close?.();
+      for (const bitmap of images.values()) bitmap.close?.();
       images.clear();
       bitmapBytes = 0;
     },
