@@ -8,8 +8,9 @@ mod fixture;
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::content_controls::ContentControlsOptions;
 use docx_edit::{
-    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ReadParagraphsRequest,
-    RichRun, SegmentContent, StoryRange, UndoSession, seed_from_docx,
+    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ParagraphIdOrigin,
+    ParagraphOrigin, ParagraphRef, ReadParagraphsRequest, RichRun, SegmentContent, StoryRange,
+    UndoSession, seed_from_docx,
 };
 use fixture::{Package, para, run};
 use serde_json::json;
@@ -83,6 +84,36 @@ fn accepted(doc: &EditingDoc) -> Vec<String> {
     .collect()
 }
 
+fn segment_order(doc: &EditingDoc) -> Vec<String> {
+    doc.story_segments("body")
+        .unwrap()
+        .into_iter()
+        .map(|segment| match segment.content {
+            SegmentContent::Text(text) => text,
+            SegmentContent::Pilcrow(mark) => mark.para_id,
+            SegmentContent::OtherEmbed { kind, payload } => match payload.get("lock") {
+                Some(Any::String(lock)) => format!("{kind}:{lock}"),
+                _ => kind,
+            },
+        })
+        .collect()
+}
+
+fn assert_tracked_control_delete(doc: &EditingDoc, control: &str, control_deleted: bool) {
+    let segments = doc.story_segments("body").unwrap();
+    assert_eq!(
+        segment_order(doc),
+        [
+            "Before ", control, " after.", "00000001", "Next.", "00000002"
+        ]
+    );
+    let deleted: Vec<_> = segments
+        .iter()
+        .map(|segment| matches!(segment.attributes.get("del"), Some(Any::Map(_))))
+        .collect();
+    assert_eq!(deleted, [true, control_deleted, true, false, false, false]);
+}
+
 fn delete_first_paragraph(doc: &EditingDoc) -> EditRequest {
     serde_json::from_value(json!({
         "expectVersion": doc.version().as_str(),
@@ -139,12 +170,13 @@ fn typing_over_a_locked_control_keeps_it_after_the_new_text() {
 
 #[test]
 fn a_tracked_deletion_does_not_mark_a_locked_control_deleted() {
-    for (lock, left) in [("", ""), ("sdtLocked", "\u{FFFC}")] {
+    for (lock, left, control) in [("", "", "sdt"), ("sdtLocked", "\u{FFFC}", "sdt:sdtLocked")] {
         let doc = open(lock);
         let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
         doc.delete_range(&ctx, StoryRange::new("body", 0, WORDS))
             .unwrap();
         assert_eq!(accepted(&doc)[0], left, "{lock}");
+        assert_tracked_control_delete(&doc, control, lock.is_empty());
     }
 }
 
@@ -186,7 +218,160 @@ fn typing_over_a_selection_led_by_a_locked_block_control_puts_the_text_after_it(
     .unwrap();
     renders(&doc);
     assert_eq!(controls(&doc), 1);
-    assert!(accepted(&doc).concat().contains("New"));
+    assert_eq!(
+        segment_order(&doc),
+        ["blockSdt:sdtLocked", "Newxt.", "00000002"]
+    );
+}
+
+#[test]
+fn replacing_after_a_kept_block_preserves_the_paragraph_before_an_unlocked_control() {
+    let doc = seeded(&format!(
+        "{}{}{}{}",
+        sdt("sdtLocked", &para("00000003", &run("Inside."))),
+        para("00000001", &run("abc")),
+        sdt("unlocked", &para("00000004", &run("Unlocked."))),
+        para("00000002", &run("Next."))
+    ));
+    doc.replace_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, next_paragraph(&doc)),
+        "New",
+    )
+    .unwrap();
+    assert_eq!(
+        segment_order(&doc),
+        [
+            "blockSdt:sdtLocked",
+            "New",
+            "00000001",
+            "blockSdt:unlocked",
+            "Next.",
+            "00000002"
+        ]
+    );
+}
+
+#[test]
+fn replacing_after_a_kept_block_preserves_the_paragraph_before_a_table() {
+    let cell = para("00000004", &run("Cell."));
+    let body = format!(
+        r#"{}{}<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>{}"#,
+        sdt("sdtLocked", &para("00000003", &run("Inside."))),
+        para("00000001", &run("Old")),
+        para("00000002", &run("Tail.")),
+    );
+    for leading in [String::new(), sdt("", &para("00000005", &run("Before.")))] {
+        let doc = seeded(&format!("{leading}{body}"));
+        doc.replace_range(
+            &EditCtx::local("", ""),
+            StoryRange::new("body", 0, next_paragraph(&doc)),
+            "New",
+        )
+        .unwrap();
+        assert_eq!(
+            segment_order(&doc),
+            [
+                "blockSdt:sdtLocked",
+                "New",
+                "00000001",
+                "table",
+                "Tail.",
+                "00000002"
+            ]
+        );
+    }
+}
+
+#[test]
+fn replacing_a_trailing_locked_block_promotes_the_paragraph_receiving_text() {
+    let body = sdt("sdtLocked", &para("00000003", &run("Inside.")));
+    let ctx = EditCtx::local("", "");
+    for rich in [false, true] {
+        let doc = seeded(&body);
+        let range = StoryRange::new("body", 0, 1);
+        let receipt = if rich {
+            doc.replace_range_rich(
+                &ctx,
+                range,
+                &[RichRun {
+                    text: "New".to_owned(),
+                    ..RichRun::default()
+                }],
+            )
+        } else {
+            doc.replace_range(&ctx, range, "New")
+        }
+        .unwrap();
+        let loc = receipt.range.unwrap().start;
+        assert_eq!(
+            segment_order(&doc),
+            ["blockSdt:sdtLocked", "New", loc.para.as_str()]
+        );
+        assert_eq!(doc.locate(&loc).unwrap().index, 1);
+        let identity = doc
+            .paragraph_identities()
+            .paragraphs
+            .into_iter()
+            .find(|identity| {
+                matches!(
+                    &identity.paragraph,
+                    ParagraphRef::Session { story, para_id }
+                        if story == "body" && para_id == &loc.para
+                )
+            })
+            .unwrap();
+        assert_eq!(identity.origin, ParagraphOrigin::Authored);
+        assert_eq!(identity.id_origin, Some(ParagraphIdOrigin::Authored));
+        assert!(identity.ooxml_para_id.is_some());
+    }
+}
+
+#[test]
+fn suggesting_deletion_of_only_a_locked_inline_control_returns_no_revision() {
+    let doc = open("sdtLocked");
+    let before = doc.story_segments("body").unwrap();
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
+    let receipt = doc
+        .delete_range(&ctx, StoryRange::new("body", 7, 8))
+        .unwrap();
+    assert_eq!(doc.story_segments("body").unwrap(), before);
+    assert!(doc.list_revisions().unwrap().is_empty());
+    assert!(receipt.revision_ids.is_empty());
+}
+
+#[test]
+fn an_empty_replacement_leaves_the_same_caret_as_deletion() {
+    let body = format!(
+        "{}{}",
+        sdt("sdtLocked", &para("00000003", &run("Inside."))),
+        para("00000002", &run("Next."))
+    );
+    let ctx = EditCtx::local("", "");
+    let range = StoryRange::new("body", 0, 3);
+    let deleted = seeded(&body).delete_range(&ctx, range.clone()).unwrap();
+    for rich in [false, true] {
+        let doc = seeded(&body);
+        let receipt = if rich {
+            doc.replace_range_rich(
+                &ctx,
+                range.clone(),
+                &[RichRun::default(), RichRun::default()],
+            )
+        } else {
+            doc.replace_range(&ctx, range.clone(), "")
+        }
+        .unwrap();
+        assert_eq!(
+            segment_order(&doc),
+            ["blockSdt:sdtLocked", "xt.", "00000002"]
+        );
+        assert_eq!(receipt.range, deleted.range);
+        assert_eq!(
+            receipt.range.unwrap().start,
+            Loc::new("body", "00000002", 0)
+        );
+    }
 }
 
 #[test]
@@ -208,6 +393,61 @@ fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
     )
     .unwrap();
     assert_eq!(accepted(&doc), ["\u{FFFC}Next."]);
+}
+
+#[test]
+fn a_field_result_holding_a_locked_control_protects_the_inline_wrapper() {
+    let child = sdt("sdtLocked", &run("Inside."));
+    let link = format!(r#"<w:hyperlink w:anchor="target">{child}</w:hyperlink>"#);
+    let opaque = format!(
+        r#"<w:hyperlink w:anchor="target"><w:unknownContainer>{child}</w:unknownContainer></w:hyperlink>"#,
+    );
+    for result in [&child, &link, &opaque] {
+        let field = format!(r#"<w:fldSimple w:instr="QUOTE">{result}</w:fldSimple>"#);
+        assert_nested_lock_is_preserved(&field);
+    }
+
+    let field = format!(
+        r#"<w:fldSimple w:instr="QUOTE">{}</w:fldSimple>"#,
+        sdt("unlocked", &run("Inside.")),
+    );
+    let doc = open_holding(&sdt("", &field));
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, WORDS))
+        .unwrap();
+    assert_eq!(segment_order(&doc), ["00000001", "Next.", "00000002"]);
+}
+
+#[test]
+fn a_hyperlink_holding_a_locked_control_protects_the_inline_wrapper() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}</w:hyperlink>"#,
+        sdt("sdtLocked", &run("Inside.")),
+    );
+    assert_nested_lock_is_preserved(&link);
+}
+
+fn assert_nested_lock_is_preserved(content: &str) {
+    let outer = sdt("", content);
+    let doc = open_holding(&outer);
+    let before = doc.story_segments("body").unwrap();
+    let refusal = doc
+        .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
+    assert_eq!(doc.story_segments("body").unwrap(), before);
+    doc.delete_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, PARAGRAPH),
+    )
+    .unwrap();
+    assert_eq!(segment_order(&doc), ["sdt", "Next.", "00000001"]);
+
+    let doc = open_holding(&outer);
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
+    doc.delete_range(&ctx, StoryRange::new("body", 0, WORDS))
+        .unwrap();
+    assert_tracked_control_delete(&doc, "sdt", false);
 }
 
 #[test]

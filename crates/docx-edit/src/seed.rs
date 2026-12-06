@@ -4050,6 +4050,7 @@ fn hyperlink_to_units(
     extra_marks: &[Mark],
     source: &BTreeMap<String, String>,
     opaque_sequences: &mut Vec<String>,
+    in_control: bool,
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
     let link = hyperlink_mark(hyperlink);
@@ -4090,9 +4091,10 @@ fn hyperlink_to_units(
                 units.push(embed_unit("math", math_payload(child), &marks, 1));
             }
             "inlineSdt"
-                if extra_marks
-                    .iter()
-                    .any(|mark| matches!(mark.name.as_str(), "insertion" | "deletion"))
+                if in_control
+                    || extra_marks
+                        .iter()
+                        .any(|mark| matches!(mark.name.as_str(), "insertion" | "deletion"))
                     || has_tracked_control(child, false, false) =>
             {
                 let marks: Vec<Mark> = extra_marks
@@ -4157,6 +4159,7 @@ fn field_to_units(
                     &[],
                     source,
                     opaque_sequences,
+                    false,
                 )
             }
             Some("simpleField") => {
@@ -4290,6 +4293,7 @@ fn tracked_to_units_in_control(
                 std::slice::from_ref(&marker),
                 source,
                 opaque_sequences,
+                in_control,
             );
             units.extend(linked);
         } else if in_control
@@ -4337,6 +4341,7 @@ fn inline_container_units(
                 &[],
                 source,
                 opaque_sequences,
+                in_control,
             )
         }
         "simpleField" | "complexField" => {
@@ -4441,6 +4446,7 @@ fn sdt_payload(
                     &[],
                     source,
                     opaque_sequences,
+                    true,
                 ) {
                     append(&mut content, unit);
                 }
@@ -5114,6 +5120,7 @@ fn control_break_offsets(
                     &[],
                     source,
                     &mut Vec::new(),
+                    true,
                 ));
             }
             "inlineSdt" => {
@@ -5264,8 +5271,16 @@ fn content_breaks(
                     )
                     .len();
                 } else {
-                    offset +=
-                        hyperlink_to_units(child, None, styles, &[], source, &mut Vec::new()).len();
+                    offset += hyperlink_to_units(
+                        child,
+                        None,
+                        styles,
+                        &[],
+                        source,
+                        &mut Vec::new(),
+                        false,
+                    )
+                    .len();
                 }
             }
         }
@@ -5471,6 +5486,7 @@ fn paragraph_units(
                     &[],
                     source,
                     &mut opaque_sequences,
+                    false,
                 );
                 units.extend(linked);
             }

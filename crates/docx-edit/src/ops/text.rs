@@ -3,6 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_parse::inline::InlineNode;
+use serde::Deserialize;
+use serde_json::Value;
 use yrs::types::Attrs;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
 
@@ -359,26 +362,115 @@ fn after_struck_text(
 /// (ECMA-376 Part 1, 17.5.2.23), on the control or on one nested in its content. A deletion that
 /// covers such a control leaves it in place.
 pub(crate) fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
-    lock_state(crate::map_string(control, txn, "lock").as_deref()).1
-        || matches!(control.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
+    let lock = control.get(txn, "lock");
+    let locked = match lock {
+        Some(Out::Any(lock)) => deletion_lock(Some(&lock)),
+        None => false,
+        _ => true,
+    };
+    locked
+        || match control.get(txn, "content") {
+            Some(Out::Any(content)) => holds_locked_control(Some(&content)),
+            None => crate::map_string(control, txn, KIND_KEY).as_deref() != Some("blockSdt"),
+            _ => true,
+        }
+}
+
+fn deletion_lock(lock: Option<&Any>) -> bool {
+    match lock {
+        Some(Any::String(lock)) => {
+            let (_, locked, known) = lock_state(Some(lock));
+            locked || !known
+        }
+        None | Some(Any::Null) => false,
+        _ => true,
+    }
 }
 
 /// Whether an inline control's frozen content holds a control locked against deletion.
-fn holds_locked_control(content: &Any) -> bool {
-    let Any::Array(items) = content else {
-        return false;
+fn holds_locked_control(content: Option<&Any>) -> bool {
+    let Some(Any::Array(items)) = content else {
+        return true;
     };
     items.iter().any(|item| {
         let Any::Map(item) = item else {
-            return false;
+            return true;
         };
+        let Some(Any::String(kind)) = item.get("kind") else {
+            return true;
+        };
+        if matches!(kind.as_ref(), "text" | "tab") {
+            return item.contains_key("payload")
+                || (kind.as_ref() == "text" && !matches!(item.get("text"), Some(Any::String(_))));
+        }
         let Some(Any::Map(payload)) = item.get("payload") else {
-            return false;
+            return true;
         };
-        item.get("kind") == Some(&Any::from("sdt"))
-            && (matches!(payload.get("lock"), Some(Any::String(lock)) if lock_state(Some(lock)).1)
-                || payload.get("content").is_some_and(holds_locked_control))
+        match kind.as_ref() {
+            "sdt" => {
+                deletion_lock(payload.get("lock")) || holds_locked_control(payload.get("content"))
+            }
+            "field"
+                if payload.get("modelKind") == Some(&Any::from("commentReference"))
+                    && !payload.contains_key("fieldData") =>
+            {
+                false
+            }
+            "field" | "shape" => {
+                let key = if kind.as_ref() == "field" {
+                    "fieldData"
+                } else {
+                    "shapeJson"
+                };
+                let Some(Any::String(data)) = payload.get(key) else {
+                    return true;
+                };
+                let Ok(data) = serde_json::from_str::<Value>(data) else {
+                    return true;
+                };
+                let understood = if kind.as_ref() == "field" {
+                    matches!(
+                        InlineNode::deserialize(&data),
+                        Ok(InlineNode::SimpleField(_) | InlineNode::ComplexField(_))
+                    )
+                } else {
+                    docx_parse::shape::Shape::deserialize(&data).is_ok()
+                };
+                !understood || model_holds_locked_control(&data)
+            }
+            "break" | "image" | "horizontalRule" | "chart" | "math" | "noteRef" => false,
+            _ => true,
+        }
     })
+}
+
+fn model_holds_locked_control(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            match object.get("type").and_then(Value::as_str) {
+                Some("inlineSdt" | "blockSdt") => {
+                    let Some(properties) = object.get("properties").and_then(Value::as_object)
+                    else {
+                        return true;
+                    };
+                    let lock = match properties.get("lock") {
+                        Some(Value::String(lock)) => Some(lock.as_str()),
+                        None | Some(Value::Null) => None,
+                        _ => return true,
+                    };
+                    let (_, locked, known) = lock_state(lock);
+                    if locked || !known {
+                        return true;
+                    }
+                }
+                Some("rawXml" | "opaqueDrawing") => return true,
+                _ => {}
+            }
+            object.values().any(model_holds_locked_control)
+        }
+        Value::Array(values) => values.iter().any(model_holds_locked_control),
+        _ => false,
+    }
 }
 
 fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
@@ -396,7 +488,7 @@ fn suggest_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     ctx: &EditCtx,
-    revision: &Any,
+    mut revision: impl FnMut(&TransactionMut<'_>) -> Any,
     range: &StoryRange,
     chunks: &[Chunk],
     mut projection: Option<&mut IndexedReplacement>,
@@ -430,13 +522,14 @@ fn suggest_delete(
                 {
                     continue;
                 }
+                let revision = revision(txn);
                 story.format(
                     txn,
                     chunk.start,
                     1,
                     Attrs::from([(Arc::from(DEL), revision.clone())]),
                 );
-                map.insert(txn, crate::PPR_DEL, revision.clone());
+                map.insert(txn, crate::PPR_DEL, revision);
             }
             ChunkKind::Text(_) | ChunkKind::Embed(_) => {
                 if chunk.attr_active(INS)
@@ -457,6 +550,7 @@ fn suggest_delete(
                     });
                     removed += overlap;
                 } else if !chunk.attr_active(DEL) {
+                    let revision = revision(txn);
                     story.format(
                         txn,
                         overlap_start,
@@ -464,7 +558,7 @@ fn suggest_delete(
                         Attrs::from([(Arc::from(DEL), revision.clone())]),
                     );
                     if let Some(projection) = projection.as_deref_mut() {
-                        projection.mark_deleted(chunk, overlap_start, overlap_end, revision);
+                        projection.mark_deleted(chunk, overlap_start, overlap_end, &revision);
                     }
                 }
             }
@@ -505,6 +599,17 @@ pub(crate) fn plain_delete(
     if end > from {
         spans.push((from, end));
     }
+    let replacement_span = if replacement_has_content {
+        let content_start = chunks
+            .iter()
+            .skip_while(|chunk| chunk.end() <= start)
+            .take_while(|chunk| chunk.is_block_embed(txn))
+            .last()
+            .map_or(start, Chunk::end);
+        spans.iter().find(|(_, to)| *to > content_start).copied()
+    } else {
+        None
+    };
     let mut outcome = DeleteOutcome {
         removed: 0,
         changes: Vec::new(),
@@ -512,7 +617,7 @@ pub(crate) fn plain_delete(
     for (from, to) in spans.into_iter().rev() {
         let chunks =
             snapshot_range_through_embeds(story, txn, from.saturating_sub(1), to.saturating_add(1));
-        let replaced = replacement_has_content && from == start;
+        let replaced = replacement_span == Some((from, to));
         let span = plain_delete_span(txn, story, from, to, &chunks, replaced);
         outcome.removed += span.removed;
         outcome.changes.extend(span.changes);
@@ -879,11 +984,7 @@ impl EditingDoc {
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
         observe(single);
-        let revision_id = ctx.is_suggesting().then(|| {
-            adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
-                .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
-        });
+        let mut stamped = None;
         let pending = PendingSplice::capture(
             self,
             txn,
@@ -896,9 +997,30 @@ impl EditingDoc {
             !ctx.is_suggesting(),
         );
         let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
-        let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
-            let revision = revision_value(id, &ctx.revision_author());
-            let outcome = suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+        let (result_end, outcome) = if ctx.is_suggesting() {
+            let author = ctx.revision_author();
+            let outcome = suggest_delete(
+                txn,
+                &story,
+                ctx,
+                |txn| {
+                    stamped
+                        .get_or_insert_with(|| {
+                            let id = adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
+                                .or_else(|| {
+                                    adjacent_revision_id(&chunks, range.end, DEL, &ctx.author)
+                                })
+                                .unwrap_or_else(|| self.next_id(txn));
+                            let stamp = revision_value(&id, &author);
+                            (id, stamp)
+                        })
+                        .1
+                        .clone()
+                },
+                &range,
+                &chunks,
+                None,
+            );
             (range.end - outcome.removed, outcome)
         } else {
             let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
@@ -918,7 +1040,7 @@ impl EditingDoc {
             text_edit_range(&range.story, &story, txn, range.start, result_end, bounds)?;
         Ok(Receipt {
             new_para_ids: Vec::new(),
-            revision_ids: revision_id.into_iter().collect(),
+            revision_ids: stamped.into_iter().map(|(id, _)| id).collect(),
             range: Some(loc_range),
         })
     }
@@ -1070,9 +1192,6 @@ impl EditingDoc {
         let len = range.end - range.start;
         let after = after_struck_text(&story, txn, ctx, &range, len, &chunks);
         let mut at = after.unwrap_or(range.start);
-        if total > 0 {
-            crate::identity::promote_at(self, txn, &range.story, &story, at);
-        }
         let bounds = indexed
             .as_ref()
             .and_then(|index| index.bounds_at(txn, range.start))
@@ -1160,7 +1279,7 @@ impl EditingDoc {
                     txn,
                     &story,
                     ctx,
-                    revision,
+                    |_| revision.clone(),
                     &range,
                     &chunks,
                     projection.as_mut(),
@@ -1172,8 +1291,13 @@ impl EditingDoc {
             } else {
                 changes =
                     plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
-                at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                if total > 0 {
+                    at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                }
             }
+        }
+        if total > 0 {
+            crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
         let removed = before_len - story.len(txn);
         if let Some(projection) = &mut projection {
@@ -1283,9 +1407,6 @@ impl EditingDoc {
         let len = range.end - range.start;
         let after = after_struck_text(&story, txn, ctx, &range, len, &chunks);
         let mut at = after.unwrap_or(range.start);
-        if total > 0 {
-            crate::identity::promote_at(self, txn, &range.story, &story, at);
-        }
         let revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
@@ -1311,23 +1432,29 @@ impl EditingDoc {
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome = suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                let outcome = suggest_delete(
+                    txn,
+                    &story,
+                    ctx,
+                    |_| revision.clone(),
+                    &range,
+                    &chunks,
+                    None,
+                );
                 if after.is_some() {
                     at -= outcome.removed;
                 }
                 changes = outcome.changes;
             } else {
-                changes = plain_delete(
-                    txn,
-                    &story,
-                    range.start,
-                    range.end,
-                    &chunks,
-                    runs.iter().any(|run| !run.text.is_empty()),
-                )
-                .changes;
-                at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                changes =
+                    plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
+                if total > 0 {
+                    at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                }
             }
+        }
+        if total > 0 {
+            crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
         let mut cursor = at;
         for run in runs {
