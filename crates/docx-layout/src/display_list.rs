@@ -4125,10 +4125,14 @@ fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormat
     }
 }
 
-/// Resolves deletion, hyperlink, and explicit run colors.
+/// Resolves revision, hyperlink, and explicit run colors. A tracked insertion's
+/// words take the revision color as a deletion's do, as Word marks both.
 fn run_color(fmt: &RunFormattingIn) -> String {
     if fmt.is_deletion == Some(true) {
         return "#c62828".to_string();
+    }
+    if fmt.is_insertion == Some(true) {
+        return REVISION_INS_COLOR.to_string();
     }
     if let Some(c) = &fmt.color {
         return c.clone();
@@ -7077,16 +7081,36 @@ fn apply_review_primitive_metadata(
         }
 
         // Revisions do carry an author name, so author-colored underline and
-        // strike recipes can be applied without the missing comment join.
-        if let Primitive::Decoration(decoration) = primitive
-            && matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike)
-            && let Some(revision) = &decoration.attrs.revision
-            && let Some(author) = authors.iter().find(|entry| {
-                entry.name.as_deref() == Some(revision.author.as_str())
-                    || entry.id.as_deref() == Some(revision.author.as_str())
+        // strike recipes can be applied without the missing comment join. An
+        // inserted or deleted run's words take the same color, as Word marks
+        // a change by its author.
+        let changed =
+            |revision: &&Revision| matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del);
+        let revision = match &*primitive {
+            Primitive::Decoration(decoration)
+                if matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike) =>
+            {
+                decoration.attrs.revision.as_deref()
+            }
+            Primitive::Text(text) => text.attrs.revision.as_deref().filter(changed),
+            Primitive::GlyphRun(run) => run.attrs.revision.as_deref().filter(changed),
+            _ => None,
+        };
+        let author_color = revision
+            .and_then(|revision| {
+                authors.iter().find(|entry| {
+                    entry.name.as_deref() == Some(revision.author.as_str())
+                        || entry.id.as_deref() == Some(revision.author.as_str())
+                })
             })
-        {
-            decoration.color = review_color(author);
+            .map(review_color);
+        if let Some(color) = author_color {
+            match primitive {
+                Primitive::Decoration(decoration) => decoration.color = color,
+                Primitive::Text(text) => text.color = color,
+                Primitive::GlyphRun(run) => run.color = color,
+                _ => {}
+            }
         }
         true
     });
@@ -9296,19 +9320,19 @@ fn emit_text_segment(
     if let Some(decoration) = underline_decoration(fmt, &attrs, x, paint_baseline, width) {
         prims.push(Primitive::Decoration(decoration));
     } else if fmt.is_insertion == Some(true) {
-        // Suggested insertion: a green dashed rule under the run, reusing the
-        // offset and thickness of an explicit underline; the dashed flag drives
-        // the canvas
-        // rule. `else if` so an already-underlined inserted run keeps a single
-        // rule rather than stacking two lines at the same baseline offset.
+        // Suggested insertion: a solid rule under the run in the revision
+        // color, as Word underlines an insertion, reusing the offset and
+        // thickness of an explicit underline. `else if` so an
+        // already-underlined inserted run keeps a single rule rather than
+        // stacking two lines at the same baseline offset.
         prims.push(Primitive::Decoration(DecorationPrimitive {
             deco: DecoKind::Underline,
             x: px(x),
             y: px(paint_baseline + (font_px * 0.1875).round()),
             w: px(width),
             h: px(thickness),
-            color: "#2e7d32".to_string(),
-            dashed: true,
+            color: REVISION_INS_COLOR.to_string(),
+            dashed: false,
             dotted: false,
             attrs: attrs.clone(),
         }));
