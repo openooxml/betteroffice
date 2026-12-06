@@ -211,6 +211,17 @@ describe('workflow caches', () => {
     ), 'wasm-bindgen installation or warm-up').toBe(true);
   });
 
+  test('benchmark installs rust-src before the locked wasm-bindgen CLI', () => {
+    const installer = workflowSteps.find(({ name, step }) =>
+      name === 'rust-cache-benchmark.yml measure' && step.name === 'Install the locked wasm-bindgen CLI'
+    );
+    const lines: string[] = (installer?.step.run ?? '').split('\n');
+    const rustSrc = lines.findIndex((line) => line.trim() === 'rustup component add rust-src');
+    const install = lines.findIndex((line) => line.includes('install --locked') && line.includes('wasm-bindgen-cli'));
+    expect(rustSrc).toBeGreaterThanOrEqual(0);
+    expect(install).toBeGreaterThan(rustSrc);
+  });
+
   test('M4: every Cargo shim step outside the benchmark falls back and publishes the path last', () => {
     const mbxSteps = jobs.flatMap(({ name, job }) =>
       (job.steps ?? []).flatMap((step: any, index: number) => isMbx(step) ? [{ name, job, action: step, shim: job.steps[index + 1] }] : [])
