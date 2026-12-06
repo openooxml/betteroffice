@@ -37,8 +37,9 @@ deterministic and works without network access.
 ## Fonts you don't bundle on the web
 
 In the browser, a family with no bundled face can be fetched from a font service that speaks the
-Google Fonts CSS API. The spreadsheet editor and viewer take the provider as `remoteFonts`; the
-document editor reads it from `setRemoteFontProvider` in `@betteroffice/docx`.
+Google Fonts CSS API. The spreadsheet editor and viewer take the provider as `remoteFonts`.
+For documents, `setRemoteFontProvider` in `@betteroffice/docx` stores the choice for future use
+and has no effect on font loading today.
 
 | Provider | Requests go to | Notes |
 | --- | --- | --- |
@@ -73,13 +74,20 @@ OpenType bytes of at most 64 MiB: larger bytes, bytes the editor cannot read, an
 takes longer than 5 seconds fall back too. Their `fontFamilies` prop sets the families the font
 menu lists.
 
-## Fully offline
+## Font network access
 
-Install the font packs, serve them from your own origin (the default, or your own `baseUrl`;
-not the `@betteroffice/fonts/cdn` entry, which loads from a public CDN) and set the provider to `'off'`
-(`remoteFonts="off"`, `setRemoteFontProvider('off')`). The editors then make no font request
-outside your origin.
+In the browser, packs you haven't installed load from jsDelivr. In every editor, call
+`configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` before the first editor mounts and
+before any font preparation such as `preparePresentationFontDecoder` to turn that off: fonts from
+those packs then fall back, exports included. It is one setting for the whole page, workers
+included, and stops only the CDN fallback for packs, and pack files, you have not installed; it does
+not stop a remote font provider.
 
-In the browser, packs you haven't installed load from jsDelivr. Call
-`configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to turn that off: fonts from
-those packs then fall back, exports included.
+| Editor | To keep font requests on your origin |
+| --- | --- |
+| Document | Use same-origin URLs for `fonts[].src` and any `baseUrl` passed to `configureDefaultFonts`. |
+| Spreadsheet | Set `remoteFonts="off"` on each editor or viewer. |
+| Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
+
+Serve installed font assets and any fonts your app loads from your origin, and avoid
+`@betteroffice/fonts/cdn`, which ignores this setting and uses its own CDN URLs by default.
