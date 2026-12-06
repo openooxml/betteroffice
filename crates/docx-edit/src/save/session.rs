@@ -13,8 +13,8 @@ use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
-    S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -263,10 +263,33 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
     }
 }
 
-struct PreparedSave {
-    request: S13SaveRequest,
+pub(crate) struct PreparedSave {
+    pub(crate) request: S13SaveRequest,
     session_revision_placeholders: BTreeSet<u64>,
-    spliced_body: Option<(String, WrittenParagraphs, ParagraphIdentities)>,
+    pub(crate) spliced_body: Option<BodySourceCheck>,
+}
+
+pub(crate) struct BodySourceCheck {
+    pub(crate) part: String,
+    written: WrittenParagraphs,
+    identities: ParagraphIdentities,
+}
+
+impl BodySourceCheck {
+    pub(crate) fn verify(
+        self,
+        parts: Option<(&[u8], &[u8])>,
+        report: &S13SaveReport,
+    ) -> Result<(), SessionSaveError> {
+        if report.kept_unchanged.contains_key(&self.part)
+            || parts.and_then(|(before, saved)| {
+                keeps_body_source(before, saved, &self.written, &self.identities, &self.part)
+            }) != Some(true)
+        {
+            return Err(Unsupported::WholePart { part: self.part }.into());
+        }
+        Ok(())
+    }
 }
 
 impl EditingDoc {
@@ -318,7 +341,7 @@ impl EditingDoc {
         }
         let original =
             RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
-        let mut preserved = None;
+        let mut spliced_body = prepared.spliced_body;
         let mut changed_parts = BTreeSet::new();
         for (position, (part, _)) in original.parts().enumerate() {
             ooxml_opc::progress::pulse();
@@ -330,19 +353,15 @@ impl EditingDoc {
                 .read(position)
                 .or_else(|_| read_source_part(&source, part))
                 .map_err(SessionSaveError::Write)?;
-            if let Some((body_part, written, identities)) = &prepared.spliced_body
-                && part == body_part.as_str()
-            {
-                preserved = keeps_body_source(&before, &saved, written, identities, body_part);
+            if let Some(body) = spliced_body.take_if(|body| part == body.part.as_str()) {
+                body.verify(Some((&before, &saved)), &report)?;
             }
             if before != saved {
                 changed_parts.insert(part.to_owned());
             }
         }
-        if let Some((part, _, _)) = prepared.spliced_body
-            && (preserved != Some(true) || report.kept_unchanged.contains_key(&part))
-        {
-            return Err(Unsupported::WholePart { part }.into());
+        if let Some(body) = spliced_body {
+            body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
         Ok(SessionSave {
@@ -364,6 +383,14 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
+        self.save_docx_request_with_body_check(options)
+            .map(|prepared| prepared.map(|prepared| prepared.request))
+    }
+
+    pub(crate) fn save_docx_request_with_body_check(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<Option<PreparedSave>, SessionSaveError> {
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let unchanged = self.unchanged_since_seeded()
             && !options.update_modified_date
@@ -379,7 +406,7 @@ impl EditingDoc {
                 &parts,
             )?;
         }
-        Ok(Some(prepared.request))
+        Ok(Some(prepared))
     }
 
     fn prepare_save(
@@ -407,7 +434,7 @@ impl EditingDoc {
             })?;
             let package = RetainedPackage::from_bytes(source.bytes())
                 .map_err(SessionSaveError::Write)?;
-            let ordinals = validate_source_options(&package, source, part, options)?;
+            let body = validate_source_options(&package, source, part, options)?;
             if let Some(sources) = &options.source_paragraphs {
                 self.refuse_comment_edits(true)?;
                 if unchanged {
@@ -417,7 +444,7 @@ impl EditingDoc {
                     .source_paragraphs_request(
                         options,
                         sources,
-                        &ordinals,
+                        body,
                         source,
                         part,
                         determinism,
@@ -494,7 +521,11 @@ impl EditingDoc {
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
-            spliced_body: Some((body_part, written, identities)),
+            spliced_body: Some(BodySourceCheck {
+                part: body_part,
+                written,
+                identities,
+            }),
         }))
     }
 
@@ -504,11 +535,15 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
         sources: &S13SourceParagraphs,
-        source_ordinals: &[Option<u32>],
+        body: SelectiveBody,
         source_index: &SourceIndex,
         part: &str,
         determinism: SerializerDeterminism,
     ) -> Result<PreparedSave, SessionSaveError> {
+        let SelectiveBody {
+            ordinals: source_ordinals,
+            property_children,
+        } = body;
         self.refuse_session_state(true)?;
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
@@ -557,6 +592,7 @@ impl EditingDoc {
                 .filter(|key| selected.contains(&ordinals.get(key.as_str()).copied()))
                 .cloned()
                 .collect(),
+            property_children,
             ..WrittenParagraphs::default()
         };
         if !self.matches_selective_save_seed(source_index, &written.changed) {
@@ -619,7 +655,11 @@ impl EditingDoc {
         Ok(PreparedSave {
             request,
             session_revision_placeholders,
-            spliced_body: None,
+            spliced_body: Some(BodySourceCheck {
+                part: part.to_owned(),
+                written,
+                identities,
+            }),
         })
     }
 
@@ -733,12 +773,18 @@ impl EditingDoc {
     }
 }
 
+#[derive(Default)]
+struct SelectiveBody {
+    ordinals: Vec<Option<u32>>,
+    property_children: BTreeMap<u32, u32>,
+}
+
 fn validate_source_options(
     package: &RetainedPackage,
     source: &SourceIndex,
     part: &str,
     options: &SessionSaveOptions,
-) -> Result<Vec<Option<u32>>, SessionSaveError> {
+) -> Result<SelectiveBody, SessionSaveError> {
     let (bytes, document) = read_source_xml(package, part, &source.parse_limits)?;
     let root = document.root().ok_or_else(|| {
         SessionSaveError::Write("the main document part has no root element".to_owned())
@@ -771,7 +817,7 @@ fn validate_source_options(
         }
     }
     let Some(sources) = &options.source_paragraphs else {
-        return Ok(Vec::new());
+        return Ok(SelectiveBody::default());
     };
     if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
         return Err(SessionSaveError::Write(
@@ -786,22 +832,32 @@ fn validate_source_options(
     let body_index = body_index as u32;
     let blocks = story_block_elements(body);
     let mut selected = BTreeSet::new();
+    let mut property_children = BTreeMap::new();
     for source in &sources.paragraphs {
-        let valid = blocks.get(source.block).is_some_and(|(path, element)| {
-            source.path.split_first() == Some((&body_index, path.as_slice()))
-                && element.paragraph_ordinal.is_some()
-        });
-        if !valid || !selected.insert(source.block) {
+        let block = blocks
+            .get(source.block)
+            .filter(|(path, _)| source.path.split_first() == Some((&body_index, path.as_slice())))
+            .and_then(|(_, element)| Some((element.paragraph_ordinal?, *element)));
+        let Some((ordinal, element)) = block.filter(|_| selected.insert(source.block)) else {
             return Err(SessionSaveError::Write(format!(
                 "body block {} is not a unique paragraph at the addressed path",
                 source.block
             )));
+        };
+        if let Some(child) = element
+            .child_elements()
+            .position(|child| child.matches_name("w", "pPr"))
+        {
+            property_children.insert(ordinal, child as u32);
         }
     }
-    Ok(blocks
-        .iter()
-        .map(|(_, element)| element.paragraph_ordinal)
-        .collect())
+    Ok(SelectiveBody {
+        ordinals: blocks
+            .iter()
+            .map(|(_, element)| element.paragraph_ordinal)
+            .collect(),
+        property_children,
+    })
 }
 
 fn read_source_xml(
@@ -980,6 +1036,7 @@ struct WrittenParagraphs {
     spliced: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
+    property_children: BTreeMap<u32, u32>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1467,11 +1524,20 @@ fn keeps_body_source(
             edited_saved.insert(saved_order.next()?.ordinal);
         }
         if !written.removed.contains(&ordinal) {
-            let saved = saved_order.next()?;
+            let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
-                edited_saved.insert(saved.ordinal);
-            } else if paragraph.para_id != saved.para_id {
-                ids.insert(ordinal, saved.para_id.clone()?);
+                edited_saved.insert(saved_paragraph.ordinal);
+                if let Some(&child) = written.property_children.get(&ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[saved_paragraph.tag.start..];
+                    if before[element_span(before, &[child])?]
+                        != after[element_span(after, &[child])?]
+                    {
+                        return Some(false);
+                    }
+                }
+            } else if paragraph.para_id != saved_paragraph.para_id {
+                ids.insert(ordinal, saved_paragraph.para_id.clone()?);
             }
         }
         while anchors

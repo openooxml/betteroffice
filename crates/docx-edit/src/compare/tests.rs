@@ -1212,7 +1212,7 @@ fn the_native_save_writes_the_comparison_revision_ids() {
         panic!("expected changes");
     };
     let ids: Vec<RevisionNumbers> = applied.manifest.revision_ids.values().copied().collect();
-    let bytes = save_applied(&doc, &applied).unwrap();
+    let bytes = save_applied(&doc, &applied, &CompareLimits::default()).unwrap();
     let xml = String::from_utf8(unzip(&bytes)["word/document.xml"].clone()).unwrap();
     let mut expected: Vec<u32> = ids
         .iter()
@@ -1537,6 +1537,36 @@ fn compare_accepts_a_300_deep_typed_part() {
     let original = unzip(&original);
     let saved = unzip(&docx);
     assert_eq!(saved[CUSTOM_XML], original[CUSTOM_XML]);
+}
+
+#[test]
+fn compare_refuses_to_drop_aliased_paragraph_properties() {
+    let input = |text| {
+        docx(&format!(
+            r#"<w:p xmlns:x="{W}"><x:pPr><w:suppressAutoHyphens/></x:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        ))
+    };
+    let original = input("Alpha");
+    let revised = input("Beta");
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for aliased paragraph properties");
+    };
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == CompareDiagnosticCode::SerializationFailed
+                && diagnostic.message.contains("a whole write of word/document.xml")
+        }),
+        "{diagnostics:?}"
+    );
+
+    options.limits.max_output_bytes = 64;
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for oversized output");
+    };
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::LimitExceeded);
 }
 
 #[test]

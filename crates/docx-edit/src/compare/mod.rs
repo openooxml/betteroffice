@@ -27,6 +27,7 @@ use crate::structured::Severity;
 use crate::structured::source::sha256;
 use crate::target::{EditTextView, StoryView, TextAtom};
 use crate::{EditError, EditResult, EditingDoc, UndoSession};
+use docx_parse::serializer::write_docx_s13_parts_with_report;
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 
 pub(crate) use crate::save::session::RevisionNumbers;
@@ -1475,7 +1476,11 @@ pub(crate) fn refused_json(diagnostic: CompareDiagnostic) -> Result<String, serd
 
 /// Saves the applied comparison in `doc` with the native session save: only the compared
 /// paragraphs are written, with the comparison's revision ids, seed and clock.
-fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, SessionSaveError> {
+fn save_applied(
+    doc: &EditingDoc,
+    applied: &CompareApplied,
+    limits: &CompareLimits,
+) -> Result<Vec<u8>, SessionSaveError> {
     let manifest = &applied.manifest;
     let options = SessionSaveOptions {
         now: manifest.now.clone(),
@@ -1494,15 +1499,32 @@ fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, S
         }),
         ..SessionSaveOptions::default()
     };
-    let Some(request) = doc.save_docx_request(&options)? else {
+    let Some(prepared) = doc.save_docx_request_with_body_check(&options)? else {
         return Err(SessionSaveError::Write(
             "the comparison has no save request".to_owned(),
         ));
     };
     let source = &applied.postconditions.original;
-    let parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
-    docx_parse::write_docx_s13_parts(request, &parts, Some(source))
-        .map_err(|error| SessionSaveError::Write(error.to_string()))
+    let parts = ooxml_opc::unzip_parts_with_limits(source, limits.max_expanded_bytes as u64)
+        .map_err(SessionSaveError::Write)?;
+    let (bytes, report) = write_docx_s13_parts_with_report(prepared.request, &parts, Some(source))
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+    if let Some(body) = prepared.spliced_body
+        && let Ok(archive) = verify::checked_output_archive(&bytes, limits)
+    {
+        let before = parts
+            .iter()
+            .find(|(part, _)| part == &body.part)
+            .map(|(_, xml)| xml.as_slice());
+        let saved = archive
+            .parts()
+            .position(|(part, _)| part == body.part.as_str())
+            .map(|position| archive.read(position))
+            .transpose()
+            .map_err(SessionSaveError::Write)?;
+        body.verify(before.zip(saved.as_deref()), &report)?;
+    }
+    Ok(bytes)
 }
 
 /// The result of [`compare_docx`]: a redline, or a refusal as data.
@@ -1643,7 +1665,7 @@ fn settle_valid_comparison(
             limits.max_result_bytes,
         ),
         CompareOutcome::Applied(applied) => {
-            return match save_applied(&doc, &applied) {
+            return match save_applied(&doc, &applied, limits) {
                 Ok(bytes) => {
                     let settled = applied.finish(&bytes, limits).map_err(internal)?;
                     let saved = settled.ok.then_some(bytes);
