@@ -924,14 +924,6 @@ impl Workbook {
         {
             return Err(invalid("Recovery preservation sheet count mismatch"));
         }
-        // the checkpoint carries no sheet view; a sheet keeps its source sheet's.
-        if let Some(source) = source_model {
-            for (sheet, &origin) in model.sheets.iter_mut().zip(&preserved.origins) {
-                if let Some(prior) = origin.and_then(|index| source.sheets.get(index)) {
-                    sheet.format.window = prior.format.window;
-                }
-            }
-        }
         let mut workbook = match source_workbook {
             Some(workbook) => workbook,
             None => Self::from_parts(model.clone(), None, SheetId(0), false, None)?,

@@ -1,8 +1,8 @@
 //! A sheet opens where Excel opens it: its first `sheetView`'s top left cell,
 //! the frozen band that starts there, and its saved zoom.
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, DisplayList, DrawCmd, FreezePane, Op, Sheet, SheetId, Viewport,
-    Workbook, WorkbookModel,
+    CalculationOptions, CellRef, CellState, CellValue, DisplayList, DrawCmd, FreezePane, Op, Sheet,
+    SheetId, Viewport, Workbook, WorkbookModel,
 };
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -130,6 +130,51 @@ fn a_recovered_session_keeps_the_sheet_view() {
     let workbook = Workbook::open(&source()).unwrap();
     let checkpoint = workbook.recovery_checkpoint(0, None).unwrap();
     let (restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+    let info = restored.sheet_info_for(SheetId(0)).unwrap();
+    assert_eq!((info.frozen_rows, info.zoom_scale), (6, Some(70)));
+    assert_eq!(opening_frame(&restored, 0).grid.start_row, 5);
+    assert_eq!(
+        restored
+            .sheet_info_for(SheetId(1))
+            .unwrap()
+            .initial_scroll_y,
+        944.0 * 20.0
+    );
+}
+
+#[test]
+fn a_recovered_collaborative_session_keeps_the_sheet_view_after_a_peer_edit() {
+    let bytes = source();
+    let mut peer = Workbook::open_collaborative(&bytes, 1_001).unwrap();
+    let session = Workbook::open_collaborative(&bytes, 2_002).unwrap();
+    let checkpoint = session.recovery_checkpoint(0, None).unwrap();
+    let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+    let edit = CellState {
+        value: CellValue::Text {
+            value: "peer".into(),
+        },
+        ..Default::default()
+    };
+    peer.apply_ops(
+        vec![Op::SetCell {
+            sheet: SheetId(1),
+            at: CellRef::new(0, 1),
+            cell: edit,
+        }],
+        CalculationOptions::default(),
+    )
+    .unwrap();
+    let update = peer
+        .encode_diff_v1(&restored.encode_state_vector_v1())
+        .unwrap();
+    restored
+        .apply_update_v1(&update, CalculationOptions::default())
+        .unwrap();
+    assert!(
+        restored.model().sheets[1]
+            .cell(CellRef::new(0, 1))
+            .is_some()
+    );
     let info = restored.sheet_info_for(SheetId(0)).unwrap();
     assert_eq!((info.frozen_rows, info.zoom_scale), (6, Some(70)));
     assert_eq!(opening_frame(&restored, 0).grid.start_row, 5);

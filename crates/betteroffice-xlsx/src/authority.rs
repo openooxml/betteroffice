@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use xlsx_model::{
     AnchorEditAs, AnchorExtent, AnchorPos, Cell, CellFormat, CellRange, CellRef, CellValue,
     ChartAnchor, ChartRef, ColStyle, ConditionalFormatting, DateSystem, DefinedName, ErrorValue,
-    FreezePane, Hyperlink, MAX_COLS, MAX_ROWS, Sheet, SheetChart, SheetFormat, SheetId, Stylesheet,
-    Table, Workbook as WorkbookModel,
+    FreezePane, Hyperlink, MAX_COLS, MAX_ROWS, Sheet, SheetChart, SheetFormat, SheetId,
+    SheetWindow, Stylesheet, Table, Workbook as WorkbookModel,
 };
 use xlsx_ops::{CellState, Op, PreservedCellFormat as StoredCellFormat};
 use yrs::block::{
@@ -1109,7 +1109,12 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let gridless = base.formats.iter().any(|format| format.hide_gridlines);
+        let windowed = base
+            .formats
+            .iter()
+            .any(|format| format.window.top_left.is_some() || format.window.zoom_scale.is_some());
+        // the sheet views are read after the gridlines, so they write the gridlines too.
+        let gridless = windowed || base.formats.iter().any(|format| format.hide_gridlines);
         let sized = gridless
             || base.formats.iter().any(|format| {
                 format.default_col_width.is_some() || format.base_col_width.is_some()
@@ -1140,6 +1145,13 @@ impl WorkbookAuthority {
                 base.formats
                     .iter()
                     .map(|format| format.hide_gridlines)
+                    .collect::<Vec<_>>()
+                    .write(&mut tail);
+            }
+            if windowed {
+                base.formats
+                    .iter()
+                    .map(|format| (format.window.top_left, format.window.zoom_scale))
                     .collect::<Vec<_>>()
                     .write(&mut tail);
             }
@@ -1274,6 +1286,20 @@ impl WorkbookAuthority {
             }
             for (format, hidden) in base.formats.iter_mut().zip(gridless) {
                 format.hide_gridlines = hidden;
+            }
+        }
+        if !reader.is_empty() {
+            let windows = Vec::<(Option<CellRef>, Option<u16>)>::read(&mut reader)?;
+            if windows.len() != base.formats.len() {
+                return Err(SnapshotError::new(
+                    "Recovery sheet views do not match the sheets",
+                ));
+            }
+            for (format, (top_left, zoom_scale)) in base.formats.iter_mut().zip(windows) {
+                format.window = SheetWindow {
+                    top_left,
+                    zoom_scale,
+                };
             }
         }
         reader.finish()?;
