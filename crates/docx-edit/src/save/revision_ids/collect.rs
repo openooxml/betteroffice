@@ -5,7 +5,7 @@ use docx_parse::paragraph::{CommentRange, RangeEnd, RangeStart, TrackedChangeInf
 
 use super::{
     BlockContent, Collected, MAX_ID, ModelKind, ParagraphContent, RunContent, SessionIds, Value,
-    Write, block_key, field_if_not_skipped, push_pointer,
+    Write, block_key, field_if_not_skipped, js_space, push_pointer,
 };
 
 #[cfg(test)]
@@ -314,20 +314,72 @@ impl<const PATHS: bool> Collector<'_, PATHS> {
     }
 }
 
-fn js_space(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0009}'..='\u{000D}'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
+impl Collected {
+    pub(super) fn reserve_source_ids(&mut self, parts: &[(String, Vec<u8>)]) {
+        for (_, bytes) in parts {
+            let decoded;
+            let bytes = match bytes.as_slice() {
+                [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+                    let decode: fn([u8; 2]) -> u16 = if bytes[0] == 0xff {
+                        u16::from_le_bytes
+                    } else {
+                        u16::from_be_bytes
+                    };
+                    let units: Vec<_> = rest
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&pair| decode(pair))
+                        .collect();
+                    decoded = String::from_utf16_lossy(&units);
+                    decoded.as_bytes()
+                }
+                _ => bytes,
+            };
+            for offset in memchr::memmem::find_iter(bytes, b":id") {
+                let Some(tail) = bytes[offset + 3..].trim_ascii_start().strip_prefix(b"=") else {
+                    continue;
+                };
+                let Some((&quote, value)) = tail.trim_ascii_start().split_first() else {
+                    continue;
+                };
+                if !matches!(quote, b'\'' | b'"') {
+                    continue;
+                }
+                if let Some(end) = memchr::memchr(quote, value)
+                    && let Some(id) = source_revision_id(&value[..end])
+                    && id < MAX_ID
+                {
+                    self.used.insert(id);
+                    self.max = self.max.max(id);
+                }
+            }
+        }
+    }
+}
+
+fn source_revision_id(value: &[u8]) -> Option<u32> {
+    let value = std::str::from_utf8(value).ok()?;
+    let Some((head, tail)) = value.split_once('&') else {
+        return value.trim_ascii().parse().ok();
+    };
+    let mut decoded = head.to_owned();
+    for part in tail.split('&') {
+        let (reference, rest) = part.strip_prefix('#')?.split_once(';')?;
+        let (digits, radix) = reference
+            .strip_prefix('x')
+            .map_or((reference, 10), |digits| (digits, 16));
+        if !digits.as_bytes().first()?.is_ascii_hexdigit() {
+            return None;
+        }
+        let byte = u8::from_str_radix(digits, radix).ok()?;
+        if !matches!(byte, b'0'..=b'9' | b'+' | b'\t' | b'\n' | b'\r' | b' ') {
+            return None;
+        }
+        decoded.push(char::from(byte));
+        decoded.push_str(rest);
+    }
+    decoded.trim_ascii().parse().ok()
 }
 
 impl Visit for String {
