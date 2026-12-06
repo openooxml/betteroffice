@@ -1833,7 +1833,7 @@ fn tracked_change_runs_emit_revision_washes_and_rules() {
         })
         .collect();
 
-    // insertion: green wash (behind glyphs) + green dashed underline
+    // insertion: green wash (behind glyphs) + solid green underline, as Word underlines it
     let ins_wash = decos
         .iter()
         .find(|d| d.deco == DecoKind::Highlight && d.color == "rgba(52, 168, 83, 0.08)")
@@ -1849,7 +1849,7 @@ fn tracked_change_runs_emit_revision_washes_and_rules() {
         .iter()
         .find(|d| d.deco == DecoKind::Underline && d.color == "#2e7d32")
         .expect("insertion green underline decoration missing");
-    assert!(ins_rule.dashed, "insertion underline must be dashed");
+    assert!(!ins_rule.dashed, "insertion underline is one solid rule");
 
     // deletion: red wash (the red text + strike carry the deletion otherwise)
     assert!(
