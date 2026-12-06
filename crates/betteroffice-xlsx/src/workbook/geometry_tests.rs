@@ -788,6 +788,39 @@ fn warm_edit_height_keeps_storage_and_bounds() {
 }
 
 #[test]
+fn warm_edit_keeps_declared_default_row_height() {
+    let mut input = model(0, 0);
+    input.sheets[0].format.default_row_height_pt = Some(15.0);
+    input.styles.fonts.push(Font {
+        size_pt: Some(11.0),
+        ..Font::default()
+    });
+    let sheet = SheetId(0);
+    let at = CellRef::new(0, 0);
+    let text = "Instruction";
+    input.sheets[0].set_cell(
+        at,
+        Cell {
+            value: CellValue::Text { value: text.into() },
+            ..Cell::default()
+        },
+    );
+    let mut workbook = Workbook::from_model(input).unwrap();
+    let before = warm_edit_reads(&workbook, at).1.h;
+    let expected = xlsx_render::geometry::row_pt_to_px(15.0);
+    for value in ["", text] {
+        reset_geometry_counters();
+        workbook
+            .edit_cell(sheet, at, value, CalculationOptions::default())
+            .unwrap();
+        let (_, rect) = warm_edit_reads(&workbook, at);
+        assert_eq!(geometry_counters(), (0, u64::from(!value.is_empty())));
+        assert_eq!(rect.h, expected, "after editing cell to {value:?}");
+    }
+    assert_eq!(before, expected);
+}
+
+#[test]
 fn warm_edit_dependent_keeps_storage_and_bounds() {
     let mut input = model(100_000, 11);
     input.sheets[0]
