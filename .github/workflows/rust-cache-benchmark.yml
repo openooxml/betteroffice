@@ -129,6 +129,7 @@ jobs:
         run: |
           version=$(awk -F '"' '/^name = "wasm-bindgen"$/ { getline; print $2 }' Cargo.lock)
           test -n "$version"
+          rustup component add rust-src
           "$(rustup which cargo)" install --locked --version "=$version" --root "$RUNNER_TEMP/wasm-bindgen-cli" wasm-bindgen-cli
           echo "$RUNNER_TEMP/wasm-bindgen-cli/bin" >> "$GITHUB_PATH"
 
