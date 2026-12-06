@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use ooxml_fidelity::{element_census, losses};
@@ -21,6 +22,13 @@ const NS: &str = concat!(
 const ALTERNATE: &str = r#"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="7" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr/><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect style="width:72pt;height:36pt"/></w:pict></mc:Fallback></mc:AlternateContent></w:r>"#;
 const UNTOUCHED: &str = r#"<w:p w14:paraId="1A000004" w14:textId="2B000004" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Delta untouched</w:t></w:r></w:p>"#;
 const SECTION: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
+const TRACKED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#;
+const SPANNING_IF: &str = concat!(
+    r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Nested </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF 1 = 1 </w:instrText></w:r></w:p>"#,
+    r#"<w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+);
+const REVIEWER: &str = "Reviewer";
+const DATE: &str = "2026-01-01T00:00:00Z";
 const HEADER: &str = r#"<w:p w14:paraId="1A000009"><w:r><w:t>Header text</w:t></w:r></w:p>"#;
 
 fn body() -> String {
@@ -202,26 +210,6 @@ fn refuses_a_header_edit() {
             part: "word/header1.xml".to_owned()
         }
     );
-}
-
-#[test]
-fn refuses_a_tracked_insertion() {
-    let session = open(&package(&body()));
-    let alpha = key(&session, "body", "Alpha");
-    session
-        .insert_text(
-            "body",
-            &alpha,
-            0,
-            "Suggested ",
-            Some("Reviewer".to_owned()),
-            Some("2026-01-01T00:00:00Z".to_owned()),
-        )
-        .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "ins"
-    ));
 }
 
 #[test]
@@ -569,4 +557,734 @@ fn typing_after_a_body_level_bookmark_keeps_it() {
 
     assert!(xml.contains(&format!("{marker}<w:p")));
     assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
+}
+
+fn suggesting() -> (Option<String>, Option<String>) {
+    (Some(REVIEWER.to_owned()), Some(DATE.to_owned()))
+}
+
+fn revision_ids(bytes: &[u8]) -> Vec<(&'static str, u32)> {
+    let mut ids = Vec::new();
+    for xml in parts(bytes).into_values() {
+        let xml = String::from_utf8_lossy(&xml).into_owned();
+        for tag in ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "] {
+            for (start, _) in xml.match_indices(tag) {
+                let element = &xml[start..start + xml[start..].find('>').unwrap()];
+                let id = element.split(r#"w:id=""#).nth(1).unwrap();
+                ids.push((tag, id[..id.find('"').unwrap()].parse().unwrap()));
+            }
+        }
+    }
+    ids
+}
+
+fn assert_lossless_save(source: &[u8], saved: &[u8]) {
+    assert_save_losing(source, saved, &[]);
+}
+
+fn assert_save_losing(source: &[u8], saved: &[u8], resolved: &[&str]) {
+    let (before, after) = (parts(source), parts(saved));
+    for (name, bytes) in &before {
+        if name != "word/document.xml" {
+            assert_eq!(after.get(name), Some(bytes), "{name}");
+        }
+    }
+    let census = |parts: &BTreeMap<String, Vec<u8>>| {
+        element_census(&parts.clone().into_iter().collect::<Vec<_>>()).unwrap()
+    };
+    let lost: Vec<_> = losses(&census(&before), &census(&after))
+        .into_iter()
+        .filter(|loss| !resolved.contains(&loss.local.as_str()))
+        .collect();
+    assert_eq!(lost, vec![]);
+    let ids = revision_ids(saved);
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+}
+
+fn tracked_session(source: &[u8]) -> (EditSessionCore, String) {
+    let session = open(source);
+    let zeta = key(&session, "body", "Zeta");
+    (session, zeta)
+}
+
+fn change_range(paragraph: &str, start: u32, end: u32) -> String {
+    serde_json::json!({
+        "story": "body",
+        "startPara": paragraph,
+        "startOffset": start,
+        "endPara": paragraph,
+        "endOffset": end,
+    })
+    .to_string()
+}
+
+#[test]
+fn writes_a_suggested_insertion() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &epsilon, 8, "typed ", author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t xml:space="preserve">typed </w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert!(xml.contains(TRACKED));
+    assert!(xml.contains(UNTOUCHED));
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn writes_a_suggested_deletion() {
+    let source = package(&body());
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &epsilon, 0, &epsilon, 8, author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:del w:id="1" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText xml:space="preserve">Epsilon </w:delText></w:r></w:del>"#
+    )), "{xml}");
+    assert!(xml.contains("<w:t>plain</w:t>"), "{xml}");
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn writes_a_suggested_replacement() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    let (author, date) = suggesting();
+    session
+        .replace_range("body", &epsilon, 0, &epsilon, 7, "Omega", author, date)
+        .unwrap();
+    let saved = save(&session);
+
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(&format!(
+        r#"<w:del w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText>Epsilon</w:delText></w:r></w:del><w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert!(xml.contains(TRACKED));
+    assert_lossless_save(&source, &saved.bytes);
+}
+
+#[test]
+fn refuses_edits_beside_source_revisions() {
+    let source = package(&format!("{}{TRACKED}", body()));
+    let (session, zeta) = tracked_session(&source);
+    session
+        .insert_text("body", &zeta, 0, "New ", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn accepts_and_rejects_source_revisions() {
+    for (accept, tag, text_tag, marked, expected) in [
+        (true, "ins", "t", "added", "Zeta added tail"),
+        (false, "ins", "t", "added", "Zeta  tail"),
+        (true, "del", "delText", "removed", "Zeta  tail"),
+        (false, "del", "delText", "removed", "Zeta removed tail"),
+    ] {
+        let revision = format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:{tag} w:id="11" w:author="Source"><w:r><w:{text_tag}>{marked}</w:{text_tag}></w:r></w:{tag}><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+        );
+        let source = package(&format!("{}{revision}", body()));
+        let (session, zeta) = tracked_session(&source);
+        let target = change_range(&zeta, 5, 5 + marked.len() as u32);
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let saved = save(&session);
+
+        let xml = document_xml(&saved.bytes);
+        let paragraph = &xml[xml.find(r#"w14:paraId="1A000030""#).unwrap()..];
+        let paragraph = &paragraph[..paragraph.find("</w:p>").unwrap()];
+        let text: String = paragraph
+            .split("<w:t")
+            .skip(1)
+            .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
+            .collect();
+        assert_eq!(text, expected, "{accept} {tag}: {paragraph}");
+        assert!(!paragraph.contains(&format!("<w:{tag} ")), "{paragraph}");
+        assert_save_losing(&source, &saved.bytes, &["ins", "del", "r", "t", "delText"]);
+    }
+}
+
+#[test]
+fn writes_a_fresh_suggestion_after_accepting_a_source_insertion() {
+    let (session, zeta) = tracked_session(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="1" w:author="Source"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#,
+    )));
+    session.accept_change(&change_range(&zeta, 5, 10)).unwrap();
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &zeta, 0, "New ", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 2)]);
+    assert!(document_xml(&saved.bytes).contains("Zeta "));
+}
+
+#[test]
+fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
+    let session = open(&package(&format!("{}{SPANNING_IF}", body())));
+    let nested = key(&session, "body", "Nested");
+    session
+        .insert_text("body", &nested, 3, "Q9Z", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
+    ));
+}
+
+#[test]
+fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
+    let continuation = SPANNING_IF.replace(
+        r#"<w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        concat!(
+            r#"<w:p w14:paraId="1A000042"><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>more</w:t></w:r></w:p><w:p w14:paraId="1A000041">"#,
+        ),
+    );
+    let mut saved = Vec::new();
+    for (field, prefix) in [(SPANNING_IF, "yes"), (continuation.as_str(), "more")] {
+        let source = package(&format!("{}{field}", body()));
+        for deletion in [false, true] {
+            let session = open(&source);
+            let id = key(&session, "body", prefix);
+            let (author, date) = suggesting();
+            if deletion {
+                session
+                    .delete_range("body", &id, 0, &id, prefix.len() as u32, author, date)
+                    .unwrap();
+            } else {
+                session
+                    .insert_text("body", &id, 1, "Q9Z", author, date)
+                    .unwrap();
+            }
+            match session.save_docx(&SessionSaveOptions::default()) {
+                Err(SessionSaveError::Unsupported(_)) => {}
+                Err(other) => panic!("unexpected save failure for {prefix}: {other:?}"),
+                Ok(_) => saved.push((prefix, deletion)),
+            }
+        }
+    }
+    assert!(saved.is_empty(), "unexpectedly saved {saved:?}");
+}
+
+#[test]
+fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
+    for (tag, markup) in [
+        (
+            "ins",
+            r#"<w:bookmarkStart w:id="7" w:name="nested"/><w:bookmarkEnd w:id="7"/>"#,
+        ),
+        (
+            "ins",
+            r#"<w:del w:id="8" w:author="Nested"><w:r><w:delText>Nested</w:delText></w:r></w:del>"#,
+        ),
+        (
+            "ins",
+            r#"<w:commentRangeStart w:id="7"/><w:commentRangeEnd w:id="7"/>"#,
+        ),
+        (
+            "ins",
+            r#"<w:moveFromRangeStart w:id="7" w:name="nested"/><w:moveFromRangeEnd w:id="7"/>"#,
+        ),
+        (
+            "del",
+            r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        ),
+        (
+            "moveFrom",
+            r#"<w:r><w:instrText> PAGE </w:instrText></w:r>"#,
+        ),
+        ("moveTo", r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#),
+        (
+            "ins",
+            r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#,
+        ),
+        ("ins", "<w15:collapsed/>"),
+        (
+            "del",
+            r#"<w:r><w:delInstrText xml:space="preserve"> PAGE </w:delInstrText></w:r>"#,
+        ),
+    ] {
+        let text_tag = if matches!(tag, "del" | "moveFrom") {
+            "delText"
+        } else {
+            "t"
+        };
+        let session = open(&package(&format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r><w:{tag} w:id="11" w:author="Source"><w:r><w:{text_tag}>Tracked</w:{text_tag}></w:r>{markup}</w:{tag}></w:p>"#
+        )));
+        let id = key(&session, "body", "Plain");
+        session
+            .insert_text("body", &id, 1, "New", None, None)
+            .unwrap();
+        let result = session.save_docx(&SessionSaveOptions::default());
+        assert!(
+            matches!(result, Err(SessionSaveError::Unsupported(_))),
+            "{tag} {markup}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
+    let end = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let table = |paragraph: &str| {
+        format!(
+            "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"
+        )
+    };
+    let control = |paragraph: &str| {
+        format!(
+            "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent>{paragraph}</w:sdtContent></w:sdt>"
+        )
+    };
+    let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    for (space, expected_whole_part) in [("", true), (r#" xml:space="preserve""#, false)] {
+        let begin = format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText{space}> QUOTE </w:instrText></w:r></w:p>"#
+        );
+        for (before, after) in [
+            (table(&begin), control(end)),
+            (control(&begin), table(end)),
+            (begin.clone(), String::new()),
+        ] {
+            for split in [false, true] {
+                let session = open(&package(&format!("{before}{plain}{after}")));
+                let id = key(&session, "body", "Plain");
+                if split {
+                    session.split_paragraph("body", &id, 2, None, None).unwrap();
+                } else {
+                    session
+                        .insert_text("body", &id, 2, "New", None, None)
+                        .unwrap();
+                }
+                let refused = refusal(&session);
+                if expected_whole_part {
+                    assert_eq!(
+                        refused,
+                        Unsupported::WholePart {
+                            part: "word/document.xml".to_owned()
+                        }
+                    );
+                } else {
+                    assert!(
+                        matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
+                        "{refused:?} for {before}{plain}{after}, split: {split}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn read1_n2_refuses_removing_a_paragraph_with_an_unmatched_field_end() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>Close</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )));
+    let close = key(&session, "body", "Close");
+    let last = key(&session, "body", "Last");
+    session
+        .delete_range("body", &close, 0, &last, 0, None, None)
+        .unwrap();
+    assert!(
+        matches!(refusal(&session), Unsupported::Paragraph { ref kind, .. } if kind == "spanningField")
+    );
+}
+
+#[test]
+fn read1_u2_aliased_prefix_document_is_refused_whole_part() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
+        r#"<word:ins xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:id="11" w:author="Source">"#,
+        r#"<w:r><w:t>Tracked</w:t></w:r><w:bookmarkStart w:id="7" w:name="nested"/><w:bookmarkEnd w:id="7"/>"#,
+        r#"</word:ins></w:p>"#,
+    )));
+    let id = key(&session, "body", "PlainTracked");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    assert_eq!(
+        refusal(&session),
+        Unsupported::WholePart {
+            part: "word/document.xml".to_owned()
+        }
+    );
+}
+
+#[test]
+fn refuses_typing_beside_a_formatted_source_insertion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
+        r#"<w:ins w:id="11" w:author="Source"><w:r w:rsidR="0000ABCD"><w:rPr><w:b/></w:rPr><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+    )));
+    let id = key(&session, "body", "Plain");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn refuses_merging_a_plain_paragraph_with_a_source_insertion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:ins w:id="11" w:author="Source"><w:r><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+    )));
+    let first = key(&session, "body", "First");
+    session
+        .merge_paragraphs("body", &first, None, None)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn refuses_edits_to_source_paragraph_mark_revisions() {
+    for (tag, expected) in [("ins", "pPrIns"), ("del", "pPrDel")] {
+        let session = open(&package(&format!(
+            r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:{tag} w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+        )));
+        let id = key(&session, "body", "Plain");
+        session
+            .insert_text("body", &id, 1, "New", None, None)
+            .unwrap();
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == expected
+        ));
+    }
+}
+
+#[test]
+fn refuses_suggested_merge_over_a_source_paragraph_mark_deletion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:del w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    )));
+    let first = key(&session, "body", "First");
+    let (author, date) = suggesting();
+    session
+        .merge_paragraphs("body", &first, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "pPrDel"
+    ));
+}
+
+#[test]
+fn removes_a_whole_paragraph_with_a_nonrewritable_source_insertion() {
+    let session = open(&package(concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
+        r#"<w:p w14:paraId="1A000032"><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )));
+    let tracked = key(&session, "body", "Tracked");
+    let last = key(&session, "body", "Last");
+    session
+        .delete_range("body", &tracked, 0, &last, 0, None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(
+        !xml.contains("Tracked") && !xml.contains("<w:ins "),
+        "{xml}"
+    );
+    assert!(xml.contains("First") && xml.contains("Last"), "{xml}");
+}
+
+#[test]
+fn typing_in_the_body_ignores_an_unclosed_text_box_field() {
+    let text_box = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Anchor</w:t></w:r><w:r>"#,
+        r#"<w:pict><v:shape style="width:72pt;height:36pt"><v:textbox><w:txbxContent>"#,
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p>"#,
+        r#"</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#,
+    );
+    let session = open(&package(&format!(
+        r#"{text_box}<w:p w14:paraId="1A000031"><w:r><w:t>Plain</w:t></w:r></w:p>"#
+    )));
+    let id = key(&session, "body", "Plain");
+    session
+        .insert_text("body", &id, 1, "New", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("PNewlain") && xml.contains(text_box), "{xml}");
+}
+
+#[test]
+fn suggested_insertion_saves_with_an_empty_header_part() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    source.get_mut("word/header1.xml").unwrap().clear();
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
+    assert!(parts(&saved.bytes)["word/header1.xml"].is_empty());
+}
+
+#[test]
+fn suggested_insertion_reserves_decoded_section_revision_ids() {
+    let paragraph = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let change = |id| {
+        format!(r#"<w:sectPrChange w:id="{id}" w:author="Source"><w:sectPr/></w:sectPrChange>"#)
+    };
+    for (changes, expected) in [
+        (change("&#49;"), 2),
+        (format!("{}{}", change("&#49;"), change(" 2 ")), 3),
+        (change("&#x20;+&#x31;&#9;"), 2),
+    ] {
+        let mut source = parts(&package(paragraph));
+        let xml = source.get_mut("word/document.xml").unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replacen("</w:sectPr>", &format!("{changes}</w:sectPr>"), 1)
+            .into_bytes();
+        let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+        let session = open(&source);
+        let id = key(&session, "body", "Plain");
+        let (author, date) = suggesting();
+        session
+            .insert_text("body", &id, 1, "New", author, date)
+            .unwrap();
+        assert_eq!(revision_ids(&save(&session).bytes), [("<w:ins ", expected)]);
+    }
+}
+
+#[test]
+fn suggested_insertion_reserves_utf16_header_ids_and_ignores_binary_parts() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    let header = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><w:hdr {NS}><w:p><w:ins w:id="1" w:author="Source"><w:r><w:t>Header</w:t></w:r></w:ins></w:p></w:hdr>"#
+    );
+    let header = [0xff, 0xfe]
+        .into_iter()
+        .chain(header.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect::<Vec<_>>();
+    let binary = b"\xff\xfew:id=\"99\"";
+    source.insert("word/header2.xml".to_owned(), header.clone());
+    source.insert("word/media/opaque.bin".to_owned(), binary.to_vec());
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 2)]);
+    let saved = parts(&saved.bytes);
+    assert_eq!(saved["word/header2.xml"], header);
+    assert_eq!(saved["word/media/opaque.bin"].as_slice(), binary);
+}
+
+#[test]
+fn native_save_skips_ids_only_the_byte_scan_sees_unlike_the_typescript_save() {
+    let mut source = parts(&package(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#,
+    ));
+    source.insert(
+        "word/styles.xml".to_owned(),
+        format!(r#"<w:styles {NS}><!-- w:id="40" --></w:styles>"#).into_bytes(),
+    );
+    let source = ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 1, "New", author, date)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 41)]);
+}
+
+#[test]
+fn repro_m3_preserves_source_insertion_date_utc_when_typing_beside_it() {
+    let source = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
+    let (session, zeta) = tracked_session(&package(source));
+    session
+        .insert_text("body", &zeta, 0, "New ", None, None)
+        .unwrap();
+
+    match session.save_docx(&SessionSaveOptions::default()) {
+        Ok(saved) => {
+            let xml = document_xml(&saved.bytes);
+            assert!(xml.contains("New Zeta "), "{xml}");
+            let insertion = xml.split_once("<w:ins ").unwrap().1;
+            let (attributes, _) = insertion.split_once('>').unwrap();
+            assert!(
+                attributes.contains(r#"w16du:dateUtc="2026-01-01T00:00:00Z""#),
+                "{xml}"
+            );
+        }
+        Err(SessionSaveError::Unsupported(_)) => {}
+        Err(other) => panic!("unexpected save failure: {other:?}"),
+    }
+}
+
+#[test]
+fn repro_m7_reserves_bookmark_id_in_untouched_tracked_paragraph() {
+    let marked = r#"<w:p w14:paraId="1A000031"><w:bookmarkStart w:id="1"/><w:r><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r><w:ins w:id="0" w:author="S"><w:r><w:t>C</w:t></w:r></w:ins><w:bookmarkEnd w:id="1"/></w:p>"#;
+    let plain = r#"<w:p w14:paraId="1A000032"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let session = open(&package(&format!("{marked}{plain}")));
+    let id = key(&session, "body", "Plain");
+    let (author, date) = suggesting();
+    session
+        .insert_text("body", &id, 0, "New ", author, date)
+        .unwrap();
+    let saved = save(&session);
+    let xml = document_xml(&saved.bytes);
+
+    assert!(xml.contains(marked), "{xml}");
+    let ids = revision_ids(&saved.bytes);
+    let [("<w:ins ", 0), ("<w:ins ", new)] = ids[..] else {
+        panic!("expected the source and suggested insertions: {ids:?}")
+    };
+    assert!(new > 1, "{xml}");
+}
+
+#[test]
+fn repro_m12_native_save_assigns_split_and_merge_paragraph_mark_ids() {
+    let source = package(&format!(
+        concat!(
+            r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="1A000032"><w:r><w:t>Second</w:t></w:r></w:p>{}"#,
+        ),
+        TRACKED
+    ));
+    for (split, tag) in [(true, "w:ins"), (false, "w:del")] {
+        let session = open(&source);
+        let first = key(&session, "body", "First");
+        let (author, date) = suggesting();
+        if split {
+            session
+                .split_paragraph("body", &first, 2, author, date)
+                .unwrap();
+        } else {
+            session
+                .merge_paragraphs("body", &first, author, date)
+                .unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        let limits = docx_parse::ParseLimits::default();
+        let saved = docx_parse::xml::parse_xml(
+            xml.as_bytes(),
+            "word/document.xml",
+            &mut docx_parse::xml::ParseBudget::new(&limits),
+        )
+        .unwrap();
+        let paragraph_mark = saved
+            .root()
+            .and_then(|root| root.child_by_full_name("w:body"))
+            .and_then(|body| body.child_by_full_name("w:p"))
+            .and_then(|paragraph| paragraph.child_by_full_name("w:pPr"))
+            .and_then(|properties| properties.child_by_full_name("w:rPr"))
+            .and_then(|run| run.child_by_full_name(tag))
+            .unwrap_or_else(|| panic!("missing {tag} paragraph mark: {xml}"));
+        assert_eq!(paragraph_mark.attribute(Some("w"), "id"), Some("13"));
+        assert_eq!(
+            paragraph_mark.attribute(Some("w"), "author"),
+            Some(REVIEWER)
+        );
+    }
+}
+
+#[test]
+fn repro_m12_native_save_refuses_deleting_another_authors_insertion() {
+    let (session, zeta) = tracked_session(&package(TRACKED));
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &zeta, 5, &zeta, 10, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "ins"
+    ));
+}
+
+#[test]
+fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t>A</w:t></w:r>"#,
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+        r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+        r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+    ));
+    let mut image_parts = parts(&source);
+    for (path, closing, entry) in [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Default Extension="png" ContentType="image/png"/>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            "</Relationships>",
+            r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#,
+        ),
+    ] {
+        let xml = String::from_utf8(image_parts.remove(path).unwrap()).unwrap();
+        image_parts.insert(
+            path.to_owned(),
+            xml.replace(closing, &format!("{entry}{closing}"))
+                .into_bytes(),
+        );
+    }
+    image_parts.insert(
+        "word/media/image.png".to_owned(),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
+    );
+    let source = ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "A");
+    let spans: Value = serde_json::from_str(&session.paragraph_spans("body").unwrap()).unwrap();
+    assert_eq!(spans[0]["length"], 2);
+    let (author, date) = suggesting();
+    session
+        .delete_range("body", &id, 1, &id, 2, author, date)
+        .unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
+    ));
 }
