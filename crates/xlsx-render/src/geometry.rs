@@ -367,7 +367,7 @@ fn autofit_floor(sheet: &Sheet, default_pt: f64, fit: RowFit) -> f64 {
         && sheet
             .format
             .default_row_height_pt
-            .is_some_and(|pt| !(pt > 0.0 && pt <= MAX_ROW_HEIGHT_PT.floor()))
+            .is_some_and(|pt| !(pt > 0.0 && pt <= MAX_ROW_HEIGHT_PT))
     {
         f64::NEG_INFINITY
     } else {
@@ -1637,7 +1637,7 @@ mod tests {
             },
         );
         let expected = row_pt_to_px(autofit_row_height_pt(11.0));
-        for default_pt in [f64::NAN, f64::INFINITY, 1e39, 409.25] {
+        for default_pt in [f64::NAN, f64::INFINITY, 1e39, 410.0] {
             sheet.format.default_row_height_pt = Some(default_pt);
             let grid = GridGeometry::new(&sheet, &styles);
             let height = grid.row_y(1) - grid.row_y(0);
