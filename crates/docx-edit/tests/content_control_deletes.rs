@@ -217,15 +217,16 @@ fn a_tracked_deletion_does_not_mark_a_locked_control_deleted() {
 }
 
 #[test]
-fn an_edit_batch_deletes_a_paragraph_holding_an_unlocked_text_control() {
+fn an_edit_batch_refuses_to_delete_a_paragraph_holding_an_unlocked_text_control() {
     for lock in ["", "unlocked"] {
         let doc = open(lock);
-        let applied = doc
+        let refusal = doc
             .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
-            .unwrap();
-        assert!(applied.is_ok(), "{applied:?}");
-        assert_eq!(accepted(&doc), ["Next."]);
-        assert_eq!(controls(&doc), 0);
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported, "{lock}");
+        assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."], "{lock}");
+        assert_eq!(controls(&doc), 1, "{lock}");
     }
 }
 
@@ -263,7 +264,7 @@ fn an_edit_batch_refuses_to_delete_a_control_locked_against_deletion() {
         .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
         .unwrap()
         .unwrap_err();
-    assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
     assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
 }
 
@@ -402,7 +403,7 @@ fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
         .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
         .unwrap()
         .unwrap_err();
-    assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
     assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
     doc.delete_range(
         &EditCtx::local("", ""),
