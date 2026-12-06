@@ -358,7 +358,7 @@ fn after_struck_text(
 /// Whether a content control's `w:lock` forbids deleting it: `sdtLocked` or `sdtContentLocked`
 /// (ECMA-376 Part 1, 17.5.2.23), on the control or on one nested in its content. A deletion that
 /// covers such a control leaves it in place.
-pub(crate) fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
+fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
     lock_state(crate::map_string(control, txn, "lock").as_deref()).1
         || matches!(control.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
 }
