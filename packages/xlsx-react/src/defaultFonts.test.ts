@@ -69,7 +69,7 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
       : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : undefined);
   const bundled = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Carlito' || family === 'Noto Sans Thai' ? face(family, bold, italic) : undefined);
-  const lastResort = mock((_family: string, bold: boolean, italic: boolean, _office?: string) => face('Montserrat', bold, italic));
+  const lastResort = mock(fonts.resolveLastResortFace);
   const scriptFace = mock(fonts.resolveScriptFallbackFace);
   const scriptLoads = mock(bytes);
   const create = mock((_options?: unknown, runtime?: { decoder?: FontDecoder }) => {
@@ -85,7 +85,9 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
     const resolve = (resolveFace: typeof metric) => (family: string, bold: boolean, italic: boolean) =>
       load(resolveFace(family, bold, italic), bytes);
     return {
-      resolve: resolve(metric), resolveFamily: resolve(bundled), resolveLastResort: resolve(lastResort),
+      resolve: resolve(metric), resolveFamily: resolve(bundled),
+      resolveLastResort: (...args: Parameters<typeof fonts.resolveLastResortFace>) =>
+        load(fonts.resolveLastResortFace(...args), bytes),
       resolveScriptFallback: (...args: Parameters<typeof fonts.resolveScriptFallbackFace>) =>
         load(fonts.resolveScriptFallbackFace(...args), scriptLoads),
     };
@@ -118,13 +120,13 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
 function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Array([0, 1, 0, 0]).buffer })); }
 
 /** `family` measures as installed on this machine; the document keeps its font set. */
-function installLocally(family: string) {
+function installLocally(family: string, covers: (text: string) => boolean = () => true) {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
     fonts: (globalThis.document as Document).fonts,
     createElement: () => ({ getContext: () => {
       let font = '';
       return { set font(value: string) { font = value; }, get font() { return font; },
-        measureText: () => ({ width: font.includes(family) ? 2 : 1 }) };
+        measureText: (text: string) => ({ width: font.includes(family) && covers(text) ? 2 : 1 }) };
     } }),
   } });
 }
@@ -971,10 +973,47 @@ test('remote fonts off, bundled faces and locally installed families never reach
   expect(remoteImported).not.toHaveBeenCalled();
   expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Tahoma', 'Calibri']);
   // a fresh font set: the last resort face above stands in for a Tahoma the machine lacked.
-  browser();
+  const installed = browser();
   installLocally('Tahoma');
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', italic: true }));
   expect(remoteLoads).not.toHaveBeenCalled();
+  expect(installed.added).toEqual([]);
+});
+
+test('remote fonts off preserves a locally installed CJK-only family', async () => {
+  const family = 'Local Japanese';
+  const { added } = browser();
+  installLocally(family, (text) => /\p{Script=Han}/u.test(text));
+  provider();
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family }));
+  expect(added).toEqual([]);
+});
+
+test('remote fonts off registers the Word last resort face for an unknown sans family', async () => {
+  const family = 'Unknown Sans';
+  const expected = fonts.resolveLastResortFace(family, false, false, 'word');
+  const { added } = browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  const { lastResort } = provider(load);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family }));
+  expect(lastResort).toHaveBeenCalledWith(family, false, false, 'word');
+  expect(load).toHaveBeenCalledWith(expected);
+  expect(added.map((face) => face.family)).toEqual([family]);
+});
+
+test('remote fonts off skips a substitute when a real bold face appears', async () => {
+  const family = 'Verdana';
+  const { added } = browser();
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family }));
+  expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([[family, '400']]);
+  const [substitute] = added;
+  const realBold = await new FontFace(family, new ArrayBuffer(4), { weight: '700' }).load();
+  document.fonts.add(realBold);
+  await painter.load(display({ family, bold: true }));
+  expect(lastResort).toHaveBeenCalledTimes(1);
+  expect(added).toEqual([substitute, realBold]);
 });
 
 test('remote fonts off, a last resort face does not count as the family installed for its other styles', async () => {
@@ -990,7 +1029,7 @@ test('remote fonts off, a last resort face does not count as the family installe
   const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
   await painter.load(display({ family: 'Verdana' }));
   await painter.load(display({ family: 'Verdana', bold: true }));
-  expect(lastResort).toHaveBeenCalledWith('Verdana', true, false, 'powerpoint');
+  expect(lastResort).toHaveBeenCalledWith('Verdana', true, false, 'word');
   expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
 });
 
@@ -1010,7 +1049,7 @@ test('remote fonts off, a family with no bundled face draws in the last resort f
   const { lastResort, remoteImported } = provider();
   const repaint = mock(() => {});
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Verdana' }));
-  expect(lastResort).toHaveBeenCalledWith('Verdana', false, false, 'powerpoint');
+  expect(lastResort).toHaveBeenCalledWith('Verdana', false, false, 'word');
   expect(added.map((face) => [(face as unknown as { family: string }).family,
     (face as unknown as { descriptors: FontFaceDescriptors }).descriptors.weight])).toEqual([['Verdana', '400']]);
   installLocally('Georgia');

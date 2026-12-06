@@ -29,25 +29,35 @@ let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered: never a host's or the machine's own font. */
 const substituteFaces = new WeakSet<FontFace>();
 const substituteFamilies = new Set<string>();
+const LATIN_FONT_SAMPLE = 'mmmmmmmmmmwwwwwlliI0O&@';
+const LOCAL_FONT_SAMPLES = [LATIN_FONT_SAMPLE, '日本語', 'العربية', 'עברית', 'Кириллица', 'ภาษาไทย'];
 
-function installedLocally(family: string): boolean {
+function installedLocally(family: string, samples: readonly string[] = [LATIN_FONT_SAMPLE]): boolean {
   let context: CanvasRenderingContext2D | null = null;
   try { context = document.createElement('canvas').getContext('2d'); } catch {}
   if (!context) return false;
-  const sample = 'mmmmmmmmmmwwwwwlliI0O&@';
+  const canvasContext = context;
   return (['monospace', 'serif', 'sans-serif'] as const).some((generic) => {
-    context.font = `72px ${generic}`;
-    const fallback = context.measureText(sample).width;
-    context.font = `72px ${JSON.stringify(family)}, ${generic}`;
-    return context.measureText(sample).width !== fallback;
+    canvasContext.font = `72px ${generic}`;
+    const fallback = samples.map((sample) => canvasContext.measureText(sample).width);
+    canvasContext.font = `72px ${JSON.stringify(family)}, ${generic}`;
+    return samples.some((sample, index) => canvasContext.measureText(sample).width !== fallback[index]);
   });
 }
 
-function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+function registeredFamilyFaces(fontSet: FontFaceSet, family: string): FontFace[] {
   const wanted = family.toLowerCase();
-  const registered = typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
+  return typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
     : [];
+}
+
+function hasNonSubstituteFace(fontSet: FontFaceSet, family: string): boolean {
+  return registeredFamilyFaces(fontSet, family.trim()).some((face) => !substituteFaces.has(face));
+}
+
+function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+  const registered = registeredFamilyFaces(fontSet, family);
   const own = registered.filter((face) => !substituteFaces.has(face));
   if (own.length > 0) return own.some((face) => !isRemote(face));
   // a family the editor substituted was not installed when it was substituted.
@@ -178,7 +188,7 @@ function registerFace(
       if (!bytes || (byteLength !== undefined && bytes.byteLength !== byteLength)) return false;
       if (!current()) return false;
       const loaded = await new FontFace(family, bytes, descriptors).load();
-      if (!current()) return false;
+      if (!current() || (substitute && hasNonSubstituteFace(fontSet, family))) return false;
       fontSet.add(loaded);
       if (substitute) {
         substituteFaces.add(loaded);
@@ -280,8 +290,9 @@ export function createDefaultFontPainter(
         : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
       // the editor's own substitute makes a family measure as installed, so it does not count.
       const substitute = !bundled && !script && options.remoteFonts === 'off'
-        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocally(fontFamily.trim()));
-      const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'powerpoint') : undefined);
+        && !hasNonSubstituteFace(document.fonts, fontFamily)
+        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocally(fontFamily.trim(), LOCAL_FONT_SAMPLES));
+      const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'word') : undefined);
       if (!face) {
         const provider = options.remoteFonts ?? 'bunny';
         if (script || provider === 'off' || maxBytes !== Infinity) return false;
@@ -309,8 +320,8 @@ export function createDefaultFontPainter(
       if (!registration) {
         if (scriptFile && scriptFileCoolingDown(scriptFile)) return false;
         const load = script ? source.resolveScriptFallback(script, bold, italic, fontFamily)
-          : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic)
-            ?? source.resolveLastResort(fontFamily, bold, italic, 'powerpoint');
+          : substitute ? source.resolveLastResort(fontFamily, bold, italic, 'word')
+            : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic);
         if (!load) return false;
         owners = new Set([owner]);
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
