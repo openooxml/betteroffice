@@ -297,7 +297,8 @@ pub(crate) fn checked_output_archive(
             locations: Vec::new(),
         }]);
     }
-    let archive = ooxml_opc::RetainedPackage::from_bytes(bytes.into()).map_err(unreadable_output)?;
+    let archive =
+        ooxml_opc::RetainedPackage::from_bytes(bytes.into()).map_err(unreadable_output)?;
     let expanded = archive
         .parts()
         .try_fold(0u64, |total, (_, size)| total.checked_add(size));

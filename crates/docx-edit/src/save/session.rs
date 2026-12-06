@@ -307,7 +307,8 @@ impl EditingDoc {
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
         let stamping = options.update_modified_date || options.modified_by.is_some();
-        let Some(mut prepared) = self.prepare_save(options, &index, self.unchanged_since_seeded())?
+        let Some(mut prepared) =
+            self.prepare_save(options, &index, self.unchanged_since_seeded())?
         else {
             if stamping {
                 return save_stamp(&source, options);
@@ -318,7 +319,8 @@ impl EditingDoc {
             });
         };
         let (bytes, report) = {
-            let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            let original_parts =
+                ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             if !prepared.session_revision_placeholders.is_empty() {
                 assign_projected_revision_ids(
                     &mut prepared.request,
@@ -432,8 +434,8 @@ impl EditingDoc {
             let part = source.body_part_path().ok_or_else(|| {
                 SessionSaveError::Write("the source package has no main document part".to_owned())
             })?;
-            let package = RetainedPackage::from_bytes(source.bytes())
-                .map_err(SessionSaveError::Write)?;
+            let package =
+                RetainedPackage::from_bytes(source.bytes()).map_err(SessionSaveError::Write)?;
             let body = validate_source_options(&package, source, part, options)?;
             if let Some(sources) = &options.source_paragraphs {
                 self.refuse_comment_edits(true)?;
@@ -441,14 +443,7 @@ impl EditingDoc {
                     return Ok(None);
                 }
                 return self
-                    .source_paragraphs_request(
-                        options,
-                        sources,
-                        body,
-                        source,
-                        part,
-                        determinism,
-                    )
+                    .source_paragraphs_request(options, sources, body, source, part, determinism)
                     .map(Some);
             }
         }

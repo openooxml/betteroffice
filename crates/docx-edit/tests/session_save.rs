@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
-use docx_edit::save::session::{RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::save::session::{
+    RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
+};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use ooxml_fidelity::{element_census, losses};
@@ -1251,10 +1253,8 @@ fn selective_save_refuses_selected_paragraph_properties() {
 
 #[test]
 fn selective_save_refuses_a_bold_tab() {
-    let source = package(&SELECTIVE_BODY.replace(
-        "<w:t>Beta</w:t>",
-        "<w:t>A</w:t><w:tab/><w:t>B</w:t>",
-    ));
+    let source =
+        package(&SELECTIVE_BODY.replace("<w:t>Beta</w:t>", "<w:t>A</w:t><w:tab/><w:t>B</w:t>"));
     let session = open(&source);
     let paragraph = key(&session, "body", "A\tB");
     session

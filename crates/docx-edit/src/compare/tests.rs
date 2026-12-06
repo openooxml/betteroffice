@@ -1556,7 +1556,9 @@ fn compare_refuses_to_drop_aliased_paragraph_properties() {
     assert!(
         diagnostics.iter().any(|diagnostic| {
             diagnostic.code == CompareDiagnosticCode::SerializationFailed
-                && diagnostic.message.contains("a whole write of word/document.xml")
+                && diagnostic
+                    .message
+                    .contains("a whole write of word/document.xml")
         }),
         "{diagnostics:?}"
     );
@@ -1595,9 +1597,7 @@ fn compare_preserves_section_properties_in_an_edited_paragraph() {
 
 #[test]
 fn compare_writes_a_changed_paragraph_holding_a_tab() {
-    let body = |text| {
-        format!("<w:p><w:r><w:t>Alpha</w:t><w:tab/><w:t>{text}</w:t></w:r></w:p>")
-    };
+    let body = |text| format!("<w:p><w:r><w:t>Alpha</w:t><w:tab/><w:t>{text}</w:t></w:r></w:p>");
     let original = docx(&body("Beta"));
     let revised = docx(&body("Gamma"));
     let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
@@ -1647,7 +1647,10 @@ fn compare_keeps_preserved_tab_attributes() {
         let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
         let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
         assert_eq!(paragraph.matches("<w:tab").count(), 1, "{paragraph}");
-        assert!(paragraph.contains(r#"<w:tab x:tag="keep"/>"#), "{paragraph}");
+        assert!(
+            paragraph.contains(r#"<w:tab x:tag="keep"/>"#),
+            "{paragraph}"
+        );
     }
 }
 
