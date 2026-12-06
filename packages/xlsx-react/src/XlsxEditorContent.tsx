@@ -2367,16 +2367,17 @@ export function XlsxEditorContent({
     (axis: 'col' | 'row', index: number, size: number, run?: { at: number; count: number }) => {
       if (run && ((axis === 'row' && run.count >= XLSX_MAX_ROWS) || (axis === 'col' && run.count >= XLSX_MAX_COLUMNS))) return;
       const sheet = activeSheetRef.current;
+      const digitPt = frameRef.current?.grid?.columnDigitPt;
       // the drag is measured in pixels; the engine stores characters and points.
       if (run) {
         // one batch keeps a whole-run drag a single undo step.
         applyHeaderOps(Array.from({ length: run.count }, (_, offset) => axis === 'col'
-          ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size) }
+          ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size, digitPt) }
           : { type: 'setRowHeight', sheet, row: run.at + offset, height: rowHeightFromPx(size) }));
         return;
       }
       applyHeaderOps(axis === 'col'
-        ? [{ type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size) }]
+        ? [{ type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size, digitPt) }]
         : [{ type: 'setRowHeight', sheet, row: index, height: rowHeightFromPx(size) }]);
     },
     [applyHeaderOps]

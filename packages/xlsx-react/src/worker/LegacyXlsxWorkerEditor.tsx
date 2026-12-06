@@ -2047,16 +2047,17 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     if (run && ((axis === 'row' && run.count >= XLSX_MAX_ROWS) || (axis === 'col' && run.count >= XLSX_MAX_COLUMNS))) return;
     if (!acceptInput()) return;
     const sheet = activeRef.current;
+    const digitPt = sourceRef.current?.painted?.displayList.grid?.columnDigitPt;
     // the band reports pixels; the engine stores characters and points.
     if (run) {
       // one batch keeps a whole-run drag a single undo step.
       applyStructuralOps(Array.from({ length: run.count }, (_, offset) => axis === 'col'
-        ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size) }
+        ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size, digitPt) }
         : { type: 'setRowHeight', sheet, row: run.at + offset, height: rowHeightFromPx(size) }));
       return;
     }
     applyStructuralOp(axis === 'col'
-      ? { type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size) }
+      ? { type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size, digitPt) }
       : { type: 'setRowHeight', sheet, row: index, height: rowHeightFromPx(size) });
   };
   // keyed on the session for the same reason the peerless editor is: the first

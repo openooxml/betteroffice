@@ -540,6 +540,13 @@ test('a dragged pixel size converts to the characters and points the engine stor
   expect(rowHeightFromPx(-4)).toBe(0);
 });
 
+test('a dragged column width converts in the digit its frame names', () => {
+  // a 5pt digit (Calibri 10): 200px is 150pt, a stored 30.
+  expect(columnWidthFromPx(200, 5)).toBe(30);
+  // excel's 255-digit limit at 5pt is 1275pt, 1700px.
+  expect(clampTrackSize('col', 5000, 5)).toBe(1700);
+});
+
 test('header bands are absent by default', () => {
   const { container } = render(<SheetGrid frame={frame(geometry)} zoom={1}><div data-testid="child" /></SheetGrid>);
   expect(container.querySelector('[data-testid="xlsx-grid"]')).toBeNull();

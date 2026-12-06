@@ -1005,6 +1005,7 @@ where
         col_offsets: cols.offsets(),
         row_sizes: rows.sizes(),
         col_sizes: cols.sizes(),
+        column_digit_pt: Some(geom.column_digit_pt()),
     };
     let hyperlinks = sheet_ref
         .hyperlinks
@@ -3180,6 +3181,32 @@ mod tests {
             |run, _| displayed.push_str(run),
         );
         assert_eq!(displayed, "123456789012");
+    }
+
+    #[test]
+    fn the_grid_names_the_digit_a_stored_column_width_counts() {
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let digit = |name: &str, size_pt: f64| {
+            let mut wb = Workbook::default();
+            wb.styles.fonts = vec![Font {
+                name: Some(name.into()),
+                size_pt: Some(size_pt),
+                ..Font::default()
+            }];
+            wb.sheets.push(Sheet::new("Sheet1"));
+            build_display_list(&wb, SheetId(0), &vp)
+                .unwrap()
+                .grid
+                .column_digit_pt
+        };
+        // calibri's digit is 1038/2048 em, in whole points.
+        assert_eq!(digit("Calibri", 11.0), Some(6.0));
+        assert_eq!(digit("Calibri", 10.0), Some(5.0));
     }
 
     #[test]

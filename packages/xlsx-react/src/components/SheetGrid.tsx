@@ -29,18 +29,18 @@ export const HEADER_REORDER_SLOP_PX = 6;
  * A column width is stored in digits of the normal font, padding included, and
  * a row height in points; the frame is in CSS pixels. The renderer draws a
  * stored width as whole points of a digit rounded at 72 dpi (ECMA-376
- * §18.3.1.13 as Excel for Mac applies it): 6pt for Calibri 11, Arial 10 and the
- * other common normal fonts. A drag in pixels is written back as the width that
- * draws it.
+ * §18.3.1.13 as Excel for Mac applies it), and a frame names that digit as
+ * `grid.columnDigitPt`: 6pt for Calibri 11, the default here. A drag in pixels
+ * is written back as the width that draws it.
  */
-const MAX_DIGIT_WIDTH_PT = 6;
+const DEFAULT_DIGIT_PT = 6;
 /** Excel's limits, converted to the pixels a drag is measured in. */
-export const MAX_COLUMN_WIDTH_PX = (255 * MAX_DIGIT_WIDTH_PT * 4) / 3;
+export const MAX_COLUMN_WIDTH_PX = (255 * DEFAULT_DIGIT_PT * 4) / 3;
 export const MAX_ROW_HEIGHT_PX = (409.5 * 4) / 3;
 
 /** A dragged column width in pixels to the width `setColWidth` stores, in 256ths as Excel keeps it. */
-export function columnWidthFromPx(px: number): number {
-  return Math.max(0, Math.trunc(((px * 3) / 4 / MAX_DIGIT_WIDTH_PT) * 256) / 256);
+export function columnWidthFromPx(px: number, digitPt = DEFAULT_DIGIT_PT): number {
+  return Math.max(0, Math.trunc(((px * 3) / 4 / digitPt) * 256) / 256);
 }
 
 /** A dragged row height in pixels to the points `setRowHeight` stores. */
@@ -149,8 +149,8 @@ export function resizeGestureAt(
 }
 
 /** Clamp a dragged track size, in pixels, to what the engine accepts. */
-export function clampTrackSize(axis: 'col' | 'row', size: number): number {
-  const maximum = axis === 'col' ? MAX_COLUMN_WIDTH_PX : MAX_ROW_HEIGHT_PX;
+export function clampTrackSize(axis: 'col' | 'row', size: number, digitPt = DEFAULT_DIGIT_PT): number {
+  const maximum = axis === 'col' ? (255 * digitPt * 4) / 3 : MAX_ROW_HEIGHT_PX;
   return Math.min(Math.max(size, 0), maximum);
 }
 
@@ -508,6 +508,7 @@ export function SheetGrid({ frame, zoom, leadingInset = 0, headerHandlers, selec
   const rows = headerTracks(grid, 'row');
   const dividerX = grid?.dividerX;
   const dividerY = grid?.dividerY;
+  const columnDigitPt = grid?.columnDigitPt;
   // commit-time guards read what is painted now, not the render that armed the
   // gesture: a release can arrive after a repaint or a sheet switch.
   const paintedRef = useRef<PaintedFrame>({ frame: frame ?? null, sheet: sheet ?? null });
@@ -564,8 +565,9 @@ export function SheetGrid({ frame, zoom, leadingInset = 0, headerHandlers, selec
     // scroll would otherwise write this drag's size onto whatever track now
     // sits at the armed slot.
     if (!sameOrigin(active)) return;
-    headerHandlers?.onHeaderResize?.(active.axis, active.index, clampTrackSize(active.axis, active.size), active.run);
-  }, [headerHandlers, sameOrigin]);
+    headerHandlers?.onHeaderResize?.(
+      active.axis, active.index, clampTrackSize(active.axis, active.size, columnDigitPt), active.run);
+  }, [headerHandlers, sameOrigin, columnDigitPt]);
 
   const endReorder = useCallback((commit: boolean) => {
     const active = reorder.current;

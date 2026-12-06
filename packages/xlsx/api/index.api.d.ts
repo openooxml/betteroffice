@@ -597,6 +597,13 @@ export interface GridMeta {
      */
     rowSizes?: number[];
     colSizes?: number[];
+    /**
+     * The normal font's digit in points, the unit a stored column width counts
+     * (ECMA-376 §18.3.1.13): a stored width `w` draws `w * columnDigitPt` points,
+     * truncated to whole points.
+     * Absent on lists that predate the field.
+     */
+    columnDigitPt?: number;
 }
 export interface HyperlinkRegion {
     top: number;

@@ -1265,6 +1265,11 @@ impl GridGeometry {
         self.columns.offset(col)
     }
 
+    /// the digit in points a stored column width counts on this grid.
+    pub fn column_digit_pt(&self) -> f32 {
+        (self.column_scale.digit * 72.0 / self.column_scale.dpi) as f32
+    }
+
     pub fn row_y(&self, row: RowId) -> f32 {
         self.rows.offset(row)
     }
