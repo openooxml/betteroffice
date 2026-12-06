@@ -247,6 +247,20 @@ test('a published font root without its CJK package refuses to start', async () 
     .rejects.toThrow('QUALITY_FONTS_ROOT needs QUALITY_FONTS_CJK_ROOT');
 });
 
+test('a split release whose Latin pack has no exports map refuses to start, naming the pack', async () => {
+  const root = resolve('/tmp/quality-packages');
+  const latin = resolve(root, 'fonts-latin');
+  await expect(serverConfiguration({
+    QUALITY_FORMAT: 'docx',
+    QUALITY_FONTS_ROOT: resolve(root, 'fonts'),
+    QUALITY_FONTS_CJK_ROOT: resolve(root, 'fonts-cjk'),
+    QUALITY_FONTS_LATIN_ROOT: latin,
+  }, {
+    [resolve(root, 'fonts/package.json')]: JSON.stringify({ exports: { './cdn': './dist/cdn.js' } }),
+    [resolve(latin, 'package.json')]: JSON.stringify({ main: './dist/index.js' }),
+  })).rejects.toThrow(`@betteroffice/fonts-latin at ${latin} has no exports map to alias`);
+});
+
 test('a docx commit capture takes the checkout font sources and the workspace font assets', async () => {
   const assets = resolve('/tmp/quality-font-assets');
   const config = await serverConfiguration({ QUALITY_FORMAT: 'docx', QUALITY_FONT_ASSETS: assets, QUALITY_FONTS_CJK_ROOT: resolve('/tmp/ignored') });
