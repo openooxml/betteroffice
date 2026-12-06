@@ -600,7 +600,7 @@ impl EditingDoc {
                 "the live document has changes outside the selected paragraph runs".to_owned(),
             ));
         }
-        let (output, _) = self.project_document_for_native_save(&projection_input(
+        let output = self.project_document(&projection_input(
             options,
             Some(BTreeSet::from([BODY_STORY.to_owned()])),
         ))?;
