@@ -61,9 +61,9 @@ keep those families local. A family installed on the viewer's machine is used di
 fetched.
 
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
-The spreadsheet editor measures and paints text in the browser and uses fetched faces today. The
-document and presentation editors don't fetch remote faces yet: families without a bundled face
-lay out and paint with the generic family until those editors measure with the fetched faces.
+The spreadsheet editor measures and paints text in the browser with fetched faces. The document
+and presentation editors don't fetch remote faces: families without a bundled face lay out and
+paint with the generic family.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
@@ -76,10 +76,12 @@ menu lists.
 
 ## Font network access
 
-In every editor, call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` before the
-first editor mounts and before any font preparation such as `preparePresentationFontDecoder`. It is
-one setting for the whole page, workers included, and stops only the CDN fallback for packs, and pack
-files, you have not installed; it does not stop a remote font provider.
+In the browser, packs you haven't installed load from jsDelivr. In every editor, call
+`configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` before the first editor mounts and
+before any font preparation such as `preparePresentationFontDecoder` to turn that off: fonts from
+those packs then fall back, exports included. It is one setting for the whole page, workers
+included, and stops only the CDN fallback for packs, and pack files, you have not installed; it does
+not stop a remote font provider.
 
 | Editor | To keep font requests on your origin |
 | --- | --- |
