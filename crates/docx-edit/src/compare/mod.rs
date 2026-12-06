@@ -527,6 +527,7 @@ fn read_body(
     package: &Package,
     doc: &EditingDoc,
     styles: &RunStyles,
+    native_save: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<Body, Stop> {
     let unavailable = |diagnostics: &mut Diagnostics, message: &str| {
@@ -623,7 +624,7 @@ fn read_body(
                 session,
                 block,
                 path,
-                source: xml::read_paragraph(element, &mut ns),
+                source: xml::read_paragraph(element, &mut ns, native_save),
                 formats,
                 complex_script,
                 text: paragraph.text.clone(),
@@ -973,6 +974,7 @@ fn inspect_comparison(
     (doc, original_bytes): (&EditingDoc, &[u8]),
     (revised_doc, revised_bytes): (&EditingDoc, &[u8]),
     options: &ResolvedOptions,
+    native_save: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<ComparisonInspection, Stop> {
     let limits = &options.limits;
@@ -1003,8 +1005,8 @@ fn inspect_comparison(
     };
     seed(doc, &original, original_bytes, diagnostics)?;
     seed(revised_doc, &revised, revised_bytes, diagnostics)?;
-    let original_body = read_body(&original, doc, &styles, diagnostics)?;
-    let revised_body = read_body(&revised, revised_doc, &styles, diagnostics)?;
+    let original_body = read_body(&original, doc, &styles, native_save, diagnostics)?;
+    let revised_body = read_body(&revised, revised_doc, &styles, native_save, diagnostics)?;
     let pairs = inspect_bodies(
         &Inputs {
             original: &original,
@@ -1372,7 +1374,7 @@ fn compare_into_with_save_seed(
     original_bytes: &[u8],
     revised_bytes: &[u8],
     options: &ResolvedOptions,
-    capture_save_seed: bool,
+    native_save: bool,
 ) -> EditResult<CompareOutcome> {
     let limits = &options.limits;
     let mut diagnostics = Diagnostics::new(limits.max_diagnostics, options.unsupported);
@@ -1381,6 +1383,7 @@ fn compare_into_with_save_seed(
         (doc, original_bytes),
         (&revised_doc, revised_bytes),
         options,
+        native_save,
         &mut diagnostics,
     );
     let inspection = match inspection {
@@ -1424,7 +1427,7 @@ fn compare_into_with_save_seed(
         }
         return Ok(CompareOutcome::Unchanged(diagnostics));
     }
-    if capture_save_seed {
+    if native_save {
         doc.retain_source_docx(original_bytes);
         doc.capture_comparison_save_seed();
     }

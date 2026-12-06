@@ -1619,7 +1619,20 @@ fn compare_writes_a_changed_paragraph_holding_a_tab() {
 }
 
 #[test]
-fn compare_keeps_preserved_tab_attributes() {
+fn compare_fits_staging_limit_with_many_unchanged_tabs() {
+    let unchanged = "<w:t>A</w:t><w:tab/>".repeat(4096);
+    let input = |text| docx(&format!("<w:p><w:r>{unchanged}<w:t>{text}</w:t></w:r></w:p>"));
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    options.limits.max_staged_bytes = 65_536;
+    let result = compare_docx(&input("Beta"), &input("Gamma"), &options).unwrap();
+    let CompareResult::Compared { changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+}
+
+#[test]
+fn compare_refuses_unmodelled_tab_attribute_where_typescript_compare_drops_it() {
     let input = |text| {
         let mut package = parts(&format!(
             r#"<w:p><w:r><w:t>Alpha</w:t><w:tab x:tag="keep"/><w:t>{text}</w:t></w:r></w:p>"#
@@ -1641,17 +1654,11 @@ fn compare_keeps_preserved_tab_attributes() {
         &CompareOptions::new(AUTHOR, DATE),
     )
     .unwrap();
-    if let CompareResult::Compared { docx, changes, .. } = result {
-        assert_eq!(changes.len(), 1);
-        let parts = unzip(&docx);
-        let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
-        let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
-        assert_eq!(paragraph.matches("<w:tab").count(), 1, "{paragraph}");
-        assert!(
-            paragraph.contains(r#"<w:tab x:tag="keep"/>"#),
-            "{paragraph}"
-        );
-    }
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for the preserved tab attribute");
+    };
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::UnsupportedContent);
+    assert!(diagnostics[0].message.contains("x:tag"), "{diagnostics:?}");
 }
 
 #[test]
