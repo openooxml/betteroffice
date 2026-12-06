@@ -60,9 +60,9 @@ keep those families local. A family installed on the viewer's machine is used di
 fetched.
 
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
-The spreadsheet editor measures and paints text in the browser and uses fetched faces today. The
-document and presentation editors don't fetch remote faces yet: families without a bundled face
-lay out and paint with the generic family until those editors measure with the fetched faces.
+The spreadsheet editor measures and paints text in the browser with fetched faces. The document
+and presentation editors don't fetch remote faces: families without a bundled face lay out and
+paint with the generic family.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
@@ -79,3 +79,7 @@ Install the font packs, serve them from your own origin (the default, or your ow
 not the `@betteroffice/fonts/cdn` entry, which loads from a public CDN) and set the provider to `'off'`
 (`remoteFonts="off"`, `setRemoteFontProvider('off')`). The editors then make no font request
 outside your origin.
+
+In the browser, packs you haven't installed load from jsDelivr. Call
+`configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to turn that off: fonts from
+those packs then fall back, exports included.

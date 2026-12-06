@@ -67,30 +67,20 @@ What to install for which language, with a first example each:
 [crates.io](https://docs.betteroffice.dev/docs/rust),
 [PyPI](https://docs.betteroffice.dev/docs/python).
 
+**Canary builds.** The npm packages above that don't need a native package (all but the `-native` bindings and `@betteroffice/agents`) are also published from main under the `canary` tag as changes accumulate, after main's CI passes: `npm i @betteroffice/docx@canary`. Versions look like `0.7.0-canary.20261206033253`; `latest` is not affected.
+
 Upgrading from 0.4? See [Migrating to 0.5](https://docs.betteroffice.dev/docs/migrating-to-0-5).
 
 ## Fonts
 
-BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so
-pagination and line breaks match Office. Packs are compressed with zstd, each bold or italic against
-its family's Regular; Latin faces also use a WOFF2-style glyph transform.
+BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so line breaks and pagination match Office.
 
-**Browser editors.** While the main engine initializes, a small preflight WebAssembly module scans
-the document in parallel and starts loading only the fonts it needs from jsDelivr, with CJK fonts
-arriving in slices. Open fonts that aren't in BetterOffice's packs come from Bunny Fonts, a
-GDPR-compliant Google Fonts alternative; switch to Google Fonts or your own URL, or turn remote
-fonts off. The spreadsheet editor paints with those fetched faces today; the document and
-presentation editors use a generic fallback for them until they measure with the fetched faces.
-You can also bundle the font packs yourself.
-Browser pages load uninstalled packs from jsDelivr unless you call `configureFontCdn({ baseUrl: false })`;
-with it off, nothing is fetched and fonts from uninstalled packs fall back, exports included.
+- **Loads only what a document needs.** Browser editors fetch fonts as a document needs them, and the DOCX and PPTX editors can load CJK fonts in slices. A small preflight WebAssembly module (`fontPreflight`, experimental) estimates the fonts a document opens with, without the full engine.
+- **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
+- **Yours to control.** Browser editors load packs from jsDelivr by default: bundle them yourself, or call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to fetch no packs. The spreadsheet editor fetches open fonts outside the packs from Bunny Fonts; switch to Google Fonts or your own URL, or turn remote fonts off.
+- **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
-**Headless engines (`-native`, Python, Rust).** All fonts are included by default, so nothing is
-fetched.
-
-**Resolution order.** Fonts embedded in the document, fonts supplied by your app, BetterOffice's
-font packs, then a last-resort fallback face. See [Fonts](https://docs.betteroffice.dev/docs/fonts)
-for runtimes and remote font settings.
+**Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).
 
 <!-- BEGIN GENERATED VISUAL FIDELITY -->
 ## Benchmarks
