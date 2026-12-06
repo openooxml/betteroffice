@@ -29,20 +29,35 @@ let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered: never a host's or the machine's own font. */
 const substituteFaces = new WeakSet<FontFace>();
 const substituteFamilies = new Set<string>();
+const localFontAvailability = new Map<string, boolean>();
 const LATIN_FONT_SAMPLE = 'mmmmmmmmmmwwwwwlliI0O&@';
-const LOCAL_FONT_SAMPLES = [LATIN_FONT_SAMPLE, '日本語', 'العربية', 'עברית', 'Кириллица', 'ภาษาไทย'];
+const LOCAL_FONT_SAMPLES = [
+  LATIN_FONT_SAMPLE, '日本語', 'العربية', 'עברית', 'Кириллица', 'ภาษาไทย',
+  'Ελληνικά', '한글', 'नमस्ते', 'বাংলা', 'தமிழ்', 'ქართული', 'Հայերեն', 'አማርኛ',
+];
 
 function installedLocally(family: string, samples: readonly string[] = [LATIN_FONT_SAMPLE]): boolean {
   let context: CanvasRenderingContext2D | null = null;
   try { context = document.createElement('canvas').getContext('2d'); } catch {}
   if (!context) return false;
   const canvasContext = context;
+  const quotedFamily = `"${family.replace(/[\u0000-\u001f\u007f"\\]/g, (character) =>
+    character === '"' || character === '\\' ? `\\${character}` : `\\${character.charCodeAt(0).toString(16)} `)}"`;
   return (['monospace', 'serif', 'sans-serif'] as const).some((generic) => {
     canvasContext.font = `72px ${generic}`;
     const fallback = samples.map((sample) => canvasContext.measureText(sample).width);
-    canvasContext.font = `72px ${JSON.stringify(family)}, ${generic}`;
+    canvasContext.font = `72px ${quotedFamily}, ${generic}`;
     return samples.some((sample, index) => canvasContext.measureText(sample).width !== fallback[index]);
   });
+}
+
+function installedLocallyForSubstitute(family: string): boolean {
+  const key = family.toLowerCase();
+  const cached = localFontAvailability.get(key);
+  if (cached !== undefined) return cached;
+  const installed = installedLocally(family, LOCAL_FONT_SAMPLES);
+  localFontAvailability.set(key, installed);
+  return installed;
 }
 
 function registeredFamilyFaces(fontSet: FontFaceSet, family: string): FontFace[] {
@@ -162,6 +177,7 @@ function adoptFontSet(fontSet: FontFaceSet): void {
   registeredFaces.clear();
   pendingFaces.clear();
   substituteFamilies.clear();
+  localFontAvailability.clear();
   activeFontSet = fontSet;
 }
 
@@ -291,7 +307,7 @@ export function createDefaultFontPainter(
       // the editor's own substitute makes a family measure as installed, so it does not count.
       const substitute = !bundled && !script && options.remoteFonts === 'off'
         && !hasNonSubstituteFace(document.fonts, fontFamily)
-        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocally(fontFamily.trim(), LOCAL_FONT_SAMPLES));
+        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocallyForSubstitute(fontFamily.trim()));
       const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'word') : undefined);
       if (!face) {
         const provider = options.remoteFonts ?? 'bunny';

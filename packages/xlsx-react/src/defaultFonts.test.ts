@@ -121,14 +121,18 @@ function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Arra
 
 /** `family` measures as installed on this machine; the document keeps its font set. */
 function installLocally(family: string, covers: (text: string) => boolean = () => true) {
+  let font = '';
+  const setFont = mock((value: string) => { font = value; });
+  const getContext = mock(() => ({
+    set font(value: string) { setFont(value); },
+    get font() { return font; },
+    measureText: (text: string) => ({ width: font.includes(family) && covers(text) ? 2 : 1 }),
+  }));
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
     fonts: (globalThis.document as Document).fonts,
-    createElement: () => ({ getContext: () => {
-      let font = '';
-      return { set font(value: string) { font = value; }, get font() { return font; },
-        measureText: (text: string) => ({ width: font.includes(family) && covers(text) ? 2 : 1 }) };
-    } }),
+    createElement: () => ({ getContext }),
   } });
+  return { getContext, setFont };
 }
 
 function cellText(text: string, options: Partial<TextCmd> = {}): TextCmd {
@@ -987,6 +991,38 @@ test('remote fonts off preserves a locally installed CJK-only family', async () 
   provider();
   await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family }));
   expect(added).toEqual([]);
+});
+
+test('remote fonts off preserves a locally installed Hangul-only family', async () => {
+  const family = 'Local Korean';
+  const { added } = browser();
+  installLocally(family, (text) => /^\p{Script=Hangul}+$/u.test(text));
+  provider();
+  await createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' }).load(display({ family }));
+  expect(added).toEqual([]);
+});
+
+test('remote fonts off probes an installed family only once across paints', async () => {
+  const family = 'Local Font';
+  browser();
+  const { getContext } = installLocally(family);
+  provider();
+  let settled = deferred<void>();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off', onSettled: () => settled.resolve() });
+  painter.paint(display({ family }), () => {});
+  await settled.promise;
+  settled = deferred<void>();
+  painter.paint(display({ family, bold: true }), () => {});
+  await settled.promise;
+  expect(getContext).toHaveBeenCalledTimes(1);
+});
+
+test('the local font probe quotes a tab as a CSS escape', async () => {
+  browser();
+  const { setFont } = installLocally('Local\\9 Font');
+  provider();
+  await createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' }).load(display({ family: 'Local\tFont' }));
+  expect(setFont).toHaveBeenCalledWith('72px "Local\\9 Font", monospace');
 });
 
 test('remote fonts off registers the Word last resort face for an unknown sans family', async () => {
