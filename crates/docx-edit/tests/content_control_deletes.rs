@@ -5,9 +5,10 @@
 #[path = "support/structured_fixture.rs"]
 mod fixture;
 
+use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::content_controls::ContentControlsOptions;
 use docx_edit::{
-    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, ReadParagraphsRequest,
+    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ReadParagraphsRequest,
     StoryRange, UndoSession, seed_from_docx,
 };
 use fixture::{Package, para, run};
@@ -17,16 +18,29 @@ use serde_json::json;
 const WORDS: u32 = 15;
 const PARAGRAPH: u32 = 16;
 
-/// A paragraph holding a control with this lock between two runs, and a paragraph after it.
-fn open(lock: &str) -> EditingDoc {
+fn sdt(lock: &str, content: &str) -> String {
     let lock = match lock {
         "" => String::new(),
         value => format!(r#"<w:lock w:val="{value}"/>"#),
     };
-    let control = format!(
-        r#"<w:sdt><w:sdtPr><w:tag w:val="cite"/>{lock}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#,
-        run("cited words")
-    );
+    format!(
+        r#"<w:sdt><w:sdtPr><w:tag w:val="cite"/>{lock}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+    )
+}
+
+fn seeded(body: &str) -> EditingDoc {
+    let doc = EditingDoc::new(4242);
+    seed_from_docx(&doc, &Package::new(body).bytes()).unwrap();
+    doc
+}
+
+/// A paragraph holding a control with this lock between two runs, and a paragraph after it.
+fn open(lock: &str) -> EditingDoc {
+    open_holding(&sdt(lock, &run("cited words")))
+}
+
+/// The same paragraph, the control given whole.
+fn open_holding(control: &str) -> EditingDoc {
     let body = format!(
         "{}{}",
         para(
@@ -35,9 +49,16 @@ fn open(lock: &str) -> EditingDoc {
         ),
         para("00000002", &run("Next."))
     );
-    let doc = EditingDoc::new(4242);
-    seed_from_docx(&doc, &Package::new(&body).bytes()).unwrap();
-    doc
+    seeded(&body)
+}
+
+/// The index of the first unit of the paragraph "Next.".
+fn next_paragraph(doc: &EditingDoc) -> u32 {
+    doc.locate(&Loc::new("body", "00000002", 0)).unwrap().index
+}
+
+fn renders(doc: &EditingDoc) {
+    yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).unwrap();
 }
 
 fn controls(doc: &EditingDoc) -> usize {
@@ -146,4 +167,44 @@ fn an_edit_batch_refuses_to_delete_a_control_locked_against_deletion() {
         .unwrap_err();
     assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
     assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
+}
+
+#[test]
+fn typing_over_a_selection_led_by_a_locked_block_control_puts_the_text_after_it() {
+    let doc = seeded(&format!(
+        "{}{}",
+        sdt("sdtLocked", &para("00000003", &run("Inside."))),
+        para("00000002", &run("Next."))
+    ));
+    let next = next_paragraph(&doc);
+    doc.replace_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, next + 2),
+        "New",
+    )
+    .unwrap();
+    renders(&doc);
+    assert_eq!(controls(&doc), 1);
+    assert!(accepted(&doc).concat().contains("New"));
+}
+
+#[test]
+fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
+    let nested = sdt(
+        "",
+        &format!("{}{}", run("cited "), sdt("sdtLocked", &run("words"))),
+    );
+    let doc = open_holding(&nested);
+    let refusal = doc
+        .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
+    assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
+    doc.delete_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, PARAGRAPH),
+    )
+    .unwrap();
+    assert_eq!(accepted(&doc), ["\u{FFFC}Next."]);
 }

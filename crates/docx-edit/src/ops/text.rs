@@ -355,12 +355,33 @@ fn after_struck_text(
 }
 
 /// Whether a content control's `w:lock` forbids deleting it: `sdtLocked` or `sdtContentLocked`
-/// (ECMA-376 Part 1, 17.5.2.23). A deletion that covers such a control leaves it in place.
+/// (ECMA-376 Part 1, 17.5.2.23), on the control or on one nested in its content. A deletion that
+/// covers such a control leaves it in place.
 pub(crate) fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
-    matches!(
-        crate::map_string(control, txn, "lock").as_deref(),
-        Some("sdtLocked" | "sdtContentLocked")
-    )
+    deletion_lock(crate::map_string(control, txn, "lock").as_deref())
+        || matches!(control.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
+}
+
+fn deletion_lock(lock: Option<&str>) -> bool {
+    matches!(lock, Some("sdtLocked" | "sdtContentLocked"))
+}
+
+/// Whether an inline control's frozen content holds a control locked against deletion.
+fn holds_locked_control(content: &Any) -> bool {
+    let Any::Array(items) = content else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let Any::Map(item) = item else {
+            return false;
+        };
+        let Some(Any::Map(payload)) = item.get("payload") else {
+            return false;
+        };
+        item.get("kind") == Some(&Any::from("sdt"))
+            && (matches!(payload.get("lock"), Some(Any::String(lock)) if deletion_lock(Some(&**lock)))
+                || payload.get("content").is_some_and(holds_locked_control))
+    })
 }
 
 fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
@@ -500,6 +521,18 @@ pub(crate) fn plain_delete(
         outcome.changes.extend(span.changes);
     }
     outcome
+}
+
+/// Where text typed over a range goes once a plain delete kept a block control at its start:
+/// after the leading blocks, since text cannot come before a block in its paragraph.
+fn past_kept_blocks<T: ReadTxn>(story: &TextRef, txn: &T, chunks: &[Chunk], at: u32) -> u32 {
+    if chunks.iter().any(|chunk| {
+        chunk.start == at && chunk.is_block_embed(txn) && undeletable_control(chunk, txn)
+    }) {
+        past_leading_blocks(story, txn, at)
+    } else {
+        at
+    }
 }
 
 fn plain_delete_span(
@@ -1130,6 +1163,7 @@ impl EditingDoc {
             } else {
                 changes =
                     plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
+                at = past_kept_blocks(&story, txn, &chunks, at);
             }
         }
         let removed = before_len - story.len(txn);
@@ -1283,6 +1317,7 @@ impl EditingDoc {
                     runs.iter().any(|run| !run.text.is_empty()),
                 )
                 .changes;
+                at = past_kept_blocks(&story, txn, &chunks, at);
             }
         }
         let mut cursor = at;
