@@ -1388,13 +1388,20 @@ fn compare_into_with_save_seed(
         _ => return Ok(CompareOutcome::Refused(diagnostics)),
     };
     for pair in &inspection.pairs {
-        for (doc, body, index) in [
-            (doc, &inspection.original_body, pair.original),
-            (&revised_doc, &inspection.revised_body, pair.revised),
+        for (doc, body, index, original) in [
+            (doc, &inspection.original_body, pair.original, true),
+            (&revised_doc, &inspection.revised_body, pair.revised, false),
         ] {
             let paragraph = &body.paragraphs[index];
             let view = &body.view.paragraphs[paragraph.session];
-            text::state_complex_script(doc, BODY, view, &paragraph.complex_script);
+            let changes = pair.hunks.iter().map(|hunk| {
+                if original {
+                    hunk.original.clone()
+                } else {
+                    hunk.revised.clone()
+                }
+            });
+            text::state_complex_script(doc, BODY, view, &paragraph.complex_script, changes);
         }
     }
     let plan = plan_comparison(&inspection, &revised_doc, options);

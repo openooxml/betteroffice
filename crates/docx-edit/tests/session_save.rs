@@ -1250,6 +1250,41 @@ fn selective_save_refuses_selected_paragraph_properties() {
 }
 
 #[test]
+fn selective_save_refuses_a_bold_tab() {
+    let source = package(&SELECTIVE_BODY.replace(
+        "<w:t>Beta</w:t>",
+        "<w:t>A</w:t><w:tab/><w:t>B</w:t>",
+    ));
+    let session = open(&source);
+    let paragraph = key(&session, "body", "A\tB");
+    session
+        .toggle_mark(
+            "body",
+            &paragraph,
+            1,
+            &paragraph,
+            2,
+            r#"{"type":"bold"}"#,
+            None,
+            None,
+        )
+        .unwrap();
+
+    let result = session.save_docx(&selective_save(&source));
+    assert!(
+        matches!(
+            &result,
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: ProjectionFamily::Fields,
+                kind,
+                paragraph: 1,
+            })) if kind == "unsourcedTab"
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn selective_save_refuses_removed_source_containers() {
     for container in [SELECTIVE_TABLE, SELECTIVE_CONTROL] {
         let source = package(&format!("{SELECTIVE_BODY}{container}"));

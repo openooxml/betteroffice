@@ -1619,6 +1619,39 @@ fn compare_writes_a_changed_paragraph_holding_a_tab() {
 }
 
 #[test]
+fn compare_keeps_preserved_tab_attributes() {
+    let input = |text| {
+        let mut package = parts(&format!(
+            r#"<w:p><w:r><w:t>Alpha</w:t><w:tab x:tag="keep"/><w:t>{text}</w:t></w:r></w:p>"#
+        ));
+        let document = package.get_mut("word/document.xml").unwrap();
+        *document = std::str::from_utf8(document)
+            .unwrap()
+            .replacen(
+                "<w:document ",
+                r#"<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:compare-test" mc:Ignorable="x" mc:PreserveAttributes="x:tag" "#,
+                1,
+            )
+            .into_bytes();
+        zip(&package)
+    };
+    let result = compare_docx(
+        &input("Beta"),
+        &input("Gamma"),
+        &CompareOptions::new(AUTHOR, DATE),
+    )
+    .unwrap();
+    if let CompareResult::Compared { docx, changes, .. } = result {
+        assert_eq!(changes.len(), 1);
+        let parts = unzip(&docx);
+        let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+        let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
+        assert_eq!(paragraph.matches("<w:tab").count(), 1, "{paragraph}");
+        assert!(paragraph.contains(r#"<w:tab x:tag="keep"/>"#), "{paragraph}");
+    }
+}
+
+#[test]
 fn compare_writes_the_main_part_from_the_package_relationship() {
     let renamed = |text| {
         let mut package = parts(&p(text));
