@@ -9,6 +9,7 @@ use serde_json::Value;
 use yrs::{Any, ReadTxn, Transact, Transaction};
 
 use crate::identity::{SourceIndex, SourcePackage};
+use crate::save::revision_ids::SaveRevisionIds;
 use crate::seed::{RunInheritance, SourceMetadata};
 use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
@@ -458,7 +459,7 @@ impl ProjectionCache {
                 let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
                     index.bytes(),
                     index.package_digest().to_owned(),
-                    &docx_parse::ParseLimits::default(),
+                    &index.parse_limits,
                 )
                 .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))
@@ -533,6 +534,7 @@ struct ProjectionContext<'a, 'doc> {
     doc: &'a EditingDoc,
     txn: &'a Transaction<'doc>,
     input: &'a ProjectionInput,
+    save_revision_ids: Option<&'a mut SaveRevisionIds>,
     source: &'a SourceStory,
     package_body_has_sections: bool,
     markers: &'a MarkerIndex,
@@ -560,6 +562,7 @@ impl ProjectionContext<'_, '_> {
             doc: self.doc,
             txn: self.txn,
             input: self.input,
+            save_revision_ids: self.save_revision_ids.as_deref_mut(),
             source: source.as_deref().unwrap_or(&empty),
             package_body_has_sections: false,
             markers: self.markers,
@@ -1037,6 +1040,7 @@ impl EditingDoc {
         if let Some(blocks) = override_blocks {
             return Ok(stories_aux_dispatch::project_root(id, blocks));
         }
+        let body = id == "body";
         let envelope = Arc::clone(&cache.source()?.envelope);
         let package = &envelope.document.package;
         let has_sections = input
@@ -1048,7 +1052,7 @@ impl EditingDoc {
                 package.document.final_section_properties.is_some(),
                 Option::is_some,
             );
-        if id == "body" {
+        if body {
             let source = self.source.lock().unwrap();
             let source_index = match source.as_ref() {
                 Some(SourcePackage::Ready(index)) => Some(index),
@@ -1074,23 +1078,25 @@ impl EditingDoc {
             .unwrap_or_default();
         let markers = self.projection_markers.lock().unwrap();
         let markers_revision = markers.revision(id);
-        let same_styles = id == "body"
+        let cacheable = !body || input.revision_ids.is_empty();
+        let same_styles = body
             && cache
                 .styles
                 .as_ref()
                 .is_some_and(|(styles, _)| *styles == input.host.styles);
-        let same_theme = id == "body" && cache.theme.as_ref() == Some(&input.host.theme);
-        if (id != "body" || (same_styles && same_theme && cache.sections == Some(has_sections)))
+        let same_theme = body && cache.theme.as_ref() == Some(&input.host.theme);
+        if cacheable
+            && (!body || (same_styles && same_theme && cache.sections == Some(has_sections)))
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
-            && (id != "body" || cached.native_save == native_save)
+            && (!body || cached.native_save == native_save)
         {
             return Ok(cached.projection.clone());
         }
 
         let source = cache.source()?.story(self, id)?;
-        let projection = if id == "body" {
+        let projection = if body {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
             if !same_styles {
@@ -1120,10 +1126,12 @@ impl EditingDoc {
                 .as_ref()
                 .map_or(Some(&package.theme), Option::as_ref)
                 .unwrap_or(&default_theme);
+            let mut save_revision_ids = native_save.then(SaveRevisionIds::default);
             let mut context = ProjectionContext {
                 doc: self,
                 txn,
                 input,
+                save_revision_ids: save_revision_ids.as_mut(),
                 source: &source,
                 package_body_has_sections: has_sections,
                 source_index: cache.body_source_index.as_deref(),
@@ -1138,15 +1146,17 @@ impl EditingDoc {
         } else {
             stories_aux_dispatch::project_root(id, &source.blocks)
         };
-        cache.stories.insert(
-            id.to_owned(),
-            CachedStory {
-                revision,
-                markers_revision,
-                native_save,
-                projection: projection.clone(),
-            },
-        );
+        if cacheable {
+            cache.stories.insert(
+                id.to_owned(),
+                CachedStory {
+                    revision,
+                    markers_revision,
+                    native_save,
+                    projection: projection.clone(),
+                },
+            );
+        }
         Ok(projection)
     }
 

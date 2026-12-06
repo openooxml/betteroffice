@@ -166,9 +166,10 @@ fill.
 
 A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
 `save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
-paragraphs are spliced in, and an unedited session returns its source bytes. Edits
-it cannot write yet, such as tracked changes, comments, tables, headers, notes and
-sections, return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
+paragraphs are spliced in, and an unedited session returns its source bytes. Tracked
+insertions and deletions in body paragraphs are written. Edits it cannot write yet, such
+as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
+return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
 
 Comparing two DOCX files into tracked changes is available from the
 JavaScript package's `compareDocx`. The native Rust and Python APIs do not
