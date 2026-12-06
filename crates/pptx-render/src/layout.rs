@@ -791,11 +791,6 @@ impl SlideRenderer {
             .iter()
             .flatten()
             .find(|source| source.is_declared());
-        let background_pattern = backgrounds
-            .iter()
-            .flatten()
-            .take_while(|source| !source.is_declared())
-            .find_map(|source| PatternPaint::resolve(source.fill, theme));
         let background_fill = background_source.and_then(|source| match source.reference {
             Some(reference) => Some(style_fill(format_scheme, reference, theme)),
             None => source.fill.cloned(),
@@ -858,45 +853,13 @@ impl SlideRenderer {
             slide_number: i64::from(package.presentation.first_slide_num) + slide_index as i64,
             slide_width: width,
             slide_height: height,
-            background_paint: background_pattern
-                .as_ref()
-                .map(|pattern| pattern.background.clone())
-                .or_else(|| background.clone()),
-            background_picture: background_picture
-                .filter(|_| background_pattern.is_none())
-                .cloned(),
+            background_paint: background.clone(),
+            background_picture: background_picture.cloned(),
             hatch_shape_count: 0,
             hatch_commands_left: MAX_HATCH_COMMANDS,
         };
         let root_space = Space::root();
-        if let Some(pattern) = &background_pattern
-            && let Some(hatch) = &pattern.hatch
-        {
-            builder.push_hatched_fill(
-                Primitive::Shape {
-                    object_id: 0,
-                    shape_id: None,
-                    name: "Background".to_owned(),
-                    x: 0.0,
-                    y: 0.0,
-                    w: width,
-                    h: height,
-                    geometry: "rect".to_owned(),
-                    path: geometry_path("rect", &BTreeMap::new(), 1.0),
-                    geometry_fallback: false,
-                    clip: None,
-                    even_odd: false,
-                    adjust_values: BTreeMap::new(),
-                    fill: Some(pattern.background.clone()),
-                    stroke: None,
-                    shadow: None,
-                    transform: Transform::default(),
-                },
-                hatch,
-            );
-        }
         if shape_filter.is_none()
-            && background_pattern.is_none()
             && let Some(picture) = background_picture
             && let Some(asset_id) = picture.media_part_path.clone()
         {
@@ -943,11 +906,7 @@ impl SlideRenderer {
                 contract_version: CONTRACT_VERSION,
                 width,
                 height,
-                background: match background_pattern {
-                    Some(pattern) if pattern.hatch.is_none() => Some(pattern.background),
-                    Some(_) => None,
-                    None => background,
-                },
+                background,
                 primitives: builder.primitives,
                 alt_text: builder.alt_text,
                 title_shape: builder.title_shape,

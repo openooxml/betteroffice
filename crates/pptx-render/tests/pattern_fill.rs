@@ -142,32 +142,6 @@ fn diagonal_points(hatch: &Primitive, across: impl Fn(f64, f64) -> f64) -> Vec<f
         .collect()
 }
 
-fn assert_background_bands(display: &SurfaceDisplayList, count: usize, period: f64, width: f64) {
-    assert_eq!((display.width, display.height), (1280.0, 720.0));
-    let hatch = hatch_pair(&display.primitives);
-    let Primitive::Shape { path, .. } = hatch else {
-        unreachable!();
-    };
-    assert_eq!(path.len(), count * 5);
-    assert!(path.as_chunks::<5>().0.iter().all(|band| matches!(
-        band,
-        [
-            Command::Move { .. },
-            Command::Line { .. },
-            Command::Line { .. },
-            Command::Line { .. },
-            Command::Close
-        ]
-    )));
-    let points = diagonal_points(hatch, |x, y| x + y);
-    for (index, band) in points.as_chunks::<4>().0.iter().enumerate() {
-        let edge = (period - width) / 2.0 + period * index as f64;
-        for (actual, expected) in band.iter().zip([edge, edge, edge + width, edge + width]) {
-            assert!((actual - expected).abs() < 1e-8);
-        }
-    }
-}
-
 #[test]
 fn pattern_backgrounds_parse_at_all_levels_and_save_untouched() {
     let scheme = UP.replace(
@@ -276,40 +250,48 @@ fn pattern_paint_requires_resolved_opaque_colors_even_when_the_colors_match() {
         r#"<a:srgbClr val="112233"/>"#,
         r#"<a:schemeClr val="accent1"/>"#,
     );
-    let defined = render(&with_theme(&deck("", "", [&scheme, "", ""])));
+    let defined = render(&with_theme(&deck(
+        &shape(2, 0, 0, "", &scheme),
+        "",
+        [&scheme, PARENT_FILL, ""],
+    )));
+    assert_eq!(defined.background, Some(solid("#CC2200")));
     hatch_pair(&defined.primitives);
 }
 
 #[test]
-fn a_pattern_background_wins_at_each_level_and_repeats_every_four_points() {
-    for level in 0..3 {
-        let mut backgrounds = ["", "", ""];
-        backgrounds[level] = UP;
-        backgrounds[level + 1..].fill(PARENT_FILL);
-        assert_background_bands(&render(&deck("", "", backgrounds)), 375, 4.0, 1.0);
-    }
+fn slide_lt_up_diag_background_falls_through_to_layout() {
+    let display = render(&deck("", "", [UP, PARENT_FILL, ""]));
+    assert_eq!(display.background, Some(solid("#CC2200")));
+    assert!(display.primitives.is_empty());
 }
 
 #[test]
-fn wide_up_diagonal_background_has_three_point_bands_every_eight_points() {
+fn layout_and_master_wd_up_diag_backgrounds_fall_through() {
     let wide = UP.replace("ltUpDiag", "wdUpDiag");
-    let display = render(&deck("", "", [&wide, "", ""]));
-    assert_background_bands(&display, 188, 8.0, 3.0);
+    let layout = render(&deck("", "", ["", &wide, PARENT_FILL]));
+    assert_eq!(layout.background, Some(solid("#CC2200")));
+    assert!(layout.primitives.is_empty());
+    let master = render(&deck("", "", ["", "", &wide]));
+    assert_eq!(master.background, Some(solid("#ffffff")));
+    assert!(master.primitives.is_empty());
 }
 
 #[test]
 fn a_hatch_over_budget_keeps_its_ground_and_allows_later_hatches() {
-    let source = deck(&shape(2, 0, 0, "", UP), "", [UP, "", ""]);
+    let shapes = shape(2, 0, 0, "", UP) + &shape(3, 0, 0, "", UP);
+    let source = deck(&shapes, "", ["", "", ""]);
     let session = DeckSession::open(&source, 1).unwrap();
     let mut snapshot = session.snapshot().unwrap();
     snapshot.width_emu = 15_240_000_000;
+    snapshot.slides[0].shapes[0].width = snapshot.width_emu;
     let display = SlideRenderer::new()
         .layout_slide(session.package(), &snapshot, 0)
         .unwrap()
         .display_list;
     assert!(matches!(
         &display.primitives[0],
-        Primitive::Shape { object_id: 0, fill: Some(fill), clip: None, .. }
+        Primitive::Shape { object_id: 2, fill: Some(fill), clip: None, .. }
             if *fill == solid("#DDEEFF")
     ));
     hatch_pair(&display.primitives[1..]);
@@ -492,7 +474,7 @@ fn a_pictures_shape_properties_keep_their_unsupported_fill_barrier() {
 
 #[test]
 fn equal_pattern_colors_are_identical_to_a_solid_fill_even_for_other_presets() {
-    let expected = render(&deck(&shape(2, 0, 0, "", SOLID), "", [SOLID, "", ""]));
+    let expected = render(&deck(&shape(2, 0, 0, "", SOLID), "", ["", "", ""]));
     for preset in ["ltUpDiag", "ltDnDiag", "wdUpDiag", "pct5"] {
         let pattern = UP.replace("ltUpDiag", preset).replace("112233", "DDEEFF");
         let source = deck(&shape(2, 0, 0, "", &pattern), "", [&pattern, "", ""]);
@@ -531,8 +513,8 @@ fn source_patterns_stay_out_of_the_crdt_but_render_and_save_with_the_source() {
         .layout_slide(session.package(), &snapshot, 0)
         .unwrap()
         .display_list;
-    hatch_pair(&display.primitives[..2]);
-    hatch_pair(&display.primitives[2..]);
+    assert_eq!(display.background, Some(solid("#ffffff")));
+    hatch_pair(&display.primitives);
     let saved = session.save().unwrap();
     let original = ooxml_opc::unzip_parts(&source).unwrap();
     let saved = ooxml_opc::unzip_parts(&saved).unwrap();
