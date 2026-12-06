@@ -369,7 +369,7 @@ describe('XlsxEditor grid pointer handling', () => {
   // the accessible mirror reports every selected cell, so a whole-track
   // selection is visible there however far past the painted window it reaches.
   const VIEWPORT_ROWS = 31;
-  const VIEWPORT_COLUMNS = 10;
+  const VIEWPORT_COLUMNS = 9;
   const selectedAddresses = (view: Awaited<ReturnType<typeof mountEditor>>) =>
     Array.from(view.view.queryAllByRole('gridcell', { selected: true }) as Element[],
       (cell) => (cell.textContent ?? '').split(',')[0]!.trim());
@@ -527,7 +527,7 @@ describe('XlsxEditor grid pointer handling', () => {
     fireEvent.mouseDown(grid.querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!);
     await waitFor(() => expect(selectedAddresses(view).length).toBe(VIEWPORT_COLUMNS), MOUNTED);
     expect(selectedAddresses(view)).toEqual(
-      ['A1', 'B1', 'C1', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1']);
+      ['A1', 'B1', 'C1', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1']);
     expect(view.selectionBox()!.style.width).toBe(
       `${Math.round(plain.grid.colOffsets[VIEWPORT_COLUMNS]!) - Math.round(plain.grid.colOffsets[0]!)}px`);
     expect(view.selectionBox()!.style.height).toBe(

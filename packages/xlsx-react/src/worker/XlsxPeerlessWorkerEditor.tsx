@@ -1896,14 +1896,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (run && ((axis === 'row' && run.count >= XLSX_MAX_ROWS) || (axis === 'col' && run.count >= XLSX_MAX_COLUMNS))) return;
     if (!editable() || !Number.isFinite(size)) return;
     const sheet = activeRef.current;
+    const digitPt = sourceRef.current?.painted?.displayList.grid?.columnDigitPt;
     // the drag is measured in pixels; the engine stores characters and points.
     // A whole-run drag is one transaction, so undo takes it back in one step.
     const ops = run
       ? Array.from({ length: run.count }, (_, offset) => axis === 'col'
-        ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size) }
+        ? { type: 'setColWidth', sheet, col: run.at + offset, width: columnWidthFromPx(size, digitPt) }
         : { type: 'setRowHeight', sheet, row: run.at + offset, height: rowHeightFromPx(size) })
       : [axis === 'col'
-        ? { type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size) }
+        ? { type: 'setColWidth', sheet, col: index, width: columnWidthFromPx(size, digitPt) }
         : { type: 'setRowHeight', sheet, row: index, height: rowHeightFromPx(size) }];
     command({ kind: 'applyOps', payload: { args: [ops] } });
   };

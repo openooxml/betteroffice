@@ -422,12 +422,13 @@ fn print_default_columns_are_base_width_digits_plus_padding() {
 
 #[test]
 fn screen_geometry_keeps_its_own_defaults() {
-    for family in ["Arial", "Calibri"] {
+    // excel for mac's unsized column: 8 digits of the normal font's 72dpi digit plus 5pt.
+    for (family, column_pt) in [("Arial", 53.0), ("Calibri", 45.0)] {
         let styles = styles(family, &[10.0]);
         let mut sheet = sheet(12.75);
         number(&mut sheet, 0, None);
         let grid = GridGeometry::new(&sheet, &styles);
-        assert!((grid.col_x(1) - grid.col_x(0) - 64.0).abs() < 0.02);
+        assert_pt((grid.col_x(1) - grid.col_x(0)) / PX_PER_PT, column_pt);
         assert_pt(row_pt(&grid, 0), 12.5);
         assert_pt(row_pt(&grid, 1), 12.75);
     }

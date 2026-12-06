@@ -1785,7 +1785,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 494,
+      "contentWidth": 554.6666,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -1960,7 +1960,7 @@
       "activeSheet": 0,
       "autoFilter": "A1:A3",
       "contentHeight": 80,
-      "contentWidth": 128,
+      "contentWidth": 141.33333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -2359,7 +2359,7 @@
     "op": "charts",
     "result": [
       {
-        "anchorRange": "D7:G20",
+        "anchorRange": "D7:F20",
         "autoTitle": false,
         "editable": true,
         "error": null,
@@ -2454,8 +2454,8 @@
   {
     "op": "save",
     "result": {
-      "byteLength": 5733,
-      "sha256": "723a3b71a5df6b471b09837c36a9771f6b03616db3a733a5b7a14e114e6b55d3",
+      "byteLength": 5744,
+      "sha256": "dd05745d22731a41eee1d8d44351a17c72492c197064d946f17543456d76ffab",
       "warnings": []
     }
   },
@@ -2471,7 +2471,7 @@
     "op": "charts",
     "result": [
       {
-        "anchorRange": "D7:G20",
+        "anchorRange": "D7:F20",
         "autoTitle": false,
         "editable": true,
         "error": null,
@@ -2566,8 +2566,8 @@
   {
     "op": "save",
     "result": {
-      "byteLength": 5735,
-      "sha256": "e5fb9ede692c1adc95c97761c27a1dfe8922d776a799b70097adab4bc5df5c0b",
+      "byteLength": 5748,
+      "sha256": "bce859db96411b4b481e3be939d349e79d1666154a2903787e61bbf7873429b3",
       "warnings": []
     }
   },
@@ -2591,7 +2591,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 100,
-      "contentWidth": 192,
+      "contentWidth": 212,
       "frozenCols": 1,
       "frozenRows": 1,
       "initialScrollX": 0,
@@ -2609,8 +2609,8 @@
   {
     "op": "save",
     "result": {
-      "byteLength": 6051,
-      "sha256": "46868b6556c0be45c8b827acb26f7fa47343a5013a20fdfa9ebfcb9b26094149",
+      "byteLength": 6064,
+      "sha256": "71d9a05100aa835b1c1165a91b35458366379eb14fa81c59fc0ac09c20bbcecb",
       "warnings": []
     }
   },
@@ -2628,7 +2628,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 100,
-      "contentWidth": 192,
+      "contentWidth": 212,
       "frozenCols": 1,
       "frozenRows": 1,
       "initialScrollX": 0,
@@ -2645,7 +2645,7 @@
     "op": "charts",
     "result": [
       {
-        "anchorRange": "D7:G20",
+        "anchorRange": "D7:F20",
         "autoTitle": false,
         "editable": true,
         "error": null,
@@ -2740,8 +2740,8 @@
   {
     "op": "save",
     "result": {
-      "byteLength": 5735,
-      "sha256": "e5fb9ede692c1adc95c97761c27a1dfe8922d776a799b70097adab4bc5df5c0b",
+      "byteLength": 5748,
+      "sha256": "bce859db96411b4b481e3be939d349e79d1666154a2903787e61bbf7873429b3",
       "warnings": []
     }
   },
@@ -2759,7 +2759,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 100,
-      "contentWidth": 192,
+      "contentWidth": 212,
       "frozenCols": 1,
       "frozenRows": 1,
       "initialScrollX": 0,
@@ -2777,8 +2777,8 @@
   {
     "op": "save",
     "result": {
-      "byteLength": 6051,
-      "sha256": "46868b6556c0be45c8b827acb26f7fa47343a5013a20fdfa9ebfcb9b26094149",
+      "byteLength": 6064,
+      "sha256": "71d9a05100aa835b1c1165a91b35458366379eb14fa81c59fc0ac09c20bbcecb",
       "warnings": []
     }
   },
@@ -3252,7 +3252,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1300,
-      "contentWidth": 558,
+      "contentWidth": 625.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -3678,7 +3678,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 634,
+      "contentWidth": 714.6666,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -3717,7 +3717,7 @@
       "activeSheet": 0,
       "autoFilter": "A2:D10",
       "contentHeight": 1260,
-      "contentWidth": 634,
+      "contentWidth": 714.6666,
       "frozenCols": 1,
       "frozenRows": 1,
       "initialScrollX": 0,
@@ -3859,7 +3859,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 634,
+      "contentWidth": 714.6666,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -5932,7 +5932,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -5973,7 +5973,7 @@
       "activeSheet": 1,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6183,7 +6183,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6222,7 +6222,7 @@
       "activeSheet": 1,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6263,7 +6263,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6304,7 +6304,7 @@
       "activeSheet": 1,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 698,
+      "contentWidth": 785.3333,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6782,7 +6782,7 @@
       "activeSheet": 0,
       "autoFilter": "A1:C5",
       "contentHeight": 1260,
-      "contentWidth": 494,
+      "contentWidth": 554.6666,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,
@@ -6829,7 +6829,7 @@
       "activeSheet": 0,
       "autoFilter": null,
       "contentHeight": 1260,
-      "contentWidth": 494,
+      "contentWidth": 554.6666,
       "frozenCols": 0,
       "frozenRows": 0,
       "initialScrollX": 0,

@@ -21,7 +21,7 @@ const VIEW: Viewport = Viewport {
 
 const PLAIN_JSON: &str = concat!(
     r##"{"op":"text","x":2.0,"y":15.066667,"text":"plain","fontSize":11.0,"color":"#000000","##,
-    r#""clip":{"x":0.0,"y":0.0,"w":64.0,"h":20.0},"align":"left","fontFamily":"Calibri"}"#,
+    r#""clip":{"x":0.0,"y":0.0,"w":70.666664,"h":20.0},"align":"left","fontFamily":"Calibri"}"#,
 );
 
 fn text(value: &str) -> Cell {
@@ -263,9 +263,13 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
     });
     let bold = [rich_run(0, 1, |style| style.bold = Some(true))];
     let every = |_: CellRef| Some(&bold[..]);
+    let view = Viewport {
+        width: 480.0,
+        ..VIEW
+    };
     let built =
-        build_display_list_with_text_runs(&workbook, SheetId(0), &VIEW, Some(&every)).unwrap();
-    let plain = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();
+        build_display_list_with_text_runs(&workbook, SheetId(0), &view, Some(&every)).unwrap();
+    let plain = build_display_list(&workbook, SheetId(0), &view).unwrap();
     let texts = built
         .commands
         .iter()
@@ -368,14 +372,15 @@ fn a_rich_cell_spills_into_an_empty_neighbour_and_stops_at_a_filled_one() {
         spilled,
         clip_of(&build_display_list(&alone, SheetId(0), &VIEW).unwrap()).0
     );
-    assert!(spilled.w > 64.0, "{spilled:?}");
+    let column = crate::geometry::col_chars_to_px(crate::geometry::DEFAULT_COL_WIDTH_CHARS);
+    assert!(spilled.w > column, "{spilled:?}");
 
     let neighboured = workbook(vec![("A1", text(stored)), ("B1", text("x"))]);
     let (kept, runs) = clip_of(&with_runs(&neighboured, &[("A1", &source)]));
     let cell = Rect {
         x: 0.0,
         y: 0.0,
-        w: 64.0,
+        w: column,
         h: 20.0,
     };
     assert_eq!((kept, runs), (cell, 2));

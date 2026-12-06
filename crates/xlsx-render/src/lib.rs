@@ -1005,6 +1005,7 @@ where
         col_offsets: cols.offsets(),
         row_sizes: rows.sizes(),
         col_sizes: cols.sizes(),
+        column_digit_pt: Some(geom.column_digit_pt()),
     };
     let hyperlinks = sheet_ref
         .hyperlinks
@@ -3137,6 +3138,78 @@ mod tests {
     }
 
     #[test]
+    fn a_number_excel_shows_whole_paints_whole_at_the_true_digit_advance() {
+        let mut wb = Workbook::default();
+        wb.styles.cell_xfs.push(Xf {
+            num_fmt_id: Some(1),
+            ..Xf::default()
+        });
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths.insert(0, 13.0);
+        let mut cell = num_cell(123_456_789_012.0);
+        cell.style = Some(0);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        // excel shows twelve digits whole in a stored width of 13; the canvas
+        // draws calibri 11 unhinted, a digit advancing 1038/2048 em.
+        let digit = (1038.0 / 2048.0 * 11.0 * geometry::PX_PER_PT) as f32;
+        let mut displayed = String::new();
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, _| displayed.push_str(run),
+        );
+        assert_eq!(displayed, "123456789012");
+    }
+
+    #[test]
+    fn the_grid_names_the_digit_a_stored_column_width_counts() {
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let digit = |name: &str, size_pt: f64| {
+            let mut wb = Workbook::default();
+            wb.styles.fonts = vec![Font {
+                name: Some(name.into()),
+                size_pt: Some(size_pt),
+                ..Font::default()
+            }];
+            wb.sheets.push(Sheet::new("Sheet1"));
+            build_display_list(&wb, SheetId(0), &vp)
+                .unwrap()
+                .grid
+                .column_digit_pt
+        };
+        // calibri's digit is 1038/2048 em, in whole points.
+        assert_eq!(digit("Calibri", 11.0), Some(6.0));
+        assert_eq!(digit("Calibri", 10.0), Some(5.0));
+    }
+
+    #[test]
     fn fill_only_sections_reach_the_painter() {
         let mut wb = Workbook::default();
         wb.styles.num_fmts.push((164, "*x".into()));
@@ -3248,8 +3321,9 @@ mod tests {
             })
             .unwrap();
         let dc = geometry::col_chars_to_px(geometry::DEFAULT_COL_WIDTH_CHARS);
-        assert_eq!(long_text.x, dc * 2.0);
-        assert_eq!(long_text.w, dc * 5.0);
+        assert!((long_text.x - dc * 2.0).abs() < 0.01);
+        // the label spans four default columns at excel for mac's width.
+        assert!((long_text.w - dc * 4.0).abs() < 0.01);
     }
 
     /// A neighbour the painter draws is not blank, whatever draws it: it also
@@ -3287,7 +3361,7 @@ mod tests {
             tooltip: None,
             display: Some("Open".into()),
         });
-        assert_eq!(clip_of(sheet), dc * 2.0);
+        assert!((clip_of(sheet) - dc * 2.0).abs() < 0.01);
     }
 
     /// A frozen split is a pane boundary: Excel does not run text across it,
@@ -3360,20 +3434,29 @@ mod tests {
                 .unwrap();
             (clip.x, clip.w)
         };
+        let close = |(x, w): (f32, f32), (at, width): (f32, f32)| {
+            (x - at).abs() < 0.01 && (w - width).abs() < 0.01
+        };
 
         let mut open = Sheet::new("Sheet1");
         open.set_cell(CellRef::new(0, 1), text_cell(long));
-        assert_eq!(clip_of(open, Stylesheet::default()), (dc, dc * 6.0));
+        assert!(close(clip_of(open, Stylesheet::default()), (dc, dc * 6.0)));
 
         let mut blocked = Sheet::new("Sheet1");
         blocked.set_cell(CellRef::new(0, 1), text_cell(long));
         blocked.set_cell(CellRef::new(0, 3), num_cell(1.0));
-        assert_eq!(clip_of(blocked, Stylesheet::default()), (dc, dc * 2.0));
+        assert!(close(
+            clip_of(blocked, Stylesheet::default()),
+            (dc, dc * 2.0)
+        ));
 
         let mut merged = Sheet::new("Sheet1");
         merged.set_cell(CellRef::new(0, 1), text_cell(long));
         merged.merges.push(CellRange::parse_a1("D1:E1").unwrap());
-        assert_eq!(clip_of(merged, Stylesheet::default()), (dc, dc * 2.0));
+        assert!(close(
+            clip_of(merged, Stylesheet::default()),
+            (dc, dc * 2.0)
+        ));
 
         let mut wrapped_styles = Stylesheet::default();
         wrapped_styles.cell_xfs.push(Xf {
@@ -3391,7 +3474,7 @@ mod tests {
                 ..text_cell(long)
             },
         );
-        assert_eq!(clip_of(wrapped, wrapped_styles), (dc, dc));
+        assert!(close(clip_of(wrapped, wrapped_styles), (dc, dc)));
 
         let mut numeric = Sheet::new("Sheet1");
         numeric.set_cell(CellRef::new(0, 1), num_cell(123_456_789_012_345.0));
@@ -3406,7 +3489,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!((clip.x, clip.w), (dc, dc));
+        assert!(close((clip.x, clip.w), (dc, dc)));
     }
 
     #[test]
@@ -3668,10 +3751,19 @@ mod tests {
         assert_eq!(wire["grid"]["dividerY"], serde_json::json!(dr));
         assert_eq!(dl.grid.col_indices.as_deref(), Some(&[0, 3, 4, 5][..]));
         assert_eq!(dl.grid.row_indices.as_deref(), Some(&[0, 4, 5, 6][..]));
-        assert_eq!(
-            dl.grid.col_offsets,
-            vec![0.0, dc, dc * 2.0, dc * 3.0, dc * 4.0]
-        );
+        assert_eq!(dl.grid.col_offsets.len(), 5);
+        for (offset, expected) in
+            dl.grid
+                .col_offsets
+                .iter()
+                .zip([0.0, dc, dc * 2.0, dc * 3.0, dc * 4.0])
+        {
+            assert!(
+                (offset - expected).abs() < 0.01,
+                "{:?}",
+                dl.grid.col_offsets
+            );
+        }
         assert_eq!(
             dl.grid.row_offsets,
             vec![0.0, dr, dr * 2.0, dr * 3.0, dr * 4.0]
@@ -3697,18 +3789,13 @@ mod tests {
                 }
             )
         );
-        assert_eq!(
-            clips[1],
-            (
-                "body",
-                Rect {
-                    x: dc,
-                    y: dr,
-                    w: dc * 3.0,
-                    h: dr
-                }
-            )
+        assert_eq!(clips[1].0, "body");
+        let body = clips[1].1;
+        assert!(
+            (body.x - dc).abs() < 0.01 && (body.w - dc * 3.0).abs() < 0.01,
+            "{body:?}"
         );
+        assert_eq!((body.y, body.h), (dr, dr));
         assert!(dl.commands.iter().any(|command| matches!(
             command,
             DrawCmd::Line { x1, x2, width, color, .. }
@@ -4105,7 +4192,7 @@ mod tests {
 
     #[test]
     fn stacked_ghost_one_char_past_a_default_column_is_shortened() {
-        let texts = default_cell_ghost_texts("$1,000.00", "$20,000.00");
+        let texts = default_cell_ghost_texts("$1,000.00", "$200,000.00");
         assert_eq!(texts.len(), 2);
         assert!(texts[0].ends_with('…'));
         assert_eq!(texts[1], "$1,000.00");

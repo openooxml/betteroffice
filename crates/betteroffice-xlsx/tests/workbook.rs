@@ -10513,7 +10513,7 @@ fn twin_anchors_on_one_chart_part_move_independently() {
         .unwrap()
         .expect("the fixture anchors a frame under this point");
     let right = workbook
-        .chart_at_point(&viewport, 620.0, 100.0)
+        .chart_at_point(&viewport, 700.0, 100.0)
         .unwrap()
         .expect("the fixture anchors a second frame under this point");
     assert_ne!(
@@ -13248,9 +13248,11 @@ fn oversized_column_width_opens_at_excel_limit_and_survives_save() {
         workbook.sheet(SheetId(0)).unwrap().col_widths.get(&1),
         Some(&255.0)
     );
-    assert_eq!(
-        workbook.cell_rect(SheetId(0), cell("B1")).unwrap().w,
-        xlsx_render::geometry::col_chars_to_px(255.0)
+    assert!(
+        (workbook.cell_rect(SheetId(0), cell("B1")).unwrap().w
+            - xlsx_render::geometry::col_chars_to_px(255.0))
+        .abs()
+            < 0.01
     );
     assert_eq!(
         package_map(&workbook.save().unwrap())["xl/worksheets/sheet1.xml"],
