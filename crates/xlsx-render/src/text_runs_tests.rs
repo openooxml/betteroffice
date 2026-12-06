@@ -276,6 +276,48 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
 }
 
 #[test]
+fn a_single_underline_run_in_a_double_underline_cell_keeps_the_cell_style_for_now() {
+    let stored = "ab";
+    let mut workbook = workbook(vec![("A1", styled(stored, 1))]);
+    workbook.styles.fonts.push(Font {
+        underline: RunUnderline::Double,
+        ..Font::default()
+    });
+    workbook.styles.cell_xfs.extend([
+        Xf::default(),
+        Xf {
+            font: Some(0),
+            ..Xf::default()
+        },
+    ]);
+    let source = [rich_run(0, 1, |style| {
+        style.underline = Some(RunUnderline::Single);
+    })];
+    let list = with_runs(&workbook, &[("A1", &source)]);
+    let DrawCmd::Text {
+        underline,
+        underline_style,
+        runs,
+        ..
+    } = command(&list, stored)
+    else {
+        unreachable!();
+    };
+    assert!(*underline);
+    assert_eq!(*underline_style, Some(RunUnderline::Double));
+    assert_eq!(
+        runs.as_slice(),
+        [TextRun {
+            start: 0,
+            end: 1,
+            underline: Some(true),
+            underline_style: None,
+            ..TextRun::default()
+        }]
+    );
+}
+
+#[test]
 fn a_hyperlink_cell_in_a_link_font_draws_that_font() {
     let mut workbook = workbook(vec![("A1", styled("Open site", 1))]);
     workbook.styles.fonts.extend([
