@@ -265,7 +265,9 @@ export function createDefaultFontPainter(
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
       const face = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
-        : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
+        : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic)
+          ?? (options.remoteFonts === 'off' && !installedLocally(fontFamily.trim())
+            ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'powerpoint') : undefined);
       if (!face) {
         const provider = options.remoteFonts ?? 'bunny';
         if (script || provider === 'off' || maxBytes !== Infinity) return false;
@@ -293,7 +295,8 @@ export function createDefaultFontPainter(
       if (!registration) {
         if (scriptFile && scriptFileCoolingDown(scriptFile)) return false;
         const load = script ? source.resolveScriptFallback(script, bold, italic, fontFamily)
-          : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic);
+          : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic)
+            ?? source.resolveLastResort(fontFamily, bold, italic, 'powerpoint');
         if (!load) return false;
         owners = new Set([owner]);
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;

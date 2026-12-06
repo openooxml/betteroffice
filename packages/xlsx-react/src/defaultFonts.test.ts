@@ -69,6 +69,7 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
       : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : undefined);
   const bundled = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Carlito' || family === 'Noto Sans Thai' ? face(family, bold, italic) : undefined);
+  const lastResort = mock((_family: string, bold: boolean, italic: boolean, _office?: string) => face('Montserrat', bold, italic));
   const scriptFace = mock(fonts.resolveScriptFallbackFace);
   const scriptLoads = mock(bytes);
   const create = mock((_options?: unknown, runtime?: { decoder?: FontDecoder }) => {
@@ -84,13 +85,13 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
     const resolve = (resolveFace: typeof metric) => (family: string, bold: boolean, italic: boolean) =>
       load(resolveFace(family, bold, italic), bytes);
     return {
-      resolve: resolve(metric), resolveFamily: resolve(bundled),
+      resolve: resolve(metric), resolveFamily: resolve(bundled), resolveLastResort: resolve(lastResort),
       resolveScriptFallback: (...args: Parameters<typeof fonts.resolveScriptFallbackFace>) =>
         load(fonts.resolveScriptFallbackFace(...args), scriptLoads),
     };
   });
   const module = {
-    resolveMetricCompatFace: metric, resolveBundledFamilyFace: bundled,
+    resolveMetricCompatFace: metric, resolveBundledFamilyFace: bundled, resolveLastResortFace: lastResort,
     resolveScriptFallbackFace: scriptFace, createFontProvider: create,
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>;
   const imported = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(module);
@@ -111,10 +112,22 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.loadRemote>>;
   const remoteImported = spyOn(xlsxDefaultFontManager, 'loadRemote').mockResolvedValue(remote);
   restorers.push(() => imported.mockRestore(), () => remoteImported.mockRestore());
-  return { imported, create, metric, bundled, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate };
+  return { imported, create, metric, bundled, lastResort, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate };
 }
 
 function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Array([0, 1, 0, 0]).buffer })); }
+
+/** `family` measures as installed on this machine; the document keeps its font set. */
+function installLocally(family: string) {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    fonts: (globalThis.document as Document).fonts,
+    createElement: () => ({ getContext: () => {
+      let font = '';
+      return { set font(value: string) { font = value; }, get font() { return font; },
+        measureText: () => ({ width: font.includes(family) ? 2 : 1 }) };
+    } }),
+  } });
+}
 
 function cellText(text: string, options: Partial<TextCmd> = {}): TextCmd {
   return { op: 'text', x: 0, y: 12, text, color: '#000000', fontSize: 12, fontFamily: 'Calibri', ...options };
@@ -966,7 +979,22 @@ test('remote fonts off, bundled faces and locally installed families never reach
   } });
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', italic: true }));
   expect(remoteLoads).not.toHaveBeenCalled();
-  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Calibri']);
+  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Tahoma', 'Calibri']);
+});
+
+test('remote fonts off, a family with no bundled face draws in the last resort face unless the machine has it', async () => {
+  const { added } = browser();
+  const { lastResort, remoteImported } = provider();
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Verdana' }));
+  expect(lastResort).toHaveBeenCalledWith('Verdana', false, false, 'powerpoint');
+  expect(added.map((face) => [(face as unknown as { family: string }).family,
+    (face as unknown as { descriptors: FontFaceDescriptors }).descriptors.weight])).toEqual([['Verdana', '400']]);
+  installLocally('Georgia');
+  await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Georgia' }));
+  expect(lastResort.mock.calls.filter(([family]) => family === 'Georgia')).toEqual([]);
+  expect(remoteImported).not.toHaveBeenCalled();
+  expect(added).toHaveLength(1);
 });
 
 test('a painter retries a missing CJK face without registering its Latin fallback', async () => {
@@ -1254,6 +1282,7 @@ test.each([
   ['an explicit CDN network failure backs off script face requests across repaints', 'network'],
 ] as const)('%s', async (_name, failure) => {
   browser();
+  installLocally('Aptos');
   const previous = getFontCdnConfiguration();
   const runtime = fontRuntimeWithoutPacks();
   const manager = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fonts, ...runtime });
@@ -1298,6 +1327,7 @@ test.each([
 
 test('disposing a worker during script font decode leaves its face available to another editor', async () => {
   const { added } = browser();
+  installLocally('Aptos');
   provider();
   const previous = getFontCdnConfiguration();
   const pair = createInProcessPair();
