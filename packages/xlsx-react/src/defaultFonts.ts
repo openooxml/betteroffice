@@ -26,6 +26,9 @@ interface RemoteTask {
 
 const remoteFaces = new Map<string, RemoteTask>();
 let remoteFontSet: FontFaceSet | undefined;
+/** Last resort faces the editor registered: never a host's or the machine's own font. */
+const substituteFaces = new WeakSet<FontFace>();
+const substituteFamilies = new Set<string>();
 
 function installedLocally(family: string): boolean {
   let context: CanvasRenderingContext2D | null = null;
@@ -45,7 +48,10 @@ function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face
   const registered = typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
     : [];
-  return registered.length > 0 ? registered.some((face) => !isRemote(face)) : installedLocally(family);
+  const own = registered.filter((face) => !substituteFaces.has(face));
+  if (own.length > 0) return own.some((face) => !isRemote(face));
+  // a family the editor substituted was not installed when it was substituted.
+  return registered.length === 0 && installedLocally(family);
 }
 
 function releaseRemote(key: string, task: RemoteTask, owner: symbol): void {
@@ -145,6 +151,7 @@ function adoptFontSet(fontSet: FontFaceSet): void {
   if (activeFontSet === fontSet) return;
   registeredFaces.clear();
   pendingFaces.clear();
+  substituteFamilies.clear();
   activeFontSet = fontSet;
 }
 
@@ -161,7 +168,7 @@ function shareRegistration(key: string, owners: Set<symbol>, registration: Promi
 
 function registerFace(
   family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
-  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number,
+  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute = false,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
@@ -173,6 +180,10 @@ function registerFace(
       const loaded = await new FontFace(family, bytes, descriptors).load();
       if (!current()) return false;
       fontSet.add(loaded);
+      if (substitute) {
+        substituteFaces.add(loaded);
+        substituteFamilies.add(family.trim().toLowerCase());
+      }
       return true;
     } catch (error) {
       if (isImplicitFontCdnError(error)) reportImplicitCdnFailure(error);
@@ -264,8 +275,13 @@ export function createDefaultFontPainter(
       }
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
-      const face = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
+      adoptFontSet(document.fonts);
+      const bundled = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
         : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
+      // the editor's own substitute makes a family measure as installed, so it does not count.
+      const substitute = !bundled && !script && options.remoteFonts === 'off'
+        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocally(fontFamily.trim()));
+      const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'powerpoint') : undefined);
       if (!face) {
         const provider = options.remoteFonts ?? 'bunny';
         if (script || provider === 'off' || maxBytes !== Infinity) return false;
@@ -293,13 +309,14 @@ export function createDefaultFontPainter(
       if (!registration) {
         if (scriptFile && scriptFileCoolingDown(scriptFile)) return false;
         const load = script ? source.resolveScriptFallback(script, bold, italic, fontFamily)
-          : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic);
+          : source.resolve(fontFamily, bold, italic) ?? source.resolveFamily(fontFamily, bold, italic)
+            ?? source.resolveLastResort(fontFamily, bold, italic, 'powerpoint');
         if (!load) return false;
         owners = new Set([owner]);
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
         registration = shareRegistration(key, owners, registerFace(family, loadBytes,
           { weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}) },
-          fontSet, owners, face.byteLength));
+          fontSet, owners, face.byteLength, substitute));
       }
       if (owners) {
         owners.add(owner);
