@@ -15,8 +15,13 @@ use docx_edit::{
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
 use docx_parse::paragraph::Paragraph;
+use docx_parse::paragraph_identity::{
+    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+};
+use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13SaveRequest, write_docx_s13_parts_with_report,
+    S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
+    write_docx_s13_parts_with_report,
 };
 use sha2::{Digest, Sha256};
 
@@ -475,7 +480,8 @@ impl Document {
             return Ok(None);
         };
         let source = self.session_source_body()?;
-        let body_part = body_part(&session.paragraph_identities());
+        let identities = session.paragraph_identities();
+        let body_part = body_part(&identities);
         request.document = keep_source_blocks(
             request.document,
             request.paragraph_ids.as_ref(),
@@ -492,13 +498,33 @@ impl Document {
         write_request
             .numbering
             .get_or_insert_with(|| self.model.numbering.clone());
-        let (_, report) = write_docx_s13_parts_with_report(
+        let (bytes, report) = write_docx_s13_parts_with_report(
             write_request,
             &self.original_parts,
             Some(&self.source),
         )
         .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
-        if report.kept_unchanged.contains_key(&body_part) {
+        let saved =
+            ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
+                part == body_part
+            })
+            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
+        let original = self
+            .original_parts
+            .iter()
+            .find(|(part, _)| part == &body_part);
+        let preserved = original
+            .zip(saved.first())
+            .and_then(|((_, before), (_, after))| {
+                keeps_body_source(
+                    before,
+                    after,
+                    request.paragraph_ids.as_ref()?,
+                    &identities,
+                    &body_part,
+                )
+            });
+        if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
             return Err(Error::SessionSave(
                 Unsupported::WholePart { part: body_part }.into(),
             ));
@@ -851,6 +877,151 @@ fn keep_source_blocks(
     projected
 }
 
+fn keeps_body_source(
+    original: &[u8],
+    saved: &[u8],
+    plan: &S13ParagraphIds,
+    identities: &ParagraphIdentities,
+    body_part: &str,
+) -> Option<bool> {
+    let original = std::str::from_utf8(original).ok()?;
+    let saved = std::str::from_utf8(saved).ok()?;
+    let original_paragraphs = paragraph_occurrences(original)?;
+    let saved_paragraphs = paragraph_occurrences(saved)?;
+    let splice = plan
+        .spliced_parts
+        .iter()
+        .find(|part| part.part == body_part);
+    let removed: BTreeSet<_> = splice
+        .into_iter()
+        .flat_map(|part| &part.removed)
+        .copied()
+        .collect();
+    let edited_original: BTreeSet<_> = splice
+        .into_iter()
+        .flat_map(|part| &part.changed)
+        .copied()
+        .chain(removed.iter().copied())
+        .collect();
+    let mut anchors = splice
+        .into_iter()
+        .flat_map(|part| &part.inserted)
+        .peekable();
+    let mut saved_order = saved_paragraphs.iter();
+    let mut edited_saved = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    for paragraph in &original_paragraphs {
+        let ordinal = paragraph.ordinal;
+        while anchors
+            .next_if(|anchor| **anchor == S13SpliceAnchor::Before(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+        if !removed.contains(&ordinal) {
+            let saved = saved_order.next()?;
+            if edited_original.contains(&ordinal) {
+                edited_saved.insert(saved.ordinal);
+            } else if paragraph.para_id != saved.para_id {
+                ids.insert(ordinal, saved.para_id.clone()?);
+            }
+        }
+        while anchors
+            .next_if(|anchor| **anchor == S13SpliceAnchor::After(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+    }
+    if saved_order.next().is_some() || anchors.next().is_some() {
+        return Some(false);
+    }
+    let patched;
+    let (original, original_paragraphs) = if ids.is_empty() {
+        (original, original_paragraphs)
+    } else {
+        let mut allowed: BTreeMap<_, _> = identities
+            .paragraphs
+            .iter()
+            .filter_map(|identity| {
+                let source = identity.source.as_ref()?;
+                (part_path(&source.part_uri) == body_part)
+                    .then_some((source.paragraph_ordinal, identity.ooxml_para_id.as_ref()?))
+            })
+            .collect();
+        allowed.extend(
+            plan.assignments
+                .iter()
+                .filter(|id| id.part == body_part)
+                .map(|id| (id.ordinal, &id.para_id)),
+        );
+        allowed.extend(
+            plan.patched_parts
+                .iter()
+                .filter(|part| part.part == body_part)
+                .flat_map(|part| part.para_ids.iter().map(|(ordinal, id)| (*ordinal, id))),
+        );
+        if !ids
+            .iter()
+            .all(|(ordinal, id)| allowed.get(ordinal) == Some(&id))
+        {
+            return Some(false);
+        }
+        patched = patch_paragraph_ids(original, &ids, true)?;
+        (patched.as_str(), paragraph_occurrences(&patched)?)
+    };
+    let mut original_slices =
+        unedited_body_slices(original, &original_paragraphs, &edited_original)?;
+    let mut saved_slices = unedited_body_slices(saved, &saved_paragraphs, &edited_saved)?;
+    let same_bytes = |before: &[&str], after: &[&str]| {
+        before
+            .iter()
+            .copied()
+            .flat_map(str::bytes)
+            .eq(after.iter().copied().flat_map(str::bytes))
+    };
+    if same_bytes(&original_slices, &saved_slices) {
+        return Some(true);
+    }
+    let saved_id = edited_saved
+        .iter()
+        .find_map(|&ordinal| saved_paragraphs[ordinal as usize].para_id.as_ref())?;
+    let original_child = element_span(original, &[0])?;
+    let saved_child = element_span(saved, &[0])?;
+    let root_sample = format!(
+        "{}<w:p/>{}",
+        &original[..original_child.start],
+        &original[original_child.end..],
+    );
+    let root_sample =
+        patch_paragraph_ids(&root_sample, &BTreeMap::from([(0, saved_id.clone())]), true)?;
+    let sample_child = element_span(&root_sample, &[0])?;
+    if root_sample[..sample_child.start] != saved[..saved_child.start] {
+        return Some(false);
+    }
+    original_slices[0] = original_slices[0].get(original_child.start..)?;
+    saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
+    Some(same_bytes(&original_slices, &saved_slices))
+}
+
+fn unedited_body_slices<'a>(
+    xml: &'a str,
+    paragraphs: &[ParagraphOccurrence],
+    edited: &BTreeSet<u32>,
+) -> Option<Vec<&'a str>> {
+    let mut slices = Vec::new();
+    let mut end = 0;
+    for &ordinal in edited {
+        let start = paragraphs.get(ordinal as usize)?.tag.start;
+        if start >= end {
+            slices.push(&xml[end..start]);
+            end = start + element_span(&xml[start..], &[])?.end;
+        }
+    }
+    slices.push(&xml[end..]);
+    Some(slices)
+}
+
 /// How the session finds a body paragraph.
 enum SessionTarget<'a> {
     /// The `w:p` occurrence in the source body part.
@@ -896,13 +1067,13 @@ mod tests {
 
     use docx_edit::{
         ChangeTarget, EditApplication, EditCtx, EditFailureCode, EditOperation, EditRequest,
-        ParagraphRef, project_story,
+        ParagraphRef, StoryRange, project_story,
     };
     use docx_parse::block::BlockContent;
     use docx_parse::document::get_paragraph_text;
     use serde_json::{Value, json};
 
-    use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions};
+    use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions, Unsupported};
     use crate::Error;
     use crate::document::collect_paragraphs;
 
@@ -1022,6 +1193,81 @@ mod tests {
         }
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), source);
+    }
+
+    #[test]
+    fn m1_refuse_lossy_equation_deletion() {
+        let body_part = "word/document.xml";
+        let mut parts = ooxml_opc::unzip_parts(&package()).unwrap();
+        let (_, document) = parts
+            .iter_mut()
+            .find(|(part, _)| part == body_part)
+            .unwrap();
+        *document = concat!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+            r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,
+            r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>"#,
+            r#"<w:p w14:paraId="10000001"><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></w:p>"#,
+            r#"<w:p w14:paraId="10000002"><w:r><w:t>&#x41;</w:t></w:r></w:p>"#,
+            "</w:body></w:document>",
+        )
+        .as_bytes()
+        .to_vec();
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        let document = Document::open(&source).unwrap();
+        let replica = document.replica(7).unwrap();
+        let first = &replica.doc.paragraphs("body").unwrap()[0].para_id;
+        let end = replica.doc.paragraph_mark_position(first).unwrap().index + 1;
+        let context = EditCtx::local("Reviewer", "2026-01-01T00:00:00Z");
+        let deletion = replica
+            .doc
+            .delete_range(
+                &context.clone().suggesting(),
+                StoryRange::new("body", 0, end),
+            )
+            .unwrap();
+        replica
+            .doc
+            .accept_change(
+                &context,
+                &ChangeTarget::Revision(deletion.revision_ids[0].clone()),
+            )
+            .unwrap();
+        let request = replica
+            .doc
+            .save_docx_request(&SessionSaveOptions::default())
+            .unwrap()
+            .unwrap();
+        assert!(
+            request
+                .paragraph_ids
+                .unwrap()
+                .spliced_parts
+                .iter()
+                .any(|part| {
+                    part.part == body_part && part.removed == [0] && part.changed.is_empty()
+                })
+        );
+
+        assert!(matches!(
+            document.prepare_session_save(&replica.doc),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
+                if part == body_part
+        ));
+    }
+
+    #[test]
+    fn m1_validate_unchanged_save_clock() {
+        let document = Document::open(&package()).unwrap();
+        let replica = document.replica(1).unwrap();
+        let options = SessionSaveOptions {
+            now: "invalid clock".to_owned(),
+            ..SessionSaveOptions::default()
+        };
+        assert!(matches!(
+            replica.doc.save_docx_request(&options),
+            Err(SessionSaveError::Write(_))
+        ));
     }
 
     #[test]

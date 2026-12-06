@@ -446,12 +446,23 @@ pub(crate) struct ProjectionCache {
 struct CachedStory {
     revision: u64,
     markers_revision: u64,
-    native_save: bool,
+    mode: ProjectionMode,
     projection: StoryProjection,
     save_revision_ids: Option<Arc<SaveRevisionIds>>,
 }
 
-type PackageProjection = (ProjectionOutput, Arc<S9WireEnvelope>, Option<Arc<SaveRevisionIds>>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectionMode {
+    Default,
+    NativeSave,
+    FacadeSave,
+}
+
+type PackageProjection = (
+    ProjectionOutput,
+    Arc<S9WireEnvelope>,
+    Option<Arc<SaveRevisionIds>>,
+);
 
 impl ProjectionCache {
     fn resolve_source(
@@ -543,7 +554,7 @@ struct ProjectionContext<'a, 'doc> {
     markers: &'a MarkerIndex,
     source_index: Option<&'a SourceIndex>,
     source_metadata: Option<&'a SourceMetadata>,
-    native_save: bool,
+    mode: ProjectionMode,
     inheritance: &'a mut RunInheritance,
     theme: &'a docx_parse::theme::Theme,
     visiting: BTreeSet<String>,
@@ -571,7 +582,7 @@ impl ProjectionContext<'_, '_> {
             markers: self.markers,
             source_index: self.source_index,
             source_metadata: self.source_metadata,
-            native_save: self.native_save,
+            mode: self.mode,
             inheritance: self.inheritance,
             theme: self.theme,
             visiting: std::mem::take(&mut self.visiting),
@@ -888,20 +899,28 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
     ) -> Result<ProjectionOutput, ProjectionError> {
-        self.project_package(input, false).map(|(output, _, _)| output)
+        self.project_package(input, ProjectionMode::Default)
+            .map(|(output, _, _)| output)
     }
 
     pub(crate) fn project_document_for_native_save(
         &self,
-    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError> {
-        let (output, source, ids) = self.project_package(&ProjectionInput::default(), true)?;
+        retain_source_revisions: bool,
+    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError>
+    {
+        let mode = if retain_source_revisions {
+            ProjectionMode::FacadeSave
+        } else {
+            ProjectionMode::NativeSave
+        };
+        let (output, source, ids) = self.project_package(&ProjectionInput::default(), mode)?;
         Ok((output, source, ids.unwrap_or_default()))
     }
 
     fn project_package(
         &self,
         input: &ProjectionInput,
-        native_save: bool,
+        mode: ProjectionMode,
     ) -> Result<PackageProjection, ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
@@ -948,8 +967,7 @@ impl EditingDoc {
                 cache.stories.remove(aliases.get(id).unwrap_or(id));
             }
             for (id, (_, blocks)) in roots {
-                let projection =
-                    self.project_root(&mut cache, &txn, &id, input, blocks, native_save)?;
+                let projection = self.project_root(&mut cache, &txn, &id, input, blocks, mode)?;
                 projections.insert(id, projection);
             }
         }
@@ -972,7 +990,7 @@ impl EditingDoc {
                 deferred: side_tables.deferred,
             },
             envelope,
-            native_save
+            (mode != ProjectionMode::Default)
                 .then(|| cache.stories.get("body")?.save_revision_ids.clone())
                 .flatten(),
         ))
@@ -1029,8 +1047,14 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection =
-            self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
+        let mut projection = self.project_root(
+            &mut cache,
+            &txn,
+            id,
+            input,
+            override_blocks,
+            ProjectionMode::Default,
+        )?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }
@@ -1042,7 +1066,7 @@ impl EditingDoc {
         id: &str,
         input: &ProjectionInput,
         override_blocks: Option<&[BlockContent]>,
-        native_save: bool,
+        mode: ProjectionMode,
     ) -> Result<StoryProjection, ProjectionError> {
         if let Some(blocks) = override_blocks {
             return Ok(stories_aux_dispatch::project_root(id, blocks));
@@ -1097,13 +1121,14 @@ impl EditingDoc {
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
-            && (!body || cached.native_save == native_save)
+            && (!body || cached.mode == mode)
         {
             return Ok(cached.projection.clone());
         }
 
         let source = cache.source()?.story(self, id)?;
-        let mut save_revision_ids = (body && native_save).then(SaveRevisionIds::default);
+        let mut save_revision_ids =
+            (body && mode != ProjectionMode::Default).then(SaveRevisionIds::default);
         let projection = if body {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
@@ -1143,7 +1168,7 @@ impl EditingDoc {
                 package_body_has_sections: has_sections,
                 source_index: cache.body_source_index.as_deref(),
                 source_metadata: source_metadata.as_deref(),
-                native_save,
+                mode,
                 inheritance: &mut cache.styles.as_mut().expect("style resolver initialized").1,
                 theme,
                 markers: &markers,
@@ -1159,7 +1184,7 @@ impl EditingDoc {
                 CachedStory {
                     revision,
                     markers_revision,
-                    native_save,
+                    mode,
                     projection: projection.clone(),
                     save_revision_ids: save_revision_ids.map(Arc::new),
                 },
@@ -1197,7 +1222,7 @@ impl EditingDoc {
         }
 
         let input = projection_input_json(input_json)?;
-        let (output, source, _) = self.project_package(&input, false)?;
+        let (output, source, _) = self.project_package(&input, ProjectionMode::Default)?;
         Ok(serde_json::to_string(&WireOutput {
             envelope: S9WireEnvelope {
                 wire_version: source.wire_version,

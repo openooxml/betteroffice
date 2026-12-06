@@ -12,6 +12,7 @@ use docx_edit::content_controls::{
     ContentControlQuery, ContentControlsOptions, ContentControlsSnapshot,
     find_package_content_controls, list_package_content_controls,
 };
+use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
     export_package_structured,
@@ -660,6 +661,18 @@ impl Document {
                 now: options.now,
             };
             if self.dirty == Dirty::Session {
+                if options.update_modified_date || options.modified_by.is_some() {
+                    determinism.validate()?;
+                    if !self
+                        .original_parts
+                        .iter()
+                        .any(|(part, _)| part == "docProps/core.xml")
+                    {
+                        return Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::PackageMetadata,
+                        )));
+                    }
+                }
                 let request = self.save_request(
                     determinism,
                     options.update_modified_date,

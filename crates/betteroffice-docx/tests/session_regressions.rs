@@ -5,7 +5,7 @@ use std::sync::Arc;
 use betteroffice_docx::{
     BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditOperation, EditRequest,
     EditTarget, EditingDoc, Error, InlineNode, OpError, ParagraphContent, ParseLimits, RunContent,
-    StoryRange, TextRun, get_paragraph_text,
+    SaveOptions, SessionSaveError, StoryRange, TextRun, Unsupported, get_paragraph_text,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -83,6 +83,103 @@ fn insert_paragraph_request(document: &Document) -> EditRequest {
 fn append(document: &mut Document) {
     let batch = append_request(document);
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+}
+
+#[test]
+fn m1_resolve_one_of_two_source_revisions() {
+    let tracked = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+    );
+    let source = package(&format!("{PRIMARY}{tracked}"));
+    for (resolved, surviving) in [("11", "12"), ("12", "11")] {
+        for accept in [true, false] {
+            let mut document = Document::open(&source).unwrap();
+            let target = ChangeTarget::Revision(resolved.to_owned());
+            let receipt = if accept {
+                document.accept_change(&target).unwrap()
+            } else {
+                document.reject_change(&target).unwrap()
+            };
+            assert_eq!(receipt.revision_ids, [resolved]);
+            let saved = document.save().unwrap();
+            let body = parts_of(&saved)
+                .into_iter()
+                .find(|(part, _)| part == "word/document.xml")
+                .unwrap()
+                .1;
+            let xml = std::str::from_utf8(&body).unwrap();
+            assert!(xml.contains(PRIMARY));
+            let paragraph = xml.split_once(r#"w14:paraId="1A000030""#).unwrap().1;
+            let paragraph = paragraph.split_once("</w:p>").unwrap().0;
+            assert!(!paragraph.contains(&format!(r#"w:id="{resolved}""#)));
+            assert!(paragraph.contains(&format!(r#"w:id="{surviving}""#)));
+            let text: String = paragraph
+                .split("<w:t")
+                .skip(1)
+                .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
+                .collect();
+            let expected = match (resolved, accept) {
+                ("11", false) => "Zeta  tail",
+                ("12", false) => "Zeta addedremoved tail",
+                _ => "Zeta added tail",
+            };
+            assert_eq!(text, expected);
+        }
+    }
+}
+
+#[test]
+fn m1_refuse_author_stamp_without_core_properties() {
+    let mut document = Document::open(&package(PRIMARY)).unwrap();
+    append(&mut document);
+    let options = SaveOptions {
+        modified_by: Some("Ada".to_owned()),
+        ..SaveOptions::default()
+    };
+    assert!(matches!(
+        document.save_with_options(options),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(
+            Unsupported::PackageMetadata
+        )))
+    ));
+}
+
+#[test]
+fn m1_keep_cell_text_space_preserve() {
+    let source = table_package(
+        PRIMARY,
+        "",
+        r#"<w:r><w:t xml:space="preserve">Cell</w:t></w:r>"#,
+    );
+    let mut document = Document::open(&source).unwrap();
+    let batch = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{
+            "op": "insertText", "at": "end", "text": "!",
+            "target": { "kind": "paragraph", "story": "body:t0:r0c0", "paraId": "1A000040" },
+        }],
+    });
+    let batch = EditRequest::from_json(&batch.to_string()).unwrap().unwrap();
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let adopted = document.paragraph("1A000040").unwrap();
+    assert_eq!(
+        adopted.content,
+        reopened.paragraph("1A000040").unwrap().content
+    );
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = adopted.content.as_slice() else {
+        panic!("expected a single run");
+    };
+    assert!(matches!(
+        run.content.as_slice(),
+        [RunContent::Text {
+            text,
+            preserve_space: Some(true),
+        }] if text == "Cell!"
+    ));
 }
 
 fn checkpoint_base(doc: &EditingDoc) -> Vec<u8> {

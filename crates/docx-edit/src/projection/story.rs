@@ -13,8 +13,8 @@ use yrs::{Any, Assoc};
 
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
-    ProjectionHooks, StoryPosition, StoryProjection, StoryState, attr_string, embed_hook,
-    fields_dispatch, markers_dispatch, paragraph, runs,
+    ProjectionHooks, ProjectionMode, StoryPosition, StoryProjection, StoryState, attr_string,
+    embed_hook, fields_dispatch, markers_dispatch, paragraph, runs,
 };
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
@@ -394,7 +394,7 @@ fn finish_paragraph(
     if let Some(source) = source {
         carry_side_markers(story, &mut content, &source.content);
     }
-    if context.native_save
+    if context.mode != ProjectionMode::Default
         && story.id == "body"
         && source.is_some()
         && matches!(attrs.get("_originalFormatting"), Some(Any::Map(_)))
@@ -619,7 +619,7 @@ fn lower_items(
                     },
                 )? {
                     Lowered::Deferred
-                        if context.native_save
+                        if context.mode != ProjectionMode::Default
                             && story.id == "body"
                             && matches!(kind.as_str(), "field" | "tab" | "break" | "noteRef")
                             && attr_string(payload, "modelKind") != Some("commentReference") =>
@@ -689,7 +689,10 @@ fn tracked_mark(
         _ => return None,
     };
     let stamp = item.attributes.get(key);
-    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
+    if context.mode == ProjectionMode::NativeSave
+        && context.save_revision_ids.is_some()
+        && !markers_dispatch::is_session_revision(stamp)
+    {
         return None;
     }
     if key == "ins" && has_mark(item, "del") {

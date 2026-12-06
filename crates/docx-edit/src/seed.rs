@@ -8932,6 +8932,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         document
             .apply_verbatim_v1(&base.encode_state_as_update_v1())
             .map_err(|error| error.to_string())?;
+        document.ids.adopt(&base.ids);
         metadata.watch_comments(document);
         document.retain_source(source);
         *document.media.lock().unwrap() = base.media.lock().unwrap().take();

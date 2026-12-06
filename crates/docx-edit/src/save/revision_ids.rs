@@ -84,7 +84,15 @@ pub fn assign_session_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
-    assign(request, session, None, &NO_VIEWS, &BTreeMap::new(), None, || {})
+    assign(
+        request,
+        session,
+        None,
+        &NO_VIEWS,
+        &BTreeMap::new(),
+        None,
+        || {},
+    )
 }
 
 pub(super) fn assign_projected_revision_ids(
@@ -104,7 +112,15 @@ pub(super) fn assign_projected_revision_ids(
         .flatten()
         .map(|(&id, revision)| (id, handles.0.get(revision).copied().unwrap_or(0)))
         .collect();
-    let assigned = assign(request, session, None, &NO_VIEWS, &previous, Some(source), || {})?;
+    let assigned = assign(
+        request,
+        session,
+        None,
+        &NO_VIEWS,
+        &previous,
+        Some(source),
+        || {},
+    )?;
     let assigned = handles
         .0
         .iter()

@@ -267,14 +267,16 @@ impl EditingDoc {
             });
         }
         let (bytes, report, written, identities, body_part) = {
-            let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            let original_parts =
+                ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             let PreparedRequest {
                 request,
                 written,
                 identities,
                 body_part,
                 ..
-            } = self.save_docx_request_inner(&index, &original_parts, determinism, options, None)?;
+            } =
+                self.save_docx_request_inner(&index, &original_parts, determinism, options, None)?;
             let (bytes, report) =
                 write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
                     .map_err(|error| SessionSaveError::Write(error.to_string()))?;
@@ -336,10 +338,14 @@ impl EditingDoc {
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let unchanged = self.unchanged_since_seeded();
-        if unchanged && !options.update_modified_date && options.modified_by.is_none() {
+        let determinism = save_determinism(&index, options, unchanged);
+        let stamping = options.update_modified_date || options.modified_by.is_some();
+        if unchanged && !stamping {
+            determinism
+                .validate()
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
             return Ok(None);
         }
-        let determinism = save_determinism(&index, options, unchanged);
         let version = self.version();
         let mut saved_ids = self
             .saved_revision_ids
@@ -390,7 +396,7 @@ impl EditingDoc {
             .into());
         }
         let (mut output, source_model, save_revision_ids) =
-            self.project_document_for_native_save()?;
+            self.project_document_for_native_save(previous_ids.is_some())?;
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
             && source_body.content.iter().any(|block| {
@@ -1065,7 +1071,20 @@ fn retain_nested_text(
                     };
                     paragraph.content.clear();
                     if !text.is_empty() {
-                        run.content = retained_run_content(&text)?;
+                        let mut content = retained_run_content(&text)?;
+                        if let (
+                            [
+                                RunContent::Text {
+                                    preserve_space: Some(true),
+                                    ..
+                                },
+                            ],
+                            [RunContent::Text { preserve_space, .. }],
+                        ) = (run.content.as_slice(), content.as_mut_slice())
+                        {
+                            *preserve_space = Some(true);
+                        }
+                        run.content = content;
                         paragraph
                             .content
                             .push(ParagraphContent::Inline(InlineNode::Run(run)));
