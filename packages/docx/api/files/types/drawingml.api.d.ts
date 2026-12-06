@@ -62,6 +62,11 @@ export interface ShapeFill {
             color: ColorValue;
         }>;
     };
+    pattern?: {
+        preset: string;
+        fg: ColorValue;
+        bg: ColorValue;
+    };
 }
 export interface ShapeOutline {
     width?: number;
