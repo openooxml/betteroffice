@@ -260,6 +260,23 @@ pub struct SheetFormat {
     pub base_col_width: Option<u32>,
     /// `showGridLines="0"` on the first `sheetView`: the screen draws no gridlines.
     pub hide_gridlines: bool,
+    /// the first `sheetView`'s window.
+    pub window: SheetWindow,
+}
+
+/// Where the first `sheetView` opens (`topLeftCell`) and its `zoomScale` in
+/// percent. View state, not content: sheets that differ only in it are equal,
+/// and a save keeps the `sheetView` it was read from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SheetWindow {
+    pub top_left: Option<CellRef>,
+    pub zoom_scale: Option<u16>,
+}
+
+impl PartialEq for SheetWindow {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 /// A column run's default style for missing cells.

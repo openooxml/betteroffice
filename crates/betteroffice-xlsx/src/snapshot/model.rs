@@ -1735,6 +1735,7 @@ fn write_format(w: &mut Writer, value: &SheetFormat) {
         default_col_width: _,
         base_col_width: _,
         hide_gridlines: _,
+        window: _,
     } = value;
     w.option(*default_row_height_pt, Writer::f64);
     w.bool(*custom_height);

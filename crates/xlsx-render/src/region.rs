@@ -64,11 +64,10 @@ pub fn viewport_for_used_range_with_geometry(
         .used_range()
         .unwrap_or_else(|| CellRange::new(CellRef::new(0, 0), CellRef::new(49, 25)));
     let mut viewport = viewport_for_range_with_geometry(geometry, range);
-    let (frozen_rows, frozen_cols) = sheet
-        .freeze_pane
-        .map_or((0, 0), |pane| (pane.rows, pane.cols));
+    let (frozen_rows, frozen_cols) = crate::geometry::frozen_bands(sheet);
     for chart in &sheet.charts {
-        let Ok(anchor) = resolve_chart_anchor(chart.anchor, geometry, frozen_rows, frozen_cols)
+        let Ok(anchor) =
+            resolve_chart_anchor(chart.anchor, geometry, frozen_rows.end, frozen_cols.end)
         else {
             continue;
         };

@@ -62,6 +62,8 @@ pub struct SheetInfo {
     pub frozen_cols: u32,
     pub initial_scroll_x: f32,
     pub initial_scroll_y: f32,
+    /// the sheet's saved zoom in percent, when it has one.
+    pub zoom_scale: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

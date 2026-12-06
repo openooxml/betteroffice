@@ -52,10 +52,12 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
+#[cfg(test)]
+use xlsx_model::FreezePane;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
-    DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
-    SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
+    DefinedName, Fill, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet, SheetChart,
+    SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
 };
 #[cfg(test)]
 use xlsx_ops::cell_state_for_input_no_eval;
@@ -376,8 +378,8 @@ impl SheetInfoCache {
         self.geometry_generation = None;
     }
 
-    fn refresh_content(&mut self, freeze_pane: Option<FreezePane>, geometry: &GridGeometry) {
-        let content = sheet_content(self.bounds, freeze_pane, geometry);
+    fn refresh_content(&mut self, sheet: &Sheet, geometry: &GridGeometry) {
+        let content = sheet_content(self.bounds, sheet, geometry);
         self.info.content_width = content.width;
         self.info.content_height = content.height;
         self.info.frozen_rows = content.frozen_rows;
@@ -401,7 +403,7 @@ struct SheetContent {
 
 fn sheet_content(
     bounds: Option<CellRange>,
-    freeze_pane: Option<FreezePane>,
+    sheet: &Sheet,
     geometry: &GridGeometry,
 ) -> SheetContent {
     let mut content_col = bounds
@@ -410,25 +412,24 @@ fn sheet_content(
     let mut content_row = bounds
         .map_or(50, |range| range.end.row.saturating_add(2))
         .min(MAX_ROWS);
-    let (frozen_rows, frozen_cols, initial_scroll_x, initial_scroll_y) = match freeze_pane {
-        Some(pane) => {
-            content_col = content_col
-                .max(pane.cols.saturating_add(1))
-                .max(pane.top_left.col.saturating_add(2))
-                .min(MAX_COLS);
-            content_row = content_row
-                .max(pane.rows.saturating_add(1))
-                .max(pane.top_left.row.saturating_add(2))
-                .min(MAX_ROWS);
-            (
-                pane.rows,
-                pane.cols,
-                (geometry.col_x(pane.top_left.col) - geometry.col_x(pane.cols)).max(0.0),
-                (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
-            )
-        }
-        None => (0, 0, 0.0, 0.0),
+    let (bands, top_left) = match sheet.freeze_pane {
+        Some(pane) => (xlsx_render::geometry::frozen_bands(sheet), pane.top_left),
+        None => (
+            (0..0, 0..0),
+            sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0)),
+        ),
     };
+    let (frozen_rows, frozen_cols) = (bands.0.end, bands.1.end);
+    content_col = content_col
+        .max(frozen_cols.saturating_add(1))
+        .max(top_left.col.saturating_add(2))
+        .min(MAX_COLS);
+    content_row = content_row
+        .max(frozen_rows.saturating_add(1))
+        .max(top_left.row.saturating_add(2))
+        .min(MAX_ROWS);
+    let initial_scroll_x = (geometry.col_x(top_left.col) - geometry.col_x(frozen_cols)).max(0.0);
+    let initial_scroll_y = (geometry.row_y(top_left.row) - geometry.row_y(frozen_rows)).max(0.0);
     SheetContent {
         width: geometry.col_x(content_col),
         height: geometry.row_y(content_row),
@@ -2041,14 +2042,14 @@ impl Workbook {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = &mut *slot {
                 if cached.geometry_generation != Some(generation) {
-                    cached.refresh_content(sheet.freeze_pane, &geometry);
+                    cached.refresh_content(sheet, &geometry);
                     cached.geometry_generation = Some(generation);
                 }
                 return Ok(cached.info.clone());
             }
         }
         let bounds = sheet.used_range();
-        let content = sheet_content(bounds, sheet.freeze_pane, &geometry);
+        let content = sheet_content(bounds, sheet, &geometry);
         let info = SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2064,6 +2065,7 @@ impl Workbook {
             frozen_cols: content.frozen_cols,
             initial_scroll_x: content.initial_scroll_x,
             initial_scroll_y: content.initial_scroll_y,
+            zoom_scale: sheet.format.window.zoom_scale,
         };
         *self
             .sheet_info_cache
@@ -2080,9 +2082,8 @@ impl Workbook {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
         let sheet = self.sheet(sheet)?;
-        let (frozen_rows, frozen_cols) = sheet
-            .freeze_pane
-            .map_or((0, 0), |pane| (pane.rows, pane.cols));
+        let (frozen_rows, frozen_cols) = xlsx_render::geometry::frozen_bands(sheet);
+        let (frozen_rows, frozen_cols) = (frozen_rows.end, frozen_cols.end);
         Ok((
             (geometry.col_x(cell.col) - geometry.col_x(frozen_cols)).max(0.0),
             (geometry.row_y(cell.row) - geometry.row_y(frozen_rows)).max(0.0),
@@ -2095,7 +2096,7 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let geometry = self.sheet_geometry(sheet)?;
-        let content = sheet_content(sheet_ref.used_range(), sheet_ref.freeze_pane, &geometry);
+        let content = sheet_content(sheet_ref.used_range(), sheet_ref, &geometry);
         Ok(SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2111,6 +2112,7 @@ impl Workbook {
             frozen_cols: content.frozen_cols,
             initial_scroll_x: content.initial_scroll_x,
             initial_scroll_y: content.initial_scroll_y,
+            zoom_scale: sheet_ref.format.window.zoom_scale,
         })
     }
 
@@ -8154,16 +8156,14 @@ fn validate_display_region(
 ) -> Result<()> {
     validate_viewport(viewport)?;
     let (rows, columns) = geometry.viewport_range(viewport);
-    let (frozen_rows, frozen_cols) = sheet
-        .freeze_pane
-        .map_or((0, 0), |pane| (pane.rows, pane.cols));
+    let (frozen_rows, frozen_cols) = xlsx_render::geometry::frozen_bands(sheet);
     let row_count =
         visible_count(rows, |rows| sheet.hidden_row_spans(rows))
-            .saturating_add(visible_count(0..frozen_rows, |rows| {
+            .saturating_add(visible_count(frozen_rows, |rows| {
                 sheet.hidden_row_spans(rows)
             }));
     let column_count = visible_count(columns, |columns| sheet.hidden_col_spans(columns))
-        .saturating_add(visible_count(0..frozen_cols, |columns| {
+        .saturating_add(visible_count(frozen_cols, |columns| {
             sheet.hidden_col_spans(columns)
         }));
     validate_display_cells(row_count, column_count)
