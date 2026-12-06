@@ -13,6 +13,10 @@ permissions:
 # the release and deploy workflows ship.
 env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # Incremental state is never reused across CI runs and only grows target/.
+  CARGO_INCREMENTAL: "0"
+  # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
+  MBX_TARGET_VIEWS: "0"
 
 concurrency:
   group: e2e-${{ github.event.pull_request.number || github.ref }}
@@ -90,13 +94,25 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
-          shared-key: e2e-corpus
-          workspaces: |
-            . -> target
-            bindings -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: e2e-corpus-v1
+          save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -167,13 +183,25 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
-          shared-key: e2e-browser
-          workspaces: |
-            . -> target
-            bindings -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: e2e-browser-v1
+          save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
 
       - uses: ./.github/actions/wasm-toolchain
 

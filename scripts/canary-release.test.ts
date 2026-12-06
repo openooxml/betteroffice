@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { canarySet, checkPublishable, keepDependencyRanges, nativeDependents, pinToCanaries, publishCanaries } from './canary-release.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { canaryChangesetCounter, canaryDecision, canarySet, checkPublishable, keepDependencyRanges, nativeDependents, pinToCanaries, publishCanaries } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -215,6 +218,148 @@ describe('canary set', () => {
       '@betteroffice/xlsx', '@betteroffice/xlsx-i18n', '@betteroffice/xlsx-react'
     ]);
   });
+});
+
+describe('canary build decision', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const older = 'c'.repeat(40);
+
+  function decide({ heads = [['@x/a', base]], event = 'schedule', dryRun = false, countAdded = () => 9 }: {
+    heads?: [string, string | undefined][];
+    event?: string;
+    dryRun?: boolean;
+    countAdded?: (base: string) => number | undefined;
+  } = {}) {
+    return canaryDecision({ heads, sha, event, dryRun, countAdded });
+  }
+
+  test('a scheduled canary needs at least ten new changesets', () => {
+    expect(decide()).toEqual({
+      fresh: false, build: false,
+      message: '::notice::9 changeset(s) added since the published canary (bbbbbbb); the scheduled canary needs 10, so none is built.'
+    });
+    expect(decide({ countAdded: () => 10 })).toEqual({
+      fresh: true, build: true, message: '10 changeset(s) added since the published canary (bbbbbbb).'
+    });
+  });
+
+  test('uses the largest count across the published gitHeads', () => {
+    const bases: string[] = [];
+    expect(decide({
+      heads: [['@x/a', older], ['@x/b', base], ['@x/c', base], ['@x/d', sha]],
+      countAdded: (head) => {
+        bases.push(head);
+        return head === older ? 10 : 9;
+      }
+    })).toEqual({ fresh: true, build: true, message: '10 changeset(s) added since the published canary (ccccccc).' });
+    expect(bases).toEqual([older, base]);
+  });
+
+  test.each([false, true])('manual dispatch builds with nine changesets when dry run is %s', (dryRun) => {
+    expect(decide({ event: 'workflow_dispatch', dryRun })).toEqual({
+      fresh: true, build: true, message: '9 changeset(s) added since the published canary (bbbbbbb).'
+    });
+  });
+
+  test('publishes when a package has an unknown gitHead', () => {
+    expect(decide({ heads: [['@x/a', base], ['@x/b', 'unknown']] })).toEqual({
+      fresh: true, build: true, message: '::notice::The changeset threshold was not applied because @x/b@canary has an unknown gitHead.'
+    });
+  });
+
+  test('publishes when a package has no canary yet', () => {
+    expect(decide({ heads: [['@x/a', base], ['@x/b', undefined]] })).toEqual({
+      fresh: true, build: true,
+      message: '::notice::The changeset threshold was not applied because @x/b@canary has no published canary or is missing gitHead.'
+    });
+  });
+
+  test('publishes when a gitHead is not an ancestor', () => {
+    expect(decide({ heads: [['@x/a', base], ['@x/b', older]], countAdded: (head) => head === base ? 9 : undefined })).toEqual({
+      fresh: true, build: true,
+      message: '::notice::The changeset threshold was not applied because @x/b@canary gitHead (ccccccc) could not be verified as an ancestor of aaaaaaa.'
+    });
+  });
+
+  test.each(['schedule', 'workflow_dispatch'])('reports a Git failure and builds on %s', (event) => {
+    expect(decide({ event, countAdded: () => { throw new Error('fetch failed'); } })).toEqual({
+      fresh: true, build: true,
+      message: '::notice::The changeset threshold was not applied because Git could not compare @x/a@canary gitHead (bbbbbbb) with aaaaaaa (fetch failed).'
+    });
+  });
+
+  test('an already published commit still builds only in a dry run', () => {
+    const heads: [string, string][] = [['@x/a', sha], ['@x/b', sha]];
+    const message = `Every canary was already built from ${sha}. 0 changeset(s) added since then.`;
+    expect(decide({ heads })).toEqual({ fresh: false, build: false, message });
+    expect(decide({ heads, event: 'workflow_dispatch' })).toEqual({ fresh: false, build: false, message });
+    expect(decide({ heads, event: 'workflow_dispatch', dryRun: true })).toEqual({ fresh: false, build: true, message });
+  });
+});
+
+test('counts new top-level changeset files from the commit trees in a shallow checkout', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'canary-changesets-'));
+  try {
+    const origin = join(directory, 'origin');
+    const checkout = join(directory, 'checkout');
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const commit = (message: string) => {
+      git(origin, 'add', '-A');
+      git(origin, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', message);
+      return git(origin, 'rev-parse', 'HEAD').trim();
+    };
+    const write = (path: string, contents = 'synthetic changeset\n') => {
+      const file = join(origin, '.changeset', path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, contents);
+    };
+
+    git(directory, 'init', '--initial-branch=main', origin);
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    write('reused.md');
+    write('consumed-at-base.md');
+    const base = commit('Publish a canary');
+    rmSync(join(origin, '.changeset', 'reused.md'));
+    write('consumed-after-base.md');
+    commit('Add a changeset');
+    rmSync(join(origin, '.changeset', 'consumed-at-base.md'));
+    rmSync(join(origin, '.changeset', 'consumed-after-base.md'));
+    commit('Consume changesets in a stable release');
+    write('reused.md', 'a replacement changeset\n');
+    write('new.md');
+    write('README.md');
+    write('nested.md/ignored.md');
+    const sha = commit('Add pending changesets');
+
+    git(origin, 'switch', '-c', 'sibling', base);
+    write('sibling.md');
+    const siblingSha = commit('Add a changeset on a sibling branch');
+    git(origin, 'switch', 'main');
+
+    git(directory, 'clone', '--no-tags', '--depth=1', pathToFileURL(origin).href, checkout);
+    expect(git(checkout, 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
+    rmSync(join(checkout, '.changeset', 'new.md'));
+    const countAdded = canaryChangesetCounter(sha, (args: string[]) => git(checkout, ...args));
+    expect(countAdded(base)).toBe(1);
+
+    const decide = (head: string) => canaryDecision({ heads: [['@x/a', head]], sha, event: 'schedule', dryRun: false, countAdded });
+    git(checkout, 'fetch', '--no-tags', 'origin', 'sibling');
+    expect(countAdded(siblingSha)).toBeUndefined();
+    expect(decide(siblingSha)).toEqual({
+      fresh: true, build: true,
+      message: `::notice::The changeset threshold was not applied because @x/a@canary gitHead (${siblingSha.slice(0, 7)}) could not be verified as an ancestor of ${sha.slice(0, 7)}.`
+    });
+
+    const missingSha = 'f'.repeat(40);
+    expect(() => countAdded(missingSha)).toThrow();
+    const decision = decide(missingSha);
+    expect(decision).toMatchObject({ fresh: true, build: true });
+    expect(decision.message).toStartWith('::notice::The changeset threshold was not applied because Git could not compare');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('canary publishing', () => {
