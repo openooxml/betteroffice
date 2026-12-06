@@ -9355,6 +9355,18 @@ it('peerless host props set initial zoom and root style and notify versions', as
   expect(changes).toEqual([host.session.confirmedBasis.version]);
 });
 
+for (const [initialZoom, opened] of [[undefined, 0.7], [2, 2]] as const) {
+  it(`peerless opens a sheet saved at 70% at zoom ${opened} when the host sets ${initialZoom}`, async () => {
+    const host = peerlessHarness();
+    host.sheetView.mockImplementation(async (sheet: number) => ({
+      sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
+      frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, zoomScale: 70,
+    }));
+    await host.mount(undefined, false, initialZoom === undefined ? {} : { initialZoom });
+    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(opened));
+  });
+}
+
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
 ] as const) {

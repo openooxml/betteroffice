@@ -50,7 +50,7 @@ export type WorkbookCheckpoint = Checkpoint & { encodeMs?: number };
 
 /** @experimental Unzoomed sheet pixels. */
 export type WorkbookSheetView = Pick<SheetInfo,
-  'contentWidth' | 'contentHeight' | 'frozenRows' | 'frozenCols' | 'initialScrollX' | 'initialScrollY'
+  'contentWidth' | 'contentHeight' | 'frozenRows' | 'frozenCols' | 'initialScrollX' | 'initialScrollY' | 'zoomScale'
 > & { sheet: number; version: string; frozenWidth: number; frozenHeight: number };
 
 /** @experimental Absolute sheet rect and freeze-relative scroll position, in unzoomed pixels. */

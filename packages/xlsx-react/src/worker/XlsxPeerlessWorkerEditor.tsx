@@ -1314,6 +1314,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       setSelection(selectionAt({ row: 0, col: 0 }));
       if (!sameSelection(selectionRef.current, selected)) void selectionNavigation.select(selected,
         { ...navigationOptions(), apply: (resolved) => { placeSelection(sheet, resolved); return true; } }, sheet);
+      if (propsRef.current.initialZoom === undefined && next.zoomScale) setZoom(initialZoomScale(next.zoomScale / 100));
       restoreSheetScroll(next);
     };
     const initial = run.session.initialPaint;

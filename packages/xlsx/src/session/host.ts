@@ -201,11 +201,11 @@ export function createWorkbookSessionHost(
   function sheetView(sheet: number) {
     const opened = workbook();
     checkSheet(opened, sheet);
-    const { contentWidth, contentHeight, frozenRows, frozenCols, initialScrollX, initialScrollY } =
+    const { contentWidth, contentHeight, frozenRows, frozenCols, initialScrollX, initialScrollY, zoomScale } =
       opened.sheetInfoFor(sheet);
     const edge = opened.cellRect(sheet, Math.max(0, frozenRows - 1), Math.max(0, frozenCols - 1));
     return { sheet, version: opened.version(), contentWidth, contentHeight, frozenRows, frozenCols,
-      initialScrollX, initialScrollY,
+      initialScrollX, initialScrollY, ...(zoomScale ? { zoomScale } : {}),
       frozenWidth: frozenCols === 0 ? 0 : edge.x + edge.w,
       frozenHeight: frozenRows === 0 ? 0 : edge.y + edge.h };
   }

@@ -104,6 +104,8 @@ export interface SheetInfo {
   frozenCols: number;
   initialScrollX: number;
   initialScrollY: number;
+  /** The sheet's saved zoom in percent (`sheetView@zoomScale`), when it has one. */
+  zoomScale?: number;
 }
 
 export interface CellPosition {

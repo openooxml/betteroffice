@@ -20,6 +20,8 @@ pub struct SheetInfoWire {
     initial_scroll_x: f32,
     initial_scroll_y: f32,
     auto_filter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom_scale: Option<u16>,
 }
 
 impl SheetInfoWire {
@@ -36,6 +38,7 @@ impl SheetInfoWire {
             initial_scroll_x: info.initial_scroll_x,
             initial_scroll_y: info.initial_scroll_y,
             auto_filter,
+            zoom_scale: info.zoom_scale,
         }
     }
 }

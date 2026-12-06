@@ -91,8 +91,20 @@ impl Workbook {
                 Op::RestoreColStyles { .. }
                 | Op::RestoreArrayFormula { .. }
                 | Op::ClipArrayFormula { .. } => {}
-                Op::SetFreezePane { .. }
-                | Op::SetHyperlinks { .. }
+                // a pane decides which tracks lie before its frozen band, so the
+                // sheet's geometry, when the sheet's view starts past A1
+                Op::SetFreezePane { sheet, .. } => {
+                    if self.model.sheet(*sheet).is_some_and(|sheet| {
+                        sheet
+                            .format
+                            .window
+                            .top_left
+                            .is_some_and(|at| at.row > 0 || at.col > 0)
+                    }) {
+                        delta.sheets.entry(*sheet).or_default().full = true;
+                    }
+                }
+                Op::SetHyperlinks { .. }
                 | Op::SetHyperlink { .. }
                 | Op::RemoveHyperlink { .. }
                 | Op::AddConditionalFormat { .. }

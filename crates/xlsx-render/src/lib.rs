@@ -515,22 +515,26 @@ fn viewport_axes(
     max_cells: Option<u64>,
 ) -> (AxisLayout, AxisLayout, u32, u32) {
     let (frozen_rows, frozen_cols) = if print {
-        (0, 0)
+        (0..0, 0..0)
     } else {
-        sheet
-            .freeze_pane
-            .map_or((0, 0), |pane| (pane.rows, pane.cols))
+        geometry::frozen_bands(sheet)
     };
     let cols_axis = |extent: f32| {
         AxisLayout::new(
             MAX_COLS,
             geometry.last_col_with_width(),
-            frozen_cols,
+            frozen_cols.end,
             viewport.x,
             extent,
             |col| geometry.col_x(col),
             |x| geometry.col_at_x(x),
-            |cols| sheet.hidden_col_spans(cols),
+            |cols| {
+                out_of_view(
+                    frozen_cols.start,
+                    cols.clone(),
+                    sheet.hidden_col_spans(cols),
+                )
+            },
             usize::MAX,
         )
     };
@@ -540,12 +544,18 @@ fn viewport_axes(
     let mut rows = AxisLayout::new(
         MAX_ROWS,
         geometry.last_row_with_height(),
-        frozen_rows,
+        frozen_rows.end,
         viewport.y,
         if cols_off_grid { 0.0 } else { viewport.height },
         |row| geometry.row_y(row),
         |y| geometry.row_at_y(y),
-        |rows| sheet.hidden_row_spans(rows),
+        |rows| {
+            out_of_view(
+                frozen_rows.start,
+                rows.clone(),
+                sheet.hidden_row_spans(rows),
+            )
+        },
         max_cells.map_or(usize::MAX, |limit| {
             (limit / cols.tracks.len().max(1) as u64) as usize
         }),
@@ -559,7 +569,23 @@ fn viewport_axes(
         rows.print_extent = Some(viewport.height);
         cols.print_extent = Some(viewport.width);
     }
-    (rows, cols, frozen_rows, frozen_cols)
+    (rows, cols, frozen_rows.end, frozen_cols.end)
+}
+
+/// `hidden` and, as one more span within `range`, the tracks before a frozen
+/// band, which are out of view.
+fn out_of_view(
+    band_start: u32,
+    range: RangeInclusive<u32>,
+    hidden: impl Iterator<Item = (u32, u32)>,
+) -> impl Iterator<Item = (u32, u32)> {
+    let before =
+        (*range.start() < band_start).then(|| (*range.start(), (band_start - 1).min(*range.end())));
+    before
+        .into_iter()
+        .chain(hidden.filter_map(move |(first, last)| {
+            (last >= band_start).then_some((first.max(band_start), last))
+        }))
 }
 
 pub fn visible_merged_ranges_with_geometry(

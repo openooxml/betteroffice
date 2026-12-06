@@ -119,6 +119,29 @@ impl ColumnScale {
     }
 }
 
+/// the rows and columns a sheet's frozen pane pins on screen. excel freezes
+/// `ySplit` rows and `xSplit` columns from the sheetView's `topLeftCell`; the
+/// tracks before it are out of view. a pane whose own top left does not lie
+/// past that band, as one set in the editor, starts at A1.
+pub fn frozen_bands(sheet: &Sheet) -> (Range<RowId>, Range<ColId>) {
+    let Some(pane) = sheet.freeze_pane else {
+        return (0..0, 0..0);
+    };
+    let view = sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0));
+    let band = |count: u32, start: u32, body: u32, limit: u32| {
+        let start = if count > 0 && body >= start.saturating_add(count) {
+            start
+        } else {
+            0
+        };
+        start..start.saturating_add(count).min(limit)
+    };
+    (
+        band(pane.rows, view.row, pane.top_left.row, MAX_ROWS),
+        band(pane.cols, view.col, pane.top_left.col, MAX_COLS),
+    )
+}
+
 /// row height in points -> pixels at 96dpi.
 pub fn row_pt_to_px(pt: f64) -> f32 {
     (pt * PX_PER_PT) as f32
@@ -1067,19 +1090,27 @@ impl GridGeometry {
             _ => None,
         };
         let scale = stored_height_scale(sheet, normal, fit);
-        let columns: Vec<_> = sheet
-            .col_widths
-            .iter()
-            .map(|(&col, &width)| {
-                (
-                    col,
-                    if sheet.col_hidden(col) {
-                        0.0
-                    } else {
-                        column_scale.pixels(width)
-                    },
-                )
-            })
+        let (frozen_rows, frozen_cols) = match fit {
+            RowFit::Screen => frozen_bands(sheet),
+            RowFit::Print { .. } => (0..0, 0..0),
+        };
+        let columns: Vec<_> = (0..frozen_cols.start)
+            .map(|col| (col, 0.0))
+            .chain(
+                sheet
+                    .col_widths
+                    .range(frozen_cols.start..)
+                    .map(|(&col, &width)| {
+                        (
+                            col,
+                            if sheet.col_hidden(col) {
+                                0.0
+                            } else {
+                                column_scale.pixels(width)
+                            },
+                        )
+                    }),
+            )
             .collect();
         let columns = Sizes::from_values(xlsx_model::MAX_COLS, default_col_px, &columns);
         let (default_row_pt, fitted) = autofit_rows(
@@ -1096,11 +1127,8 @@ impl GridGeometry {
         } else {
             row_pt_to_px(default_row_pt)
         };
-        let sized: std::collections::BTreeSet<_> = sheet
-            .row_heights
-            .keys()
-            .chain(fitted.keys())
-            .copied()
+        let sized: std::collections::BTreeSet<_> = (0..frozen_rows.start)
+            .chain(sheet.row_heights.keys().chain(fitted.keys()).copied())
             .chain(
                 sheet
                     .iter_cells()
@@ -1116,6 +1144,9 @@ impl GridGeometry {
         let rows: Vec<_> = sized
             .into_iter()
             .filter_map(|row| {
+                if row < frozen_rows.start {
+                    return Some((row, 0.0));
+                }
                 if shrink_custom_row.is_some_and(|shrink| shrink(row))
                     && let Some(&height) = sheet.row_heights.get(&row)
                     && !sheet.row_hidden(row)
@@ -1166,7 +1197,12 @@ impl GridGeometry {
             .default_row_height_pt
             .unwrap_or(DEFAULT_ROW_HEIGHT_PT);
         let scale = stored_height_scale(sheet, normal, RowFit::Screen);
+        let before_band = frozen_bands(sheet).0.start;
         for row in rows {
+            if row < before_band {
+                self.rows.set(row, Some(0.0));
+                continue;
+            }
             let mut fitted: Option<f64> = None;
             if !sheet.format.custom_height && !sheet.row_heights.contains_key(&row) {
                 fitted = missing_row_style(sheet, row).and_then(|style| {
@@ -1227,14 +1263,19 @@ impl GridGeometry {
         columns: impl IntoIterator<Item = ColId>,
     ) {
         let mut resized = std::collections::BTreeSet::new();
+        let before_band = frozen_bands(sheet).1.start;
         for col in columns {
-            let size = sheet.col_widths.get(&col).map(|&width| {
-                if sheet.col_hidden(col) {
-                    0.0
-                } else {
-                    self.column_scale.pixels(width)
-                }
-            });
+            let size = if col < before_band {
+                Some(0.0)
+            } else {
+                sheet.col_widths.get(&col).map(|&width| {
+                    if sheet.col_hidden(col) {
+                        0.0
+                    } else {
+                        self.column_scale.pixels(width)
+                    }
+                })
+            };
             if self.columns.value(col) != size {
                 self.columns.set(col, size);
                 resized.insert(col);

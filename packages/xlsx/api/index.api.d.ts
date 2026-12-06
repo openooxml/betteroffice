@@ -1872,7 +1872,7 @@ export type WorkbookCheckpoint = Checkpoint & {
     encodeMs?: number;
 };
 /** @experimental Unzoomed sheet pixels. */
-export type WorkbookSheetView = Pick<SheetInfo, 'contentWidth' | 'contentHeight' | 'frozenRows' | 'frozenCols' | 'initialScrollX' | 'initialScrollY'> & {
+export type WorkbookSheetView = Pick<SheetInfo, 'contentWidth' | 'contentHeight' | 'frozenRows' | 'frozenCols' | 'initialScrollX' | 'initialScrollY' | 'zoomScale'> & {
     sheet: number;
     version: string;
     frozenWidth: number;
@@ -4017,6 +4017,8 @@ export interface SheetInfo {
     frozenCols: number;
     initialScrollX: number;
     initialScrollY: number;
+    /** The sheet's saved zoom in percent (`sheetView@zoomScale`), when it has one. */
+    zoomScale?: number;
 }
 export interface CellPosition {
     x: number;
