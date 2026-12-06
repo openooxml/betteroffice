@@ -2188,7 +2188,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!selectionNavigation.defer(navigationContext(), act, false)) act();
   };
 
-  const sheets = catalog;
+  const sheets = catalog.filter((sheet) => !sheet.hidden || sheet.index === active);
   const defaultToolbar = useMemo(() => <PeerlessDefaultToolbar />, []);
   const reviewToolbar = props.allowHostProposals && isProposalsAvailable() ? <ToolbarCommandButton id="proposalsPanel" /> : null;
   const toolbar = props.showToolbar === false ? null : props.toolbar === undefined ? props.readOnly ? reviewToolbar : defaultToolbar : props.toolbar;

@@ -9355,6 +9355,16 @@ it('peerless host props set initial zoom and root style and notify versions', as
   expect(changes).toEqual([host.session.confirmedBasis.version]);
 });
 
+it('peerless shows no tab for a sheet the edit state marks hidden', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = [
+    { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  ];
+  const view = await host.mount();
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+  expect(view.getByRole('tab', { name: 'First' })).not.toBeNull();
+});
+
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],
 ] as const) {
