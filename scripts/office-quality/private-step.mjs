@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const LABEL = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE = 44;
 
 export function privateMode(environment = process.env) {
   const value = environment.QUALITY_PRIVATE?.trim() ?? '';
@@ -34,7 +35,11 @@ export async function runStep(label, command, args, environment = process.env) {
       child.on('error', () => done(127));
       child.on('close', (status, signal) => done(signal ? 1 : status ?? 1));
     });
-    if (isPrivate) process.stdout.write(`${label}: exit ${code}; output kept in the private log\n`);
+    if (isPrivate) {
+      process.stdout.write(`${label}: exit ${code}; output kept in the private log\n`);
+      if (label === 'plan' && code === COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE)
+        process.stdout.write('the private store answered HTTP 404 for the collection manifest\n');
+    }
     return code;
   } finally {
     if (output !== undefined) closeSync(output);
