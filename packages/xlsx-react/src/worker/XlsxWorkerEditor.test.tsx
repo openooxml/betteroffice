@@ -9940,7 +9940,7 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
       ]] } }),
     ]);
     expect(host.sent.filter((command) => command.kind === 'resizeChart')).toEqual([]);
@@ -9962,7 +9962,7 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 4 });
     fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 4 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 16.375 }]);
     expect(host.editMethods.resizeChart).not.toHaveBeenCalled();
   });
 
@@ -10153,7 +10153,7 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 131, clientY: 0, pointerId: 1 });
     fireEvent.pointerUp(band, { clientX: 131, clientY: 0, pointerId: 1 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 0, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 0, width: 16.375 }]);
   });
 
   it('resizes the whole selected legacy column run in one edit', async () => {
@@ -10174,9 +10174,9 @@ describe('workbook worker editor header interactions', () => {
     // one applyOps call, so the whole-run drag is one undo step.
     expect(applyOps).toHaveBeenCalledTimes(1);
     expect(applyOps.mock.calls[0]![0]).toEqual([
-      { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
-      { type: 'setColWidth', sheet: 0, col: 2, width: 18 },
-      { type: 'setColWidth', sheet: 0, col: 3, width: 18 },
+      { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
+      { type: 'setColWidth', sheet: 0, col: 2, width: 16.375 },
+      { type: 'setColWidth', sheet: 0, col: 3, width: 16.375 },
     ]);
   });
 
@@ -10194,9 +10194,9 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
-        { type: 'setColWidth', sheet: 0, col: 2, width: 18 },
-        { type: 'setColWidth', sheet: 0, col: 3, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
+        { type: 'setColWidth', sheet: 0, col: 2, width: 16.375 },
+        { type: 'setColWidth', sheet: 0, col: 3, width: 16.375 },
       ]] } }),
     ]);
   });
@@ -10212,7 +10212,7 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 4 });
     fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 4 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 16.375 }]);
   });
 
   it('resizes a lone peerless column from its boundary with one transaction', async () => {
@@ -10225,7 +10225,7 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
       ]] } }),
     ]);
   });

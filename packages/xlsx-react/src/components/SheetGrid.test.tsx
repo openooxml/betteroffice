@@ -523,7 +523,7 @@ test('resize strips cover each boundary and stop at the last track', () => {
 });
 
 test('resize sizes are clamped in pixels to the engine bounds', () => {
-  expect(MAX_COLUMN_WIDTH_PX).toBe(1790);
+  expect(MAX_COLUMN_WIDTH_PX).toBe(2040);
   expect(MAX_ROW_HEIGHT_PX).toBe(546);
   expect(clampTrackSize('col', 5000)).toBe(MAX_COLUMN_WIDTH_PX);
   expect(clampTrackSize('col', -5)).toBe(0);
@@ -532,8 +532,8 @@ test('resize sizes are clamped in pixels to the engine bounds', () => {
 });
 
 test('a dragged pixel size converts to the characters and points the engine stores', () => {
-  // the sample sheet's 34-character column paints 243.004px.
-  expect(columnWidthFromPx(243.004)).toBeCloseTo(34, 2);
+  // a stored 34 paints 204pt, 272px.
+  expect(columnWidthFromPx(272)).toBe(34);
   // excel's default 15pt row paints 20px.
   expect(rowHeightFromPx(20)).toBe(15);
   expect(columnWidthFromPx(0)).toBe(0);

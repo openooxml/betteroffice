@@ -26,20 +26,21 @@ export const HEADER_RESIZE_ZONE_PX = 4;
 /** How far a pointer must drag a label before it reorders instead of pressing. */
 export const HEADER_REORDER_SLOP_PX = 6;
 /**
- * A column width is stored in characters of the default font's max digit width
- * and a row height in points; the frame is in CSS pixels. These are the same
- * conversions the renderer applies (ECMA-376 §18.3.1.13, 96 dpi), so a drag in
- * pixels can be written back to the engine exactly.
+ * A column width is stored in digits of the normal font, padding included, and
+ * a row height in points; the frame is in CSS pixels. The renderer draws a
+ * stored width as whole points of a digit rounded at 72 dpi (ECMA-376
+ * §18.3.1.13 as Excel for Mac applies it): 6pt for Calibri 11, Arial 10 and the
+ * other common normal fonts. A drag in pixels is written back as the width that
+ * draws it.
  */
-const MAX_DIGIT_WIDTH_PX = 7;
-const COLUMN_WIDTH_PAD_PX = 5;
+const MAX_DIGIT_WIDTH_PT = 6;
 /** Excel's limits, converted to the pixels a drag is measured in. */
-export const MAX_COLUMN_WIDTH_PX = 255 * MAX_DIGIT_WIDTH_PX + COLUMN_WIDTH_PAD_PX;
+export const MAX_COLUMN_WIDTH_PX = (255 * MAX_DIGIT_WIDTH_PT * 4) / 3;
 export const MAX_ROW_HEIGHT_PX = (409.5 * 4) / 3;
 
-/** A dragged column width in pixels to the characters `setColWidth` stores. */
+/** A dragged column width in pixels to the width `setColWidth` stores, in 256ths as Excel keeps it. */
 export function columnWidthFromPx(px: number): number {
-  return Math.max(0, (px - COLUMN_WIDTH_PAD_PX) / MAX_DIGIT_WIDTH_PX);
+  return Math.max(0, Math.trunc(((px * 3) / 4 / MAX_DIGIT_WIDTH_PT) * 256) / 256);
 }
 
 /** A dragged row height in pixels to the points `setRowHeight` stores. */
