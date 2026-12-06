@@ -9,10 +9,11 @@ use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::content_controls::ContentControlsOptions;
 use docx_edit::{
     EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ReadParagraphsRequest,
-    StoryRange, UndoSession, seed_from_docx,
+    RichRun, SegmentContent, StoryRange, UndoSession, seed_from_docx,
 };
 use fixture::{Package, para, run};
 use serde_json::json;
+use yrs::Any;
 
 /// "Before " is units 0 to 6, the control 7, " after." 8 to 14 and the paragraph mark 15.
 const WORDS: u32 = 15;
@@ -207,4 +208,138 @@ fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
     )
     .unwrap();
     assert_eq!(accepted(&doc), ["\u{FFFC}Next."]);
+}
+
+#[test]
+fn replacing_adjacent_unlocked_and_locked_blocks_puts_text_after_the_locked_block() {
+    let body = format!(
+        "{}{}{}",
+        sdt("", &para("00000003", &run("Unlocked."))),
+        sdt("sdtLocked", &para("00000004", &run("Locked."))),
+        para("00000002", &run("Next."))
+    );
+    for rich in [false, true] {
+        let doc = seeded(&body);
+        let ctx = EditCtx::local("", "");
+        let range = StoryRange::new("body", 0, 2);
+        if rich {
+            doc.replace_range_rich(
+                &ctx,
+                range,
+                &[RichRun {
+                    text: "New".to_owned(),
+                    ..RichRun::default()
+                }],
+            )
+        } else {
+            doc.replace_range(&ctx, range, "New")
+        }
+        .unwrap();
+        renders(&doc);
+        let segments = doc.story_segments("body").unwrap();
+        assert!(matches!(
+            &segments[0].content,
+            SegmentContent::OtherEmbed { kind, payload }
+                if kind == "blockSdt" && payload.get("lock") == Some(&Any::from("sdtLocked"))
+        ));
+        assert_eq!(accepted(&doc), ["NewNext."]);
+        assert_eq!(controls(&doc), 1);
+    }
+}
+
+#[test]
+fn deleting_across_many_locked_inline_controls_removes_every_text_gap() {
+    const COUNT: usize = 200;
+    let content = format!("{}{}", sdt("sdtLocked", &run("Inside.")), run("gap"));
+    let doc = seeded(&para("00000001", &content.repeat(COUNT)));
+    doc.delete_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, doc.story_len("body").unwrap() - 1),
+    )
+    .unwrap();
+    assert_eq!(accepted(&doc), ["\u{FFFC}".repeat(COUNT)]);
+    assert_eq!(controls(&doc), COUNT);
+}
+
+#[test]
+fn deleting_an_unlocked_block_removes_its_locked_child_with_it() {
+    let child = para("00000003", &sdt("sdtLocked", &run("Inside.")));
+    let doc = seeded(&format!(
+        "{}{}",
+        sdt("", &child),
+        para("00000002", &run("Next."))
+    ));
+    assert_eq!(controls(&doc), 2);
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 1))
+        .unwrap();
+    assert_eq!(controls(&doc), 0);
+    assert_eq!(accepted(&doc), ["Next."]);
+}
+
+#[test]
+fn a_batch_refuses_range_delete_and_replace_over_an_inline_control() {
+    let doc = open("");
+    for op in ["deleteText", "replaceText"] {
+        let mut step = json!({
+            "op": op,
+            "target": {
+                "kind": "range",
+                "story": "body",
+                "start": {"paraId": "00000001", "offset": 0},
+                "end": {"paraId": "00000001", "offset": WORDS},
+                "view": "accepted"
+            }
+        });
+        if op == "replaceText" {
+            step["text"] = json!("New");
+        }
+        let request = serde_json::from_value(json!({
+            "expectVersion": doc.version().as_str(),
+            "steps": [step]
+        }))
+        .unwrap();
+        let refusal = doc
+            .apply_edits(&request, &UndoSession::new())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported, "{op}");
+        assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
+    }
+}
+
+#[test]
+fn plain_delete_removes_unlocked_inline_and_block_controls_and_tracked_delete_stamps_them() {
+    let body = format!(
+        "{}{}",
+        sdt("unlocked", &para("00000003", &run("Block."))),
+        para("00000002", &sdt("unlocked", &run("Inline.")))
+    );
+    for suggesting in [false, true] {
+        let doc = seeded(&body);
+        let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z");
+        let ctx = if suggesting { ctx.suggesting() } else { ctx };
+        assert_eq!(controls(&doc), 2);
+        doc.delete_range(&ctx, StoryRange::new("body", 0, 2))
+            .unwrap();
+        let stamps: Vec<_> = doc
+            .story_segments("body")
+            .unwrap()
+            .into_iter()
+            .filter_map(|segment| match segment.content {
+                SegmentContent::OtherEmbed { kind, .. } => Some((
+                    kind,
+                    matches!(segment.attributes.get("del"), Some(Any::Map(_))),
+                )),
+                _ => None,
+            })
+            .collect();
+        if suggesting {
+            assert_eq!(
+                stamps,
+                [("blockSdt".to_owned(), true), ("sdt".to_owned(), true)]
+            );
+        } else {
+            assert!(stamps.is_empty());
+        }
+    }
 }
