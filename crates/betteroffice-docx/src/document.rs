@@ -66,7 +66,6 @@ pub struct Document {
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
-    #[cfg(feature = "raster")]
     pub(crate) source_depth: usize,
     /// By body paragraph ordinal, the fresh ID handed to a paragraph that
     /// repeats an earlier paragraph's ID and the authored ID it saves with
@@ -85,7 +84,6 @@ pub struct Document {
     generation: u64,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
-    #[cfg(feature = "raster")]
     default_limits: bool,
     #[cfg(any(feature = "fonts", feature = "raster"))]
     pub(crate) fonts: Mutex<crate::font::FontRegistry>,
@@ -190,11 +188,9 @@ impl Document {
                 generation: 0,
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
-                #[cfg(feature = "raster")]
                 default_limits: *limits == ParseLimits::default(),
                 model: ModelSlot(Some(model)),
                 nesting_depth,
-                #[cfg(feature = "raster")]
                 source_depth: nesting_depth,
                 opened_ids: authored_ids.clone(),
                 authored_ids,
@@ -239,12 +235,10 @@ impl Document {
     }
 
     /// Whether the model is unchanged since an open under the default limits.
-    #[cfg(feature = "raster")]
     pub(crate) fn renders_from_model(&self) -> bool {
         self.dirty == Dirty::Clean && self.default_limits
     }
 
-    #[cfg(feature = "raster")]
     pub(crate) fn source_bytes(&self) -> &[u8] {
         &self.source
     }

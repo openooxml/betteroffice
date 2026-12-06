@@ -1114,16 +1114,27 @@ fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
     matches
 }
 
+fn edit_scratch_size(old_len: isize, new_len: isize, budget: usize) -> Option<(isize, usize)> {
+    // At distance d the two buffers use 4d + 6 slots, and the walk needs at least 2d + 1 steps.
+    let budget_limit = isize::try_from(budget.checked_sub(7)? / 6).ok()?;
+    let limit = ((old_len + new_len + 1) / 2).min(budget_limit);
+    Some((limit, (2 * limit + 3) as usize))
+}
+
 fn edit_midpoint(
     original: &[char],
     current: &[char],
     budget: &mut usize,
 ) -> Option<(usize, usize)> {
     let (old_len, new_len) = (original.len() as isize, current.len() as isize);
-    let limit = (old_len + new_len + 1) / 2;
+    let (limit, width) = edit_scratch_size(old_len, new_len, *budget)?;
     let offset = limit + 1;
-    let mut forward = vec![-1_isize; (2 * limit + 3) as usize];
-    let mut backward = forward.clone();
+    let scratch_width = 2 * width;
+    *budget = budget.checked_sub(scratch_width)?;
+    let mut scratch = Vec::new();
+    scratch.try_reserve_exact(scratch_width).ok()?;
+    scratch.resize(scratch_width, -1_isize);
+    let (forward, backward) = scratch.split_at_mut(width);
     forward[(offset + 1) as usize] = 0;
     backward[(offset + 1) as usize] = 0;
     let delta = old_len - new_len;
@@ -1158,7 +1169,7 @@ fn edit_midpoint(
             } else if y > new_len {
                 forward_start += 2;
             } else if odd
-                && let Some(reached) = at(&backward, offset + delta - diagonal)
+                && let Some(reached) = at(backward, offset + delta - diagonal)
                 && reached >= 0
                 && x >= old_len - reached
             {
@@ -1192,7 +1203,7 @@ fn edit_midpoint(
             } else if y > new_len {
                 backward_start += 2;
             } else if !odd
-                && let Some(start) = at(&forward, offset + delta - diagonal)
+                && let Some(start) = at(forward, offset + delta - diagonal)
                 && start >= 0
                 && start >= old_len - x
             {
@@ -1325,5 +1336,27 @@ mod tests {
             .map(|m| (m.old.clone(), m.new.clone()))
             .collect();
         assert_eq!(ranges, [(0..1, 0..1), (200_001..200_002, 200_001..200_002)]);
+    }
+
+    #[test]
+    fn repro_m5_edit_midpoint_bounds_scratch_by_budget() {
+        let len = 262_144;
+        let mut budget = 32;
+        let (_, width) = edit_scratch_size(len, len, budget).unwrap();
+        assert!(2 * width * size_of::<isize>() <= 4096);
+        assert_eq!(edit_scratch_size(len, len, 0), None);
+
+        let original = vec!['a'; len as usize];
+        let current = vec!['b'; original.len()];
+        assert_eq!(edit_midpoint(&original, &current, &mut budget), None);
+    }
+
+    #[test]
+    fn read1_u4_charges_both_scratch_buffers_to_the_match_budget() {
+        let mut budget = 20;
+        let (_, width) = edit_scratch_size(1, 1, budget).unwrap();
+        assert!(edit_midpoint(&['a'], &['b'], &mut budget).is_some());
+        assert!(budget <= 20 - 2 * width);
+        assert_eq!(edit_midpoint(&['a'], &['b'], &mut 6), None);
     }
 }

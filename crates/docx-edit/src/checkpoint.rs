@@ -20,7 +20,7 @@ pub struct SessionCheckpoint {
     base_digest: [u8; 32],
     update: Vec<u8>,
     ids: BTreeMap<u64, Arc<SessionIds>>,
-    saved_revision_ids: Option<BTreeMap<u32, u64>>,
+    saved_revision_ids: Option<BTreeMap<u32, String>>,
     seen: Option<SeenIds>,
     provenance: Provenance,
 }

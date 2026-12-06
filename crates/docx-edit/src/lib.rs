@@ -1025,7 +1025,7 @@ pub struct EditingDoc {
     client_id: u64,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
-    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, u64>)>>,
+    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,

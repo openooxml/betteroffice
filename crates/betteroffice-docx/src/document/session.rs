@@ -498,6 +498,11 @@ impl Document {
             Some(&self.source),
         )
         .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        if report.kept_unchanged.contains_key(&body_part) {
+            return Err(Error::SessionSave(
+                Unsupported::WholePart { part: body_part }.into(),
+            ));
+        }
         if report
             .structure_dropped
             .iter()

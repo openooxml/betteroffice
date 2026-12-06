@@ -69,7 +69,7 @@ export function notifyingSaveApi(api: PptxAsyncEditorApi, saved: (bytes: Uint8Ar
 }
 
 export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLCanvasElement,
-  focus: () => void, commands?: PptxCommandStore): PptxAsyncEditorApi {
+  focus: () => void, allowsSelection: () => boolean, commands?: PptxCommandStore): PptxAsyncEditorApi {
   function admit(): void {
     run.require();
     if (peerlessGestureActive(run.store)) throw new PptxCommandAdmissionError('gesture-active');
@@ -137,6 +137,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
         message: ack.outcomes[0]?.reason ?? 'Edit batch refused' } } satisfies PptxEditRefusal;
     },
     selectText: async (target) => {
+      if (!allowsSelection()) { run.require(); return false; }
       admit();
       if (!Number.isSafeInteger(target.slide) || target.slide < 1 || target.slide > run.client.state.slides.length) return false;
       const slideId = run.client.state.slides[target.slide - 1]!.id;
@@ -144,7 +145,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
         shapeId: target.shapeId, storyId: target.storyId, anchor: target.start, focus: target.end, affinity: 'downstream' },
         inputTime: performance.now(), undoGroup: 'selection' } }, caller);
       await installed();
-      return !ack.outcomes.some((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
+      return allowsSelection() && !ack.outcomes.some((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     },
     goToSlide: navigate, goToSlideAsync: navigate,
     refresh: () => fenced(async () => { await run.client.flush(); await installed(); }),

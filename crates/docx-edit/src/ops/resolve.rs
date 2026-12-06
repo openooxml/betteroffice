@@ -45,7 +45,6 @@ use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
     After, Chunk, ChunkKind, inherit_block_revisions, is_move_pair, remove_units, snapshot,
 };
-use crate::projection::fnv53;
 use crate::queries::revision_parts;
 use crate::{
     DEL, EditCtx, EditingDoc, INS, PPR_CHANGE, PPR_DEL, PPR_INS, RevisionId, StoryRange,
@@ -679,32 +678,22 @@ impl EditingDoc {
                         })
                         .collect()
                 };
-                let placeholder = revision_id.parse::<u32>().ok().and_then(|id| {
+                let original = revision_id.parse::<u32>().ok().and_then(|id| {
                     self.saved_revision_ids
                         .lock()
                         .unwrap()
                         .as_ref()
                         .filter(|(version, _)| *version == self.version())
-                        .and_then(|(_, ids)| ids.get(&id).copied())
+                        .and_then(|(_, ids)| ids.get(&id).cloned())
                 });
-                let original = if let Some(placeholder) = placeholder {
-                    let mut matches = stories
+                if original.is_some()
+                    && stories
                         .iter()
                         .flat_map(|(id, story)| self.story_raw_changes(id, story, &txn))
-                        .map(|change| change.id)
-                        .filter(|id| {
-                            id == revision_id || (id.contains(':') && fnv53(id) == placeholder)
-                        });
-                    let Some(first) = matches.next() else {
-                        return Err(OpError::UnknownChange(revision_id.clone()));
-                    };
-                    if first == *revision_id || matches.any(|id| id != first) {
-                        return Err(OpError::UnknownChange(revision_id.clone()));
-                    }
-                    Some(first)
-                } else {
-                    None
-                };
+                        .any(|change| &change.id == revision_id)
+                {
+                    return Err(OpError::UnknownChange(revision_id.clone()));
+                }
                 let resolve_id = original.as_deref().unwrap_or(revision_id);
                 for (story_id, story) in &stories {
                     resolve_table_row_revisions(

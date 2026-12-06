@@ -182,14 +182,18 @@ pub struct FontSubstitution {
     pub requested_family: String,
     pub selected_family: String,
     pub shape_id: String,
+    /// Text runs of the slide drawn with the stand-in.
+    #[serde(default)]
+    pub runs: u32,
 }
 
-/// Collects one `FontSubstitution` per requested family over a slide.
+/// Collects one entry per requested and selected family pair.
 #[derive(Default)]
 struct SubstitutionLog {
     shape_id: String,
-    seen: HashSet<String>,
+    seen: HashMap<(String, String), usize>,
     entries: Vec<FontSubstitution>,
+    metrics_only: bool,
 }
 
 impl SubstitutionLog {
@@ -198,15 +202,33 @@ impl SubstitutionLog {
         self.shape_id.push_str(shape_id);
     }
 
+    fn with_metrics_only<T>(
+        &mut self,
+        metrics_only: bool,
+        resolve: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.metrics_only, metrics_only);
+        let result = resolve(self);
+        self.metrics_only = previous;
+        result
+    }
+
     fn record(&mut self, requested: &str, normalized: &str, selected: &str) {
-        if normalized.is_empty() || self.seen.contains(normalized) {
+        if normalized.is_empty() {
             return;
         }
-        self.seen.insert(normalized.to_owned());
+        let runs = u32::from(!self.metrics_only);
+        let key = (normalized.to_owned(), normalize_family(selected));
+        if let Some(&index) = self.seen.get(&key) {
+            self.entries[index].runs = self.entries[index].runs.saturating_add(runs);
+            return;
+        }
+        self.seen.insert(key, self.entries.len());
         self.entries.push(FontSubstitution {
             requested_family: requested.trim().to_owned(),
             selected_family: selected.to_owned(),
             shape_id: self.shape_id.clone(),
+            runs,
         });
     }
 }
@@ -229,6 +251,7 @@ pub struct SlideRenderer {
     fallback: Option<FontFace>,
     /// Normalized fallback family.
     fallback_family: Option<String>,
+    stand_ins: HashMap<(String, bool, bool), String>,
     font_count: usize,
     browser_coverage_fallback: bool,
     /// Laid-out text reused across display-list builds and slides.
@@ -257,6 +280,7 @@ impl SlideRenderer {
             family_coverage_faces: HashMap::new(),
             fallback: None,
             fallback_family: None,
+            stand_ins: HashMap::new(),
             font_count: 0,
             browser_coverage_fallback: false,
             text_layouts: Mutex::new(TextLayoutCache::default()),
@@ -273,6 +297,12 @@ impl SlideRenderer {
             cache.clear();
         }
         true
+    }
+
+    /// Reports `used` when the registered style of `requested` is drawn.
+    pub fn register_stand_in(&mut self, requested: &str, used: &str, bold: bool, italic: bool) {
+        self.stand_ins
+            .insert((normalize_family(requested), bold, italic), used.to_owned());
     }
 
     pub fn register_font<'a>(
@@ -307,7 +337,9 @@ impl SlideRenderer {
             line: metrics.filter(|metrics| !sits_on_own_baseline(&self.fonts, id, metrics)),
             line_id: id,
         };
-        self.faces.insert((requested, bold, italic), face.clone());
+        let key = (requested, bold, italic);
+        self.stand_ins.remove(&key);
+        self.faces.insert(key, face.clone());
         self.fallback.get_or_insert(face);
         self.fallback_family
             .get_or_insert_with(|| normalize_family(family));
@@ -991,7 +1023,11 @@ impl SlideRenderer {
             (false, false),
         ];
         for (face_bold, face_italic) in styles {
-            if let Some(face) = self.faces.get(&(requested.clone(), face_bold, face_italic)) {
+            let key = (requested.clone(), face_bold, face_italic);
+            if let Some(face) = self.faces.get(&key) {
+                if let Some(used) = self.stand_ins.get(&key) {
+                    substitutions.record(family, &requested, used);
+                }
                 return Ok(if (face_bold, face_italic) == (bold, italic) {
                     face.clone()
                 } else {
@@ -999,7 +1035,7 @@ impl SlideRenderer {
                 });
             }
         }
-        let face = self
+        let (face, used) = self
             .faces
             .iter()
             .filter(|((name, _, _), _)| Some(name) == self.fallback_family.as_ref())
@@ -1010,20 +1046,26 @@ impl SlideRenderer {
                     *face_italic,
                 )
             })
-            .map(|(_, face)| self.with_requested_metrics(face, &requested, bold, italic))
+            .map(|(key, face)| {
+                let used = self
+                    .stand_ins
+                    .get(key)
+                    .map_or(face.family.as_str(), String::as_str);
+                (face, used)
+            })
             .or_else(|| {
                 self.coverage_faces
                     .iter()
                     .min_by_key(|(face_bold, face_italic, _)| {
                         2 * u8::from(*face_bold != bold) + u8::from(*face_italic != italic)
                     })
-                    .map(|(_, _, face)| self.with_requested_metrics(face, &requested, bold, italic))
+                    .map(|(_, _, face)| (face, face.family.as_str()))
             })
             .ok_or(RenderError::NoFont)?;
-        if normalize_family(&face.family) != requested {
-            substitutions.record(family, &requested, &face.family);
+        if normalize_family(used) != requested {
+            substitutions.record(family, &requested, used);
         }
-        Ok(face)
+        Ok(self.with_requested_metrics(face, &requested, bold, italic))
     }
 
     fn with_requested_metrics(
@@ -1872,6 +1914,7 @@ impl FontRequestWalker<'_, '_> {
                         origin_y: rect.y,
                         scale_x,
                         scale_y,
+                        ..Space::root()
                     };
                     for (index, child) in drawing.shapes.iter().enumerate() {
                         self.parsed_shape(child, &format!("{shape_id}:{index}"), space)?;
@@ -2127,9 +2170,7 @@ impl<'a> LayoutBuilder<'a> {
                 .and_then(node_group_transform)
                 .or_else(|| layout_node.and_then(node_group_transform))
                 .or_else(|| master_node.and_then(node_group_transform));
-            let child_space = group_transform
-                .map(|transform| space.for_group(rect, transform))
-                .unwrap_or(space);
+            let child_space = space.for_rendered_group(rect, &resolved, group_transform);
             for child in &shape.children {
                 self.render_snapshot_shape(child, child_space)?;
             }
@@ -2154,11 +2195,7 @@ impl<'a> LayoutBuilder<'a> {
             Some(ShapeNode::Shape(source)) => (&source.geometry, &source.adjust_values),
             _ => (&shape.geometry, &shape.adjust_values),
         };
-        let transform = Transform {
-            rotation_deg: resolved.rotation_deg as f32,
-            flip_h: resolved.flip_h,
-            flip_v: resolved.flip_v,
-        };
+        let (rect, transform) = space.place_shape(rect, &resolved);
         let mut bent_connector = None;
         if self.shape_filter.is_none() {
             let inherited = [original, layout_node, master_node];
@@ -2212,9 +2249,9 @@ impl<'a> LayoutBuilder<'a> {
                         self.theme,
                         space,
                         rect,
-                        resolved.rotation_deg as f32,
-                        resolved.flip_h,
-                        resolved.flip_v,
+                        transform.rotation_deg,
+                        transform.flip_h,
+                        transform.flip_v,
                     )
                 });
             match shape.kind {
@@ -2403,8 +2440,9 @@ impl<'a> LayoutBuilder<'a> {
         source_part: &str,
     ) -> Result<(), RenderError> {
         if let ShapeNode::Group(group) = shape {
-            let rect = space.map_transform(&group.base.transform);
-            let child_space = space.for_group(rect, &group.base.transform);
+            let frame = &group.base.transform;
+            let rect = space.map_transform(frame);
+            let child_space = space.for_rendered_group(rect, frame, Some(frame));
             for (index, child) in group.children.iter().enumerate() {
                 self.render_parsed_shape(
                     child,
@@ -2418,11 +2456,7 @@ impl<'a> LayoutBuilder<'a> {
         }
         let base = node_base(shape);
         let rect = space.map_transform(&base.transform);
-        let transform = Transform {
-            rotation_deg: base.transform.rotation_deg as f32,
-            flip_h: base.transform.flip_h,
-            flip_v: base.transform.flip_v,
-        };
+        let (rect, transform) = space.place_shape(rect, &base.transform);
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
@@ -2758,6 +2792,7 @@ impl<'a> LayoutBuilder<'a> {
                     paint: None,
                     width: ((stroke.width * crop.2 * f64::from(rect.w)) as f32).max(1.0),
                     dashed: false,
+                    dash_style: None,
                     head_end: None,
                     tail_end: None,
                 }),
@@ -2918,7 +2953,7 @@ impl<'a> LayoutBuilder<'a> {
         else {
             return primitive;
         };
-        let placement = BackgroundTransform::for_shape(PxRect { x, y, w, h }, transform);
+        let placement = Affine::for_shape(PxRect { x, y, w, h }, transform);
         let shadow = shadow.map(|mut shadow| {
             if shadow.paths.is_empty() {
                 shadow.paths.push(crate::ShadowPath {
@@ -3096,7 +3131,9 @@ impl<'a> LayoutBuilder<'a> {
                 origin_y: rect.y,
                 scale_x,
                 scale_y,
-            };
+                ..Space::root()
+            }
+            .with_orientation_about(rect, frame_space.orientation);
             for (index, shape) in drawing.shapes.iter().enumerate() {
                 self.render_parsed_shape(
                     shape,
@@ -4939,13 +4976,15 @@ fn resolve_content(
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
-            let style = resolve_style(
-                renderer,
-                theme,
-                &run.style,
-                properties.default_run.as_ref(),
-                substitutions,
-            )?;
+            let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
+                resolve_style(
+                    renderer,
+                    theme,
+                    &run.style,
+                    properties.default_run.as_ref(),
+                    substitutions,
+                )
+            })?;
             let start = story_offset;
             story_offset = story_offset.saturating_add(utf16_len(&run.text));
             let requested =
@@ -4979,13 +5018,15 @@ fn resolve_content(
             runs.push(ResolvedRun {
                 text: String::new(),
                 start: story_offset,
-                style: resolve_style(
-                    renderer,
-                    theme,
-                    &end_style,
-                    properties.default_run.as_ref(),
-                    substitutions,
-                )?,
+                style: substitutions.with_metrics_only(true, |substitutions| {
+                    resolve_style(
+                        renderer,
+                        theme,
+                        &end_style,
+                        properties.default_run.as_ref(),
+                        substitutions,
+                    )
+                })?,
             });
         }
         let alignment = paragraph
@@ -7051,7 +7092,7 @@ impl PxRect {
 }
 
 #[derive(Clone, Copy)]
-struct BackgroundTransform {
+struct Affine {
     xx: f64,
     xy: f64,
     yx: f64,
@@ -7060,7 +7101,16 @@ struct BackgroundTransform {
     ty: f64,
 }
 
-impl BackgroundTransform {
+impl Affine {
+    const IDENTITY: Self = Self {
+        xx: 1.0,
+        xy: 0.0,
+        yx: 0.0,
+        yy: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
     fn for_shape(rect: PxRect, transform: Transform) -> Self {
         let (sin, cos) = fmath::sin_cos(f64::from(transform.rotation_deg).to_radians());
         let width = f64::from(rect.w);
@@ -7085,6 +7135,46 @@ impl BackgroundTransform {
             self.yx * x + self.yy * y + self.ty,
         )
     }
+
+    fn reorient_about(self, rect: PxRect, orientation: Orientation) -> Self {
+        let (sin, cos) = fmath::sin_cos(orientation.rotation_deg.to_radians());
+        let flip_x = if orientation.flip_h { -1.0 } else { 1.0 };
+        let flip_y = if orientation.flip_v { -1.0 } else { 1.0 };
+        let (xx, xy) = (cos * flip_x, -sin * flip_y);
+        let (yx, yy) = (sin * flip_x, cos * flip_y);
+        let (cx, cy) = (
+            f64::from(rect.x) + f64::from(rect.w) / 2.0,
+            f64::from(rect.y) + f64::from(rect.h) / 2.0,
+        );
+        // The inner transform fixes its pivot, so the composed map agrees with the outer map there.
+        Self {
+            xx,
+            xy,
+            yx,
+            yy,
+            tx: self.tx + ((self.xx - xx) * cx + (self.xy - xy) * cy),
+            ty: self.ty + ((self.yx - yx) * cx + (self.yy - yy) * cy),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Orientation {
+    rotation_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+}
+
+impl Orientation {
+    fn compose(self, inner: &ShapeTransform) -> Self {
+        let sign = if self.flip_h ^ self.flip_v { -1.0 } else { 1.0 };
+        let rotation_deg = self.rotation_deg + sign * (inner.rotation_deg % 360.0);
+        Self {
+            rotation_deg: rotation_deg.rem_euclid(360.0) % 360.0,
+            flip_h: self.flip_h ^ inner.flip_h,
+            flip_v: self.flip_v ^ inner.flip_v,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -7093,6 +7183,8 @@ struct Space {
     origin_y: f32,
     scale_x: f32,
     scale_y: f32,
+    centers: Affine,
+    orientation: Orientation,
 }
 
 impl Space {
@@ -7102,6 +7194,8 @@ impl Space {
             origin_y: 0.0,
             scale_x: 1.0 / EMU_PER_CSS_PIXEL,
             scale_y: 1.0 / EMU_PER_CSS_PIXEL,
+            centers: Affine::IDENTITY,
+            orientation: Orientation::default(),
         }
     }
 
@@ -7118,7 +7212,11 @@ impl Space {
         let child_width = transform.child_width.unwrap_or(transform.width);
         let child_height = transform.child_height.unwrap_or(transform.height);
         if child_width == 0 || child_height == 0 {
-            return Self::root();
+            return Self {
+                centers: self.centers,
+                orientation: self.orientation,
+                ..Self::root()
+            };
         }
         let scale_x = safe_geometry(rect.w / child_width as f32);
         let scale_y = safe_geometry(rect.h / child_height as f32);
@@ -7131,7 +7229,72 @@ impl Space {
             origin_y,
             scale_x,
             scale_y,
+            ..self
         }
+    }
+
+    fn for_rendered_group(
+        self,
+        rect: PxRect,
+        frame: &ShapeTransform,
+        child_mapping: Option<&ShapeTransform>,
+    ) -> Self {
+        child_mapping
+            .map(|transform| self.for_group(rect, transform))
+            .unwrap_or(self)
+            .with_orientation_about(rect, self.orientation.compose(frame))
+    }
+
+    fn with_orientation_about(self, rect: PxRect, orientation: Orientation) -> Self {
+        if orientation == self.orientation {
+            return self;
+        }
+        Self {
+            centers: self.centers.reorient_about(rect, orientation),
+            orientation,
+            ..self
+        }
+    }
+
+    fn place_shape(self, rect: PxRect, shape: &ShapeTransform) -> (PxRect, Transform) {
+        if self.orientation == Orientation::default() {
+            let rect = if self.centers.tx == 0.0 && self.centers.ty == 0.0 {
+                rect
+            } else {
+                PxRect {
+                    x: safe_geometry((f64::from(rect.x) + self.centers.tx) as f32),
+                    y: safe_geometry((f64::from(rect.y) + self.centers.ty) as f32),
+                    ..rect
+                }
+            };
+            return (
+                rect,
+                Transform {
+                    rotation_deg: shape.rotation_deg as f32,
+                    flip_h: shape.flip_h,
+                    flip_v: shape.flip_v,
+                },
+            );
+        }
+        let half_width = f64::from(rect.w) / 2.0;
+        let half_height = f64::from(rect.h) / 2.0;
+        let (cx, cy) = self.centers.point(
+            f64::from(rect.x) + half_width,
+            f64::from(rect.y) + half_height,
+        );
+        let orientation = self.orientation.compose(shape);
+        (
+            PxRect {
+                x: safe_geometry((cx - half_width) as f32),
+                y: safe_geometry((cy - half_height) as f32),
+                ..rect
+            },
+            Transform {
+                rotation_deg: orientation.rotation_deg as f32 % 360.0,
+                flip_h: orientation.flip_h,
+                flip_v: orientation.flip_v,
+            },
+        )
     }
 }
 
@@ -7173,18 +7336,37 @@ impl BentConnectorHit {
         else {
             return None;
         };
-        if !matches!(
+        let bent = matches!(
             geometry.as_str(),
             "bentConnector2" | "bentConnector3" | "bentConnector4" | "bentConnector5"
-        ) {
-            return None;
-        }
+        );
         let Some(stroke) = stroke
             .as_ref()
             .filter(|stroke| stroke.width.is_finite() && stroke.width > 0.0)
         else {
-            return Some(Self::default());
+            return bent.then(Self::default);
         };
+        let radius = f64::from(stroke.width) / 2.0;
+        if !bent {
+            if !matches!(
+                geometry.as_str(),
+                "line"
+                    | "straightConnector1"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+                    | "curvedConnector4"
+                    | "curvedConnector5"
+            ) || !((*w > 0.0 && *h == 0.0) || (*h > 0.0 && *w == 0.0))
+            {
+                return None;
+            }
+            let (x, y) = (f64::from(*x), f64::from(*y));
+            return Some(Self {
+                points: vec![(x, y), (x + f64::from(*w), y + f64::from(*h))],
+                tolerance: radius.max(3.0),
+                miter_radius: 0.0,
+            });
+        }
         let points = path
             .iter()
             .map(|command| match *command {
@@ -7196,7 +7378,6 @@ impl BentConnectorHit {
                 _ => unreachable!("bent connector paths contain only straight segments"),
             })
             .collect();
-        let radius = f64::from(stroke.width) / 2.0;
         Some(Self {
             points,
             tolerance: radius.max(3.0),
@@ -7572,7 +7753,23 @@ fn resolved_transform_value(
         flip_v: shape.flip_v,
         ..ShapeTransform::default()
     };
-    if shape.width > 0 && shape.height > 0 {
+    let zero_axis = (own.width > 0 && own.height == 0) || (own.width == 0 && own.height > 0);
+    if (own.width > 0 && own.height > 0)
+        || (zero_axis
+            && matches!(
+                shape.geometry.as_str(),
+                "line"
+                    | "straightConnector1"
+                    | "bentConnector2"
+                    | "bentConnector3"
+                    | "bentConnector4"
+                    | "bentConnector5"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+                    | "curvedConnector4"
+                    | "curvedConnector5"
+            ))
+    {
         return own;
     }
     let Some(inherited) = [original, layout, master]
@@ -7808,14 +8005,17 @@ fn stroke(outline: &ShapeOutline, theme: &Theme) -> Option<Stroke> {
         .filter(|width| width.is_finite() && *width >= 0.0)
         .map(|width| width as f32 / EMU_PER_CSS_PIXEL)
         .unwrap_or(1.0);
+    let dash_style = outline
+        .style
+        .as_deref()
+        .filter(|style| *style != "solid")
+        .map(str::to_owned);
     Some(Stroke {
         join: outline.join.clone(),
         color,
         width,
-        dashed: outline
-            .style
-            .as_deref()
-            .is_some_and(|style| style != "solid"),
+        dashed: dash_style.is_some(),
+        dash_style,
         paint,
         head_end: line_end(outline.head_end.as_ref(), width),
         tail_end: line_end(outline.tail_end.as_ref(), width),
@@ -7913,7 +8113,7 @@ fn node_use_bg_fill(node: Option<&ShapeNode>) -> bool {
 
 fn slide_background_path(
     path: &[GeometryPathCommand],
-    placement: BackgroundTransform,
+    placement: Affine,
     slide_width: f32,
     slide_height: f32,
 ) -> Vec<GeometryPathCommand> {
@@ -10954,6 +11154,55 @@ mod tests {
     }
 
     #[test]
+    fn empty_text_adds_no_substituted_runs() {
+        let session = DeckSession::open(FIXTURE, 8_003).unwrap();
+        let mut snapshot = session.snapshot().unwrap();
+        let mut renderer = SlideRenderer::new();
+        renderer
+            .register_font("Registered Only", false, false, FONT)
+            .unwrap();
+        let before = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert!(before.iter().any(|entry| entry.runs > 0), "{before:?}");
+        let story = snapshot.slides[0]
+            .shapes
+            .iter_mut()
+            .flat_map(|shape| &mut shape.text_stories)
+            .find(|story| {
+                story
+                    .paragraphs
+                    .iter()
+                    .any(|paragraph| !paragraph.runs.is_empty())
+            })
+            .unwrap();
+        let paragraph = story
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| !paragraph.runs.is_empty())
+            .unwrap();
+        let mut empty_run = paragraph.runs[0].clone();
+        empty_run.text.clear();
+        paragraph.runs.push(empty_run);
+        let mut empty = paragraph.clone();
+        empty.runs.clear();
+        empty.source_paragraphs.clear();
+        empty.preserved_xml = None;
+        for index in 0..3 {
+            story.paragraphs.push(pptx_edit::ParagraphSnapshot {
+                id: format!("empty-{index}"),
+                ..empty.clone()
+            });
+        }
+        let after = renderer
+            .layout_slide(session.package(), &snapshot, 0)
+            .unwrap()
+            .font_substitutions;
+        assert_eq!(after, before);
+    }
+
+    #[test]
     fn fallback_with_only_bold_and_italic_is_independent_of_registration_order() {
         fn substitute_family(shapes: &mut [ShapeSnapshot]) {
             for shape in shapes {
@@ -12108,6 +12357,48 @@ mod tests {
     }
 
     #[test]
+    fn resized_connector_renders_with_its_zero_height() {
+        let session = DeckSession::open(
+            include_bytes!("../../pptx-edit/tests/fixtures/deck-schema-v2-connectors.pptx"),
+            8_015,
+        )
+        .unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide = &snapshot.slides[0];
+        let connector = slide
+            .shapes
+            .iter()
+            .find(|shape| shape.source_id == 3)
+            .unwrap();
+        session
+            .resize_shape(
+                &EditCtx::local("test"),
+                &slide.id,
+                &connector.id,
+                762_000,
+                0,
+            )
+            .unwrap();
+        let rendered = renderer()
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap();
+        let size = rendered
+            .display_list
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                Primitive::Shape {
+                    shape_id: Some(id),
+                    w,
+                    h,
+                    ..
+                } if id == &connector.id => Some((*w, *h)),
+                _ => None,
+            });
+        assert_eq!(size, Some((80.0, 0.0)));
+    }
+
+    #[test]
     fn hit_testing_a_rotated_bent_connector_follows_its_painted_detour() {
         let session = DeckSession::open(FIXTURE, 8_015).unwrap();
         let slide_id = session.slide_ids().unwrap().remove(0);
@@ -12220,6 +12511,55 @@ mod tests {
             .layout_slide(&PptxPackage::default(), &snapshot, 0)
             .unwrap();
         assert_eq!(beveled.hit_test(117.0, 158.0), None);
+    }
+
+    #[test]
+    fn hit_testing_zero_axis_lines_uses_stroke_tolerance() {
+        let session = DeckSession::open(FIXTURE, 8_015).unwrap();
+        let slide_id = session.slide_ids().unwrap().remove(0);
+        let add_line = |x, y| {
+            session
+                .add_line(
+                    &EditCtx::local("test"),
+                    &slide_id,
+                    &pptx_edit::LineDraft {
+                        name: "Line".to_owned(),
+                        from: pptx_edit::ShapePoint {
+                            x: 952_500,
+                            y: 952_500,
+                        },
+                        to: pptx_edit::ShapePoint { x, y },
+                        geometry: Some("line".to_owned()),
+                        stroke: Some(pptx_edit::ShapeStroke {
+                            width_pt: Some(1.5),
+                            ..Default::default()
+                        }),
+                    },
+                )
+                .unwrap()
+                .shape_id
+        };
+        let horizontal = add_line(1_905_000, 952_500);
+        let vertical = add_line(952_500, 1_905_000);
+        let mut snapshot = session.snapshot().unwrap();
+        snapshot.slides[0]
+            .shapes
+            .retain(|shape| shape.id == horizontal || shape.id == vertical);
+
+        let rendered = SlideRenderer::new()
+            .layout_slide(&PptxPackage::default(), &snapshot, 0)
+            .unwrap();
+        assert_eq!(
+            rendered.hit_test(150.0, 102.0),
+            Some(HitTestResult::Shape {
+                shape_id: horizontal,
+            })
+        );
+        assert_eq!(rendered.hit_test(150.0, 104.0), None);
+        assert_eq!(
+            rendered.hit_test(102.0, 150.0),
+            Some(HitTestResult::Shape { shape_id: vertical })
+        );
     }
 
     #[test]

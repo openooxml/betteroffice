@@ -1,7 +1,7 @@
 import { metafileImageBytes } from '../render/browserImage';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { createCommandFontInstallation } from './commandFontInstallation';
+import { createCommandFontFaceLoader, createCommandFontInstallation } from './commandFontInstallation';
 import { isHostMessage, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import type { MethodHandlers } from '../../../../shared/office-session/types';
@@ -24,7 +24,7 @@ import type { listenPptxWorkerRender } from './workerRender';
 import { PPTX_RENDER_REPLY, type PptxRenderReply } from '../../../../shared/office-session/render/pptxWorkerRender';
 import type { PresentationCommandEvents, PresentationCommandMethods } from './commandProtocol';
 import type { PresentationSharedMethods } from './commandSharedAdapter';
-import type { DefaultFontInstallRequest, DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoadRequest } from '../../../../shared/pptxDefaultFonts';
 import { peerHydrationError } from './editorPeerHydrationError';
 import { PptxPeerHydrationError } from './peerHydrationError';
 import {
@@ -41,6 +41,7 @@ import {
 type Events = { [K in keyof PresentationSessionEvents]: PresentationSessionEvents[K] } & PresentationCommandEvents & {
   defaultFonts: PresentationCommandEvents['ack'] & DefaultFontPayload;
   defaultFontInstall: DefaultFontInstallRequest;
+  fontFaceRequest: FontFaceLoadRequest;
 };
 
 function fonts(faces?: readonly PresentationSessionFont[]): PptxFontFace[] | undefined {
@@ -311,6 +312,7 @@ export function createPresentationSessionHost(
 
   let pipeOutputTimer: ReturnType<typeof setTimeout> | undefined;
   const fontInstallation = createCommandFontInstallation((request, transfer) => host.emit('defaultFontInstall', request, transfer));
+  const fontFaces = createCommandFontFaceLoader((request) => host.emit('fontFaceRequest', request));
   const commands = registerPresentationCommandHandlers({ initWasm: options.initWasm,
     onActiveFrame: options.workerRender?.frame,
     activeFrameWanted: options.workerRender?.active,
@@ -320,6 +322,7 @@ export function createPresentationSessionHost(
       options.workerRender?.defaultFonts(installed);
       return installed;
     },
+    loadFontFace: (request) => fontFaces.load(request),
     onDefaultFonts: (result) => host.emit('defaultFonts', result.value, result.transfer),
     onSlicedFaces: () => options.workerRender?.invalidateFonts?.(), onPipeOutput() {
     if (disposed || pipeOutputTimer !== undefined) return;
@@ -344,7 +347,9 @@ export function createPresentationSessionHost(
     transport.post(message, transfer);
   };
   const replyTransport: SessionTransport = { ...transport,
-    listen: (listener) => transport.listen((message) => { if (!fontInstallation.receive(message)) listener(message); }),
+    listen: (listener) => transport.listen((message) => {
+      if (!fontInstallation.receive(message) && !fontFaces.receive(message)) listener(message);
+    }),
     post(message, transfer) {
       const output = isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')
         ? commands.drainPipe() : undefined;
@@ -377,7 +382,7 @@ export function createPresentationSessionHost(
     policies: { ...PRESENTATION_SESSION_POLICIES, ...PRESENTATION_EDITOR_POLICIES, ...commands.policies },
     context: null, onDispose() {
       if (pipeOutputTimer !== undefined) clearTimeout(pipeOutputTimer);
-      try { dispose(); } finally { fontInstallation.dispose(); commands.dispose(); options.workerRender?.dispose(); }
+      try { dispose(); } finally { fontInstallation.dispose(); fontFaces.dispose(); commands.dispose(); options.workerRender?.dispose(); }
     },
   });
   return host;

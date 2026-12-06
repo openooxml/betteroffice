@@ -3,10 +3,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{InlineNode, Run, RunContent};
+use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
-use yrs::Any;
+use docx_parse::serializer::xml_writer::js_number;
+use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
+use yrs::branch::{Branch, BranchID};
+use yrs::{Any, Assoc};
 
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
@@ -171,9 +174,10 @@ fn relocated_breaks(
     id: &str,
     segments: &[StorySegment],
 ) -> HashMap<u32, usize> {
-    let Some(provenance) = context.source_provenance else {
+    let Some(metadata) = context.source_metadata else {
         return HashMap::new();
     };
+    let provenance = &metadata.read().provenance;
     let Some((_, relocated)) = provenance.by_story.get(id) else {
         return HashMap::new();
     };
@@ -378,7 +382,8 @@ fn finish_paragraph(
     let attrs = properties.map_or(&empty, |properties| &properties.values);
     story.state.attributes.clone_from(attrs);
     let first_deferral = story.result.deferred.len();
-    let mut content = lower_items(context, story, attrs, items, source)?;
+    let source_key = properties.map(|properties| properties.para_id.as_str());
+    let mut content = lower_items(context, story, attrs, items, source, source_key)?;
     if properties.is_none() && content.is_empty() {
         for deferral in &mut story.result.deferred[first_deferral..] {
             deferral.paragraph = matches!(deferral.kind.as_str(), "pageBreak" | "columnBreak")
@@ -388,6 +393,17 @@ fn finish_paragraph(
     }
     if let Some(source) = source {
         carry_side_markers(story, &mut content, &source.content);
+    }
+    if context.native_save
+        && story.id == "body"
+        && source.is_some()
+        && matches!(attrs.get("_originalFormatting"), Some(Any::Map(_)))
+        && let Some(kind) = context
+            .source_metadata
+            .zip(source_key)
+            .and_then(|(metadata, key)| metadata.changed_body_paragraph_property(key, attrs))
+    {
+        story.defer_here(ProjectionFamily::Fields, kind);
     }
     let formatting = properties
         .map(|properties| {
@@ -416,6 +432,7 @@ fn lower_items(
     attrs: &Attrs,
     items: &[PlacedSegment],
     source: Option<&Paragraph>,
+    source_key: Option<&str>,
 ) -> Result<Vec<ParagraphContent>, ProjectionError> {
     let authored = runs::AuthoredRuns::new(source, attrs)?;
     fields_dispatch::defer_boundary_content(story, attrs, &authored);
@@ -508,7 +525,11 @@ fn lower_items(
                         .collect::<Result<Vec<_>, _>>()?;
                     match content.last_mut() {
                         Some(ParagraphContent::Tracked(previous))
-                            if previous.node_type == node_type && previous.info == info =>
+                            if previous.node_type == node_type
+                                && (previous.info.id == info.id
+                                    || previous.info.id.to_bits() == info.id.to_bits())
+                                && previous.info.author == info.author
+                                && previous.info.date == info.date =>
                         {
                             previous.content.extend(runs);
                         }
@@ -597,6 +618,30 @@ fn lower_items(
                         segment: item,
                     },
                 )? {
+                    Lowered::Deferred
+                        if context.native_save
+                            && story.id == "body"
+                            && matches!(kind.as_str(), "field" | "tab" | "break" | "noteRef")
+                            && attr_string(payload, "modelKind") != Some("commentReference") =>
+                    {
+                        let family = hook.family();
+                        story.defer_here(family, kind);
+                        let source = source.zip(source_key).and_then(|(source, key)| {
+                            native_inline(
+                                context,
+                                story,
+                                source,
+                                key,
+                                kind,
+                                payload,
+                                &item.attributes,
+                            )
+                        });
+                        if source.is_none() {
+                            story.defer_here(family, &unsourced(kind));
+                        }
+                        Lowered::Inline(source.into_iter().collect())
+                    }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
                         if kind == "noteRef"
@@ -629,7 +674,7 @@ fn lower_items(
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
 /// a deletion inside an insertion is deferred.
 fn tracked_mark(
-    context: &ProjectionContext<'_, '_>,
+    context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
     item: &StorySegment,
 ) -> Option<(&'static str, TrackedChangeInfo)> {
@@ -639,24 +684,21 @@ fn tracked_mark(
         .any(|kind| has_mark(item, kind));
     let (key, kind) = match (has_mark(item, "ins"), has_mark(item, "del")) {
         _ if other => return None,
-        (true, deleted) => {
-            if deleted {
-                story.defer_here(ProjectionFamily::Markers, "del");
-            }
-            ("ins", "insertion")
-        }
+        (true, _) => ("ins", "insertion"),
         (false, true) => ("del", "deletion"),
         _ => return None,
     };
-    let Some(Any::Map(value)) = item.attributes.get(key) else {
+    let stamp = item.attributes.get(key);
+    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
+        return None;
+    }
+    if key == "ins" && has_mark(item, "del") {
+        story.defer_here(ProjectionFamily::Markers, "del");
+    }
+    let Some(Any::Map(value)) = stamp else {
         return None;
     };
-    let present = |key| {
-        value
-            .get(key)
-            .filter(|value| !matches!(value, Any::Null | Any::Undefined))
-    };
-    let mapped = match present("revisionId").or_else(|| present("id")) {
+    let mapped = match markers_dispatch::revision_id(value) {
         Some(Any::String(id)) => context.input.revision_ids.get(id.as_ref()).and_then(|ids| {
             if key == "ins" {
                 ids.insertion
@@ -667,9 +709,10 @@ fn tracked_mark(
         _ => None,
     };
     let info = markers_dispatch::tracked_info(
-        item.attributes.get(key),
+        stamp,
         mapped,
         &mut story.result.session_revision_placeholders,
+        context.save_revision_ids.as_deref_mut(),
     )?;
     let node_type = match (kind, value.get("isMovePair")) {
         ("insertion", Some(Any::Bool(true))) => "moveTo",
@@ -677,6 +720,132 @@ fn tracked_mark(
         _ => kind,
     };
     Some((node_type, info))
+}
+
+fn native_inline(
+    context: &ProjectionContext<'_, '_>,
+    story: &StoryPosition<'_>,
+    source: &Paragraph,
+    key: &str,
+    kind: &str,
+    payload: &Attrs,
+    attributes: &Attrs,
+) -> Option<ParagraphContent> {
+    let metadata = context.source_metadata?;
+    let (clock, len) = metadata.seed_identity(story.id)?;
+    let text = crate::story_ref(context.txn, story.id).ok()?;
+    let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(&text).id() else {
+        return None;
+    };
+    let offset = u32::try_from(story.state.offset).ok()?;
+    let position = crate::sticky_positions::sticky_index(&text, context.txn, offset, Assoc::After)?;
+    let id = position.id()?;
+    let seed_offset = id.clock.checked_sub(clock)?;
+    if id.client != origin.client || origin.clock >= clock || seed_offset >= len {
+        return None;
+    }
+    let (node, child) = metadata.body_inline_slot(
+        key,
+        seed_offset,
+        (kind == "field").then_some(payload),
+        attributes,
+    )?;
+    let source = source.content.get(node)?;
+    match (source, child) {
+        (ParagraphContent::Inline(InlineNode::Run(run)), Some(child)) => {
+            let item = run.content.get(child)?;
+            if run_item_kind(item) != Some(kind) {
+                return None;
+            }
+            let item = match kind {
+                "noteRef" => retarget_note(item, payload)?,
+                _ if payload.is_empty() => item.clone(),
+                _ => return None,
+            };
+            Some(runs::inline(Run {
+                content: vec![item],
+                ..run.clone()
+            }))
+        }
+        (ParagraphContent::Inline(InlineNode::SimpleField(field)), None)
+            if attr_string(payload, "fieldKind") == Some("simple")
+                && attr_string(payload, "instruction") == Some(field.instruction.as_str()) =>
+        {
+            Some(source.clone())
+        }
+        (ParagraphContent::Inline(InlineNode::ComplexField(field)), None)
+            if attr_string(payload, "fieldKind") == Some("complex")
+                && attr_string(payload, "instruction") == Some(field.instruction.as_str())
+                && can_replay_field_run(field) =>
+        {
+            Some(source.clone())
+        }
+        _ => None,
+    }
+}
+
+fn can_replay_field_run(field: &ComplexField) -> bool {
+    let Some(xml) = &field.source_run_xml else {
+        return true;
+    };
+    if field.source_run_digest.as_deref() != Some(field_run_digest(field).as_str()) {
+        return false;
+    }
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let Ok(document) = parse_xml(xml.as_bytes(), "word/document.xml", &mut budget) else {
+        return false;
+    };
+    let Some(run) = document.root() else {
+        return false;
+    };
+    let mut content = run.child_elements().filter(|child| child.name != "w:rPr");
+    let field_char = |element: &docx_parse::XmlElement, kind| {
+        element.name == "w:fldChar" && element.attribute(Some("w"), "fldCharType") == Some(kind)
+    };
+    if !content
+        .next()
+        .is_some_and(|child| field_char(child, "begin"))
+    {
+        return false;
+    }
+    let mut ended = false;
+    for child in content {
+        if ended || field_char(child, "begin") {
+            return false;
+        }
+        ended = field_char(child, "end");
+    }
+    ended
+}
+
+fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
+    let mut note = source.clone();
+    let (key, id) = match &mut note {
+        RunContent::FootnoteRef {
+            id,
+            custom_mark_follows: None,
+        } => ("footnoteRefId", id),
+        RunContent::EndnoteRef {
+            id,
+            custom_mark_follows: None,
+        } => ("endnoteRefId", id),
+        _ => return None,
+    };
+    let target = crate::bridge::any_number(payload.get(key)?)?;
+    if payload.len() != 1 || target.fract() != 0.0 {
+        return None;
+    }
+    let serialized = js_number(target);
+    if !serialized
+        .trim_start_matches('-')
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    *id = target;
+    Some(note)
 }
 
 struct DeferredMarks<'a> {
