@@ -20,6 +20,8 @@ interface FontSet {
 interface Options {
   fontSet(): FontSet | undefined;
   revisionFamily(family: string, revision: number): string;
+  revisionLifetime?: 'caller';
+  canInstall?(key: string): boolean;
   open?(key: string): Promise<ChunkSource>;
   wholeLoad?(key: string): Promise<ArrayBuffer>;
   onRevision?(key: string, revision: number): void;
@@ -33,10 +35,11 @@ interface Revision extends SlicedFontRead {
 }
 
 function createCoverageEntry(key: string, family: string, options: Options, wholeLoad?: () => Promise<ArrayBuffer>) {
+  const callerManaged = options.revisionLifetime === 'caller';
   const installed: Revision[] = [];
   const requested = new Set<number>();
   const waiters = new Set<{ chunks: number[]; resolve(): void }>();
-  let state: 'sliced' | 'whole' | 'failed' = 'sliced';
+  let state: 'sliced' | 'whole' = 'sliced';
   let source: ChunkSource | undefined;
   let opening: Promise<ChunkSource | undefined> | undefined;
   let installing: { revision: number; done: Promise<string | undefined> } | undefined;
@@ -60,7 +63,7 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
     revision: number, bytes: ArrayBuffer, chunks?: ReadonlySet<number> | null,
     name = family, current?: () => boolean,
   ): Promise<string | undefined> {
-    if (stopped) return;
+    if (stopped && !callerManaged) return;
     const fonts = options.fontSet();
     if (!fonts || typeof FontFace !== 'function') return;
     const paintFamily = options.revisionFamily(name, revision);
@@ -68,24 +71,29 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
     const face = await new FontFace(paintFamily, bytes, traits ? {
       weight: String(traits.weight), style: traits.italic ? 'italic' : traits.oblique ? 'oblique' : 'normal',
     } : {}).load();
-    if (stopped || current?.() === false) return;
+    if (stopped && !callerManaged) return;
+    const permitted = current?.() !== false && options.canInstall?.(key) !== false;
+    if (!permitted || (stopped && !callerManaged)) return;
     const newest = latest();
     if (newest && newest.revision >= revision) return newest.family;
     fonts.add(face);
-    if (stopped) { fonts.delete(face); return; }
+    if (stopped && !callerManaged) { fonts.delete(face); return; }
     installed.push({ revision, family: paintFamily, face, fonts, chunks, bytes: options.open ? bytes : undefined });
-    if (installed.length > 2) retire(installed.shift()!);
+    if (installed.length > 2) {
+      const previous = installed.shift()!;
+      retire(previous, fonts);
+    }
     if (chunks === null) state = 'whole';
     try { if (!stopped) options.onRevision?.(key, revision); } catch {}
     return paintFamily;
   }
 
-  function retire({ fonts, face }: Revision): void {
-    fonts.delete(face);
+  function retire(revision: Revision, fonts?: FontSet): void {
+    (callerManaged ? fonts : revision.fonts)?.delete(revision.face);
   }
 
   function publish(face: SliceSource): Promise<string | undefined> {
-    if (stopped) return Promise.resolve(undefined);
+    if (stopped && !callerManaged) return Promise.resolve(undefined);
     const newest = latest();
     if (newest?.revision === WHOLE_FONT_REVISION) return Promise.resolve(newest.family);
     const revision = face.revision;
@@ -98,9 +106,9 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
     return pending.done;
   }
 
-  function settle(): void {
+  function settle(finished = false): void {
     for (const waiter of waiters) {
-      if (!stopped && state === 'sliced' && !coversChunks(waiter.chunks)) continue;
+      if (!finished && !coversChunks(waiter.chunks)) continue;
       waiters.delete(waiter);
       waiter.resolve();
     }
@@ -126,12 +134,8 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
   async function fallback(): Promise<void> {
     try {
       const bytes = await loadWhole();
-      if (stopped) return;
-      const installedFamily = await installWhole(bytes);
-      if (!stopped && installedFamily === undefined) state = 'failed';
-    } catch {
-      if (!stopped) state = 'failed';
-    }
+      if (!stopped) await installWhole(bytes);
+    } catch {}
   }
 
   async function openFace(open: NonNullable<Options['open']>): Promise<ChunkSource | undefined> {
@@ -140,6 +144,8 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
       if (!stopped) return source = opened;
     } catch {
       if (!stopped) await fallback();
+    } finally {
+      opening = undefined;
     }
   }
 
@@ -154,8 +160,7 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
           await face.ensureChunks(chunks.filter((chunk) => !loaded.has(chunk)));
           if (stopped) return;
           const installedFamily = await publish(face);
-          if (stopped) return;
-          if (installedFamily === undefined) state = 'failed';
+          if (stopped || installedFamily === undefined) return;
         }
         settle();
       } while (state === 'sliced' && requested.size);
@@ -164,7 +169,7 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
     } finally {
       draining = false;
       requested.clear();
-      settle();
+      settle(true);
     }
   }
 
@@ -192,13 +197,13 @@ function createCoverageEntry(key: string, family: string, options: Options, whol
     request(text: string): void { void demand(text, false).catch(() => {}); },
     prepare: (text: string) => demand(text, true),
     covers: (text: string) => !stopped && (state === 'whole' || (state === 'sliced' && source !== undefined && coveredFamily(source, text) !== undefined)),
-    paintFamily: () => stopped || state === 'failed' ? family : latest()?.family ?? family,
-    dispose(): void {
-      if (stopped) return;
+    paintFamily: () => stopped ? family : latest()?.family ?? family,
+    dispose(fonts?: FontSet): void {
+      if (stopped && !callerManaged) return;
       stopped = true;
-      settle();
+      settle(true);
       requested.clear();
-      for (const revision of installed) retire(revision);
+      for (const revision of installed) retire(revision, fonts);
     },
   };
 }
@@ -238,10 +243,15 @@ export function createSlicedCoverage(options: Options) {
     return entry;
   }
 
+  function clear(): void {
+    const fonts = options.revisionLifetime === 'caller' ? options.fontSet() : undefined;
+    for (const entry of entries.values()) entry.dispose(fonts);
+    entries.clear();
+  }
+
   return {
     add,
     get: (key: string) => entries.get(key),
-    untilDisposed,
     resolve(family: string, bold: boolean, italic: boolean,
       resolver: (family: string, bold: boolean, italic: boolean) => { key: string; family: string } | undefined,
     ): string | undefined {
@@ -282,17 +292,17 @@ export function createSlicedCoverage(options: Options) {
         await revisions.publish(face);
       }
     },
-    forget(key: string): void {
+    forget(key: string, fonts?: FontSet): void {
       const entry = entries.get(key);
       entries.delete(key);
-      entry?.dispose();
+      entry?.dispose(fonts);
     },
+    clear,
     dispose(): void {
       disposed = true;
       for (const cancel of cancellations) cancel();
       cancellations.clear();
-      for (const entry of entries.values()) entry.dispose();
-      entries.clear();
+      clear();
     },
   };
 }

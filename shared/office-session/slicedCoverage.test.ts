@@ -107,6 +107,22 @@ test('a chunk failure installs the whole face once for every alias of the key', 
   expect(wholeLoad.mock.calls).toEqual([[key]]);
 });
 
+test('a later prepare retries a failed chunk and its failed whole-face fallback', async () => {
+  const { coverage, batches, wholeLoad, onRevision } = fixture(async () => { throw new Error('Chunk unavailable'); });
+  wholeLoad.mockRejectedValueOnce(new Error('Whole face unavailable'));
+
+  await coverage.prepare(key, '1');
+  expect(coverage.paintFamily(key)).toBe('Test Face');
+  expect(coverage.covers(key, '1')).toBe(false);
+  expect(onRevision).not.toHaveBeenCalled();
+
+  await coverage.prepare(key, '1');
+  expect(batches).toEqual([[1], [1]]);
+  expect(wholeLoad.mock.calls).toEqual([[key], [key]]);
+  expect(coverage.paintFamily(key)).toBe('Test Face whole');
+  expect(onRevision.mock.calls).toEqual([[key, WHOLE_FONT_REVISION]]);
+});
+
 test('disposing during a chunk load resolves prepare and drops the late revision', async () => {
   const started = deferred();
   const release = deferred();
@@ -117,13 +133,30 @@ test('disposing during a chunk load resolves prepare and drops the late revision
   await coverage.prepare(key, '0');
   const painting = coverage.prepare(key, '1');
   await started.promise;
+  const expectOnlyInitialRevision = () => {
+    expect(add.mock.calls.map(([face]) => face.family)).toEqual(['Test Face r1']);
+    expect(onRevision.mock.calls).toEqual([[key, 1]]);
+  };
   coverage.dispose();
+  expectOnlyInitialRevision();
   await painting;
+  expectOnlyInitialRevision();
   expect(remove.mock.calls.map(([face]) => face.family)).toEqual(['Test Face r1']);
-  add.mockClear();
-  onRevision.mockClear();
   release.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
+  expectOnlyInitialRevision();
+});
+
+test('disposing in a revision liveness check prevents installation and notification', async () => {
+  const { coverage, add, onRevision } = fixture();
+  const entry = coverage.get(key)!;
+  const installed = await entry.install(1, Uint8Array.of(1).buffer, undefined, 'Test Face', () => {
+    coverage.dispose();
+    expect(add).not.toHaveBeenCalled();
+    expect(onRevision).not.toHaveBeenCalled();
+    return true;
+  });
+  expect(installed).toBeUndefined();
   expect(add).not.toHaveBeenCalled();
   expect(onRevision).not.toHaveBeenCalled();
 });

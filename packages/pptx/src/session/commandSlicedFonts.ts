@@ -1,10 +1,8 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { slicedFacesSupported as browserSupportsSlicedFaces } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { createSlicedCoverage, WHOLE_FONT_REVISION as WHOLE, type SlicedCoverageEntry, type SlicedFontRead } from '../../../../shared/office-session/slicedCoverage';
+import { createSlicedCoverage, WHOLE_FONT_REVISION as WHOLE, type SlicedCoverageEntry } from '../../../../shared/office-session/slicedCoverage';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import type { PaintFontCoverage } from '../render/canvas';
-
-export type { SlicedFontRead } from '../../../../shared/office-session/slicedCoverage';
 
 /** What the session needs from a progressive face. */
 export interface SlicedFontFace {
@@ -18,6 +16,12 @@ export interface SlicedFontFace {
 
 interface ExportFaceHandle {
   replaceExportFace(family: string, bytes: Uint8Array, keep?: (face: { id: number; bold?: boolean; italic?: boolean }) => boolean): void;
+}
+
+/** A face's drawable bytes for a realm that keeps its own copy; `bytes` is absent when `have` is still current. */
+export interface SlicedFontRead {
+  revision: number;
+  bytes?: ArrayBuffer;
 }
 
 const FILL_BATCH = 48;
@@ -46,6 +50,7 @@ interface Entry {
 
 const keyOf = (family: string) => family.trim().toLowerCase();
 const styleOf = (bold: boolean, italic: boolean) => `${bold ? 1 : 0}|${italic ? 1 : 0}`;
+const workerFonts = () => (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts;
 
 /**
  * The sliced faces of one session. A paint prepares its text first: the chunks it needs load, and when that
@@ -53,14 +58,16 @@ const styleOf = (bold: boolean, italic: boolean) => `${bold ? 1 : 0}|${italic ? 
  * a replaced face under the same family. If a chunk cannot load the whole face takes over, so no glyph draws blank.
  */
 export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
-  const revisions = createSlicedCoverage({
-    fontSet: () => (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts,
-    revisionFamily: (family, revision) => revision === WHOLE ? `${family} whole` : `${family} r${revision}`,
-  });
   const entries = new Map<string, Entry>();
   const retired = new Map<string, { entry: Entry; hostFaces: number[] }>();
   const plain = new Map<string, Set<string>>();
   let disposed = false;
+  const revisions = createSlicedCoverage({
+    fontSet: workerFonts,
+    revisionFamily: (family, revision) => revision === WHOLE ? `${family} whole` : `${family} r${revision}`,
+    revisionLifetime: 'caller',
+    canInstall: (key) => !disposed && entries.has(key),
+  });
   let lastPaint = -Infinity;
   let fillTimer: ReturnType<typeof setTimeout> | undefined;
   const now = () => (globalThis as { performance?: { now(): number } }).performance?.now() ?? Date.now();
@@ -76,7 +83,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
     try {
       await entry.face.ensureText(text);
     } catch (error) {
-      if (disposed || isImplicitFontCdnError(error)) return;
+      if (isImplicitFontCdnError(error)) return;
       let bytes: ArrayBuffer;
       try { bytes = await replacementBytes(entry); } catch { return; }
       try { return await entry.revisions.installWhole(bytes); } catch { return; }
@@ -91,7 +98,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       lastPaint = now();
       const covered = entry.revisions.coveredFamily(entry.face, text);
       if (covered !== undefined) return covered;
-      const drawn = await revisions.untilDisposed(present(entry, text), undefined);
+      const drawn = await present(entry, text);
       return drawn === undefined || drawn === entry.family ? family : drawn;
     },
     latest(family) {
@@ -186,7 +193,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
     },
     add(family: string, face: SlicedFontFace, whole: () => Promise<ArrayBuffer>): void {
       const key = keyOf(family);
-      if (entries.has(key)) return;
+      if (disposed || entries.has(key)) return;
       const loader: WholeFaceLoader = whole;
       const entry = revisions.add(key, family, () => loader.slices?.loadWholeForExport?.() ?? loader());
       if (entry) entries.set(key, { family, face, whole, revisions: entry });
@@ -234,7 +241,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       if (!entry) return;
       entries.delete(key);
       retired.set(key, { entry, hostFaces: [fontId] });
-      revisions.forget(key);
+      revisions.forget(key, workerFonts());
     },
     dispose(): void {
       disposed = true;
