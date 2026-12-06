@@ -1,24 +1,30 @@
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use docx_parse::document::{DocumentBody, Section};
 use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph_identity::{
+    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
+use docx_parse::serializer::s13::{element_span, update_core_properties};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs, S13SpliceAnchor,
     S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
 };
-use docx_parse::{
-    BlockContent, ParseBudget, ParseLimits, S9DocumentWire, XmlDocument, XmlElement, XmlNode,
-    parse_xml,
-};
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
+use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
+use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use yrs::{Map, ReadTxn, Transact};
 
-use super::revision_ids::{RevisionIdsError, assign_session_revision_ids};
+use super::parse_source_part;
+use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
 use super::sections::json_equal;
 use crate::compare::{Namespaces, is_revision, word_ids};
 use crate::identity::{
@@ -32,6 +38,11 @@ use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
+const CORE_PROPERTIES_PART: &str = "docProps/core.xml";
+const CORE_PROPERTIES_NS: &str =
+    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const STORY_DEFERRALS_KEPT: [&str; 3] = ["sectionRanges", "rawBlock", "bookmarks"];
 const RETAINED_SOURCE_KINDS: [&str; 4] = ["field", "tab", "break", "noteRef"];
 /// Blocks the projection keeps as source bytes, which a paragraph write leaves alone.
@@ -134,7 +145,7 @@ pub enum Unsupported {
         kind: String,
     },
     Comments,
-    /// Header, footer, note or section metadata a host wrote outside the stories.
+    /// Metadata edits outside the stories or a stamp without a core properties part.
     PackageMetadata,
     Sections,
     CreatedLists,
@@ -252,6 +263,12 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
     }
 }
 
+struct PreparedSave {
+    request: S13SaveRequest,
+    session_revision_placeholders: BTreeSet<u64>,
+    spliced_body: Option<(String, WrittenParagraphs, ParagraphIdentities)>,
+}
+
 impl EditingDoc {
     /// Saves the session as DOCX bytes over its source package; see [`Self::save_docx_with_options`].
     pub fn save_docx(&self) -> Result<SessionSave, SessionSaveError> {
@@ -264,23 +281,74 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
-        let source = source.bytes();
-        let Some(request) = self.save_docx_request(options)? else {
+        let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let source = index.bytes();
+        let stamping = options.update_modified_date || options.modified_by.is_some();
+        let Some(mut prepared) = self.prepare_save(options, &index, self.unchanged_since_seeded())?
+        else {
+            if stamping {
+                return save_stamp(&source, options);
+            }
             return Ok(SessionSave {
                 bytes: source.to_vec(),
                 report: SessionSaveReport::default(),
             });
         };
-        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        let (bytes, report) =
-            write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let changed_parts = changed_parts(&original_parts, &bytes)?;
+        let (bytes, report) = {
+            let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            if !prepared.session_revision_placeholders.is_empty() {
+                assign_projected_revision_ids(
+                    &mut prepared.request,
+                    &prepared.session_revision_placeholders,
+                    &original_parts,
+                )?;
+            }
+            write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+        };
+        let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
+            .map_err(SessionSaveError::Write)?
+            .into_iter()
+            .collect();
+        if stamping {
+            let core = saved_parts
+                .get(CORE_PROPERTIES_PART)
+                .ok_or(Unsupported::PackageMetadata)?;
+            verify_core_stamp(core, options)?;
+        }
+        let original =
+            RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
+        let mut preserved = None;
+        let mut changed_parts = BTreeSet::new();
+        for (position, (part, _)) in original.parts().enumerate() {
+            ooxml_opc::progress::pulse();
+            let Some(saved) = saved_parts.remove(part) else {
+                changed_parts.insert(part.to_owned());
+                continue;
+            };
+            let before = original
+                .read(position)
+                .or_else(|_| read_source_part(&source, part))
+                .map_err(SessionSaveError::Write)?;
+            if let Some((body_part, written, identities)) = &prepared.spliced_body
+                && part == body_part.as_str()
+            {
+                preserved = keeps_body_source(&before, &saved, written, identities, body_part);
+            }
+            if before != saved {
+                changed_parts.insert(part.to_owned());
+            }
+        }
+        if let Some((part, _, _)) = prepared.spliced_body
+            && (preserved != Some(true) || report.kept_unchanged.contains_key(&part))
+        {
+            return Err(Unsupported::WholePart { part }.into());
+        }
+        changed_parts.extend(saved_parts.into_keys());
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
-                changed_parts,
+                changed_parts: changed_parts.into_iter().collect(),
                 kept_unchanged: report.kept_unchanged,
                 kept_paragraphs: report.kept_paragraphs,
                 structure_dropped: report.structure_dropped,
@@ -300,6 +368,26 @@ impl EditingDoc {
         let unchanged = self.unchanged_since_seeded()
             && !options.update_modified_date
             && options.modified_by.is_none();
+        let Some(mut prepared) = self.prepare_save(options, &source, unchanged)? else {
+            return Ok(None);
+        };
+        if !prepared.session_revision_placeholders.is_empty() {
+            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
+            assign_projected_revision_ids(
+                &mut prepared.request,
+                &prepared.session_revision_placeholders,
+                &parts,
+            )?;
+        }
+        Ok(Some(prepared.request))
+    }
+
+    fn prepare_save(
+        &self,
+        options: &SessionSaveOptions,
+        source: &SourceIndex,
+        unchanged: bool,
+    ) -> Result<Option<PreparedSave>, SessionSaveError> {
         let determinism = SerializerDeterminism {
             seed: options.seed.clone().unwrap_or_else(|| {
                 if unchanged {
@@ -317,9 +405,9 @@ impl EditingDoc {
             let part = source.body_part_path().ok_or_else(|| {
                 SessionSaveError::Write("the source package has no main document part".to_owned())
             })?;
-            let package = ooxml_opc::RetainedPackage::from_bytes(source.bytes())
+            let package = RetainedPackage::from_bytes(source.bytes())
                 .map_err(SessionSaveError::Write)?;
-            let ordinals = validate_source_options(&package, &source, part, options)?;
+            let ordinals = validate_source_options(&package, source, part, options)?;
             if let Some(sources) = &options.source_paragraphs {
                 self.refuse_comment_edits(true)?;
                 if unchanged {
@@ -330,7 +418,7 @@ impl EditingDoc {
                         options,
                         sources,
                         &ordinals,
-                        &source,
+                        source,
                         part,
                         determinism,
                     )
@@ -341,58 +429,73 @@ impl EditingDoc {
             return Ok(None);
         }
         self.refuse_comment_edits(false)?;
-        self.refuse_session_state()?;
+        self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let written = written_body_paragraphs(&plan, &body_part)?;
-        let output = self.project_document(&projection_input(options, None))?;
+        if let Some(kind) = self.first_unseeded_story() {
+            return Err(Unsupported::Story {
+                family: ProjectionFamily::StoriesAux,
+                kind,
+            }
+            .into());
+        }
+        let (output, source_model) =
+            self.project_document_for_native_save(&projection_input(options, None))?;
+        let source_body = &source_model.document.package.document;
+        if !written.removed.is_empty()
+            && source_body.content.iter().any(|block| {
+                let BlockContent::Paragraph(paragraph) = block else {
+                    return false;
+                };
+                paragraph.section_properties.is_some()
+                    && paragraph
+                        .source_ordinal
+                        .is_none_or(|ordinal| written.removed.contains(&ordinal))
+            })
+        {
+            return Err(Unsupported::Sections.into());
+        }
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
-        if written.spliced
-            && written.inserted
-                > keys
-                    .iter()
-                    .filter(|key| !written.seeded.contains(*key))
-                    .count()
-        {
-            return Err(Unsupported::NestedParagraph.into());
-        }
-        let top_level = |key: &String| keys.iter().any(|body| body == key);
-        if !written.changed.iter().all(top_level)
+        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        if !written
+            .changed
+            .iter()
+            .all(|key| top_level.contains(key.as_str()))
             || (!written.removed.is_empty()
                 && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY)))
         {
             return Err(Unsupported::NestedParagraph.into());
         }
+        drop(top_level);
         let synthetic = synthetic_keys(&identities);
-        let ordinals: BTreeMap<String, u32> = plan
-            .spliced_parts
-            .iter()
-            .flat_map(|part| part.paragraphs.iter())
-            .map(|(ordinal, key)| (key.clone(), *ordinal))
-            .collect();
         let ProjectionOutput {
             document,
             session_revision_placeholders,
             ..
         } = output;
-        let mut request = save_request(
+        refuse_written_source_fields(source, &body_part, &written, &keys)?;
+        validate_core_stamp(source, options)?;
+        let request = save_request(
             document,
             &keys,
             &synthetic,
-            &ordinals,
+            &written,
             determinism,
             save_options(options),
             plan.into(),
         )?;
-        assign_session_revision_ids(&mut request, &session_revision_placeholders)
-            .map_err(SessionSaveError::RevisionIds)?;
-        Ok(Some(request))
+        Ok(Some(PreparedSave {
+            request,
+            session_revision_placeholders,
+            spliced_body: Some((body_part, written, identities)),
+        }))
     }
 
     /// A write of only the main-document paragraphs `sources` addresses, each from its body
@@ -405,8 +508,8 @@ impl EditingDoc {
         source_index: &SourceIndex,
         part: &str,
         determinism: SerializerDeterminism,
-    ) -> Result<S13SaveRequest, SessionSaveError> {
-        self.refuse_session_state()?;
+    ) -> Result<PreparedSave, SessionSaveError> {
+        self.refuse_session_state(true)?;
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -445,8 +548,10 @@ impl EditingDoc {
             .map(|source| source_ordinals[source.block])
             .collect();
         let written = WrittenParagraphs {
-            spliced: true,
-            seeded: keys.iter().cloned().collect(),
+            seeded: ordinals
+                .iter()
+                .map(|(&key, &ordinal)| (key.to_owned(), ordinal))
+                .collect(),
             changed: keys
                 .iter()
                 .filter(|key| selected.contains(&ordinals.get(key.as_str()).copied()))
@@ -459,7 +564,7 @@ impl EditingDoc {
                 "the live document has changes outside the selected paragraph runs".to_owned(),
             ));
         }
-        let output = self.project_document(&projection_input(
+        let (output, _) = self.project_document_for_native_save(&projection_input(
             options,
             Some(BTreeSet::from([BODY_STORY.to_owned()])),
         ))?;
@@ -499,6 +604,8 @@ impl EditingDoc {
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
+        refuse_written_source_fields(source_index, part, &written, &keys)?;
+        validate_core_stamp(source_index, options)?;
         let ProjectionOutput {
             document,
             session_revision_placeholders,
@@ -509,14 +616,30 @@ impl EditingDoc {
             changed_para_ids: Vec::new(),
             source_paragraphs: Some(sources.clone()),
         });
-        assign_session_revision_ids(&mut request, &session_revision_placeholders)
-            .map_err(SessionSaveError::RevisionIds)?;
-        Ok(request)
+        Ok(PreparedSave {
+            request,
+            session_revision_placeholders,
+            spliced_body: None,
+        })
     }
 
     fn refuse_comment_edits(&self, selective: bool) -> Result<(), Unsupported> {
+        let source = self.source_metadata();
+        if !selective {
+            let txn = self.doc.transact();
+            if txn
+                .get_map(crate::COMMENTS)
+                .is_some_and(|comments| comments.len(&txn) != 0)
+                || source
+                    .as_ref()
+                    .is_some_and(|source| !source.read().seeded_comments.is_empty())
+            {
+                return Err(Unsupported::Comments);
+            }
+            return Ok(());
+        }
         let comments = self.list_comments().map_err(|_| Unsupported::Comments)?;
-        if selective && let Some(source) = self.source_metadata() {
+        if let Some(source) = source {
             let read = source.read();
             if read.comment_writes.snapshot().is_empty()
                 && comments.len() == read.seeded_comments.len()
@@ -532,7 +655,20 @@ impl EditingDoc {
         Err(Unsupported::Comments)
     }
 
-    fn refuse_session_state(&self) -> Result<(), Unsupported> {
+    fn refuse_session_state(&self, selective: bool) -> Result<(), Unsupported> {
+        if !selective {
+            let source = self.source_metadata();
+            let txn = self.doc.transact();
+            if !source.as_ref().map_or_else(
+                || {
+                    txn.get_map(crate::RAW_INLINES)
+                        .is_none_or(|marks| marks.len(&txn) == 0)
+                },
+                |source| source.raw_marks_match(&txn),
+            ) {
+                return Err(Unsupported::PackageMetadata);
+            }
+        }
         if self.section_margins_json() != "{}" {
             return Err(Unsupported::Sections);
         }
@@ -598,12 +734,12 @@ impl EditingDoc {
 }
 
 fn validate_source_options(
-    package: &ooxml_opc::RetainedPackage,
+    package: &RetainedPackage,
     source: &SourceIndex,
     part: &str,
     options: &SessionSaveOptions,
 ) -> Result<Vec<Option<u32>>, SessionSaveError> {
-    let (bytes, document) = read_source_xml(package, part)?;
+    let (bytes, document) = read_source_xml(package, part, &source.parse_limits)?;
     let root = document.root().ok_or_else(|| {
         SessionSaveError::Write("the main document part has no root element".to_owned())
     })?;
@@ -628,7 +764,7 @@ fn validate_source_options(
             .story_part_paths()
             .filter(|path| !path.eq_ignore_ascii_case(part))
         {
-            let (_, document) = read_source_xml(package, path)?;
+            let (_, document) = read_source_xml(package, path, &source.parse_limits)?;
             if let Some(root) = document.root() {
                 refuse_mapped_id_collision(root, &mapped, true)?;
             }
@@ -648,7 +784,7 @@ fn validate_source_options(
         .find(|(_, element)| element.matches_name("w", "body"))
         .ok_or_else(|| SessionSaveError::Write("the main document part has no body".to_owned()))?;
     let body_index = body_index as u32;
-    let blocks = docx_parse::story_block_elements(body);
+    let blocks = story_block_elements(body);
     let mut selected = BTreeSet::new();
     for source in &sources.paragraphs {
         let valid = blocks.get(source.block).is_some_and(|(path, element)| {
@@ -669,16 +805,16 @@ fn validate_source_options(
 }
 
 fn read_source_xml(
-    package: &ooxml_opc::RetainedPackage,
+    package: &RetainedPackage,
     part: &str,
+    limits: &ParseLimits,
 ) -> Result<(Vec<u8>, XmlDocument), SessionSaveError> {
     let index = package
         .parts()
         .position(|(name, _)| name.eq_ignore_ascii_case(part))
         .ok_or_else(|| SessionSaveError::Write(format!("the source package has no {part}")))?;
     let bytes = package.read(index).map_err(SessionSaveError::Write)?;
-    let limits = ParseLimits::default();
-    let document = parse_xml(&bytes, part, &mut ParseBudget::new(&limits))
+    let document = parse_xml(&bytes, part, &mut ParseBudget::new(limits))
         .map_err(|error| SessionSaveError::Write(error.to_string()))?;
     Ok((bytes, document))
 }
@@ -718,19 +854,139 @@ fn refuse_mapped_id_collision(
     Ok(())
 }
 
+fn core_properties_index(parts: &[(String, Vec<u8>)]) -> Result<usize, Unsupported> {
+    parts
+        .iter()
+        .position(|(name, _)| name == CORE_PROPERTIES_PART)
+        .ok_or(Unsupported::PackageMetadata)
+}
+
+fn parse_core_properties(core: &[u8]) -> Result<XmlDocument, Unsupported> {
+    let limits = ParseLimits::default();
+    let document = parse_xml(core, CORE_PROPERTIES_PART, &mut ParseBudget::new(&limits))
+        .map_err(|_| Unsupported::PackageMetadata)?;
+    if document.roots.len() != 1 {
+        return Err(Unsupported::PackageMetadata);
+    }
+    Ok(document)
+}
+
+fn core_stamp_source<'a>(
+    core: &'a [u8],
+    options: &SessionSaveOptions,
+) -> Result<&'a str, Unsupported> {
+    let xml = std::str::from_utf8(core).map_err(|_| Unsupported::PackageMetadata)?;
+    let document = parse_core_properties(core)?;
+    let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    let closing = "</cp:coreProperties>";
+    if root.name != "cp:coreProperties"
+        || root.attribute_any(&["xmlns:cp"]) != Some(CORE_PROPERTIES_NS)
+        || !element_span(xml, &[]).is_some_and(|span| xml[span].ends_with(closing))
+        || xml.matches(closing).count() != 1
+        || (options.update_modified_date
+            && (root.attribute_any(&["xmlns:dcterms"]) != Some(DCTERMS_NS)
+                || root.attribute_any(&["xmlns:xsi"]) != Some(XSI_NS)))
+    {
+        return Err(Unsupported::PackageMetadata);
+    }
+    for (name, local, requested) in [
+        ("dcterms:modified", "modified", options.update_modified_date),
+        (
+            "cp:lastModifiedBy",
+            "lastModifiedBy",
+            options.modified_by.is_some(),
+        ),
+    ] {
+        if requested {
+            let direct = root.children_by_local_name(local).count();
+            if direct > 1 || xml.matches(&format!("<{name}")).count() != direct {
+                return Err(Unsupported::PackageMetadata);
+            }
+        }
+    }
+    Ok(xml)
+}
+
+fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Unsupported> {
+    let document = parse_core_properties(core)?;
+    let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    for (name, value) in [
+        (
+            "dcterms:modified",
+            options.update_modified_date.then_some(options.now.as_str()),
+        ),
+        ("cp:lastModifiedBy", options.modified_by.as_deref()),
+    ] {
+        let Some(value) = value else { continue };
+        let mut children = root.child_elements().filter(|child| child.name == name);
+        if !children.next().is_some_and(|child| {
+            child.child_elements().next().is_none()
+                && child.text_content() == value
+                && (name != "dcterms:modified"
+                    || child.attribute_any(&["xsi:type"]) == Some("dcterms:W3CDTF"))
+        }) || children.next().is_some()
+        {
+            return Err(Unsupported::PackageMetadata);
+        }
+    }
+    Ok(())
+}
+
+fn validate_core_stamp(
+    source: &SourceIndex,
+    options: &SessionSaveOptions,
+) -> Result<(), SessionSaveError> {
+    if options.update_modified_date || options.modified_by.is_some() {
+        let parts = ooxml_opc::unzip_parts_where(
+            &source.bytes(),
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            |part| part == CORE_PROPERTIES_PART,
+        )
+        .map_err(SessionSaveError::Write)?;
+        let core = &parts[core_properties_index(&parts)?].1;
+        core_stamp_source(core, options)?;
+    }
+    Ok(())
+}
+
+fn save_stamp(
+    source: &[u8],
+    options: &SessionSaveOptions,
+) -> Result<SessionSave, SessionSaveError> {
+    let mut parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
+    let core_index = core_properties_index(&parts)?;
+    let core = &mut parts[core_index].1;
+    let updated = update_core_properties(
+        core_stamp_source(core, options)?,
+        options.update_modified_date,
+        options.modified_by.as_deref(),
+        &options.now,
+    );
+    verify_core_stamp(updated.as_bytes(), options)?;
+    let mut report = SessionSaveReport::default();
+    let bytes = if updated.as_bytes() == core.as_slice() {
+        source.to_vec()
+    } else {
+        *core = updated.into_bytes();
+        report.changed_parts.push(CORE_PROPERTIES_PART.to_owned());
+        ooxml_opc::rezip_parts_preserving(&parts, source).map_err(SessionSaveError::Write)?
+    };
+    Ok(SessionSave { bytes, report })
+}
+
 /// The body paragraphs a save writes from the projection rather than as source bytes.
 #[derive(Default)]
 struct WrittenParagraphs {
     spliced: bool,
-    seeded: BTreeSet<String>,
+    seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
-    inserted: usize,
+    inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
 
 impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
-        self.spliced && (self.changed.contains(key) || !self.seeded.contains(key))
+        self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
 }
 
@@ -749,12 +1005,16 @@ fn written_body_paragraphs(
             }
         });
     }
-    if let Some((part, _)) = plan.touched_parts.iter().find(|(part, _)| {
-        !plan
-            .spliced_parts
-            .iter()
-            .any(|spliced| &spliced.part == part)
-    }) {
+    let spliced: BTreeSet<&str> = plan
+        .spliced_parts
+        .iter()
+        .map(|part| part.part.as_str())
+        .collect();
+    if let Some((part, _)) = plan
+        .touched_parts
+        .iter()
+        .find(|(part, _)| !spliced.contains(part.as_str()))
+    {
         return Err(if part == body_part {
             Unsupported::WholePart { part: part.clone() }
         } else {
@@ -788,12 +1048,12 @@ fn written_body_paragraphs(
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
         for (ordinal, key) in &part.paragraphs {
-            written.seeded.insert(key.clone());
+            written.seeded.insert(key.clone(), *ordinal);
             if changed.contains(ordinal) {
                 written.changed.insert(key.clone());
             }
         }
-        written.inserted += part.inserted.len();
+        written.inserted.extend(&part.inserted);
         written.removed.extend(&part.removed);
     }
     if !planned {
@@ -904,6 +1164,115 @@ fn holds_spanning_field(content: &ParagraphContent) -> bool {
     }
 }
 
+fn refuse_written_source_fields(
+    source: &SourceIndex,
+    part: &str,
+    written: &WrittenParagraphs,
+    keys: &[String],
+) -> Result<(), SessionSaveError> {
+    if written.changed.is_empty() && written.removed.is_empty() && written.inserted.is_empty() {
+        return Ok(());
+    }
+    let xml = read_source_part(&source.bytes(), part).map_err(SessionSaveError::Write)?;
+    if memchr::memmem::find(&xml, b"<w:fldChar").is_some() {
+        let mut budget = ParseBudget::new(&source.parse_limits);
+        budget.record_source_ordinals();
+        if let Some(body) = parse_source_part(&xml, part, &mut budget)
+            .map_err(|error| SessionSaveError::Write(error.to_string()))?
+        {
+            refuse_source_spanning_fields(written, &body, keys)?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_source_spanning_fields(
+    written: &WrittenParagraphs,
+    source: &XmlElement,
+    keys: &[String],
+) -> Result<(), Unsupported> {
+    let Some(body) = source.child("w", "body") else {
+        return Ok(());
+    };
+    let mut edits: BTreeSet<_> = written
+        .changed
+        .iter()
+        .map(|key| &written.seeded[key])
+        .chain(&written.removed)
+        .map(|&ordinal| (ordinal, Equal))
+        .collect();
+    edits.extend(written.inserted.iter().map(|anchor| {
+        let (ordinal, after) = anchor.position();
+        (ordinal, if after { Greater } else { Less })
+    }));
+    let paragraph_index = |ordinal| {
+        written
+            .seeded
+            .iter()
+            .find(|&(_, at)| *at == ordinal)
+            .and_then(|(key, _)| keys.iter().position(|live| live == key))
+            .unwrap_or_else(|| {
+                story_block_elements(body)
+                    .into_iter()
+                    .filter_map(|(_, block)| block.paragraph_ordinal)
+                    .take_while(|at| *at < ordinal)
+                    .count()
+            })
+    };
+    let field_error = |ordinal| Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "spanningField".to_owned(),
+        paragraph: paragraph_index(ordinal),
+    };
+    let mut openings = Vec::new();
+    let mut pending = vec![(body, None)];
+    while let Some((node, ordinal)) = pending.pop() {
+        if node.matches_name("w", "txbxContent") {
+            continue;
+        }
+        let ordinal = node.paragraph_ordinal.or(ordinal);
+        if node.matches_name("mc", "AlternateContent") {
+            if let Some(branch) = node
+                .child("mc", "Choice")
+                .or_else(|| node.child("mc", "Fallback"))
+            {
+                pending.push((branch, ordinal));
+            }
+        } else {
+            pending.extend(node.children.iter().rev().filter_map(|child| match child {
+                XmlNode::Element(child) => Some((child, ordinal)),
+                _ => None,
+            }));
+        }
+        let Some(ordinal) = ordinal else { continue };
+        if node.name != "w:fldChar" {
+            continue;
+        }
+        match node.attribute(Some("w"), "fldCharType") {
+            Some("begin") => openings.push(ordinal),
+            Some("end") => {
+                let affected = match openings.pop() {
+                    Some(begin) if begin != ordinal => edits
+                        .range((begin.min(ordinal), Equal)..=(begin.max(ordinal), Equal))
+                        .next(),
+                    None => edits.get(&(ordinal, Equal)),
+                    _ => None,
+                };
+                if let Some(&(affected, _)) = affected {
+                    return Err(field_error(affected));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(begin) = openings.into_iter().min()
+        && let Some(&(affected, _)) = edits.range((begin, Equal)..).next()
+    {
+        return Err(field_error(affected));
+    }
+    Ok(())
+}
+
 fn body_part(identities: &ParagraphIdentities) -> String {
     identities
         .paragraphs
@@ -997,7 +1366,7 @@ fn save_request(
     document: S9DocumentWire,
     keys: &[String],
     synthetic: &BTreeSet<String>,
-    ordinals: &BTreeMap<String, u32>,
+    written: &WrittenParagraphs,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
     paragraph_ids: S13ParagraphIds,
@@ -1016,6 +1385,7 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
+    let mut inserted = 0;
     request.document.content.retain_mut(|block| {
         let BlockContent::Paragraph(paragraph) = block else {
             return true;
@@ -1024,13 +1394,18 @@ fn save_request(
         if synthetic.contains(key) && only_breaks(paragraph) {
             return false;
         }
-        if let Some(&ordinal) = ordinals.get(key)
-            && paragraph.source_ordinal != Some(ordinal)
-        {
-            std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+        if let Some(&ordinal) = written.seeded.get(key) {
+            if paragraph.source_ordinal != Some(ordinal) {
+                std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+            }
+        } else {
+            inserted += 1;
         }
         true
     });
+    if written.inserted.len() > inserted {
+        return Err(Unsupported::NestedParagraph.into());
+    }
     request.paragraph_ids = Some(paragraph_ids);
     Ok(request)
 }
@@ -1062,26 +1437,138 @@ fn section_from_wire(section: S9SectionWire, content: &[BlockContent]) -> Sectio
     }
 }
 
-fn changed_parts(
-    original: &[(String, Vec<u8>)],
+fn keeps_body_source(
+    original: &[u8],
     saved: &[u8],
-) -> Result<Vec<String>, SessionSaveError> {
-    let saved: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(saved)
-        .map_err(SessionSaveError::Write)?
-        .into_iter()
-        .collect();
-    let original: BTreeMap<&str, &[u8]> = original
+    written: &WrittenParagraphs,
+    identities: &ParagraphIdentities,
+    body_part: &str,
+) -> Option<bool> {
+    let original = std::str::from_utf8(original).ok()?;
+    let saved = std::str::from_utf8(saved).ok()?;
+    let original_paragraphs = paragraph_occurrences(original)?;
+    let saved_paragraphs = paragraph_occurrences(saved)?;
+    let mut anchors = written.inserted.iter().peekable();
+    let mut saved_order = saved_paragraphs.iter();
+    let edited_original: BTreeSet<u32> = written
+        .changed
         .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .map(|key| written.seeded[key])
+        .chain(written.removed.iter().copied())
         .collect();
-    let names: BTreeSet<&str> = original
-        .keys()
+    let mut edited_saved = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    for paragraph in &original_paragraphs {
+        let ordinal = paragraph.ordinal;
+        while anchors
+            .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+        if !written.removed.contains(&ordinal) {
+            let saved = saved_order.next()?;
+            if edited_original.contains(&ordinal) {
+                edited_saved.insert(saved.ordinal);
+            } else if paragraph.para_id != saved.para_id {
+                ids.insert(ordinal, saved.para_id.clone()?);
+            }
+        }
+        while anchors
+            .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
+            .is_some()
+        {
+            edited_saved.insert(saved_order.next()?.ordinal);
+        }
+    }
+    if saved_order.next().is_some() || anchors.next().is_some() {
+        return Some(false);
+    }
+    let patched;
+    let (original, original_paragraphs) = if ids.is_empty() {
+        (original, original_paragraphs)
+    } else {
+        let allowed: BTreeMap<_, _> = identities
+            .paragraphs
+            .iter()
+            .filter_map(|identity| {
+                let source = identity.source.as_ref()?;
+                (source.part_uri.trim_start_matches('/') == body_part)
+                    .then_some((source.paragraph_ordinal, identity.ooxml_para_id.as_ref()?))
+            })
+            .collect();
+        if !ids
+            .iter()
+            .all(|(ordinal, id)| allowed.get(ordinal) == Some(&id))
+        {
+            return Some(false);
+        }
+        patched = patch_paragraph_ids(original, &ids, true)?;
+        (patched.as_str(), paragraph_occurrences(&patched)?)
+    };
+    let mut original_slices =
+        unedited_body_slices(original, &original_paragraphs, &edited_original)?;
+    let mut saved_slices = unedited_body_slices(saved, &saved_paragraphs, &edited_saved)?;
+    if original_slices
+        .iter()
         .copied()
-        .chain(saved.keys().map(String::as_str))
-        .collect();
-    Ok(names
-        .into_iter()
-        .filter(|name| original.get(name).copied() != saved.get(*name).map(Vec::as_slice))
-        .map(str::to_owned)
-        .collect())
+        .flat_map(str::bytes)
+        .eq(saved_slices.iter().copied().flat_map(str::bytes))
+    {
+        return Some(true);
+    }
+    let Some(saved_id) = edited_saved
+        .iter()
+        .find_map(|&ordinal| saved_paragraphs[ordinal as usize].para_id.as_ref())
+    else {
+        return Some(false);
+    };
+    let original_child = element_span(original, &[0])?;
+    let saved_child = element_span(saved, &[0])?;
+    let root_sample = format!(
+        "{}<w:p/>{}",
+        &original[..original_child.start],
+        &original[original_child.end..],
+    );
+    let root_sample =
+        patch_paragraph_ids(&root_sample, &BTreeMap::from([(0, saved_id.clone())]), true)?;
+    let sample_child = element_span(&root_sample, &[0])?;
+    if root_sample[..sample_child.start] != saved[..saved_child.start] {
+        return Some(false);
+    }
+    original_slices[0] = original_slices[0].get(original_child.start..)?;
+    saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
+    Some(
+        original_slices
+            .into_iter()
+            .flat_map(str::bytes)
+            .eq(saved_slices.into_iter().flat_map(str::bytes)),
+    )
+}
+
+fn unedited_body_slices<'a>(
+    xml: &'a str,
+    paragraphs: &[ParagraphOccurrence],
+    edited: &BTreeSet<u32>,
+) -> Option<Vec<&'a str>> {
+    let mut slices = Vec::new();
+    let mut end = 0;
+    for &ordinal in edited {
+        let start = paragraphs.get(ordinal as usize)?.tag.start;
+        if start >= end {
+            slices.push(&xml[end..start]);
+            end = start + element_span(&xml[start..], &[])?.end;
+        }
+    }
+    slices.push(&xml[end..]);
+    Some(slices)
+}
+
+fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
+    ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
+        name == part
+    })?
+    .pop()
+    .map(|(_, bytes)| bytes)
+    .ok_or_else(|| format!("source part {part} is missing"))
 }

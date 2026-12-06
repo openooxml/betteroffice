@@ -452,6 +452,28 @@ fn objects_package(objects: &[&str]) -> Vec<u8> {
                 cell(para(&id(2), &run("A right cell long enough to wrap"))),
             );
         }
+        if objects.contains(&"rich table") {
+            let nested = format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="1200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1200" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+                para(&id(9), &run("Nested cell")),
+            );
+            body += &format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+                cell(para(
+                    &id(7),
+                    &format!(
+                        r#"{}<w:r><w:tab/></w:r>{}<w:r><w:br/></w:r>{}<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+                        run("Tab"),
+                        run("then a break"),
+                        run("page "),
+                    ),
+                )),
+                cell(format!(
+                    "{nested}{}",
+                    para(&id(8), &run("After the nested table"))
+                )),
+            );
+        }
         if objects.contains(&"image") {
             body += &para(
                 &id(3),
@@ -849,6 +871,434 @@ fn keystrokes_with_a_repeated_final_section_stay_resident() {
         assert_eq!(work.full_paginations, 0, "{label}: backspace {work:?}");
         host.assert_matches_cold(&format!("{label}: backspace"));
     }
+}
+
+/// A keystroke's walk moves each unchanged table out of the retained arena and gives it the new
+/// positions, instead of copying the table lowered now, ahead of the tables, between them and
+/// after them, and the layout stays the one a full recompute builds.
+#[test]
+fn typing_moves_unchanged_tables_instead_of_copying_them() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    for (label, request) in [
+        ("one section", small_page_request(font)),
+        (
+            "repeated final section",
+            repeated_final_section_request(font),
+        ),
+    ] {
+        let engine = objects_engine(9741, &["table"]);
+        let mut host =
+            CommandHost::open_with(&engine, request).seeded(9741, objects_package(&["table"]));
+        let tables = engine
+            .pagination
+            .borrow()
+            .input
+            .as_ref()
+            .unwrap()
+            .measured
+            .iter()
+            .filter(|measured| matches!(measured.block, LayoutBlock::Table(_)))
+            .count() as u64;
+        assert_eq!(tables, 3, "{label}");
+        for (place, paragraph) in [("ahead", 2), ("between", 8), ("after", 11)] {
+            let end = paragraph_end(&engine, paragraph);
+            for (key, start, end, text) in [
+                ("x", end, end, Some("x")),
+                ("y", end + 1, end + 1, Some("y")),
+                ("backspace", end + 1, end + 2, None),
+            ] {
+                let label = format!("{label}: {place}: {key}");
+                REGION_FULL_PASSES.with(|count| count.set(0));
+                PLAIN_WALK_REUSE.with(|reuse| reuse.set((0, 0)));
+                PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(0));
+                assert!(host.command("body", start, end, text), "{label}");
+                assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0, "{label}");
+                assert_eq!(
+                    PLAIN_WALK_REUSE.with(Cell::get),
+                    (0, tables),
+                    "{label}: (copied, moved) tables"
+                );
+                assert_eq!(PLAIN_WALK_TABLE_COPIES.with(Cell::get), 0, "{label}");
+                host.assert_matches_cold(&label);
+            }
+        }
+    }
+}
+
+/// The walk moves tables whose cells hold tab, line break and field runs and a nested table too,
+/// and each moved table takes every position of the table lowered now (test builds compare the
+/// two field for field), so the layout stays the one a full recompute builds.
+#[test]
+fn typing_moves_unchanged_tables_with_tabs_breaks_fields_and_nested_tables() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    fn kinds(block: &LayoutBlock, found: &mut std::collections::BTreeSet<&'static str>) {
+        match block {
+            LayoutBlock::Table(table) => {
+                for block in table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .flat_map(|cell| &cell.blocks)
+                {
+                    if matches!(block, LayoutBlock::Table(_)) {
+                        found.insert("nested table");
+                    }
+                    kinds(block, found);
+                }
+            }
+            LayoutBlock::Paragraph(paragraph) => {
+                for run in &paragraph.runs {
+                    found.insert(match run {
+                        Run::Text(_) => "text",
+                        Run::Tab(_) => "tab",
+                        Run::LineBreak(_) => "line break",
+                        Run::Field(_) => "field",
+                        _ => "other",
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let engine = objects_engine(9742, &["rich table"]);
+    let mut host = CommandHost::open_with(&engine, small_page_request(font))
+        .seeded(9742, objects_package(&["rich table"]));
+    let tables: Vec<LayoutBlock> = engine
+        .pagination
+        .borrow()
+        .input
+        .as_ref()
+        .unwrap()
+        .measured
+        .iter()
+        .filter(|measured| matches!(measured.block, LayoutBlock::Table(_)))
+        .map(|measured| measured.block.clone())
+        .collect();
+    assert_eq!(tables.len(), 3);
+    for table in &tables {
+        assert!(positions_adoptable(table));
+        let mut found = std::collections::BTreeSet::new();
+        kinds(table, &mut found);
+        assert_eq!(
+            found,
+            std::collections::BTreeSet::from([
+                "field",
+                "line break",
+                "nested table",
+                "tab",
+                "text"
+            ])
+        );
+    }
+    for (place, paragraph) in [("ahead", 2), ("between", 8), ("after", 11)] {
+        let end = paragraph_end(&engine, paragraph);
+        for (key, start, end, text) in [
+            ("x", end, end, Some("x")),
+            ("y", end + 1, end + 1, Some("y")),
+            ("backspace", end + 1, end + 2, None),
+        ] {
+            let label = format!("{place}: {key}");
+            PLAIN_WALK_REUSE.with(|reuse| reuse.set((0, 0)));
+            assert!(host.command("body", start, end, text), "{label}");
+            assert_eq!(
+                PLAIN_WALK_REUSE.with(Cell::get),
+                (0, tables.len() as u64),
+                "{label}: (copied, moved) tables"
+            );
+            host.assert_matches_cold(&label);
+        }
+    }
+}
+
+#[test]
+fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let engine = objects_engine(9783, &["table"]);
+    let para_id = "00000201";
+    let story = cell_holding(&engine, para_id);
+    let set_indent = |indent| {
+        engine
+            .doc()
+            .set_paragraph_attr(para_id, "indentLeft", Any::Number(indent))
+            .unwrap();
+    };
+    set_indent(0.0);
+    let _host = CommandHost::open(&engine, font);
+    let env = engine.render.borrow().stories["body"].env.clone();
+    let measured_table = || {
+        let pagination = engine.pagination.borrow();
+        let table = pagination
+            .input
+            .as_ref()
+            .unwrap()
+            .measured
+            .iter()
+            .map(|entry| &entry.block)
+            .find(|block| matches!(block, LayoutBlock::Table(_)))
+            .unwrap();
+        serde_json::to_vec(table).unwrap()
+    };
+    assert!(
+        std::str::from_utf8(&measured_table())
+            .unwrap()
+            .contains(r#""left":0.0"#)
+    );
+
+    set_indent(-0.0);
+    let lowered_table = engine
+        .with_resident_story("body", &env, |blocks| {
+            let table = blocks
+                .iter()
+                .map(Rc::as_ref)
+                .find(|block| matches!(block, LayoutBlock::Table(_)))
+                .unwrap();
+            serde_json::to_vec(table).unwrap()
+        })
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&lowered_table)
+            .unwrap()
+            .contains(r#""left":-0.0"#)
+    );
+
+    REGION_FULL_PASSES.with(|count| count.set(0));
+    let before = engine.stats();
+    let epoch = engine.display.borrow().binary_frame_epoch;
+    engine.apply_and_layout(&story, epoch).unwrap();
+    assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0);
+    assert_eq!(
+        engine.stats().resident_measure_calls,
+        before.resident_measure_calls
+    );
+    assert_eq!(measured_table(), lowered_table);
+}
+
+#[test]
+fn table_negative_zero_check_visits_nested_style_values() {
+    let table = |width: f64| {
+        let mut table: docx_layout::types::TableBlock =
+            serde_json::from_value(json!({"id": "table", "rows": []})).unwrap();
+        table.style_cascade = Some(json!({"styles": [{"width": width}]}));
+        LayoutBlock::Table(table)
+    };
+    let negative = table(-0.0);
+    let positive = table(0.0);
+
+    assert!(!blocks_have_no_negative_zero(&negative, &positive));
+    assert!(!blocks_have_no_negative_zero(&positive, &negative));
+    assert!(blocks_have_no_negative_zero(&positive, &positive));
+}
+
+fn table_reuse_package(first_cell: &str) -> Vec<u8> {
+    let table = |id: &str, content: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="2100" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2100"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2100" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            para(id, content)
+        )
+    };
+    let body = format!(
+        "{}{}{}{}{}",
+        para("0000F101", &run("Before both tables")),
+        table("0000F102", first_cell),
+        para("0000F103", &run("Between the tables")),
+        table("0000F104", &run("Second cell")),
+        para("0000F105", &run("After both tables")),
+    );
+    Package::new(&body)
+        .rel("rIdImage", "image", "media/image1.png")
+        .bytes()
+}
+
+fn assert_plain_walk_table_reuse(expected: (u64, u64), edit: impl FnOnce()) {
+    REGION_FULL_PASSES.with(|passes| passes.set(0));
+    PLAIN_WALK_REUSE.with(|reuse| reuse.set((0, 0)));
+    PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(0));
+    edit();
+    assert_eq!(REGION_FULL_PASSES.with(Cell::get), 0);
+    assert_eq!(
+        PLAIN_WALK_REUSE.with(Cell::get),
+        expected,
+        "(copied, moved)"
+    );
+    assert_eq!(PLAIN_WALK_TABLE_COPIES.with(Cell::get), expected.0);
+}
+
+#[test]
+fn typing_copies_a_reused_table_with_an_inline_image() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9891;
+    let image = lowering_fixture::image("rIdImage", "Cell image");
+    let bytes = table_reuse_package(&format!("{}{image}", run("Picture")));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+    {
+        let pagination = engine.pagination.borrow();
+        let block = &pagination.input.as_ref().unwrap().measured[1].block;
+        let LayoutBlock::Table(table) = block else {
+            panic!("expected a table");
+        };
+        let LayoutBlock::Paragraph(cell) = &table.rows[0].cells[0].blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        assert!(cell.runs.iter().any(|run| matches!(run, Run::Image(_))));
+        assert!(!positions_adoptable(block));
+    }
+
+    let at = paragraph_end(&engine, 0);
+    assert_plain_walk_table_reuse((1, 1), || {
+        assert!(host.command("body", at, at, Some("x")));
+    });
+    host.assert_matches_cold("typing before an image table");
+}
+
+#[test]
+fn typing_copies_a_reused_table_with_different_relative_run_positions() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9892;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+    {
+        let mut pagination = engine.pagination.borrow_mut();
+        let retained = &mut pagination.input.as_mut().unwrap().measured[1];
+        let original = retained.block.clone();
+        let LayoutBlock::Table(table) = &mut retained.block else {
+            panic!("expected a table");
+        };
+        let LayoutBlock::Paragraph(cell) = &mut table.rows[0].cells[0].blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        let Run::Text(run) = &mut cell.runs[0] else {
+            panic!("expected a text run");
+        };
+        run.pm_start = Some(run.pm_start.unwrap() + 1.0);
+        assert_eq!(retained.block, original);
+        assert!(positions_adoptable(&retained.block));
+        assert_ne!(
+            relative_run_position_fingerprint(&retained.block),
+            relative_run_position_fingerprint(&original)
+        );
+        let fingerprint = measured_fingerprint(retained).unwrap();
+        pagination.block_fingerprints[1] = fingerprint;
+    }
+
+    let at = paragraph_end(&engine, 0);
+    assert_plain_walk_table_reuse((1, 1), || {
+        assert!(host.command("body", at, at, Some("x")));
+    });
+    host.assert_matches_cold("typing before a table with changed relative run positions");
+}
+
+#[test]
+fn enter_and_backspace_before_tables_move_the_unchanged_tables() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9893;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let paragraphs = engine.doc().paragraphs("body").unwrap().len();
+    let at = paragraph_end(&engine, 0) - 3;
+    let split = engine
+        .split_resident_paragraph(crate::Position::new("body", at))
+        .unwrap();
+    assert_eq!(
+        engine.doc().paragraphs("body").unwrap().len(),
+        paragraphs + 1
+    );
+    assert_plain_walk_table_reuse((0, 2), || host.relayout(Some("body")));
+    host.assert_matches_cold("enter before the tables");
+
+    let ctx = crate::EditCtx::local("", "");
+    engine
+        .doc()
+        .merge_paragraphs(&ctx, &split.second_para_id, crate::MergeDirection::Backward)
+        .unwrap();
+    assert_eq!(engine.doc().paragraphs("body").unwrap().len(), paragraphs);
+    assert_plain_walk_table_reuse((0, 2), || {
+        let epoch = engine.display.borrow().binary_frame_epoch;
+        let frame = engine.apply_and_layout("body", epoch).unwrap();
+        crate::frame_delta::apply_placeholder_test_frame(&frame, &mut host.retained);
+    });
+    host.assert_matches_cold("backspace at the start of the split paragraph");
+}
+
+#[test]
+fn successive_keystrokes_keep_moving_tables_on_both_sides_of_the_caret() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9894;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let end = paragraph_end(&engine, 1);
+    for (key, start, end, text) in [
+        ("x", end, end, Some("x")),
+        ("y", end + 1, end + 1, Some("y")),
+        ("backspace", end + 1, end + 2, None),
+        ("z", end + 1, end + 1, Some("z")),
+    ] {
+        assert_plain_walk_table_reuse((0, 2), || {
+            assert!(host.command("body", start, end, text), "{key}");
+        });
+        host.assert_matches_cold(key);
+    }
+}
+
+#[test]
+fn a_failed_plain_walk_restores_the_table_for_the_next_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9895;
+    let bytes = table_reuse_package(&run("First cell"));
+    let engine = seeded_engine(client_id, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(client_id, bytes);
+
+    let before = engine.retained_kernel_inputs_json().unwrap();
+    let at = paragraph_end(&engine, 1);
+    engine
+        .edit_resident_text(crate::StoryRange::new("body", at, at), Some("x"), true)
+        .unwrap();
+    let env = engine.render.borrow().stories["body"].env.clone();
+    let blocks = engine
+        .with_lowered_story("body", &env, |blocks| blocks.to_vec())
+        .unwrap();
+    assert_plain_walk_table_reuse((0, 1), || {
+        let error = engine
+            .resident_layout_input_from_blocks(
+                &blocks,
+                true,
+                true,
+                RelayoutTrigger::Interactive,
+                None,
+                &mut |index, _, _, _| {
+                    assert_eq!(index, 2, "the paragraph after the first table");
+                    Err("measurement failed".to_owned())
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, "measurement failed");
+    });
+    assert_eq!(engine.retained_kernel_inputs_json().unwrap(), before);
+    assert!(engine.pagination.borrow().moved_blocks.is_empty());
+
+    assert_plain_walk_table_reuse((0, 2), || host.relayout(Some("body")));
+    host.assert_matches_cold("retry after a failed plain walk");
 }
 
 /// Filler paragraphs over several small pages around a table and a bookmarked
@@ -2170,6 +2620,142 @@ fn tables_after_a_typed_cell_shift_with_their_measurements_and_lay_out_as_a_full
     }
 }
 
+/// A short table, then a table with a repeated header row long enough to
+/// break over the next pages, then one-line paragraphs: the pages after the
+/// first start inside the long table, where no checkpoint is.
+fn split_table_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
+    use super::lowering_fixture::{Package, para, run};
+    let cell = |id: String, text: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            para(&id, &run(text))
+        )
+    };
+    let table = |base: u32, rows: u32, header: bool| {
+        let rows: String = (0..rows)
+            .map(|row| {
+                let id = |column: u32| format!("{:08X}", base + row * 2 + column);
+                let properties = if header && row == 0 {
+                    "<w:trPr><w:tblHeader/></w:trPr>"
+                } else {
+                    ""
+                };
+                format!(
+                    "<w:tr>{properties}{}{}</w:tr>",
+                    cell(id(0), &format!("Row {row} left")),
+                    cell(id(1), &format!("Row {row} right"))
+                )
+            })
+            .collect();
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="2500"/></w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let lines: String = (0..60)
+        .map(|index| {
+            para(
+                &format!("{:08X}", 0x3000 + index),
+                &run(&format!("Line {index}")),
+            )
+        })
+        .collect();
+    let body = format!(
+        "{}{}{}{}{lines}",
+        para("00000E01", &run("Before the tables")),
+        table(0x1000, 2, false),
+        para("00000E02", &run("Between the tables")),
+        table(0x2000, 150, true),
+    );
+    let bytes = Package::new(&body).bytes();
+    (seeded_engine(client_id, &bytes), bytes)
+}
+
+#[test]
+fn pages_a_split_table_carries_over_stay_retained_when_an_edit_above_leaves_them_as_they_were() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let client_id = 9815;
+    let (engine, bytes) = split_table_engine(client_id);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request).seeded(client_id, bytes);
+    let pages_of = |engine: &EngineSession, table: usize| {
+        let pagination = engine.pagination.borrow();
+        let measured = &pagination.input.as_ref().unwrap().measured[table];
+        let id = measured.block.block_id().unwrap().clone();
+        pagination
+            .layout
+            .as_ref()
+            .unwrap()
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| {
+                page.fragments.iter().any(|fragment| {
+                    matches!(fragment, docx_layout::types::Fragment::Table(table) if table.block_id == id)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    let short = measured_table_holding(&engine, "00001000");
+    let long = measured_table_holding(&engine, "00002000");
+    assert_eq!(
+        pages_of(&engine, short),
+        [0],
+        "the short table sits on the first page"
+    );
+    assert!(
+        pages_of(&engine, long).len() >= 3,
+        "the long table breaks over three pages: {:?}",
+        pages_of(&engine, long)
+    );
+    let at = |id: &str| {
+        let story = cell_holding(&engine, id);
+        let offset = engine
+            .doc()
+            .paragraph_index(&story)
+            .unwrap()
+            .para_span(id)
+            .unwrap()
+            .0
+            + 2;
+        (story, offset)
+    };
+    let (short_cell, short_at) = at("00001000");
+    for (key, text) in [Some("x"), Some("한"), None].into_iter().enumerate() {
+        let (start, end) = match text {
+            Some(_) => (short_at + key as u32, short_at + key as u32),
+            None => (short_at + 1, short_at + 2),
+        };
+        let work = keystroke_work(&engine, || {
+            assert!(host.command(&short_cell, start, end, text), "key {key}");
+        });
+        assert_eq!(
+            (work.paginated_pages, work.rebuilt_display_pages),
+            (1, 1),
+            "key {key}: only the edited table's page is placed afresh and rebuilt, {work:?}"
+        );
+        host.assert_matches_cold(&format!("short table, key {key}"));
+    }
+    // Edits that change what the later pages show still rebuild them.
+    let wide = " that runs long enough to wrap its narrow cell over several lines";
+    assert!(host.command(&short_cell, short_at, short_at, Some(wide)));
+    host.assert_matches_cold("a short table row grows");
+    let (header, header_at) = at("00002000");
+    assert!(host.command(&header, header_at, header_at, Some("h")));
+    host.assert_matches_cold("the repeated header row");
+    let (carried, carried_at) = at(&format!("{:08X}", 0x2000 + 120 * 2));
+    assert!(host.command(&carried, carried_at, carried_at, Some("c")));
+    host.assert_matches_cold("a row the long table carries over");
+    let before = paragraph_start(&engine, "00000E01") + 2;
+    assert!(host.command("body", before, before, Some("b")));
+    host.assert_matches_cold("the body before the tables");
+    let (short_cell, short_at) = at("00001003");
+    assert!(host.command(&short_cell, short_at, short_at, Some("y")));
+    host.assert_matches_cold("the short table after the others");
+}
+
 /// Filler around a table long enough to cross small pages, whose first row
 /// repeats as a header, then two short tables with one line between them.
 fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
@@ -3020,4 +3606,267 @@ fn shrinking_an_earlier_section_returns_a_keep_lines_picture_to_the_first_column
     panic!(
         "no lead length moved the tall picture to column two and left room for only the short one after shrinking"
     );
+}
+
+fn split_table_display_body(rows: u32, lead: &str, between: &str, tail: &str) -> String {
+    let rows: String = (0..rows)
+        .map(|row| {
+            let cell = fixed_line_paragraph(
+                &format!("{:08X}", 0xD100 + row),
+                13,
+                "",
+                &run(&format!("Row {row}")),
+            );
+            format!(
+                r#"<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="225" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr>"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{}{}<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl>{between}{}"#,
+        fixed_line_paragraph("0000D001", 14, "", lead),
+        fixed_line_paragraph("0000D002", 14, "", &run("Spacer")),
+        fixed_line_paragraph("0000D005", 14, "<w:pageBreakBefore/>", tail),
+    )
+}
+
+fn assert_split_table_display_matches_fresh(host: &CommandHost<'_>, cold: &EngineSession) {
+    cold.set_local_lowering(true);
+    cold.layout_regions_for_trigger(&host.request, None, RelayoutTrigger::Open)
+        .unwrap();
+    cold.build_display_list_frame(&host.extras, 0).unwrap();
+    let placed = |engine: &EngineSession| {
+        let pagination = engine.pagination.borrow();
+        let pages = serde_json::to_value(&pagination.layout.as_ref().unwrap().pages).unwrap();
+        let blocks = serde_json::to_value(&pagination.input.as_ref().unwrap().measured).unwrap();
+        (pages, blocks)
+    };
+    let (pages, blocks) = placed(host.engine);
+    let (fresh_pages, fresh_blocks) = placed(cold);
+    assert_eq!(pages, fresh_pages, "placed pages");
+    assert_eq!(blocks, fresh_blocks, "measured blocks");
+    let actual = host.engine.with_display_list(Clone::clone).unwrap();
+    let fresh = cold.with_display_list(Clone::clone).unwrap();
+    assert_eq!(actual.pages.len(), fresh.pages.len());
+    for (index, (page, fresh)) in actual.pages.iter().zip(&fresh.pages).enumerate() {
+        assert_eq!(page.unbuilt, fresh.unbuilt, "page {index} build state");
+        assert_eq!(page, fresh, "display page {index}");
+    }
+}
+
+#[test]
+fn removing_a_footnote_reservation_repaints_split_table_continuations() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let lead = format!(
+        r#"{}<w:r><w:footnoteReference w:id="5"/></w:r>"#,
+        run("Lead")
+    );
+    let tail = r#"<w:r><w:t>After</w:t></w:r><w:r><w:endnoteReference w:id="6"/></w:r>"#;
+    let body = split_table_display_body(22, &lead, "", tail);
+    let note = fixed_line_paragraph("0000D006", 40, "", &run("Footnote"));
+    let bytes = Package::new(&body)
+        .part(
+            "footnotes.xml",
+            "footnotes",
+            "footnotes",
+            "footnotes",
+            &format!(
+                r#"<w:footnotes {}><w:footnote w:id="5">{note}</w:footnote></w:footnotes>"#,
+                lowering_fixture::namespaces(),
+            ),
+        )
+        .bytes();
+    let client = 28041;
+    let engine = seeded_engine(client, &bytes);
+    let mut request: serde_json::Value = serde_json::from_str(&small_page_request(font)).unwrap();
+    request["notes"] = json!({"contents": [{"id": 5, "noteKind": "footnote", "height": 0}]});
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
+    let mut host = CommandHost::open_with(&engine, request.to_string());
+    assert_eq!(page_count(&engine), 4);
+    assert!(page_one_note_reservation(&engine).is_some());
+    assert!(engine.pagination.borrow().region_placements.len() >= 2);
+    let before = table_fragments_by_page(&engine);
+    let at = paragraph_start(&engine, "0000D001") + 4;
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .delete_range(
+                &crate::EditCtx::local("", ""),
+                crate::StoryRange::new("body", at, at + 1),
+            )
+            .unwrap();
+    }
+    assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+    host.relayout(None);
+    assert_eq!(page_count(&engine), 4);
+    assert!(engine.pagination.borrow().last_incremental);
+    assert!(page_one_note_reservation(&engine).is_none());
+    let after = table_fragments_by_page(&engine);
+    assert_ne!(before[1], after[1]);
+    assert_ne!(before[2], after[2]);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    assert_split_table_display_matches_fresh(&host, &cold);
+}
+
+#[test]
+fn a_windowed_edit_builds_split_table_continuations_for_the_caret() {
+    use yrs::{Assoc, IndexedSequence, Transact};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = split_table_display_body(22, &run("Lead"), "", &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28042;
+    let engine = seeded_engine(client, &bytes);
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    let unbuilt = |engine: &EngineSession| {
+        engine
+            .with_display_list(|list| {
+                list.pages
+                    .iter()
+                    .map(|page| page.unbuilt)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    window(&engine);
+    let mut host = CommandHost::open(&engine, font);
+    assert_eq!(unbuilt(&engine), [false, true, true, true]);
+    let story = cell_holding(&engine, "0000D100");
+    let head = {
+        let txn = engine.doc().yrs_doc().transact();
+        crate::story_ref(&txn, &story)
+            .unwrap()
+            .sticky_index(&txn, 2, Assoc::After)
+            .unwrap()
+    };
+    engine.set_resident_caret_head(Some((story.clone(), head.clone())));
+    host.insert(paragraph_start(&engine, "0000D001") + 2, "x");
+    assert!(engine.pagination.borrow().last_incremental);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    cold.set_resident_caret_head(Some((story, head)));
+    assert_split_table_display_matches_fresh(&host, &cold);
+    assert_eq!(unbuilt(&engine), [false, false, false, true]);
+}
+
+#[test]
+fn a_windowed_split_table_page_refreshes_both_ends_of_its_unbuilt_span() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let hidden = para(
+        "0000D003",
+        r#"<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden</w:t></w:r>"#,
+    );
+    let next = fixed_line_paragraph("0000D004", 14, "", &run("Visible"));
+    let body =
+        split_table_display_body(13, &run("Lead"), &format!("{hidden}{next}"), &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28043;
+    let engine = seeded_engine(client, &bytes);
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    let span = |engine: &EngineSession| {
+        engine
+            .with_display_list(|list| {
+                assert_eq!(list.pages.len(), 3);
+                assert!(list.pages[1].unbuilt);
+                list.pages[1].position_span.unwrap()
+            })
+            .unwrap()
+    };
+    window(&engine);
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
+    let mut host = CommandHost::open(&engine, font);
+    let [start, end] = span(&engine);
+    let edits = vec![
+        crate::RawOp::Insert {
+            index: paragraph_start(&engine, "0000D003") + 2,
+            text: "abcdefghij".to_owned(),
+            attrs: Attrs::from([("hidden".into(), Any::Bool(true))]),
+        },
+        crate::RawOp::Insert {
+            index: paragraph_start(&engine, "0000D001") + 2,
+            text: "x".to_owned(),
+            attrs: Attrs::new(),
+        },
+    ];
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .apply_raw_ops("body", edits, &crate::EditCtx::local("", ""))
+            .unwrap();
+    }
+    assert_eq!(engine.pending_relayout_trigger(), RelayoutTrigger::Bulk);
+    host.relayout(None);
+    assert!(engine.pagination.borrow().last_incremental);
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    assert_split_table_display_matches_fresh(&host, &cold);
+    assert_eq!(span(&engine), [start + 1, end + 11]);
+}
+
+#[test]
+fn setting_a_window_after_split_table_display_reuse_demotes_trailing_pages() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let body = split_table_display_body(22, &run("Lead"), "", &run("After"));
+    let bytes = Package::new(&body).bytes();
+    let client = 28044;
+    let engine = seeded_engine(client, &bytes);
+    engine.consume_relayout_trigger();
+    engine.set_relayout_trigger(RelayoutTrigger::Bulk);
+    let host = CommandHost::open(&engine, font);
+    let at = paragraph_start(&engine, "0000D001") + 2;
+    {
+        let _bulk = crate::batch::HostEditGuard::new(&engine.doc().host_edit_depth);
+        engine
+            .doc()
+            .insert_text(
+                &crate::EditCtx::local("", ""),
+                crate::Position::new("body", at),
+                "x",
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+    }
+    engine
+        .layout_document_with_regions_after_edit(&host.request, None)
+        .unwrap();
+    {
+        let pagination = engine.pagination.borrow();
+        assert!(pagination.last_incremental);
+        assert!(pagination.display_reuse_pending);
+        assert!(!pagination.display_full_rebuild);
+        assert!(!pagination.pending_display_pages().any(|page| page == 1));
+    }
+    let window = |engine: &EngineSession| {
+        engine.set_display_window(Some(0..1));
+        engine.set_display_retain_built_pages(false);
+        engine.set_windowed_incremental_builds(true);
+    };
+    window(&engine);
+    let epoch = engine.display.borrow().binary_frame_epoch;
+    engine
+        .build_display_list_frame(&host.extras, epoch)
+        .unwrap();
+    let cold = cold_session(&engine, client, Some((client, &bytes)));
+    window(&cold);
+    assert_split_table_display_matches_fresh(&host, &cold);
 }

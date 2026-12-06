@@ -8,6 +8,7 @@ import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import { PptxRenderer } from './engine';
+import { fontFaceBytes } from './fontFaceBytes';
 import { decodeFontFace } from './loader';
 
 type ExportFace = PngFontFace & { id: number; fallback?: boolean };
@@ -45,14 +46,16 @@ const faceKey = (family: string, bold = false, italic = false) => JSON.stringify
 const isBold = (face: BundledFontFace) => face.weight === 700;
 const isItalic = (face: BundledFontFace) => face.style === 'italic';
 
-function register(exporter: Exporter, face: PngFontFace, fallback: boolean): void {
-  const bold = face.bold ?? false;
-  const italic = face.italic ?? false;
+function register(exporter: Exporter, font: PngFontFace, fallback: boolean): void {
+  const bold = font.bold ?? false;
+  const italic = font.italic ?? false;
+  const bytes = fontFaceBytes(font);
+  const { family, face } = font;
   const id = fallback
-    ? exporter.renderer.registerFallbackFont(face.family, bold, italic, face.bytes)
-    : exporter.renderer.registerFont(face.family, bold, italic, face.bytes);
-  exporter.faces.push({ ...face, id, bold, italic, fallback });
-  (fallback ? exporter.fallback : exporter.primary).add(faceKey(face.family, bold, italic));
+    ? exporter.renderer.registerFallbackFont(family, bold, italic, bytes)
+    : exporter.renderer.registerFont(family, bold, italic, bytes);
+  exporter.faces.push({ id, family, bold, italic, bytes, face, fallback });
+  (fallback ? exporter.fallback : exporter.primary).add(faceKey(family, bold, italic));
 }
 
 function create(measured: ExportFace[], added: ReadonlyArray<PptxFontFace>, fontCdn: string): Exporter {

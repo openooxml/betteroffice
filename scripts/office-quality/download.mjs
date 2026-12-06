@@ -115,7 +115,7 @@ export async function download(url, maximum = 32 * 1024 * 1024, options = {}) {
     if (!response.ok) {
       const ray = response.headers?.get?.('cf-ray');
       await cancelBody(response);
-      lastError = new Error(`Download failed (${response.status}): ${url}`);
+      lastError = Object.defineProperty(new Error(`Download failed (${response.status}): ${url}`), 'status', { value: response.status });
       logAttempt(url, attempt, attempts, response.status, ray);
       if (!isTransientStatus(response.status)) throw lastError;
       if (attempt < attempts - 1)

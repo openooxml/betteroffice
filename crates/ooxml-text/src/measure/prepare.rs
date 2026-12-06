@@ -46,7 +46,7 @@ use crate::shape::{
 use crate::word_metrics::{kern_enabled, kern_features};
 
 use super::font_slots::{FontSlot, char_slot};
-use super::input::{FontChains, MeasureRequest, RunIn, validate_pt_size};
+use super::input::{DefaultsIn, FontChains, MeasureRequest, RunIn, validate_pt_size};
 use super::packed_glyphs::MeasuredGlyph;
 use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_character};
 
@@ -54,6 +54,36 @@ use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_char
 /// rebuilt per character instead, so keeping them can never cost more memory
 /// than resolving them did. Not a limit on input: nothing is refused.
 const MAX_KEPT_CHAIN_IDS: usize = 64;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextContent {
+    pub(super) only_plain_spaces: bool,
+    pub(super) has_nbsp: bool,
+    pub(super) has_other_whitespace: bool,
+    pub(super) has_visible_text: bool,
+}
+
+impl TextContent {
+    pub(super) fn from_chars(chars: impl Iterator<Item = char>) -> Self {
+        let mut content = Self {
+            only_plain_spaces: true,
+            has_nbsp: false,
+            has_other_whitespace: false,
+            has_visible_text: false,
+        };
+        for ch in chars {
+            content.only_plain_spaces &= ch == ' ';
+            match ch {
+                ' ' => {}
+                '\u{a0}' | '\u{2007}' | '\u{202f}' => content.has_nbsp = true,
+                ch if ch.is_whitespace() => content.has_other_whitespace = true,
+                ch if needs_glyph(ch) => content.has_visible_text = true,
+                _ => {}
+            }
+        }
+        content
+    }
+}
 
 /// One indivisible shaped cluster of a run. A cluster may cover several
 /// source characters (ligature or combining sequence), so every downstream
@@ -69,6 +99,7 @@ pub(super) struct CharAdv {
     pub is_space: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
+    pub(super) content: TextContent,
     pub level: u8,
     pub logical_order: u32,
     pub font_size_pt: f32,
@@ -988,6 +1019,64 @@ pub(super) fn measure_plain_text(
     Ok(width)
 }
 
+/// The faces measurement gives each character of `text` typed alone into `run`, as it
+/// resolves a run's characters: the face the character shapes with, the face its line metrics
+/// come from (the head of its `w:rFonts` slot's chain), and whether that slot is the East Asian
+/// one (which shapes with the run's East Asian language). `None` for a run measurement
+/// transforms as a whole (caps, small caps, `w:cs`), and per character for one in the
+/// complex-script slot, a combining mark, or one no face of its chain takes.
+pub fn run_character_faces(
+    store: &FontStore,
+    font_chains: FontChains<'_>,
+    defaults: &DefaultsIn,
+    run: &RunIn,
+    text: &str,
+) -> Option<Vec<Option<(FontId, FontId, bool)>>> {
+    if run.all_caps || run.small_caps || run.complex_script {
+        return None;
+    }
+    let east_asia_hint =
+        run.font_slots.as_ref().and_then(|s| s.hint.as_deref()) == Some("eastAsia");
+    let mut chains: [Option<Option<(Vec<FontId>, FontResolver)>>; 4] = [None, None, None, None];
+    let mut faces = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        // a character typed alone follows no slot it could keep
+        let slot = char_slot(ch, false, east_asia_hint, FontSlot::HAnsi);
+        if slot == FontSlot::Cs || crate::shape::is_nonspacing_mark(ch) {
+            faces.push(None);
+            continue;
+        }
+        let family = family_for_slot(run, slot, &defaults.font_family);
+        let entry = chains[slot.index()].get_or_insert_with(|| {
+            let resolved = match font_chains.chain_for(family, run.bold, run.italic) {
+                // as measurement: text can reach a script slot after its fonts were collected
+                Err(_) if slot == FontSlot::EastAsia => {
+                    let base = family_for_slot(run, FontSlot::HAnsi, &defaults.font_family);
+                    font_chains
+                        .chain_for(base, run.bold, run.italic)
+                        .or_else(|_| font_chains.chain_for(base, false, false))
+                        .ok()?
+                }
+                resolved => resolved.ok()?,
+            };
+            validate_chain(store, &resolved).ok()?;
+            let resolver = styled_font_resolver(
+                font_chains.coverage_only(&resolved),
+                font_chains.symbols_shape(),
+                run.bold,
+                run.italic,
+            );
+            Some((resolved, resolver))
+        });
+        faces.push(entry.as_ref().and_then(|(chain, resolver)| {
+            resolver
+                .resolve(store, chain, ch, family, false)
+                .map(|font| (font, chain[0], slot == FontSlot::EastAsia))
+        }));
+    }
+    Some(faces)
+}
+
 fn family_for_slot<'a>(run: &'a RunIn, slot: FontSlot, fallback: &'a str) -> &'a str {
     let slots = run.font_slots.as_ref();
     let selected = match slot {
@@ -1145,6 +1234,7 @@ fn prepare_text_run(
     // Latin, East Asian and complex-script faces without splitting its source
     // positions or losing cross-character shaping inside a same-style slice.
     struct PlanChar {
+        source: char,
         source_index: usize,
         utf16_offset: u32,
         utf16_len: u32,
@@ -1324,6 +1414,7 @@ fn prepare_text_run(
         // advance — rather than routing the block to browser measurement.
         let utf16_len = ch.len_utf16() as u32;
         plan.push(PlanChar {
+            source: ch,
             source_index: char_index,
             utf16_offset,
             utf16_len,
@@ -1464,6 +1555,7 @@ fn prepare_text_run(
                         ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
                     )
                 }),
+                content: TextContent::from_chars(plan[start..end].iter().map(|item| item.source)),
                 level: pc.level,
                 logical_order: pc.source_index as u32,
                 font_size_pt: pc.line_font_size_pt,
@@ -1650,6 +1742,7 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("x".chars()),
                     level: 0,
                     logical_order: rng.below(char_count + 5) as u32,
                     font_size_pt: 11.0,

@@ -607,6 +607,43 @@ function typedTextRanges(
   return { range, trailing: ranges.reverse() };
 }
 
+function readDeleteCaretParagraph(
+  paragraphSegments: DocxWorkerCommandEngine['paragraphSegments'], story: string, at: YrsLoc, index: number
+): YrsStorySegment[] {
+  if (at.story !== story) throw new Error('Delete caret belongs to a different story');
+  if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new RangeError(`Invalid paragraph index ${index}`);
+  const [paragraph] = paragraphSegments(story, [index]);
+  if (!paragraph?.length) throw new RangeError(`No paragraph at index ${index} in ${story}`);
+  return paragraph;
+}
+
+function deleteWithinCaretParagraph(
+  engine: DocxWorkerCommandEngine, range: YrsStoryRange, at: YrsLoc, length: number, backward: boolean,
+  paragraphSegments: DocxWorkerCommandEngine['paragraphSegments']
+): YrsStoryRange | null | undefined {
+  const index = engine.paragraphUnit?.(range.story, at.paraId);
+  if (index === undefined || !Number.isInteger(index) || index < 0 || index > 0xffffffff) return;
+  const paragraph = readDeleteCaretParagraph(paragraphSegments, range.story, at, index);
+  const pilcrow = paragraph.at(-1);
+  if (pilcrow?.kind !== 'pilcrow' || pilcrow.paraId !== at.paraId) return;
+  const text = paragraph.map(segment =>
+    segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '\uFFFC').join('');
+  const offset = at.offset;
+  if (text.length !== length + 1 || text[offset] === '\uFFFC' || (backward && text[offset - 1] === '\uFFFC')) return;
+  let next = offset;
+  if (backward) {
+    next -= 1;
+    if (next > 0 && /[\uDC00-\uDFFF]/u.test(text[next]!) && /[\uD800-\uDBFF]/u.test(text[next - 1]!)) next -= 1;
+  } else {
+    next += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  const target = { paraId: at.paraId, offset: next };
+  const expanded = { story: range.story, start: backward ? target : range.start, end: backward ? range.end : target };
+  return commandSelectionRange(engine, {
+    anchor: { story: range.story, ...expanded.start }, focus: { story: range.story, ...expanded.end },
+  }) ? expanded : null;
+}
+
 function deleteRange(
   engine: DocxWorkerCommandEngine, range: YrsStoryRange, backward: boolean, count: number, skipDeleted: boolean,
   paragraphSegments: DocxWorkerCommandEngine['paragraphSegments']
@@ -891,8 +928,12 @@ export function preflightDocxCommand(
       command: structuredClone(command), selection: tableResolved.selection, range: tableResolved.range, table: tabled.target,
     } };
   }
+  const singleCaretDelete = (command.kind === 'deleteBackward' ||
+    (command.kind === 'deleteForward' && command.payload.suggesting === undefined)) && (command.payload.count ?? 1) === 1;
+  let caretLength: number | undefined;
   const resolved = resolveCommandSelection(engine, state,
-    objectSelection ? { ...command, payload: { selection: objectSelection } } as DocxCommandEnvelope : command, context);
+    objectSelection ? { ...command, payload: { selection: objectSelection } } as DocxCommandEnvelope : command, context,
+    singleCaretDelete ? length => { caretLength = length; } : undefined);
   if (!resolved.ok) return refuse(resolved.reason);
   if (command.kind === 'navigateCell') {
     const cellNavigation = resolveCellNavigation(engine, resolved.selection, command.payload, readOnly);
@@ -968,6 +1009,12 @@ export function preflightDocxCommand(
         return paragraph;
       });
     };
+    if (caretLength !== undefined) {
+      const fast = deleteWithinCaretParagraph(engine, range, { story, ...range.start }, caretLength,
+        command.kind === 'deleteBackward', paragraphSegments);
+      if (fast === null) return refuse('unsupported-delete-target');
+      if (fast) return { status: 'ready', prepared: { command: structuredClone(command), selection: resolved.selection, range: fast } };
+    }
     if (collapsed(range)) {
       const target = tableBoundaryDeleteTarget({
         paragraphSpans: story => engine.geometryReader.paragraphSpans(story),

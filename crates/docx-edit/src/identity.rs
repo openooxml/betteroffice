@@ -463,6 +463,8 @@ pub(crate) struct SourceIndex {
     package_sha256: String,
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
+    #[serde(skip)]
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -782,6 +784,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
@@ -4459,6 +4462,18 @@ impl EditingDoc {
                     })
                     .collect()
             })
+    }
+
+    pub(crate) fn first_unseeded_story(&self) -> Option<String> {
+        let source = self.source_index()?;
+        let seeded = source.seed_states();
+        let txn = self.doc.transact();
+        let stories = txn.get_map(crate::STORIES)?;
+        crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id)
+            .filter(|id| !seeded.contains_key(*id))
+            .min()
+            .map(str::to_owned)
     }
 
     #[doc(hidden)]

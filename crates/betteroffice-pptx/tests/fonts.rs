@@ -20,6 +20,22 @@ fn backstop() -> OpenOptions {
 }
 
 fn fixture(embedded: Option<&[u8]>) -> Vec<u8> {
+    styled_fixture(
+        embedded,
+        [
+            ("Calibri", "", "Office regular"),
+            ("Calibri", r#" b="1""#, "Office bold"),
+        ],
+    )
+}
+
+fn styled_fixture(embedded: Option<&[u8]>, runs: [(&str, &str, &str); 2]) -> Vec<u8> {
+    let paragraphs: String = runs
+        .into_iter()
+        .map(|(family, style, text)| {
+            format!(r#"<a:p><a:r><a:rPr sz="2400"{style}><a:latin typeface="{family}"/></a:rPr><a:t>{text}</a:t></a:r></a:p>"#)
+        })
+        .collect();
     let embedded_xml = if embedded.is_some() {
         r#"<p:embeddedFontLst><p:embeddedFont><p:font typeface="Calibri"/><p:regular r:id="font"/><p:bold r:id="font"/></p:embeddedFont></p:embeddedFontLst>"#
     } else {
@@ -30,7 +46,7 @@ fn fixture(embedded: Option<&[u8]>) -> Vec<u8> {
         ("_rels/.rels".into(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_vec()),
         ("ppt/presentation.xml".into(), format!(r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="slide"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/>{embedded_xml}</p:presentation>"#).into_bytes()),
         ("ppt/_rels/presentation.xml.rels".into(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="slide" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="font" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/face.fntdata"/></Relationships>"#.to_vec()),
-        ("ppt/slides/slide1.xml".into(), br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="8000000" cy="3000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:latin typeface="Calibri"/></a:rPr><a:t>Office regular</a:t></a:r></a:p><a:p><a:r><a:rPr sz="2400" b="1"><a:latin typeface="Calibri"/></a:rPr><a:t>Office bold</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#.to_vec()),
+        ("ppt/slides/slide1.xml".into(), format!(r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="8000000" cy="3000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paragraphs}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#).into_bytes()),
     ];
     if let Some(bytes) = embedded {
         parts.push(("ppt/fonts/face.fntdata".into(), bytes.to_vec()));
@@ -349,7 +365,7 @@ fn nested_embedded_font_headers_are_skipped_without_failing_open() {
     font.extend_from_slice(APP_FONT);
     let presentation = Presentation::open_with_options(&fixture(Some(&font)), &backstop()).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
@@ -434,7 +450,7 @@ fn embedded_faces_win_over_registered_faces_and_the_source() {
 fn backstop_keeps_the_fontless_error() {
     let presentation = Presentation::open_with_options(&fixture(None), &backstop()).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
@@ -446,9 +462,135 @@ fn backstop_keeps_the_fontless_error() {
 fn open_without_pack_features_keeps_the_fontless_error() {
     let presentation = Presentation::open(&fixture(None)).unwrap();
     assert!(matches!(
-        presentation.render_slide(0),
+        presentation.render_slide_with_fonts(0, betteroffice_pptx::FontPolicy::Strict),
         Err(betteroffice_pptx::Error::Render(
             betteroffice_pptx::RenderError::NoFont
         ))
     ));
+}
+
+#[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
+#[test]
+fn render_slide_without_fonts_falls_back_and_lists_its_substitutions() {
+    use betteroffice_pptx::{FontPolicy, SubstitutionReason, font_substitutions};
+    let presentation = Presentation::open_with_options(&fixture(None), &backstop()).unwrap();
+    let rendered = presentation.render_slide(0).unwrap();
+    assert!(rendered.display_list.has_glyphs());
+    let substitutions = font_substitutions(&rendered);
+    assert_eq!(substitutions.len(), 1);
+    assert_eq!(substitutions[0].requested, "Calibri");
+    assert_eq!(substitutions[0].used, "BetterOffice Base Latin");
+    assert_eq!(substitutions[0].reason, SubstitutionReason::Fallback);
+    assert_eq!(substitutions[0].runs, 2);
+    assert!(matches!(
+        presentation.render_slide_with_fonts(0, FontPolicy::Strict),
+        Err(betteroffice_pptx::Error::Render(
+            betteroffice_pptx::RenderError::NoFont
+        ))
+    ));
+}
+
+#[cfg(feature = "fonts-latin")]
+#[test]
+fn bundled_stand_ins_are_reported_as_metric_compatible() {
+    use betteroffice_pptx::{SubstitutionReason, font_substitutions};
+    let presentation = Presentation::open(&fixture(None)).unwrap();
+    let substitutions = font_substitutions(&presentation.render_slide(0).unwrap());
+    let calibri: Vec<_> = substitutions
+        .iter()
+        .filter(|entry| entry.requested == "Calibri")
+        .collect();
+    assert_eq!(calibri.len(), 1, "{substitutions:?}");
+    assert_eq!(calibri[0].used, "Carlito");
+    assert_eq!(calibri[0].reason, SubstitutionReason::MetricCompatible);
+}
+
+#[cfg(feature = "fonts-latin")]
+#[test]
+fn only_the_style_drawn_with_a_stand_in_is_reported_in_either_order() {
+    use betteroffice_pptx::font_substitutions;
+
+    let regular = ("Oswald", "", "Office regular");
+    let italic = ("Oswald", r#" i="1""#, "Office italic");
+    for runs in [[regular, italic], [italic, regular]] {
+        let mut presentation = Presentation::open(&styled_fixture(None, runs)).unwrap();
+        let substitutions = font_substitutions(&presentation.render_slide(0).unwrap());
+        assert_eq!(substitutions.len(), 1, "{substitutions:?}");
+        assert_eq!(substitutions[0].requested, "Oswald");
+        assert_eq!(substitutions[0].used, "Carlito");
+        assert_eq!(substitutions[0].runs, 1);
+
+        presentation
+            .register_font("Oswald", false, true, APP_FONT)
+            .unwrap();
+        assert!(font_substitutions(&presentation.render_slide(0).unwrap()).is_empty());
+    }
+}
+
+#[cfg(feature = "fonts-latin")]
+#[test]
+fn styles_with_different_stand_ins_report_each_drawn_family_and_reason() {
+    use betteroffice_pptx::{SubstitutionReason, font_substitutions};
+
+    let bytes = styled_fixture(
+        None,
+        [
+            ("Segoe UI", "", "Office regular"),
+            ("Segoe UI", r#" i="1""#, "Office italic"),
+        ],
+    );
+    let presentation = Presentation::open(&bytes).unwrap();
+    let substitutions = font_substitutions(&presentation.render_slide(0).unwrap());
+    let reports: Vec<_> = substitutions
+        .iter()
+        .map(|entry| {
+            (
+                entry.requested.as_str(),
+                entry.used.as_str(),
+                entry.reason,
+                entry.runs,
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            (
+                "Segoe UI",
+                "Selawik",
+                SubstitutionReason::MetricCompatible,
+                1
+            ),
+            ("Segoe UI", "Carlito", SubstitutionReason::Fallback, 1),
+        ]
+    );
+}
+
+#[cfg(feature = "fonts-cjk")]
+#[test]
+fn an_unresolved_family_reports_the_deck_fallbacks_actual_face() {
+    use betteroffice_pptx::font_substitutions;
+    use betteroffice_pptx::fonts::{BundledFontOptions, FontPack};
+
+    let bytes = styled_fixture(
+        None,
+        [
+            ("SimSun", "", "Office regular"),
+            ("Georgia", r#" b="1""#, "Office bold"),
+        ],
+    );
+    let options = OpenOptions {
+        font_source: FontSource::Bundled(BundledFontOptions {
+            packs: vec![FontPack::Cjk],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let presentation = Presentation::open_with_options(&bytes, &options).unwrap();
+    let substitutions = font_substitutions(&presentation.render_slide(0).unwrap());
+    let georgia = substitutions
+        .iter()
+        .find(|entry| entry.requested == "Georgia")
+        .unwrap();
+    assert_eq!(georgia.used, "Noto Serif SC");
 }

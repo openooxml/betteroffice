@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { FORMATS } from './readme.mjs';
 import { validateReferenceMetadata } from './reference.mjs';
-import { MAX_SAMPLES, corpusOrigin, selectSamples } from './samples.mjs';
+import { MAX_SAMPLES, PrivateCollectionManifestNotFound, corpusOrigin, selectSamples } from './samples.mjs';
 import { download } from './download.mjs';
+import { COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE } from './private-step.mjs';
 
 export const PLAN_SCHEMA_VERSION = 1;
 export const METADATA_POOL_SIZE = 8;
@@ -246,7 +247,7 @@ export async function preparePlan(environment, dependencies) {
   });
   const [source_sha, commit, ...published] = await Promise.all([
     command('git', ['rev-parse', 'HEAD']),
-    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md']),
+    command('git', ['log', '-1', '--format=%H', '--', '.', ':!README.md', ':!scripts/office-quality/large-set.json']),
     ...FORMATS.map((format) => registry(`@betteroffice/${format}`)),
     registry('@betteroffice/docx-react'),
   ]);
@@ -295,13 +296,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result.stderr) process.stderr.write(result.stderr);
     return result.stdout;
   };
-  const plan = await preparePlan(process.env, { download, command, ...registryLoaders(download) });
-  const path = await writePlan(
-    process.env.QUALITY_OUTPUT ?? '.source/office-quality/plan',
-    plan
-  );
-  const absent = Object.fromEntries(['fonts_cjk', 'fonts_intl']
-    .map((name) => [name.replace('_', '-'), Object.keys(plan[`published_${name}`] ?? {}).filter((format) => plan[`published_${name}`][format] === ABSENT)])
-    .filter(([, formats]) => formats.length));
-  process.stdout.write(JSON.stringify({ path, formats: plan.formats, absent_addons: absent }) + '\n');
+  try {
+    const plan = await preparePlan(process.env, { download, command, ...registryLoaders(download) });
+    const path = await writePlan(
+      process.env.QUALITY_OUTPUT ?? '.source/office-quality/plan',
+      plan
+    );
+    const absent = Object.fromEntries(['fonts_cjk', 'fonts_intl']
+      .map((name) => [name.replace('_', '-'), Object.keys(plan[`published_${name}`] ?? {}).filter((format) => plan[`published_${name}`][format] === ABSENT)])
+      .filter(([, formats]) => formats.length));
+    process.stdout.write(JSON.stringify({ path, formats: plan.formats, absent_addons: absent }) + '\n');
+  } catch (error) {
+    if (!(error instanceof PrivateCollectionManifestNotFound)) throw error;
+    console.error(error.cause);
+    process.exitCode = COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE;
+  }
 }

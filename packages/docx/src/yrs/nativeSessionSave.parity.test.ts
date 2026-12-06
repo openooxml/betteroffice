@@ -108,10 +108,10 @@ const SWEEP: Record<string, string[]> = {
   ],
   'notes': [
     'an edit to word/endnotes.xml',
-    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
     'an edit to word/footnotes.xml',
     'an edit to word/footnotes.xml',
-    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
   ],
   'opaque-drawings': [
     'body paragraph # holding unprojected Fields/opaqueDrawing',
@@ -151,7 +151,7 @@ const SWEEP: Record<string, string[]> = {
   'sections-next-column': [
     'saved',
     'a section edit',
-    'saved',
+    'a section edit',
     'a section edit',
     'a section edit',
   ],
@@ -170,17 +170,17 @@ const SWEEP: Record<string, string[]> = {
     'an edit inside a table cell or content control',
   ],
   'tracked-changes': [
-    'saved',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/rPrChange',
-    'body paragraph # holding unprojected Markers/rPrChange',
-    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
+    'body paragraph # holding unprojected Markers/ins',
   ],
   'tracked-moves': [
-    'saved',
-    'saved',
-    'saved',
-    'saved',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
+    'body paragraph # holding unprojected Markers/del',
     'body paragraph # holding unprojected Markers/del',
   ],
 };
@@ -211,6 +211,11 @@ const EDITS: Record<string, Edit> = {
   'rejecting a source insertion': (session, id) => session.rejectChange(range(id('Zeta'), 5, 10)),
   'accepting a source deletion': (session, id) => session.acceptChange(range(id('Zeta'), 10, 17)),
   'rejecting a source deletion': (session, id) => session.rejectChange(range(id('Zeta'), 10, 17)),
+  'accepting both source revisions': (session, id) => {
+    const zeta = id('Zeta');
+    session.acceptChange(range(zeta, 5, 10));
+    session.acceptChange(range(zeta, 10, 17));
+  },
   'accepting a suggestion': (session, id) => {
     session.insertText({ story: 'body', ...at(id('Epsilon'), 8) }, 'typed ', REVIEWER);
     session.acceptChange(range(id('Epsilon'), 8, 14));
@@ -219,6 +224,15 @@ const EDITS: Record<string, Edit> = {
     session.deleteRange(range(id('Epsilon'), 0, 8), REVIEWER);
     session.rejectChange(range(id('Epsilon'), 0, 8));
   },
+};
+
+const SOURCE_REFUSALS: Record<string, string> = {
+  'typing beside source revisions': 'ins',
+  'a suggestion beside source revisions': 'ins',
+  'accepting a source insertion': 'del',
+  'rejecting a source insertion': 'del',
+  'accepting a source deletion': 'ins',
+  'rejecting a source deletion': 'ins',
 };
 
 function parts(bytes: Uint8Array): Map<string, string> {
@@ -284,12 +298,17 @@ describe('native session save', () => {
   });
 
   for (const [name, apply] of Object.entries(EDITS)) {
-    it(`writes the same parts as saveYrsDocx after ${name}`, async () => {
+    const sourceMark = SOURCE_REFUSALS[name];
+    it(sourceMark ? `refuses to write after ${name}` : `writes the same parts as saveYrsDocx after ${name}`, async () => {
       const source = sourceDocx();
       const { raw, session } = open(source);
       try {
         const paraId = (text: string) => session.paragraphs('body').find((paragraph) => paragraph.text.startsWith(text))!.paraId;
         apply(session, paraId);
+        if (sourceMark) {
+          expect(refusal(nativeSave(raw))).toBe(`body paragraph # holding unprojected Markers/${sourceMark}`);
+          return;
+        }
         const { native, typescript } = await bothSaves(raw, session);
         if (typeof native === 'string') throw new Error(native);
         expect(differences(native, typescript)).toEqual([]);

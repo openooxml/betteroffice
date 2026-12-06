@@ -2,6 +2,10 @@
 
 use std::collections::HashSet;
 
+mod user_shapes;
+
+pub use user_shapes::parse_chart_user_shapes;
+
 use super::model::{
     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
@@ -168,6 +172,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         title_text: title.and_then(parse_title_text),
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
+        user_shapes: Vec::new(),
     })
 }
 

@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, test } from 'bun:test';
 import type { PeerlessPresentation } from '../worker/usePeerlessPresentation';
 import { pptxCommandController } from './createPptxCommandStore';
+import { DEFAULT_FONT_FAMILIES } from './evaluate';
 import { usePeerlessCommandBinding } from './usePeerlessCommandBinding';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -90,4 +91,27 @@ test('a bad-target refusal reports that the target changed', async () => {
     ok: false, failure: { code: 'target-changed' },
   });
   expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+test('the font menu lists the fontFamilies prop, or the default families without it', () => {
+  const view = {
+    selection: null, composition: null, pending: [], waitingInputCount: 0,
+    confirmed: { frame: { slideId: 'slide' } },
+    editState: { readOnly: false, canUndo: false, canRedo: false,
+      toolbar: { target: null, formatting: null, alignment: null, table: null } },
+  };
+  const run = {
+    current: true, require() {},
+    client: { state: { version: 'v1', slides: [{ id: 'slide', layoutPartPath: null }] } },
+    store: { getSnapshot: () => view, subscribeEditState: () => () => {}, subscribePresentation: () => () => {} },
+  } as unknown as PeerlessPresentation;
+  const hook = renderHook(({ fontFamilies }: { fontFamilies?: readonly string[] }) => usePeerlessCommandBinding(run, {
+    tool: 'select', setTool() {}, openPicture() {}, save: async () => {}, focus() {},
+    zoom: 1, setZoom() {}, review: { open: false, selectedId: null, diff: false, presenting: false },
+    proposals: [], setReview() {}, exportPng: async () => {}, fontFamilies,
+  }), { initialProps: {} });
+  const families = () => hook.result.current.getState('fontFamily').options?.map((option) => option.args.family);
+  expect(families()).toEqual([...DEFAULT_FONT_FAMILIES]);
+  hook.rerender({ fontFamilies: ['Brand Sans', 'Brand Serif'] });
+  expect(families()).toEqual(['Brand Sans', 'Brand Serif']);
 });
