@@ -1,8 +1,10 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { slicedFacesSupported as browserSupportsSlicedFaces } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { readFontTraits } from '../../../../shared/fontTraits';
+import { createSlicedCoverage, WHOLE_FONT_REVISION as WHOLE, type SlicedCoverageEntry, type SlicedFontRead } from '../../../../shared/office-session/slicedCoverage';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import type { PaintFontCoverage } from '../render/canvas';
+
+export type { SlicedFontRead } from '../../../../shared/office-session/slicedCoverage';
 
 /** What the session needs from a progressive face. */
 export interface SlicedFontFace {
@@ -18,14 +20,6 @@ interface ExportFaceHandle {
   replaceExportFace(family: string, bytes: Uint8Array, keep?: (face: { id: number; bold?: boolean; italic?: boolean }) => boolean): void;
 }
 
-/** A face's drawable bytes for a realm that keeps its own copy; `bytes` is absent when `have` is still current. */
-export interface SlicedFontRead {
-  revision: number;
-  bytes?: ArrayBuffer;
-}
-
-const WHOLE = Number.MAX_SAFE_INTEGER;
-const KEPT_REVISIONS = 2;
 const FILL_BATCH = 48;
 const FILL_QUIET_MS = 300;
 const FILL_DELAY_MS = 1000;
@@ -46,12 +40,8 @@ type WholeFaceLoader = (() => Promise<ArrayBuffer>) & {
 interface Entry {
   family: string;
   face: SlicedFontFace;
+  revisions: SlicedCoverageEntry;
   whole: WholeFaceLoader;
-  wholeBytes?: ArrayBuffer;
-  wholeLoad?: Promise<ArrayBuffer>;
-  /** `chunks` is what the revision's bytes hold; a whole face holds everything. */
-  installed: { revision: number; family: string; face: FontFace; chunks: ReadonlySet<number> | null }[];
-  installing?: { revision: number; done: Promise<string> };
 }
 
 const keyOf = (family: string) => family.trim().toLowerCase();
@@ -63,6 +53,10 @@ const styleOf = (bold: boolean, italic: boolean) => `${bold ? 1 : 0}|${italic ? 
  * a replaced face under the same family. If a chunk cannot load the whole face takes over, so no glyph draws blank.
  */
 export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
+  const revisions = createSlicedCoverage({
+    fontSet: () => (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts,
+    revisionFamily: (family, revision) => revision === WHOLE ? `${family} whole` : `${family} r${revision}`,
+  });
   const entries = new Map<string, Entry>();
   const retired = new Map<string, { entry: Entry; hostFaces: number[] }>();
   const plain = new Map<string, Set<string>>();
@@ -74,66 +68,20 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
     while (!disposed && now() - lastPaint < quietMs) await new Promise((resolve) => setTimeout(resolve, quietMs));
   };
 
-  const descriptors = (bytes: ArrayBuffer): FontFaceDescriptors => {
-    const traits = readFontTraits(new Uint8Array(bytes));
-    return traits ? { weight: String(traits.weight), style: traits.italic ? 'italic' : traits.oblique ? 'oblique' : 'normal' } : {};
-  };
-
-  /** Revisions only grow, so a parse that finishes behind a newer revision gives way to it instead of waiting in line. */
-  async function install(entry: Entry, revision: number, bytes: ArrayBuffer, chunks: ReadonlySet<number> | null): Promise<string> {
-    const fonts = (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts;
-    if (!fonts || typeof FontFace !== 'function') return entry.family;
-    const family = revision === WHOLE ? `${entry.family} whole` : `${entry.family} r${revision}`;
-    const face = await new FontFace(family, bytes, descriptors(bytes)).load();
-    if (disposed || !entries.has(keyOf(entry.family))) return entry.family;
-    const newest = latestOf(entry);
-    if (newest && newest.revision >= revision) return newest.family;
-    fonts.add(face);
-    entry.installed.push({ revision, family, face, chunks });
-    while (entry.installed.length > KEPT_REVISIONS) fonts.delete(entry.installed.shift()!.face);
-    return family;
-  }
-
-  const wholeBytes = (entry: Entry): Promise<ArrayBuffer> => entry.wholeLoad ??=
-    (entry.whole.slices?.loadWholeForExport?.() ?? entry.whole()).then((bytes) => {
-      entry.wholeBytes = bytes;
-      return bytes;
-    }, (error: unknown) => {
-      entry.wholeLoad = undefined;
-      throw error;
-    });
-  const replacementBytes = (entry: Entry) => wholeBytes(entry).catch((error: unknown) => {
+  const replacementBytes = (entry: Entry) => entry.revisions.loadWhole().catch((error: unknown) => {
     if (isImplicitFontCdnError(error)) (entry.whole.reportCdnFailure ?? reportImplicitCdnFailure)(error);
     throw error;
   });
-  const latestOf = (entry: Entry) => entry.installed[entry.installed.length - 1];
-
-  /** Installs what has loaded unless the latest revision already has it; the chunks and bytes are read together. */
-  function publish(entry: Entry): Promise<string> {
-    const latest = latestOf(entry);
-    if (latest?.revision === WHOLE) return Promise.resolve(latest.family);
-    const revision = entry.face.revision;
-    if (latest?.revision === revision) return Promise.resolve(latest.family);
-    if (entry.installing?.revision === revision) return entry.installing.done;
-    const chunks = new Set(entry.face.loadedChunks());
-    const installing = { revision, done: install(entry, revision, entry.face.bytes(), chunks) };
-    entry.installing = installing;
-    void installing.done.catch(() => {}).finally(() => { if (entry.installing === installing) entry.installing = undefined; });
-    return installing.done;
-  }
-
-  async function present(entry: Entry, text: string): Promise<string> {
+  async function present(entry: Entry, text: string): Promise<string | undefined> {
     try {
       await entry.face.ensureText(text);
     } catch (error) {
-      if (isImplicitFontCdnError(error)) return entry.family;
+      if (disposed || isImplicitFontCdnError(error)) return;
       let bytes: ArrayBuffer;
-      try { bytes = await replacementBytes(entry); } catch { return entry.family; }
-      const latest = latestOf(entry);
-      if (latest?.revision === WHOLE) return latest.family;
-      try { return await install(entry, WHOLE, bytes, null); } catch { return entry.family; }
+      try { bytes = await replacementBytes(entry); } catch { return; }
+      try { return await entry.revisions.installWhole(bytes); } catch { return; }
     }
-    try { return await publish(entry); } catch { return entry.family; }
+    try { return await entry.revisions.publish(entry.face); } catch { return; }
   }
 
   const coverage: PaintFontCoverage = {
@@ -141,43 +89,23 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       const entry = entries.get(keyOf(family));
       if (!entry || disposed) return family;
       lastPaint = now();
-      const latest = latestOf(entry);
-      if (latest && (latest.chunks === null || entry.face.chunksOf(text).every((chunk) => latest.chunks!.has(chunk)))) return latest.family;
-      const drawn = await present(entry, text);
-      return drawn === entry.family ? family : drawn;
+      const covered = entry.revisions.coveredFamily(entry.face, text);
+      if (covered !== undefined) return covered;
+      const drawn = await revisions.untilDisposed(present(entry, text), undefined);
+      return drawn === undefined || drawn === entry.family ? family : drawn;
     },
     latest(family) {
       const entry = entries.get(keyOf(family));
-      return entry && latestOf(entry)?.family;
+      return entry?.revisions.latest()?.family;
     },
     covers: (family, bold, italic) => !plain.get(keyOf(family))?.has(styleOf(bold, italic)),
   };
 
-  /**
-   * Loads `text` into every face while nothing is painting, then installs one revision, so later paints of it need
-   * no fetch or new face. It fetches in small batches and waits whenever a paint is recent,
-   * so a paint only ever waits for its own outlines.
-   */
-  async function fill(text: string): Promise<void> {
-    const characters = [...new Set(`${text}${text.normalize('NFC')}`)];
-    for (const entry of [...entries.values()]) {
-      const loaded = entry.face.loadedChunks();
-      const missing = characters.filter((character) => entry.face.chunksOf(character).some((chunk) => !loaded.has(chunk)));
-      for (let start = 0; start < missing.length; start += FILL_BATCH) {
-        await quiet();
-        if (disposed || entry.wholeBytes) return;
-        const batch = missing.slice(start, start + FILL_BATCH);
-        await entry.face.ensureText(batch.join(''));
-      }
-      await quiet();
-      if (disposed || entry.wholeBytes) return;
-      await publish(entry);
-    }
-  }
+  const fill = (text: string) => revisions.fill(text, entries.values(), quiet, FILL_BATCH);
 
   /** The complete bytes of `family` if they have already loaded. */
   function loadedWhole(family: string): ArrayBuffer | undefined {
-    return (entries.get(keyOf(family)) ?? retired.get(keyOf(family))?.entry)?.wholeBytes;
+    return (entries.get(keyOf(family)) ?? retired.get(keyOf(family))?.entry)?.revisions.loadedWhole();
   }
 
   /** Every sliced family with its complete bytes, for paints that do not prepare their text. Rejects if one cannot load. */
@@ -185,7 +113,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
     return Promise.all(names.flatMap((family) => {
       const entry = entries.get(keyOf(family)) ?? retired.get(keyOf(family))?.entry;
       if (!entry) return [];
-      return [wholeBytes(entry).then((bytes) => ({ family: entry.family, bytes: bytes.slice(0) }), (error: unknown) => {
+      return [entry.revisions.loadWhole().then((bytes) => ({ family: entry.family, bytes: bytes.slice(0) }), (error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
         throw new PngExportError('font-unavailable', `${entry.family} could not load: ${reason}`);
       })];
@@ -257,9 +185,11 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       return faces.filter((face): face is NonNullable<typeof face> => face !== undefined);
     },
     add(family: string, face: SlicedFontFace, whole: () => Promise<ArrayBuffer>): void {
-      if (!disposed && !entries.has(keyOf(family))) {
-        entries.set(keyOf(family), { family, face, whole, installed: [] });
-      }
+      const key = keyOf(family);
+      if (entries.has(key)) return;
+      const loader: WholeFaceLoader = whole;
+      const entry = revisions.add(key, family, () => loader.slices?.loadWholeForExport?.() ?? loader());
+      if (entry) entries.set(key, { family, face, whole, revisions: entry });
     },
     has: (family: string) => entries.has(keyOf(family)),
     prefetch(text: string): void { for (const entry of entries.values()) entry.face.prefetch(text); },
@@ -269,7 +199,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       if (!entry || disposed) return Promise.resolve(undefined);
       lastPaint = now();
       return (async () => {
-        if (!entry.wholeBytes) {
+        if (!entry.revisions.loadedWhole()) {
           try {
             const revision = await entry.face.ensureText(text);
             return revision === have ? { revision } : { revision, bytes: entry.face.bytes() };
@@ -304,14 +234,12 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       if (!entry) return;
       entries.delete(key);
       retired.set(key, { entry, hostFaces: [fontId] });
-      const fonts = (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts;
-      for (const { face } of entry.installed) fonts?.delete(face);
+      revisions.forget(key);
     },
     dispose(): void {
       disposed = true;
       if (fillTimer !== undefined) clearTimeout(fillTimer);
-      const fonts = (globalThis as typeof globalThis & { fonts?: FontFaceSet }).fonts;
-      for (const entry of entries.values()) for (const { face } of entry.installed) fonts?.delete(face);
+      revisions.dispose();
       entries.clear();
       retired.clear();
       plain.clear();

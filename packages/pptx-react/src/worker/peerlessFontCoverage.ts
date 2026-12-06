@@ -1,19 +1,8 @@
 import type { PaintFontCoverage } from '@betteroffice/pptx';
 import type { PresentationCommandClient } from '@betteroffice/pptx/worker';
-import { readFontTraits } from '../fontTraits';
+import { createSlicedCoverage, type SlicedCoverageEntry } from '../../../../shared/office-session/slicedCoverage';
 
-const KEPT_REVISIONS = 2;
 let sessions = 0;
-
-interface PageFace {
-  revision: number;
-  family: string;
-  face: FontFace;
-}
-
-interface Family {
-  faces: PageFace[];
-}
 
 interface Batch {
   texts: Set<string>;
@@ -31,43 +20,25 @@ const pageFonts = () => typeof document === 'undefined' ? undefined : document.f
 export function createPeerlessFontCoverage(
   client: Pick<PresentationCommandClient, 'readCoverageFont' | 'state'>, current: () => boolean,
 ): PaintFontCoverage & { readonly thumbnails: PaintFontCoverage; dispose(): void } {
-  const families = new Map<string, Family>();
   const session = ++sessions;
+  const revisions = createSlicedCoverage({ fontSet: pageFonts, revisionFamily: (name, revision) => `${name} s${session} r${revision}` });
   const isSliced = (key: string) => client.state.slicedFamilies?.some((family) => keyOf(family) === key);
 
-  async function request(name: string, entry: Family, batch: Batch): Promise<string> {
+  async function request(name: string, entry: SlicedCoverageEntry, batch: Batch): Promise<string> {
     const key = keyOf(name);
-    const currentEntry = () => current() && families.get(key) === entry && isSliced(key);
+    const currentEntry = () => current() && revisions.get(key) === entry && !!isSliced(key);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const text = [...batch.texts].join('\n');
     batch.texts.clear();
     batch.flush = undefined;
-    const have = entry.faces[entry.faces.length - 1]?.revision ?? null;
+    const have = entry.latest()?.revision ?? null;
     const read = await client.readCoverageFont?.(name, text, have).catch(() => null);
     if (!read || !currentEntry()) return name;
-    if (!read.bytes) return entry.faces.find(({ revision }) => revision === read.revision)?.family ?? name;
-    const family = `${name} s${session} r${read.revision}`;
-    const fonts = pageFonts();
-    if (!fonts || typeof FontFace !== 'function') return name;
+    if (!read.bytes) return entry.at(read.revision)?.family ?? name;
     try {
-      const traits = readFontTraits(new Uint8Array(read.bytes));
-      const face = await new FontFace(family, read.bytes, traits ? {
-        weight: String(traits.weight), style: traits.italic ? 'italic' : traits.oblique ? 'oblique' : 'normal',
-      } : {}).load();
-      if (!currentEntry()) return name;
-      const newest = entry.faces[entry.faces.length - 1];
-      if (newest && newest.revision >= read.revision) return newest.family;
-      fonts.add(face);
-      entry.faces.push({ revision: read.revision, family, face });
-      while (entry.faces.length > KEPT_REVISIONS) fonts.delete(entry.faces.shift()!.face);
-      return family;
+      return await entry.install(read.revision, read.bytes, undefined, name, currentEntry) ?? name;
     } catch { return name; }
   }
-
-  const latest = (name: string) => {
-    const entry = families.get(keyOf(name));
-    return entry?.faces[entry.faces.length - 1]?.family;
-  };
 
   function lane(): PaintFontCoverage {
     const batches = new Map<string, Batch>();
@@ -76,19 +47,17 @@ export function createPeerlessFontCoverage(
         const key = keyOf(name);
         const fonts = pageFonts();
         if (!isSliced(key) || !client.readCoverageFont || !fonts || typeof FontFace !== 'function') {
-          const replaced = families.get(key);
-          if (replaced) for (const { face } of replaced.faces) fonts?.delete(face);
-          families.delete(key);
+          revisions.forget(key);
           return Promise.resolve(name);
         }
-        let entry = families.get(key);
-        if (!entry) families.set(key, entry = { faces: [] });
+        const entry = revisions.add(key, name);
+        if (!entry) return Promise.resolve(name);
         let batch = batches.get(name);
         if (!batch) batches.set(name, batch = { texts: new Set() });
         batch.texts.add(document.documentElement.dir === 'rtl' ? `${text}\u200f` : text);
-        return batch.flush ??= request(name, entry, batch);
+        return batch.flush ??= revisions.untilDisposed(request(name, entry, batch), name);
       },
-      latest,
+      latest: (name) => revisions.get(keyOf(name))?.latest()?.family,
       covers: (name, bold, italic) => !client.state.slicedPlainStyles?.includes(`${keyOf(name)}|${bold ? 1 : 0}|${italic ? 1 : 0}`),
     };
   }
@@ -96,11 +65,7 @@ export function createPeerlessFontCoverage(
   return {
     ...lane(),
     thumbnails: lane(),
-    dispose() {
-      const fonts = pageFonts();
-      for (const entry of families.values()) for (const { face } of entry.faces) fonts?.delete(face);
-      families.clear();
-    },
+    dispose: revisions.dispose,
   };
 }
 
