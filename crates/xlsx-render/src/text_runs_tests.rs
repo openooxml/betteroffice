@@ -319,48 +319,51 @@ fn a_single_underline_run_in_a_double_underline_cell_keeps_the_cell_style_for_no
 
 #[test]
 fn a_hyperlink_cell_without_its_own_font_uses_link_styling_over_its_runs() {
-    let stored = "Open site";
-    let mut workbook = workbook(vec![("A1", styled(stored, 0))]);
-    workbook.styles.cell_xfs.push(Xf {
-        xf_id: Some(1),
-        ..Xf::default()
-    });
-    workbook.styles.theme.colors[10] = "#2468ac".into();
-    workbook.sheets[0].hyperlinks.push(Hyperlink {
-        range: CellRange::parse_a1("A1").unwrap(),
-        external_target: Some("https://example.com".into()),
-        location: None,
-        tooltip: None,
-        display: None,
-    });
-    let source = [rich_run(0, 4, |style| {
-        style.bold = Some(true);
-        style.underline = Some(RunUnderline::Double);
-        style.color = colour("#ff0000");
-    })];
-    let list = with_runs(&workbook, &[("A1", &source)]);
-    let DrawCmd::Text {
-        color,
-        underline,
-        underline_style,
-        runs,
-        ..
-    } = command(&list, stored)
-    else {
-        unreachable!();
-    };
-    assert_eq!(&**color, "#2468ac");
-    assert!(*underline);
-    assert_eq!(*underline_style, None);
-    assert_eq!(
-        runs.as_slice(),
-        [TextRun {
-            start: 0,
-            end: 4,
-            bold: Some(true),
-            ..TextRun::default()
-        }]
-    );
+    for font in [None, Some(9)] {
+        let stored = "Open site";
+        let mut workbook = workbook(vec![("A1", styled(stored, 0))]);
+        workbook.styles.cell_xfs.push(Xf {
+            font,
+            xf_id: Some(1),
+            ..Xf::default()
+        });
+        workbook.styles.theme.colors[10] = "#2468ac".into();
+        workbook.sheets[0].hyperlinks.push(Hyperlink {
+            range: CellRange::parse_a1("A1").unwrap(),
+            external_target: Some("https://example.com".into()),
+            location: None,
+            tooltip: None,
+            display: None,
+        });
+        let source = [rich_run(0, 4, |style| {
+            style.bold = Some(true);
+            style.underline = Some(RunUnderline::Double);
+            style.color = colour("#ff0000");
+        })];
+        let list = with_runs(&workbook, &[("A1", &source)]);
+        let DrawCmd::Text {
+            color,
+            underline,
+            underline_style,
+            runs,
+            ..
+        } = command(&list, stored)
+        else {
+            unreachable!();
+        };
+        assert_eq!(&**color, "#2468ac");
+        assert!(*underline);
+        assert_eq!(*underline_style, None);
+        assert_eq!(
+            runs.as_slice(),
+            [TextRun {
+                start: 0,
+                end: 4,
+                bold: Some(true),
+                ..TextRun::default()
+            }]
+        );
+    }
 }
 
 #[test]

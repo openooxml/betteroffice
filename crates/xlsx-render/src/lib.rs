@@ -1232,7 +1232,11 @@ where
         let use_link_style = hyperlink.is_some()
             && styles
                 .xf(cell.style.unwrap_or(0))
-                .is_none_or(|xf| xf.font.is_none());
+                .is_none_or(|xf| {
+                    xf.font
+                        .and_then(|font| styles.fonts.get(font as usize))
+                        .is_none()
+                });
         let color = if use_link_style {
             hyperlink_color.clone()
         } else {
