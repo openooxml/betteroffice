@@ -204,11 +204,16 @@ for (const format of ['docx', 'pptx', 'xlsx']) {
       QUALITY_FONT_ASSETS: resolve('/tmp/ignored-workspace-assets'),
     }, {
       [resolve(fonts, 'package.json')]: JSON.stringify({ exports: { './cdn': './dist/cdn.js' } }),
+      [resolve(latin, 'package.json')]: JSON.stringify({ exports: { '.': { import: './dist/index.js' } } }),
+      [resolve(intl, 'package.json')]: JSON.stringify({ exports: { '.': { import: './dist/index.js' } } }),
       [resolve(fonts, 'assets/BetterOfficeBaseLatin-Regular.ttf.zst')]: 'base',
       [resolve(fonts, 'dist/decoder/fontpack.wasm')]: 'decoder',
       [resolve(latin, 'assets/Carlito-Regular.ttf.zst')]: 'latin',
       [resolve(intl, 'assets/NotoSansThai-Regular.ttf.zst')]: 'intl',
     });
+    const aliases = Array.from(config.resolve.alias, (alias: any) => `${String(alias.find)} ${alias.replacement}`);
+    expect(aliases).toContain(`${String(/^@betteroffice\/fonts-latin$/)} ${resolve(latin, 'dist/index.js')}`);
+    expect(aliases.includes(`${String(/^@betteroffice\/fonts-intl$/)} ${resolve(intl, 'dist/index.js')}`)).toBe(format === 'docx');
     const prefix = JSON.parse(config.define.__QUALITY_FONT_BASE__);
     expect(prefix).toBe(`/@fs${fonts}/assets/`);
     expect(JSON.parse(config.define.__QUALITY_FONT_BASE_CJK__)).toBe(`/@fs${cjk}/assets/`);

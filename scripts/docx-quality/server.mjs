@@ -18,6 +18,8 @@ for (const [name, override] of [
   [format, packageRoot],
   ['docx-react', reactRoot],
   ['fonts', fontsRoot],
+  ['fonts-latin', fontsLatinRoot],
+  ['fonts-intl', fontsIntlRoot],
 ]) {
   if (!override) continue;
   const manifest = JSON.parse(readFileSync(resolve(override, 'package.json')));
