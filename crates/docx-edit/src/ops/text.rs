@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
 
 use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
 use crate::op::{LocRange, OpError, OpResult, Receipt, loc_in_bounds, loc_range_in_txn};
@@ -14,7 +14,7 @@ use crate::ops::{
     adjacent_revision_id, adopt_pilcrow, block_embed_at, capture_pilcrow, last_pilcrow,
     paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed, position_chunks,
     position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
-    snapshot_range, utf16_len,
+    snapshot_range, snapshot_range_through_embeds, utf16_len,
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
@@ -354,6 +354,25 @@ fn after_struck_text(
     (!block).then_some(at)
 }
 
+/// Whether a content control's `w:lock` forbids deleting it: `sdtLocked` or `sdtContentLocked`
+/// (ECMA-376 Part 1, 17.5.2.23). A deletion that covers such a control leaves it in place.
+pub(crate) fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
+    matches!(
+        crate::map_string(control, txn, "lock").as_deref(),
+        Some("sdtLocked" | "sdtContentLocked")
+    )
+}
+
+fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
+    let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        return false;
+    };
+    matches!(
+        crate::map_string(map, txn, KIND_KEY).as_deref(),
+        Some("sdt" | "blockSdt")
+    ) && locked_against_deletion(map, txn)
+}
+
 /// Stamps retained content, removes owned insertions, and protects the final pilcrow.
 fn suggest_delete(
     txn: &mut TransactionMut<'_>,
@@ -382,6 +401,9 @@ fn suggest_delete(
             continue;
         }
         let overlap = overlap_end - overlap_start;
+        if undeletable_control(chunk, txn) {
+            continue;
+        }
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
                 if Some(chunk.start) == final_pilcrow
@@ -435,8 +457,52 @@ fn suggest_delete(
 
 /// Plain-mode delete with the R6 survival rule: when the range removes pilcrows, the surviving
 /// paragraph adopts the FIRST affected paragraph's pPr + paraId. The story's final pilcrow is
-/// never removed (Word keeps the last paragraph mark); content around it still is.
+/// never removed (Word keeps the last paragraph mark); content around it still is. A content
+/// control locked against deletion stays, as in Word; the spans around it go, the last first.
 pub(crate) fn plain_delete(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    start: u32,
+    end: u32,
+    chunks: &[Chunk],
+    replacement_has_content: bool,
+) -> DeleteOutcome {
+    let kept: Vec<u32> = chunks
+        .iter()
+        .filter(|chunk| chunk.start >= start && chunk.start < end)
+        .filter(|chunk| undeletable_control(chunk, &*txn))
+        .map(|chunk| chunk.start)
+        .collect();
+    if kept.is_empty() {
+        return plain_delete_span(txn, story, start, end, chunks, replacement_has_content);
+    }
+    let mut spans = Vec::new();
+    let mut from = start;
+    for at in kept {
+        if at > from {
+            spans.push((from, at));
+        }
+        from = at + 1;
+    }
+    if end > from {
+        spans.push((from, end));
+    }
+    let mut outcome = DeleteOutcome {
+        removed: 0,
+        changes: Vec::new(),
+    };
+    for (from, to) in spans.into_iter().rev() {
+        let chunks =
+            snapshot_range_through_embeds(story, txn, from.saturating_sub(1), to.saturating_add(1));
+        let replaced = replacement_has_content && from == start;
+        let span = plain_delete_span(txn, story, from, to, &chunks, replaced);
+        outcome.removed += span.removed;
+        outcome.changes.extend(span.changes);
+    }
+    outcome
+}
+
+fn plain_delete_span(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     start: u32,

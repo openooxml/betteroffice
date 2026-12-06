@@ -23,7 +23,7 @@ use crate::ops::content_control::{
     ControlFill, ParagraphFill, TextRefusal, fill_text, formatting, inline_content, property_patch,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
-use crate::ops::text::{OverlayRun, RichRun, validate_text};
+use crate::ops::text::{OverlayRun, RichRun, locked_against_deletion, validate_text};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
@@ -1929,7 +1929,7 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             ));
         }
         if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
-            if matches!(kind.as_str(), "break" | "image") {
+            if matches!(kind.as_str(), "break" | "image" | "sdt") {
                 return false;
             }
             let local_page_reference = kind == "field"
@@ -1950,6 +1950,18 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             return Err(unsupported(
                 format!("deleting the span would destroy a {kind:?} embed"),
                 &requested,
+            ));
+        }
+        if paragraph.embeds.iter().any(|(kind, map)| {
+            kind == "sdt"
+                && map
+                    .as_ref()
+                    .is_some_and(|map| locked_against_deletion(map, views.txn()))
+        }) {
+            return Err(failure(
+                EditFailureCode::LockedTarget,
+                "the span holds a content control locked against deletion".to_owned(),
+                Some(requested.clone()),
             ));
         }
         if paragraph.mark.section() {
