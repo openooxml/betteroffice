@@ -26,6 +26,9 @@ interface RemoteTask {
 
 const remoteFaces = new Map<string, RemoteTask>();
 let remoteFontSet: FontFaceSet | undefined;
+/** Last resort faces the editor registered, by weight and style: never a host's or the machine's own font. */
+const substituteFaces = new WeakMap<FontFace, string>();
+const substituteFamilies = new Set<string>();
 
 function installedLocally(family: string): boolean {
   let context: CanvasRenderingContext2D | null = null;
@@ -40,12 +43,19 @@ function installedLocally(family: string): boolean {
   });
 }
 
-function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
   const wanted = family.toLowerCase();
-  const registered = typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
+  return typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
     : [];
-  return registered.length > 0 ? registered.some((face) => !isRemote(face)) : installedLocally(family);
+}
+
+function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
+  const registered = facesOf(fontSet, family);
+  const own = registered.filter((face) => !substituteFaces.has(face));
+  if (own.length > 0) return own.some((face) => !isRemote(face));
+  // a family the editor substituted was not installed when it was substituted.
+  return registered.length === 0 && installedLocally(family);
 }
 
 function releaseRemote(key: string, task: RemoteTask, owner: symbol): void {
@@ -79,6 +89,10 @@ async function loadRemoteFace(
       await remote.loadRemoteFontFaces(fontFamily, fontFamily,
         { weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal' }, fontSet,
         { provider, signal: controller.signal, text });
+      const replaced = substituteKey(bold ? 700 : 400, italic ? 'italic' : 'normal');
+      for (const face of facesOf(fontSet, fontFamily.trim())) {
+        if (substituteFaces.get(face) === replaced) fontSet.delete(face);
+      }
       return { success: true, partial: false };
     })().catch((error: unknown) => ({
       success: false, partial: ((error as { faces?: unknown[] } | null)?.faces?.length ?? 0) > 0,
@@ -141,10 +155,15 @@ interface FrameFontRequests {
   faces: Map<string, FrameFontRequest>;
 }
 
+function substituteKey(weight: number | string, style: string): string {
+  return `${weight}/${style}`;
+}
+
 function adoptFontSet(fontSet: FontFaceSet): void {
   if (activeFontSet === fontSet) return;
   registeredFaces.clear();
   pendingFaces.clear();
+  substituteFamilies.clear();
   activeFontSet = fontSet;
 }
 
@@ -161,7 +180,7 @@ function shareRegistration(key: string, owners: Set<symbol>, registration: Promi
 
 function registerFace(
   family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
-  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number,
+  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute = false,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
@@ -173,6 +192,10 @@ function registerFace(
       const loaded = await new FontFace(family, bytes, descriptors).load();
       if (!current()) return false;
       fontSet.add(loaded);
+      if (substitute) {
+        substituteFaces.set(loaded, substituteKey(descriptors.weight ?? '400', descriptors.style ?? 'normal'));
+        substituteFamilies.add(family.trim().toLowerCase());
+      }
       return true;
     } catch (error) {
       if (isImplicitFontCdnError(error)) reportImplicitCdnFailure(error);
@@ -264,10 +287,13 @@ export function createDefaultFontPainter(
       }
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
-      const face = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
-        : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic)
-          ?? (options.remoteFonts === 'off' && !installedLocally(fontFamily.trim())
-            ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'powerpoint') : undefined);
+      adoptFontSet(document.fonts);
+      const bundled = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
+        : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
+      // the editor's own substitute makes a family measure as installed, so it does not count.
+      const substitute = !bundled && !script && options.remoteFonts === 'off'
+        && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocally(fontFamily.trim()));
+      const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'powerpoint') : undefined);
       if (!face) {
         const provider = options.remoteFonts ?? 'bunny';
         if (script || provider === 'off' || maxBytes !== Infinity) return false;
@@ -302,7 +328,7 @@ export function createDefaultFontPainter(
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
         registration = shareRegistration(key, owners, registerFace(family, loadBytes,
           { weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}) },
-          fontSet, owners, face.byteLength));
+          fontSet, owners, face.byteLength, substitute));
       }
       if (owners) {
         owners.add(owner);

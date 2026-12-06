@@ -969,17 +969,39 @@ test('remote fonts off, bundled faces and locally installed families never reach
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Tahoma' }));
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Calibri' }));
   expect(remoteImported).not.toHaveBeenCalled();
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
-    fonts: (globalThis.document as Document).fonts,
-    createElement: () => ({ getContext: () => {
-      let font = '';
-      return { set font(value: string) { font = value; }, get font() { return font; },
-        measureText: () => ({ width: font.includes('Tahoma') ? 2 : 1 }) };
-    } }),
-  } });
+  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Tahoma', 'Calibri']);
+  // a fresh font set: the last resort face above stands in for a Tahoma the machine lacked.
+  browser();
+  installLocally('Tahoma');
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', italic: true }));
   expect(remoteLoads).not.toHaveBeenCalled();
-  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Tahoma', 'Calibri']);
+});
+
+test('remote fonts off, a last resort face does not count as the family installed for its other styles', async () => {
+  const { added } = browser();
+  const { fonts } = (globalThis as unknown as { document: { fonts: FontFaceSet } }).document;
+  // a registered face makes its family measure as installed, as a canvas does.
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { fonts, createElement: () => ({ getContext: () => {
+    let font = '';
+    return { set font(value: string) { font = value; }, get font() { return font; },
+      measureText: () => ({ width: font.includes('"Verdana"') && added.some((face) => face.family === 'Verdana') ? 2 : 1 }) };
+  } }) } });
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family: 'Verdana' }));
+  await painter.load(display({ family: 'Verdana', bold: true }));
+  expect(lastResort).toHaveBeenCalledWith('Verdana', true, false, 'powerpoint');
+  expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
+});
+
+test('a remote provider replaces the last resort face registered while remote fonts were off', async () => {
+  const { added } = browser();
+  const { remoteLoads } = provider();
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma' }));
+  expect(added.map((face) => face.family)).toEqual(['Tahoma']);
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma' }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(added.map((face) => 'remote' in face)).toEqual([true]);
 });
 
 test('remote fonts off, a family with no bundled face draws in the last resort face unless the machine has it', async () => {
