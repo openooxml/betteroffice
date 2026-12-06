@@ -1800,6 +1800,42 @@ fn check_opaque_order<T: ReadTxn>(
     Ok(())
 }
 
+fn supported_control_content(content: Option<&Any>) -> bool {
+    let Some(Any::Array(items)) = content else {
+        return false;
+    };
+    items.iter().all(|item| {
+        let Any::Map(item) = item else {
+            return false;
+        };
+        let Some(Any::String(kind)) = item.get("kind") else {
+            return false;
+        };
+        if matches!(item.get("attrs"), Some(Any::Map(attrs)) if attrs.contains_key("hyperlink")) {
+            return false;
+        }
+        let payload = item.get("payload");
+        match kind.as_ref() {
+            "text" => payload.is_none() && matches!(item.get("text"), Some(Any::String(_))),
+            "tab" => payload.is_none(),
+            "break" => matches!(payload, Some(Any::Map(payload)) if payload.is_empty()),
+            "sdt" => {
+                let Some(Any::Map(payload)) = payload else {
+                    return false;
+                };
+                let lock = match payload.get("lock") {
+                    None | Some(Any::Null) => None,
+                    Some(Any::String(lock)) => Some(lock.as_ref()),
+                    _ => return false,
+                };
+                matches!(lock, None | Some("unlocked" | "sdtLocked" | "sdtContentLocked"))
+                    && supported_control_content(payload.get("content"))
+            }
+            _ => false,
+        }
+    })
+}
+
 fn bookmarks_balanced<'a>(
     paragraphs: impl Iterator<Item = &'a crate::target::ParagraphView>,
 ) -> bool {
@@ -1928,13 +1964,21 @@ fn plan_delete_paragraphs<T: ReadTxn>(
                 &requested,
             ));
         }
-        if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
-            if matches!(kind.as_str(), "break" | "image" | "sdt") {
+        if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, map)| {
+            if matches!(kind.as_str(), "break" | "image") {
                 return false;
+            }
+            if kind == "sdt" {
+                return !map.as_ref().is_some_and(|control| {
+                    matches!(
+                        control.get(views.txn(), "content"),
+                        Some(Out::Any(content)) if supported_control_content(Some(&content))
+                    )
+                });
             }
             let local_page_reference = kind == "field"
                 && paragraph.embeds.len() == 1
-                && field.as_ref().is_some_and(|field| {
+                && map.as_ref().is_some_and(|field| {
                     crate::map_string(field, views.txn(), "fieldType").as_deref() == Some("PAGEREF")
                         && toc_entries
                             .get_or_insert_with(|| {

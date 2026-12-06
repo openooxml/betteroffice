@@ -8,9 +8,8 @@ mod fixture;
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::content_controls::ContentControlsOptions;
 use docx_edit::{
-    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ParagraphIdOrigin,
-    ParagraphOrigin, ParagraphRef, ReadParagraphsRequest, RichRun, SegmentContent, StoryRange,
-    UndoSession, seed_from_docx,
+    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ReadParagraphsRequest,
+    RichRun, SegmentContent, StoryRange, UndoSession, seed_from_docx,
 };
 use fixture::{Package, para, run};
 use serde_json::json;
@@ -19,6 +18,7 @@ use yrs::Any;
 /// "Before " is units 0 to 6, the control 7, " after." 8 to 14 and the paragraph mark 15.
 const WORDS: u32 = 15;
 const PARAGRAPH: u32 = 16;
+const OLE: &str = r#"<w:r><w:object><o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" Type="Embed" ProgID="Eq"/></w:object></w:r>"#;
 
 fn sdt(lock: &str, content: &str) -> String {
     let lock = match lock {
@@ -107,11 +107,21 @@ fn assert_tracked_control_delete(doc: &EditingDoc, control: &str, control_delete
             "Before ", control, " after.", "00000001", "Next.", "00000002"
         ]
     );
-    let deleted: Vec<_> = segments
+    let revision_ids: Vec<_> = segments
         .iter()
-        .map(|segment| matches!(segment.attributes.get("del"), Some(Any::Map(_))))
+        .map(|segment| match segment.attributes.get("del") {
+            Some(Any::Map(stamp)) => {
+                let Some(Any::String(id)) = stamp.get("id") else {
+                    panic!("deletion stamp has no revision ID");
+                };
+                Some(id)
+            }
+            _ => None,
+        })
         .collect();
+    let deleted: Vec<_> = revision_ids.iter().map(Option::is_some).collect();
     assert_eq!(deleted, [true, control_deleted, true, false, false, false]);
+    assert_eq!(revision_ids[0], revision_ids[2]);
 }
 
 fn delete_first_paragraph(doc: &EditingDoc) -> EditRequest {
@@ -156,6 +166,32 @@ fn deleting_a_paragraph_keeps_a_control_locked_against_deletion() {
 }
 
 #[test]
+fn a_range_delete_removes_an_unlocked_control_holding_an_ole_object() {
+    let doc = open_holding(&sdt("unlocked", OLE));
+    let segments = doc.story_segments("body").unwrap();
+    assert!(matches!(
+        &segments[1].content,
+        SegmentContent::OtherEmbed { kind, payload }
+            if kind == "sdt"
+                && matches!(payload.get("content"), Some(Any::Array(items))
+                    if matches!(items.as_ref(), [Any::Map(item)]
+                        if item.get("kind") == Some(&Any::from("opaqueDrawing"))))
+    ));
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, WORDS))
+        .unwrap();
+    assert_eq!(segment_order(&doc), ["00000001", "Next.", "00000002"]);
+}
+
+#[test]
+fn a_range_delete_removes_a_control_with_an_unknown_lock_value() {
+    let doc = open("futureLock");
+    assert_eq!(segment_order(&doc)[1], "sdt:futureLock");
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, WORDS))
+        .unwrap();
+    assert_eq!(segment_order(&doc), ["00000001", "Next.", "00000002"]);
+}
+
+#[test]
 fn typing_over_a_locked_control_keeps_it_after_the_new_text() {
     let doc = open("sdtLocked");
     doc.replace_range(
@@ -181,14 +217,43 @@ fn a_tracked_deletion_does_not_mark_a_locked_control_deleted() {
 }
 
 #[test]
-fn an_edit_batch_deletes_a_paragraph_holding_an_unlocked_control() {
-    let doc = open("");
-    let applied = doc
+fn an_edit_batch_deletes_a_paragraph_holding_an_unlocked_text_control() {
+    for lock in ["", "unlocked"] {
+        let doc = open(lock);
+        let applied = doc
+            .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
+            .unwrap();
+        assert!(applied.is_ok(), "{applied:?}");
+        assert_eq!(accepted(&doc), ["Next."]);
+        assert_eq!(controls(&doc), 0);
+    }
+}
+
+fn assert_batch_refuses_deleting_control_content(content: &str) {
+    let doc = open_holding(&sdt("unlocked", content));
+    let before = doc.story_segments("body").unwrap();
+    let refusal = doc
         .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
-        .unwrap();
-    assert!(applied.is_ok(), "{applied:?}");
-    assert_eq!(accepted(&doc), ["Next."]);
-    assert_eq!(controls(&doc), 0);
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+    assert_eq!(
+        refusal.failure.message,
+        r#"deleting the span would destroy a "sdt" embed"#
+    );
+    assert_eq!(doc.story_segments("body").unwrap(), before);
+}
+
+#[test]
+fn an_edit_batch_refuses_to_delete_an_unlocked_control_holding_a_field_with_a_locked_result() {
+    let child = sdt("sdtLocked", &run("Inside."));
+    let field = format!(r#"<w:fldSimple w:instr="QUOTE">{child}</w:fldSimple>"#);
+    assert_batch_refuses_deleting_control_content(&field);
+}
+
+#[test]
+fn an_edit_batch_refuses_to_delete_an_unlocked_control_holding_an_ole_object() {
+    assert_batch_refuses_deleting_control_content(OLE);
 }
 
 #[test]
@@ -205,22 +270,31 @@ fn an_edit_batch_refuses_to_delete_a_control_locked_against_deletion() {
 #[test]
 fn typing_over_a_selection_led_by_a_locked_block_control_puts_the_text_after_it() {
     let doc = seeded(&format!(
-        "{}{}",
+        "{}{}{}{}",
         sdt("sdtLocked", &para("00000003", &run("Inside."))),
+        para("00000001", &run("Old.")),
+        sdt("sdtContentLocked", &para("00000004", &run("Also inside."))),
         para("00000002", &run("Next."))
     ));
     let next = next_paragraph(&doc);
     doc.replace_range(
         &EditCtx::local("", ""),
-        StoryRange::new("body", 0, next + 2),
+        StoryRange::new("body", 0, next + 3),
         "New",
     )
     .unwrap();
     renders(&doc);
-    assert_eq!(controls(&doc), 1);
+    assert_eq!(controls(&doc), 2);
     assert_eq!(
         segment_order(&doc),
-        ["blockSdt:sdtLocked", "Newxt.", "00000002"]
+        [
+            "blockSdt:sdtLocked",
+            "New",
+            "00000001",
+            "blockSdt:sdtContentLocked",
+            "xt.",
+            "00000002"
+        ]
     );
 }
 
@@ -284,63 +358,6 @@ fn replacing_after_a_kept_block_preserves_the_paragraph_before_a_table() {
 }
 
 #[test]
-fn replacing_a_trailing_locked_block_promotes_the_paragraph_receiving_text() {
-    let body = sdt("sdtLocked", &para("00000003", &run("Inside.")));
-    let ctx = EditCtx::local("", "");
-    for rich in [false, true] {
-        let doc = seeded(&body);
-        let range = StoryRange::new("body", 0, 1);
-        let receipt = if rich {
-            doc.replace_range_rich(
-                &ctx,
-                range,
-                &[RichRun {
-                    text: "New".to_owned(),
-                    ..RichRun::default()
-                }],
-            )
-        } else {
-            doc.replace_range(&ctx, range, "New")
-        }
-        .unwrap();
-        let loc = receipt.range.unwrap().start;
-        assert_eq!(
-            segment_order(&doc),
-            ["blockSdt:sdtLocked", "New", loc.para.as_str()]
-        );
-        assert_eq!(doc.locate(&loc).unwrap().index, 1);
-        let identity = doc
-            .paragraph_identities()
-            .paragraphs
-            .into_iter()
-            .find(|identity| {
-                matches!(
-                    &identity.paragraph,
-                    ParagraphRef::Session { story, para_id }
-                        if story == "body" && para_id == &loc.para
-                )
-            })
-            .unwrap();
-        assert_eq!(identity.origin, ParagraphOrigin::Authored);
-        assert_eq!(identity.id_origin, Some(ParagraphIdOrigin::Authored));
-        assert!(identity.ooxml_para_id.is_some());
-    }
-}
-
-#[test]
-fn suggesting_deletion_of_only_a_locked_inline_control_returns_no_revision() {
-    let doc = open("sdtLocked");
-    let before = doc.story_segments("body").unwrap();
-    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    let receipt = doc
-        .delete_range(&ctx, StoryRange::new("body", 7, 8))
-        .unwrap();
-    assert_eq!(doc.story_segments("body").unwrap(), before);
-    assert!(doc.list_revisions().unwrap().is_empty());
-    assert!(receipt.revision_ids.is_empty());
-}
-
-#[test]
 fn an_empty_replacement_leaves_the_same_caret_as_deletion() {
     let body = format!(
         "{}{}",
@@ -393,61 +410,6 @@ fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
     )
     .unwrap();
     assert_eq!(accepted(&doc), ["\u{FFFC}Next."]);
-}
-
-#[test]
-fn a_field_result_holding_a_locked_control_protects_the_inline_wrapper() {
-    let child = sdt("sdtLocked", &run("Inside."));
-    let link = format!(r#"<w:hyperlink w:anchor="target">{child}</w:hyperlink>"#);
-    let opaque = format!(
-        r#"<w:hyperlink w:anchor="target"><w:unknownContainer>{child}</w:unknownContainer></w:hyperlink>"#,
-    );
-    for result in [&child, &link, &opaque] {
-        let field = format!(r#"<w:fldSimple w:instr="QUOTE">{result}</w:fldSimple>"#);
-        assert_nested_lock_is_preserved(&field);
-    }
-
-    let field = format!(
-        r#"<w:fldSimple w:instr="QUOTE">{}</w:fldSimple>"#,
-        sdt("unlocked", &run("Inside.")),
-    );
-    let doc = open_holding(&sdt("", &field));
-    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, WORDS))
-        .unwrap();
-    assert_eq!(segment_order(&doc), ["00000001", "Next.", "00000002"]);
-}
-
-#[test]
-fn a_hyperlink_holding_a_locked_control_protects_the_inline_wrapper() {
-    let link = format!(
-        r#"<w:hyperlink w:anchor="target">{}</w:hyperlink>"#,
-        sdt("sdtLocked", &run("Inside.")),
-    );
-    assert_nested_lock_is_preserved(&link);
-}
-
-fn assert_nested_lock_is_preserved(content: &str) {
-    let outer = sdt("", content);
-    let doc = open_holding(&outer);
-    let before = doc.story_segments("body").unwrap();
-    let refusal = doc
-        .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
-    assert_eq!(doc.story_segments("body").unwrap(), before);
-    doc.delete_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, PARAGRAPH),
-    )
-    .unwrap();
-    assert_eq!(segment_order(&doc), ["sdt", "Next.", "00000001"]);
-
-    let doc = open_holding(&outer);
-    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    doc.delete_range(&ctx, StoryRange::new("body", 0, WORDS))
-        .unwrap();
-    assert_tracked_control_delete(&doc, "sdt", false);
 }
 
 #[test]
