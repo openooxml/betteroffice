@@ -109,6 +109,7 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
             stroke: ShapeStroke {
                 color: Some("#2255AA".into()),
                 width_pt: Some(2.0),
+                ..ShapeStroke::default()
             },
         },
         ProposalEdit::SetShapeAdjust {
@@ -1146,6 +1147,7 @@ fn created_shape_refs_support_geometry_stroke_adjustment_and_removal() {
                 stroke: pptx_edit::ShapeStroke {
                     color: Some("#123456".into()),
                     width_pt: Some(2.0),
+                    ..pptx_edit::ShapeStroke::default()
                 },
             },
             ProposalEdit::SetShapeAdjust {

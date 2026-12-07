@@ -20,6 +20,10 @@ on:
         description: Build and validate the packages without uploading.
         type: boolean
         default: true
+      canary_version:
+        description: Exact native canary version to publish.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,6 +50,7 @@ jobs:
     environment: npm-${{ inputs.binding }}
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@v7.0.1
@@ -114,20 +119,41 @@ jobs:
         run: node scripts/check-packed-license.mjs bindings/${{ inputs.binding }}-native
 
       - name: Validate packages
-        if: inputs.dry_run
+        if: inputs.canary_version == '' && inputs.dry_run
         run: bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release
 
       - name: Note the npm fallback token
-        if: ${{ !inputs.dry_run }}
+        if: ${{ inputs.canary_version == '' && !inputs.dry_run }}
         env:
           FALLBACK: ${{ secrets.NPM_FALLBACK_TOKEN != '' }}
         run: |
           if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi
 
       - name: Publish packages
-        if: ${{ !inputs.dry_run }}
+        if: ${{ inputs.canary_version == '' && !inputs.dry_run }}
         working-directory: bindings/${{ inputs.binding }}-native
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_FALLBACK_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: npm publish --access public
+
+      - name: Pack and install-check the native canary
+        if: inputs.canary_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
+          SHA: ${{ inputs.sha }}
+          BINDING: ${{ inputs.binding }}
+          CANARY_VERSION: ${{ inputs.canary_version }}
+        run: node scripts/canary-release.mjs pack-native "$RUNNER_TEMP/native-canary" "$SHA" "$BINDING" "$CANARY_VERSION"
+
+      - name: Publish the native canary
+        if: inputs.canary_version != '' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
+          NPM_CONFIG_PROVENANCE: "true"
+          SHA: ${{ inputs.sha }}
+          BINDING: ${{ inputs.binding }}
+          CANARY_VERSION: ${{ inputs.canary_version }}
+        run: node scripts/canary-release.mjs publish-native "$RUNNER_TEMP/native-canary" "$SHA" "$BINDING" "$CANARY_VERSION"

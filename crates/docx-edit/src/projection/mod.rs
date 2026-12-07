@@ -9,8 +9,8 @@ use serde_json::Value;
 use yrs::{Any, ReadTxn, Transact, Transaction};
 
 use crate::identity::{SourceIndex, SourcePackage};
-use crate::seed::RunInheritance;
-use crate::structured::source::Provenance;
+use crate::save::revision_ids::SaveRevisionIds;
+use crate::seed::{RunInheritance, SourceMetadata};
 use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
 mod fields_dispatch;
@@ -150,6 +150,9 @@ pub struct ProjectionDeferral {
     pub kind: String,
     pub story_id: String,
     pub paragraph: Option<usize>,
+    /// Set for a source block kept verbatim before `paragraph`, not content inside it.
+    #[serde(skip)]
+    pub block: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -186,7 +189,21 @@ impl StoryProjection {
             kind: kind.to_owned(),
             story_id: story_id.to_owned(),
             paragraph,
+            block: false,
         });
+    }
+
+    fn defer_block(
+        &mut self,
+        family: ProjectionFamily,
+        kind: &str,
+        story_id: &str,
+        paragraph: Option<usize>,
+    ) {
+        self.defer(family, kind, story_id, paragraph);
+        if let Some(deferral) = self.deferred.last_mut() {
+            deferral.block = true;
+        }
     }
 
     fn append(&mut self, mut child: Self) {
@@ -429,8 +446,16 @@ pub(crate) struct ProjectionCache {
 struct CachedStory {
     revision: u64,
     markers_revision: u64,
+    native_save: bool,
     projection: StoryProjection,
+    save_revision_ids: Option<Arc<SaveRevisionIds>>,
 }
+
+type PackageProjection = (
+    ProjectionOutput,
+    Arc<S9WireEnvelope>,
+    Option<Arc<SaveRevisionIds>>,
+);
 
 impl ProjectionCache {
     fn resolve_source(
@@ -441,7 +466,7 @@ impl ProjectionCache {
                 let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
                     index.bytes(),
                     index.package_digest().to_owned(),
-                    &docx_parse::ParseLimits::default(),
+                    &index.parse_limits,
                 )
                 .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))
@@ -516,11 +541,13 @@ struct ProjectionContext<'a, 'doc> {
     doc: &'a EditingDoc,
     txn: &'a Transaction<'doc>,
     input: &'a ProjectionInput,
+    save_revision_ids: Option<&'a mut SaveRevisionIds>,
     source: &'a SourceStory,
     package_body_has_sections: bool,
     markers: &'a MarkerIndex,
     source_index: Option<&'a SourceIndex>,
-    source_provenance: Option<&'a Provenance>,
+    source_metadata: Option<&'a SourceMetadata>,
+    native_save: bool,
     inheritance: &'a mut RunInheritance,
     theme: &'a docx_parse::theme::Theme,
     visiting: BTreeSet<String>,
@@ -542,11 +569,13 @@ impl ProjectionContext<'_, '_> {
             doc: self.doc,
             txn: self.txn,
             input: self.input,
+            save_revision_ids: self.save_revision_ids.as_deref_mut(),
             source: source.as_deref().unwrap_or(&empty),
             package_body_has_sections: false,
             markers: self.markers,
             source_index: self.source_index,
-            source_provenance: self.source_provenance,
+            source_metadata: self.source_metadata,
+            native_save: self.native_save,
             inheritance: self.inheritance,
             theme: self.theme,
             visiting: std::mem::take(&mut self.visiting),
@@ -863,13 +892,24 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
     ) -> Result<ProjectionOutput, ProjectionError> {
-        self.project_package(input).map(|(output, _)| output)
+        self.project_package(input, false)
+            .map(|(output, _, _)| output)
+    }
+
+    pub(crate) fn project_document_for_native_save(
+        &self,
+        input: &ProjectionInput,
+    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError>
+    {
+        let (output, source, ids) = self.project_package(input, true)?;
+        Ok((output, source, ids.unwrap_or_default()))
     }
 
     fn project_package(
         &self,
         input: &ProjectionInput,
-    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
+        native_save: bool,
+    ) -> Result<PackageProjection, ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
             validate_root(id)?;
@@ -885,6 +925,7 @@ impl EditingDoc {
         };
         apply_host_metadata(&mut document, &input.host);
         let mut projections = BTreeMap::new();
+        let mut save_revision_ids = None;
         {
             let mut roots = BTreeMap::new();
             for (id, kind, blocks) in auxiliary_roots(&document.package) {
@@ -915,7 +956,11 @@ impl EditingDoc {
                 cache.stories.remove(aliases.get(id).unwrap_or(id));
             }
             for (id, (_, blocks)) in roots {
-                let projection = self.project_root(&mut cache, &txn, &id, input, blocks)?;
+                let (projection, ids) =
+                    self.project_root(&mut cache, &txn, &id, input, blocks, native_save)?;
+                if id == "body" {
+                    save_revision_ids = ids;
+                }
                 projections.insert(id, projection);
             }
         }
@@ -938,6 +983,7 @@ impl EditingDoc {
                 deferred: side_tables.deferred,
             },
             envelope,
+            save_revision_ids,
         ))
     }
 
@@ -992,7 +1038,8 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection = self.project_root(&mut cache, &txn, id, input, override_blocks)?;
+        let (mut projection, _) =
+            self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }
@@ -1004,10 +1051,12 @@ impl EditingDoc {
         id: &str,
         input: &ProjectionInput,
         override_blocks: Option<&[BlockContent]>,
-    ) -> Result<StoryProjection, ProjectionError> {
+        native_save: bool,
+    ) -> Result<(StoryProjection, Option<Arc<SaveRevisionIds>>), ProjectionError> {
         if let Some(blocks) = override_blocks {
-            return Ok(stories_aux_dispatch::project_root(id, blocks));
+            return Ok((stories_aux_dispatch::project_root(id, blocks), None));
         }
+        let body = id == "body";
         let envelope = Arc::clone(&cache.source()?.envelope);
         let package = &envelope.document.package;
         let has_sections = input
@@ -1019,7 +1068,7 @@ impl EditingDoc {
                 package.document.final_section_properties.is_some(),
                 Option::is_some,
             );
-        if id == "body" {
+        if body {
             let source = self.source.lock().unwrap();
             let source_index = match source.as_ref() {
                 Some(SourcePackage::Ready(index)) => Some(index),
@@ -1045,22 +1094,26 @@ impl EditingDoc {
             .unwrap_or_default();
         let markers = self.projection_markers.lock().unwrap();
         let markers_revision = markers.revision(id);
-        let same_styles = id == "body"
+        let cacheable = input.root_stories.is_none() && (!body || input.revision_ids.is_empty());
+        let same_styles = body
             && cache
                 .styles
                 .as_ref()
                 .is_some_and(|(styles, _)| *styles == input.host.styles);
-        let same_theme = id == "body" && cache.theme.as_ref() == Some(&input.host.theme);
-        if (id != "body" || (same_styles && same_theme && cache.sections == Some(has_sections)))
+        let same_theme = body && cache.theme.as_ref() == Some(&input.host.theme);
+        if cacheable
+            && (!body || (same_styles && same_theme && cache.sections == Some(has_sections)))
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
+            && (!body || cached.native_save == native_save)
         {
-            return Ok(cached.projection.clone());
+            return Ok((cached.projection.clone(), cached.save_revision_ids.clone()));
         }
 
         let source = cache.source()?.story(self, id)?;
-        let projection = if id == "body" {
+        let mut save_revision_ids = (body && native_save).then(SaveRevisionIds::default);
+        let projection = if body {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
             if !same_styles {
@@ -1094,12 +1147,12 @@ impl EditingDoc {
                 doc: self,
                 txn,
                 input,
+                save_revision_ids: save_revision_ids.as_mut(),
                 source: &source,
                 package_body_has_sections: has_sections,
                 source_index: cache.body_source_index.as_deref(),
-                source_provenance: source_metadata
-                    .as_ref()
-                    .map(|metadata| &metadata.read().provenance),
+                source_metadata: source_metadata.as_deref(),
+                native_save,
                 inheritance: &mut cache.styles.as_mut().expect("style resolver initialized").1,
                 theme,
                 markers: &markers,
@@ -1109,15 +1162,20 @@ impl EditingDoc {
         } else {
             stories_aux_dispatch::project_root(id, &source.blocks)
         };
-        cache.stories.insert(
-            id.to_owned(),
-            CachedStory {
-                revision,
-                markers_revision,
-                projection: projection.clone(),
-            },
-        );
-        Ok(projection)
+        let save_revision_ids = save_revision_ids.map(Arc::new);
+        if cacheable {
+            cache.stories.insert(
+                id.to_owned(),
+                CachedStory {
+                    revision,
+                    markers_revision,
+                    native_save,
+                    projection: projection.clone(),
+                    save_revision_ids: save_revision_ids.clone(),
+                },
+            );
+        }
+        Ok((projection, save_revision_ids))
     }
 
     #[cfg(debug_assertions)]
@@ -1149,7 +1207,7 @@ impl EditingDoc {
         }
 
         let input = projection_input_json(input_json)?;
-        let (output, source) = self.project_package(&input)?;
+        let (output, source, _) = self.project_package(&input, false)?;
         Ok(serde_json::to_string(&WireOutput {
             envelope: S9WireEnvelope {
                 wire_version: source.wire_version,
@@ -1632,6 +1690,7 @@ mod tests {
                 kind: kind.to_owned(),
                 story_id: "body".to_owned(),
                 paragraph: Some(0),
+                block: kind == "rawBlock",
             }));
         }
     }
@@ -1677,6 +1736,7 @@ mod tests {
                 kind: kind.to_owned(),
                 story_id: "body".to_owned(),
                 paragraph: Some(0),
+                block: false,
             }));
         }
     }

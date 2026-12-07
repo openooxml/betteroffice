@@ -439,6 +439,7 @@ globalThis.fetch = async (url) => {
     const steps = python.jobs.python.steps.map((step: any) => step.run ?? '').join('\n');
     expect(steps).toContain('scripts/python-bindings.mjs --paths');
     expect(steps).not.toContain('--publish');
+    expect(python.jobs.python['timeout-minutes']).toBe(45);
   });
 
   test('CI builds the bindings without LTO, and the release wheels with it are installed and tested', () => {

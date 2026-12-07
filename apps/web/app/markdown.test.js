@@ -110,20 +110,29 @@ describe("homepage markdown benchmarks", () => {
   });
 
   test("lists each card's quality rows, then its time rows, before the full table", () => {
+    let hasTime = false;
     for (const f of formats) {
       const lines = card(f).split("\n");
       const at = (chart) => lines.findIndex((line) => line.startsWith(`- **${chart.label}**, ${chart.hint} (`));
       const drawn = fidelityCharts(f);
       const quality = drawn.filter((chart) => chart.group === "quality").map(at);
       const time = drawn.filter((chart) => chart.group === "time").map(at);
-      expect(time.length).toBeGreaterThan(0);
+      const lastQuality = Math.max(0, ...quality);
+      const results = lines.indexOf("All results:");
       expect([...quality, ...time].every((index) => index > 0)).toBe(true);
-      expect(Math.min(...time)).toBeGreaterThan(Math.max(...quality) + 1);
-      expect(Math.max(...time)).toBeLessThan(lines.indexOf("All results:"));
+      expect(lastQuality).toBeLessThan(results);
+      if (time.length > 0) {
+        hasTime = true;
+        expect(Math.min(...time)).toBeGreaterThan(lastQuality + 1);
+        expect(Math.max(...time)).toBeLessThan(results);
+      } else {
+        expect(lines.slice(lastQuality + 1, results)).toEqual([""]);
+      }
       for (const chart of drawn) {
         expect(lines[at(chart)]).toEndWith(`: BetterOffice ${chart.bars[0].text}, LibreOffice ${chart.bars[1].text}`);
       }
     }
+    expect(hasTime).toBe(true);
   });
 
   test("names the measured builds and links the per-document results", () => {

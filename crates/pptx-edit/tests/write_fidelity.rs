@@ -736,6 +736,128 @@ fn splitting_a_joined_paragraph_keeps_current_properties() {
 }
 
 #[test]
+fn splitting_a_paragraph_keeps_its_properties_on_both_halves() {
+    let original = concat!(
+        r#"<a:p><a:pPr algn="ctr" lvl="1" marL="1234"><a:spcBef><a:spcPts val="1200"/></a:spcBef>"#,
+        r#"<a:buChar char="*"/></a:pPr><a:r><a:t>First</a:t></a:r></a:p>"#,
+    );
+    // In the middle, at the end as Enter at a bullet's end does, and at the
+    // end again, splitting the leading half of an earlier split.
+    for (splits, text) in [
+        (&[2][..], "Fi\nrst"),
+        (&[5], "First\n"),
+        (&[5, 5], "First\n\n"),
+    ] {
+        let at = splits[0];
+        let mut source = fixture_parts(256);
+        let slide = source
+            .iter_mut()
+            .find(|(path, _)| path == "ppt/slides/slide2.xml")
+            .unwrap();
+        slide.1 = slide
+            .1
+            .replace("<a:p><a:r><a:t>Second</a:t></a:r></a:p>", original);
+        let deck = DeckSession::open(&zip(source), 22).unwrap();
+        let story = replacement_story(&deck);
+        let before = story.paragraphs[0].clone();
+        assert_eq!(before.level, 1);
+
+        for &at in splits {
+            deck.insert_paragraph_break(&context(), &story.id, at)
+                .unwrap();
+        }
+
+        let split = replacement_story(&deck);
+        assert_eq!(split.plain_text(), text);
+        for paragraph in &split.paragraphs {
+            assert_eq!(paragraph.alignment, before.alignment, "split at {at}");
+            assert_eq!(paragraph.level, before.level, "split at {at}");
+            assert_eq!(paragraph.bullet_json, before.bullet_json, "split at {at}");
+        }
+        let saved = deck.save().unwrap();
+        let xml = part_text(&parts(&saved), "ppt/slides/slide2.xml");
+        let halves = splits.len() + 1;
+        assert_eq!(xml.matches(r#"marL="1234""#).count(), halves, "{xml}");
+        assert_eq!(
+            xml.matches(r#"<a:spcPts val="1200"/>"#).count(),
+            halves,
+            "{xml}"
+        );
+        let reopened = DeckSession::open(&saved, 23).unwrap();
+        for paragraph in &replacement_story(&reopened).paragraphs {
+            assert_eq!(paragraph.level, before.level, "reopened, split at {at}");
+        }
+    }
+}
+
+#[test]
+fn text_typed_into_the_new_half_of_a_split_takes_no_run_properties_from_the_old_text() {
+    let original = concat!(
+        r#"<a:p><a:pPr lvl="1" marL="1234"/>"#,
+        r#"<a:r><a:rPr lang="fr-FR"/><a:t>Ancien</a:t></a:r></a:p>"#,
+    );
+    let mut source = fixture_parts(256);
+    let slide = source
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide2.xml")
+        .unwrap();
+    slide.1 = slide
+        .1
+        .replace("<a:p><a:r><a:t>Second</a:t></a:r></a:p>", original);
+    let deck = DeckSession::open(&zip(source), 24).unwrap();
+    let story = replacement_story(&deck);
+
+    deck.insert_paragraph_break(&context(), &story.id, 0)
+        .unwrap();
+    deck.insert_text(&context(), &story.id, 0, "New", &TextStyle::default())
+        .unwrap();
+
+    let xml = part_text(&parts(&deck.save().unwrap()), "ppt/slides/slide2.xml");
+    // Both halves keep the paragraph's properties; only the old run has its language.
+    assert_eq!(xml.matches(r#"marL="1234""#).count(), 2, "{xml}");
+    assert_eq!(xml.matches(r#"lang="fr-FR""#).count(), 1, "{xml}");
+}
+
+#[test]
+fn splitting_a_text_box_on_a_duplicated_source_slide_succeeds() {
+    let deck = open();
+    let slide_id = deck.snapshot().unwrap().slides[1].id.clone();
+    let ctx = context();
+    deck.add_text_box(
+        &ctx,
+        &slide_id,
+        &ShapeDraft {
+            name: "Added note".into(),
+            rect: ShapeRect {
+                x: 100_000,
+                y: 200_000,
+                width: 3_000_000,
+                height: 500_000,
+            },
+            text: "Note".into(),
+            style: TextStyle::default(),
+            autofit: None,
+            text_insets: None,
+        },
+    )
+    .unwrap();
+    let copy = deck.duplicate_slide(&ctx, &slide_id, 2).unwrap();
+    let snapshot = deck.snapshot().unwrap();
+    let slide = &snapshot.slides[2];
+    assert_eq!(slide.id, copy.slide_id);
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Added note")
+        .unwrap();
+    let story = &shape.text_stories[0];
+
+    deck.insert_paragraph_break(&ctx, &story.id, 2).unwrap();
+
+    assert_eq!(deck.story(&story.id).unwrap().plain_text(), "No\nte");
+}
+
+#[test]
 fn duplicating_a_joined_story_keeps_its_paragraph_properties_and_sources() {
     let deck = DeckSession::open(&replacement_source(&["First", "Second"]), 18).unwrap();
     let story = replacement_story(&deck);

@@ -108,6 +108,22 @@ the repository secret `NPM_FALLBACK_TOKEN`. The npm publish steps of
 tries OIDC first and uses the token only where the exchange fails. Delete the
 secret after the release and add the missing Trusted Publishers.
 
+## Canary releases
+
+Once a day `release.yml` publishes all npm packages under the `canary` dist-tag.
+Versions look like `0.7.0-canary.20261127031700`. The native platform packages
+publish before their roots, and all three roots publish before agents. A run
+builds the current main commit only after its CI passes, publishes nothing when
+that commit already has a canary or no changeset is pending, and never moves
+`latest`.
+
+- Install: `npm install @betteroffice/docx@canary`.
+- Trigger: run **Release** on main with `canary` checked. With `dry_run` (on by
+  default), the workflow packages the canary for validation and dispatches the
+  native workflows for their packed install checks.
+- Turn on or off: the schedule runs only while the repository variable
+  `CANARY_RELEASE` is `true`.
+
 ## Native packages
 
 `@betteroffice/{docx,pptx,xlsx}-native` are three roots with eight platform packages

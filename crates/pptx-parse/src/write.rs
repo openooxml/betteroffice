@@ -185,6 +185,7 @@ pub struct ShapeAdd {
     pub name: String,
     pub geometry: String,
     pub text_box: bool,
+    pub connector: bool,
     pub x: i64,
     pub y: i64,
     pub width: i64,
@@ -2303,6 +2304,72 @@ const FILL_ELEMENTS: [&str; 6] = [
     "grpFill",
 ];
 const POST_FILL_ELEMENTS: [&str; 6] = ["ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
+const PRESET_PATTERN_VALUES: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
+
+fn valid_pattern_color(color: &ColorValue) -> bool {
+    if let Some(rgb) = &color.rgb {
+        return rgb.len() == 6 && rgb.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    color.theme_color.as_deref().is_some_and(|slot| {
+        let scheme = ooxml_drawingml::ThemeColorScheme::default();
+        scheme.get(slot).is_some() || matches!(slot, "bg1" | "bg2" | "tx1" | "tx2")
+    })
+}
 
 fn set_fill(
     properties: &mut XmlElement,
@@ -2341,6 +2408,28 @@ fn fill_element(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<XmlElement, PptxError> {
+    if let Some(pattern) = &fill.pattern {
+        if !PRESET_PATTERN_VALUES.contains(&pattern.preset.as_str()) {
+            return Err(write_error(
+                part,
+                format!("unsupported pattern preset {:?}", pattern.preset),
+            ));
+        }
+        if !valid_pattern_color(&pattern.fg) || !valid_pattern_color(&pattern.bg) {
+            return Err(write_error(
+                part,
+                "pattern fill requires RGB or theme colors",
+            ));
+        }
+        let fg = color_element(&pattern.fg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a foreground color"))?;
+        let bg = color_element(&pattern.bg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a background color"))?;
+        return Ok(XmlElement::new(prefixes.drawing("pattFill"))
+            .with_attribute("prst", pattern.preset.clone())
+            .with_child(XmlElement::new(prefixes.drawing("fgClr")).with_child(fg))
+            .with_child(XmlElement::new(prefixes.drawing("bgClr")).with_child(bg)));
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(XmlElement::new(prefixes.drawing("noFill"))),
         "solid" => {
@@ -2642,6 +2731,22 @@ pub fn text_paragraph_xml(
         .flat_map(|body| body.children_named("p"))
         .map(|paragraph| String::from_utf8(serialize_xml_fragment(paragraph)).unwrap())
         .collect())
+}
+
+/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
+/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
+/// properties (language, links) from text it never held.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
+    paragraph.children.retain(
+        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
+    );
+    Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
 }
 
 fn table_cell_mut(element: &mut XmlElement, row: usize, cell: usize) -> Option<&mut XmlElement> {
@@ -4025,6 +4130,69 @@ fn shape_add_transform(add: &ShapeAdd, prefixes: &Prefixes) -> XmlElement {
     transform
 }
 
+/// `p:spPr` of a new connector, which never inherits a placeholder's geometry.
+fn connector_properties_element(
+    add: &ShapeAdd,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
+    for (name, value) in &add.adjust_values {
+        adjust_list = adjust_list.with_child(
+            XmlElement::new(prefixes.drawing("gd"))
+                .with_attribute("name", name.clone())
+                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
+        );
+    }
+    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
+        .with_attribute("prst", add.geometry.clone())
+        .with_child(adjust_list);
+    let mut properties = XmlElement::new(prefixes.presentation("spPr"))
+        .with_child(shape_add_transform(add, prefixes))
+        .with_child(geometry);
+    if let Some(fill) = &add.fill {
+        properties = properties.with_child(fill_element(fill, prefixes, part)?);
+    }
+    if let Some(outline) = &add.outline {
+        properties = properties.with_child(outline_element(outline, prefixes));
+    }
+    Ok(properties)
+}
+
+fn connector_shape_element(
+    add: &ShapeAdd,
+    next_shape_id: &mut Option<u32>,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    if matches!(add.geometry.as_str(), "custom" | "group") {
+        return Err(write_error(
+            part,
+            format!(
+                "unsupported geometry {:?} for a new connector",
+                add.geometry
+            ),
+        ));
+    }
+    if add.paragraphs.is_some() {
+        return Err(write_error(part, "connectors cannot carry a text body"));
+    }
+    let shape_id = alloc_shape_id(next_shape_id, part)?;
+    let non_visual = XmlElement::new(prefixes.presentation("nvCxnSpPr"))
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvPr"))
+                .with_attribute("id", shape_id.to_string())
+                .with_attribute("name", add.name.clone()),
+        )
+        .with_child(XmlElement::new(prefixes.presentation("cNvCxnSpPr")))
+        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
+    let properties = connector_properties_element(add, prefixes, part)?;
+    Ok(XmlElement::new(prefixes.presentation("cxnSp"))
+        .with_child(non_visual)
+        .with_child(properties))
+}
+
+/// A new shape, connector, or picture that also needs a media part and relationship.
 fn add_shape_element(
     add: &ShapeAdd,
     next_shape_id: &mut Option<u32>,
@@ -4037,6 +4205,7 @@ fn add_shape_element(
         Some(picture) => {
             picture_shape_element(add, picture, next_shape_id, prefixes, part, sink, budget)
         }
+        None if add.connector => connector_shape_element(add, next_shape_id, prefixes, part),
         None => shape_element(add, next_shape_id, prefixes, part),
     }
 }
@@ -4323,6 +4492,7 @@ mod tests {
             name: "Labelled ellipse".to_owned(),
             geometry: "ellipse".to_owned(),
             text_box: false,
+            connector: false,
             x: 0,
             y: 0,
             width: 1_000_000,
@@ -5370,6 +5540,96 @@ mod tests {
         assert!(
             matches!(error, crate::PptxError::Write { ref message, .. } if message.contains("preset geometry")),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn connector_shape_element_writes_cxn_sp_flips_dash_and_line_ends() {
+        let prefixes = Prefixes {
+            presentation: "p".to_owned(),
+            drawing: "a".to_owned(),
+            relationship: "r".to_owned(),
+        };
+        let add = ShapeAdd {
+            name: "Flow Arrow".to_owned(),
+            geometry: "line".to_owned(),
+            text_box: false,
+            connector: true,
+            x: 100_000,
+            y: 200_000,
+            width: 500_000,
+            height: 300_000,
+            rotation_deg: 0.0,
+            flip_h: true,
+            flip_v: true,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: Some(ShapeOutline {
+                width: Some(25_400.0),
+                style: Some("dash".to_owned()),
+                color: Some(ColorValue {
+                    rgb: Some("1D4ED8".to_owned()),
+                    ..ColorValue::default()
+                }),
+                head_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "oval".to_owned(),
+                    width: Some("sm".to_owned()),
+                    length: Some("sm".to_owned()),
+                }),
+                tail_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "stealth".to_owned(),
+                    width: Some("lg".to_owned()),
+                    length: Some("med".to_owned()),
+                }),
+                ..ShapeOutline::default()
+            }),
+            placeholder: None,
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: None,
+            picture: None,
+        };
+        let mut next_id = Some(7);
+        let element =
+            connector_shape_element(&add, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .unwrap();
+        let xml = String::from_utf8(serialize_xml_fragment(&element)).unwrap();
+        assert!(xml.starts_with("<p:cxnSp><p:nvCxnSpPr>"), "{xml}");
+        assert!(
+            xml.contains(r#"<p:cNvPr id="7" name="Flow Arrow"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("<p:cNvCxnSpPr/>"), "{xml}");
+        assert!(xml.contains(r#"<a:xfrm flipH="1" flipV="1">"#), "{xml}");
+        assert!(xml.contains(r#"<a:off x="100000" y="200000"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:ext cx="500000" cy="300000"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:ln w="25400">"#), "{xml}");
+        assert!(xml.contains(r#"<a:srgbClr val="1D4ED8"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:prstDash val="dash"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:headEnd len="sm" type="oval" w="sm"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:tailEnd len="med" type="stealth" w="lg"/>"#),
+            "{xml}"
+        );
+        assert!(xml.ends_with("</p:cxnSp>"), "{xml}");
+
+        let with_text = ShapeAdd {
+            paragraphs: Some(Vec::new()),
+            ..add
+        };
+        assert!(
+            connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .is_err()
         );
     }
 }

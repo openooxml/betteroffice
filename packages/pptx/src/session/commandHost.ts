@@ -13,14 +13,16 @@ import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { resizedShapeRect } from '../../../../shared/office-session/shapeResize';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import type { ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
-import { canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, MIN_SHAPE_SIZE_EMU } from './commandShapes';
+import {
+  canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
+  isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
+} from './commandShapes';
 import {
   decodeTiffImage, decodeFontFace, initWasm, openPresentation, presentationMetadata, presentationStoryFormatting,
   presentationDeleteTextJoiningParagraphs, type PresentationCommandReadResult,
@@ -37,6 +39,7 @@ import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
 import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -92,6 +95,8 @@ export interface PresentationCommandHostOptions {
   /** Sliced faces registered without an install, so paints already made may be stale. */
   onSlicedFaces?(): void;
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
+  /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
+  loadFontFace?: FontFaceLoader;
 }
 
 export interface PresentationCommandRegistration {
@@ -182,7 +187,8 @@ export function registerPresentationCommandHandlers(
     return fontProvider;
   };
   let requestedFonts: ((slideId?: string) => RequestedFontFace[]) | undefined;
-  const suppliedFonts: { family: string }[] = [];
+  const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
+  let hostFontFaces = false;
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
   const fontSlides = new Set<string>();
   let collectDeckFonts = false;
@@ -280,7 +286,8 @@ export function registerPresentationCommandHandlers(
       Date.now() < defaultFontImportRetryAt)) return false;
     try {
       return requestedFonts(slideId).some((face) => face.scripts?.length || !suppliedFonts.some((font) =>
-        font.family.trim().toLowerCase() === face.family.trim().toLowerCase()));
+        font.family.trim().toLowerCase() === face.family.trim().toLowerCase() &&
+        (!hostFontFaces || (Boolean(font.bold) === face.bold && Boolean(font.italic) === face.italic))));
     } catch { return false; }
   }
 
@@ -303,10 +310,11 @@ export function registerPresentationCommandHandlers(
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
-          (face) => {
+          (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
             const opened = presentation();
             const id = face.kind === 'coverage' ? opened.registerFallbackFont(font) : opened.registerFont(font);
+            if (fromHost) slicedFonts?.plain(face.family, face.bold, face.italic);
             if (face.paintFamily !== undefined) {
               let aliases = defaultPaintFamilies.get(id);
               if (!aliases) defaultPaintFamilies.set(id, aliases = new Map());
@@ -330,7 +338,7 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts);
+          sessionFontProvider(fonts), slicedFonts, hostFontFaces ? options.loadFontFace : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -471,7 +479,10 @@ export function registerPresentationCommandHandlers(
     return retained.token;
   }
 
-  function selectedObject(slideId: string, shapeId: string): PresentationCommandObjectSelection | null {
+  function resolveSelectedObject(slideId: string, shapeId: string): {
+    object: PresentationCommandObjectSelection;
+    allowZeroAxis: boolean;
+  } | null {
     const deck = presentation().snapshot();
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
@@ -501,11 +512,18 @@ export function registerPresentationCommandHandlers(
       width: rect.width / units.x, height: rect.height / units.y };
     if (!bounds) return null;
     const story = shape.textStories[0];
-    return { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
-      anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
-      canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
-      canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
-      aspectRatioLocked: shape.aspectRatioLocked ?? false, units };
+    return {
+      object: { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
+        anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
+        canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
+        canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
+        aspectRatioLocked: shape.aspectRatioLocked ?? false, units },
+      allowZeroAxis: isConnectorGeometry(shape.geometry),
+    };
+  }
+
+  function selectedObject(slideId: string, shapeId: string): PresentationCommandObjectSelection | null {
+    return resolveSelectedObject(slideId, shapeId)?.object ?? null;
   }
 
   function objectStory(object: PresentationCommandObjectSelection): PresentationCommandSelection | null {
@@ -520,12 +538,19 @@ export function registerPresentationCommandHandlers(
       tag.coversThroughSeq <= throughSeq && tag.coversThroughSeq >= historyThroughSeq && frames.has(frameKey(tag)));
   }
 
-  function transformTarget(value: PresentationCommandObjectTarget): PresentationCommandObjectSelection | null {
+  function resolveTransformTarget(value: PresentationCommandObjectTarget): {
+    object: PresentationCommandObjectSelection;
+    allowZeroAxis: boolean;
+  } | null {
     if (!value || typeof value.slideId !== 'string' || typeof value.shapeId !== 'string' ||
       typeof value.token !== 'string') return null;
-    const object = selectedObject(value.slideId, value.shapeId);
-    return object?.token === value.token && objectSelection?.token === value.token &&
-      objectSelection.slideId === value.slideId && objectSelection.shapeId === value.shapeId ? object : null;
+    const resolved = resolveSelectedObject(value.slideId, value.shapeId);
+    return resolved && resolved.object.token === value.token && objectSelection?.token === value.token &&
+      objectSelection.slideId === value.slideId && objectSelection.shapeId === value.shapeId ? resolved : null;
+  }
+
+  function transformTarget(value: PresentationCommandObjectTarget): PresentationCommandObjectSelection | null {
+    return resolveTransformTarget(value)?.object ?? null;
   }
 
   function marksAt(at: PresentationCommandSelection): TextStyle {
@@ -994,7 +1019,7 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
       if (!font || !validText(font.family) || !font.family || !(font.bytes instanceof ArrayBuffer) ||
-        font.bytes.byteLength === 0 || font.bytes.byteLength > 32 * 1024 * 1024 ||
+        font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
       return { kind: 'font', font, fallback: fallback ?? false };
@@ -1102,9 +1127,10 @@ export function registerPresentationCommandHandlers(
         !relative.delta || !Number.isFinite(relative.delta.x) || !Number.isFinite(relative.delta.y) ||
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
-      const object = relative ? objectSelection?.shapeId === relative.shapeId
-        ? transformTarget(objectSelection) : null : 'target' in command.payload ? transformTarget(command.payload.target) : null;
-      if (!object) return 'bad-target';
+      const resolvedTarget = relative ? objectSelection?.shapeId === relative.shapeId
+        ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
+      if (!resolvedTarget) return 'bad-target';
+      const { object, allowZeroAxis } = resolvedTarget;
       if (!objectFrame(command.payload.frame) || command.payload.frame.slideId !== object.slideId ||
         command.basis.version !== version || presentation().version() !== version) return 'stale-basis';
       if (composition) return 'invalid-composition';
@@ -1119,9 +1145,9 @@ export function registerPresentationCommandHandlers(
           y: Math.round(relativeResize.delta.y * object.units.y),
         }, MIN_SHAPE_SIZE_EMU, object.aspectRatioLocked) : 'rect' in command.payload ? command.payload.rect : null;
       if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger) ||
-        rect.width <= 0 || rect.height <= 0 || !move &&
-        (rect.width !== object.rect.width && rect.width < MIN_SHAPE_SIZE_EMU ||
-          rect.height !== object.rect.height && rect.height < MIN_SHAPE_SIZE_EMU)) return 'invalid-payload';
+        !hasValidShapeSize(rect.width, rect.height, allowZeroAxis) || !move &&
+        (rect.width !== object.rect.width && rect.width < MIN_SHAPE_SIZE_EMU && !(allowZeroAxis && rect.width === 0) ||
+          rect.height !== object.rect.height && rect.height < MIN_SHAPE_SIZE_EMU && !(allowZeroAxis && rect.height === 0))) return 'invalid-payload';
       return { kind: 'transform', object, rect: { ...rect }, move };
     }
     let pointBasis: number | undefined;
@@ -1558,8 +1584,8 @@ export function registerPresentationCommandHandlers(
       const font = { ...admitted.font, bytes: new Uint8Array(admitted.font.bytes) };
       admitted.fontId = admitted.fallback ? opened.registerFallbackFont(font) : opened.registerFont(font);
       slicedFonts?.forget(font.family, admitted.fontId);
-      if (requestedFonts) suppliedFonts.push({ family: font.family });
-      defaultFonts?.supply(font.family);
+      if (requestedFonts) suppliedFonts.push({ family: font.family, bold: font.bold, italic: font.italic });
+      defaultFonts?.supply(font.family, font.bold, font.italic);
       layouts.clear();
       for (const story of stories.values()) { story.formatting = undefined; story.toolbar = undefined; }
       return false;
@@ -1831,7 +1857,8 @@ export function registerPresentationCommandHandlers(
         typeof input.incarnation !== 'string' || !input.incarnation ||
         (input.readOnly !== undefined && typeof input.readOnly !== 'boolean') ||
         (input.defaultFonts !== undefined && typeof input.defaultFonts !== 'boolean') ||
-        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean')) {
+        (input.slicedFonts !== undefined && typeof input.slicedFonts !== 'boolean') ||
+        (input.hostFontFaces !== undefined && typeof input.hostFontFaces !== 'boolean')) {
         throw new TypeError('Invalid presentation command open options');
       }
       useFontCdn(input.fontCdn);
@@ -1863,7 +1890,8 @@ export function registerPresentationCommandHandlers(
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         if (input.defaultFonts !== false) {
-          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family });
+          for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
+          hostFontFaces = input.hostFontFaces === true;
           requestedFonts = (slideId) => presentationRequestedFontFaces(handle!, slideId);
         }
         offUpdates = handle.onUpdate((update, origin) => {
@@ -2077,6 +2105,7 @@ export function registerPresentationCommandHandlers(
     defaultPaintFamilies.clear();
     requestedFonts = undefined;
     suppliedFonts.length = 0;
+    hostFontFaces = false;
     fontSlides.clear();
     const opened = handle;
     pipe?.dispose(); pipe = undefined;

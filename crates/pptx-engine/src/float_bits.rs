@@ -807,10 +807,21 @@ impl FloatBitsWalk for ooxml_drawingml::ShapeFill {
             fill_type,
             color,
             gradient,
+            pattern,
         } = self;
         fill_type.float_bits(out);
         color.float_bits(out);
         gradient.float_bits(out);
+        pattern.float_bits(out);
+    }
+}
+
+impl FloatBitsWalk for ooxml_drawingml::PatternFill {
+    fn float_bits(&self, out: &mut Vec<u64>) {
+        let Self { preset, fg, bg } = self;
+        preset.float_bits(out);
+        fg.float_bits(out);
+        bg.float_bits(out);
     }
 }
 
@@ -1273,6 +1284,7 @@ mod tests {
                     },
                 ],
             }),
+            pattern: None,
         }
     }
 

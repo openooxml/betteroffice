@@ -15,7 +15,7 @@ export function PeerlessNotes({ run, onError }: { run: PeerlessPresentation; onE
   const pending = useRef(new Map<string, { count: number; text: string }>());
   useEffect(() => { if (!slideId || !pending.current.has(slideId)) setDraft({ slideId, text: stored }); }, [stored, slideId]);
   const value = draft.slideId === slideId ? draft.text : (slideId && pending.current.get(slideId)?.text) ?? stored;
-  return !slideId ? null : <label style={notesStyles.panel}>
+  return !slideId || (view.readOnly && !value) ? null : <label style={notesStyles.panel}>
     <span style={notesStyles.label}>{t('notes.panelLabel')}</span>
     <textarea data-testid="pptx-notes-textarea" aria-label={t('notes.panelLabel')} placeholder={t('notes.placeholder')} style={notesStyles.textarea}
       disabled={view.readOnly || !run.current || Boolean(run.failure)} value={value}

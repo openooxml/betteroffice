@@ -1,0 +1,699 @@
+{
+  "commit": "bc445066e8d9830b12de73360ba2fe737c1bbe0a",
+  "formats": {
+    "docx": {
+      "corpus": {
+        "documents": 1776,
+        "pages": 20204
+      },
+      "failures": [
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 1666,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 468,
+          "stage": "edit"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 468,
+          "stage": "edit"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 258,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 258,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 108,
+          "stage": "edit"
+        },
+        {
+          "area": "probe",
+          "channel": null,
+          "count": 64,
+          "stage": "probe"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 2,
+          "stage": "reopen"
+        }
+      ],
+      "fidelity": {
+        "commit": {
+          "exact_pages": 1537,
+          "page_error": 457,
+          "paged": 1776,
+          "scored": 1776,
+          "ssim": 0.8239,
+          "total": 1776
+        },
+        "libreoffice": {
+          "exact_pages": 1353,
+          "page_error": 1030,
+          "paged": 1776,
+          "scored": 1776,
+          "ssim": 0.7762,
+          "total": 1776
+        },
+        "published": {
+          "exact_pages": 1516,
+          "page_error": 540,
+          "paged": 1776,
+          "scored": 1776,
+          "ssim": 0.8098,
+          "total": 1776
+        }
+      },
+      "fonts": {
+        "commit": {
+          "advertised": 124,
+          "base_latin": 4,
+          "captures": 1776,
+          "failed": 0,
+          "loaded": 53,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 53,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 (workspace)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        },
+        "published": {
+          "advertised": 124,
+          "base_latin": 4,
+          "captures": 1776,
+          "failed": 0,
+          "loaded": 54,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 54,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 and @betteroffice/fonts-cjk@0.5.0 (local release copy)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        }
+      },
+      "libreoffice_version": "26.2.3.2",
+      "published_version": "0.6.1",
+      "reference_versions": [
+        "16.114"
+      ],
+      "render_ms": {
+        "commit": 365,
+        "libreoffice": 723,
+        "published": 366
+      },
+      "roundtrip": {
+        "commit": {
+          "parsed": 1776,
+          "preserved": 1050,
+          "total": 1776
+        },
+        "libreoffice": {
+          "parsed": 1776,
+          "preserved": 0,
+          "total": 1776
+        },
+        "published": {
+          "parsed": 1776,
+          "preserved": 1050,
+          "total": 1776
+        }
+      },
+      "samples": 1776,
+      "timing": {
+        "channels": {
+          "commit": {
+            "mean_ms": 248,
+            "median_ms": 142,
+            "round_means_ms": [
+              255,
+              248,
+              241
+            ],
+            "round_spread": 0.0566,
+            "successful": 200
+          },
+          "libreoffice": {
+            "mean_ms": 575,
+            "median_ms": 508,
+            "round_means_ms": [
+              585,
+              576,
+              563
+            ],
+            "round_spread": 0.0381,
+            "successful": 200
+          },
+          "published": {
+            "mean_ms": 251,
+            "median_ms": 141,
+            "round_means_ms": [
+              258,
+              251,
+              244
+            ],
+            "round_spread": 0.0532,
+            "successful": 200
+          }
+        },
+        "method": "sequential-paired-sample-v1",
+        "notes_not_converged": 2,
+        "processors": 4,
+        "ratio_to_libreoffice": {
+          "commit": {
+            "ci95": [
+              0.2378,
+              0.2996
+            ],
+            "geometric_mean": 0.2674
+          },
+          "published": {
+            "ci95": [
+              0.2393,
+              0.299
+            ],
+            "geometric_mean": 0.2666
+          }
+        },
+        "rounds": 3,
+        "sample": 200,
+        "sample_size": 200,
+        "timed_by_every_engine": 200
+      }
+    },
+    "pptx": {
+      "corpus": {
+        "documents": 656,
+        "pages": 12477
+      },
+      "failures": [
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 603,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 48,
+          "stage": "edit"
+        },
+        {
+          "area": "probe",
+          "channel": null,
+          "count": 25,
+          "stage": "probe"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 25,
+          "stage": "edit"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 25,
+          "stage": "edit"
+        },
+        {
+          "area": "timing",
+          "channel": "commit",
+          "count": 6,
+          "stage": "timing"
+        },
+        {
+          "area": "timing",
+          "channel": "published",
+          "count": 6,
+          "stage": "timing"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 5,
+          "stage": "reopen"
+        }
+      ],
+      "fidelity": {
+        "commit": {
+          "exact_pages": 656,
+          "page_error": 0,
+          "paged": 656,
+          "scored": 656,
+          "ssim": 0.9202,
+          "total": 656
+        },
+        "libreoffice": {
+          "exact_pages": 637,
+          "page_error": 52,
+          "paged": 656,
+          "scored": 656,
+          "ssim": 0.8958,
+          "total": 656
+        },
+        "published": {
+          "exact_pages": 656,
+          "page_error": 0,
+          "paged": 656,
+          "scored": 656,
+          "ssim": 0.9199,
+          "total": 656
+        }
+      },
+      "fonts": {
+        "commit": {
+          "advertised": 0,
+          "base_latin": 0,
+          "captures": 0,
+          "failed": 0,
+          "loaded": 0,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 0,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 (workspace)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        },
+        "published": {
+          "advertised": 0,
+          "base_latin": 0,
+          "captures": 0,
+          "failed": 0,
+          "loaded": 0,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 0,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 and @betteroffice/fonts-cjk@0.5.0 (local release copy)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        }
+      },
+      "libreoffice_version": "26.2.3.2",
+      "published_version": "0.6.1",
+      "reference_versions": [
+        "16.114"
+      ],
+      "render_ms": {
+        "commit": 204,
+        "libreoffice": 1285,
+        "published": 204
+      },
+      "roundtrip": {
+        "commit": {
+          "parsed": 656,
+          "preserved": 631,
+          "total": 656
+        },
+        "libreoffice": {
+          "parsed": 656,
+          "preserved": 0,
+          "total": 656
+        },
+        "published": {
+          "parsed": 656,
+          "preserved": 631,
+          "total": 656
+        }
+      },
+      "samples": 656,
+      "timing": {
+        "channels": {
+          "commit": {
+            "mean_ms": 233,
+            "median_ms": 204,
+            "round_means_ms": [
+              232,
+              234,
+              233
+            ],
+            "round_spread": 0.0105,
+            "successful": 199
+          },
+          "libreoffice": {
+            "mean_ms": 1701,
+            "median_ms": 1230,
+            "round_means_ms": [
+              1686,
+              1714,
+              1703
+            ],
+            "round_spread": 0.0164,
+            "successful": 200
+          },
+          "published": {
+            "mean_ms": 233,
+            "median_ms": 204,
+            "round_means_ms": [
+              232,
+              234,
+              233
+            ],
+            "round_spread": 0.0103,
+            "successful": 199
+          }
+        },
+        "method": "sequential-paired-sample-v1",
+        "notes_not_converged": 0,
+        "processors": 4,
+        "ratio_to_libreoffice": {
+          "commit": {
+            "ci95": [
+              0.1467,
+              0.1638
+            ],
+            "geometric_mean": 0.1554
+          },
+          "published": {
+            "ci95": [
+              0.1472,
+              0.163
+            ],
+            "geometric_mean": 0.1552
+          }
+        },
+        "rounds": 3,
+        "sample": 200,
+        "sample_size": 200,
+        "timed_by_every_engine": 199
+      }
+    },
+    "xlsx": {
+      "corpus": {
+        "documents": 3297,
+        "pages": 5384
+      },
+      "failures": [
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 3033,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 2977,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 2977,
+          "stage": "preserve"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 306,
+          "stage": "edit"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 306,
+          "stage": "edit"
+        },
+        {
+          "area": "render",
+          "channel": "libreoffice",
+          "count": 277,
+          "stage": "capture"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 235,
+          "stage": "edit"
+        },
+        {
+          "area": "probe",
+          "channel": null,
+          "count": 231,
+          "stage": "probe"
+        },
+        {
+          "area": "render",
+          "channel": "published",
+          "count": 105,
+          "stage": "capture"
+        },
+        {
+          "area": "render",
+          "channel": "commit",
+          "count": 31,
+          "stage": "capture"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "libreoffice",
+          "count": 28,
+          "stage": "reopen"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "commit",
+          "count": 14,
+          "stage": "reopen"
+        },
+        {
+          "area": "roundtrip",
+          "channel": "published",
+          "count": 14,
+          "stage": "reopen"
+        },
+        {
+          "area": "parse",
+          "channel": "libreoffice",
+          "count": 1,
+          "stage": "parse"
+        }
+      ],
+      "fidelity": {
+        "commit": {
+          "exact_pages": 3266,
+          "page_error": 0,
+          "paged": 3266,
+          "scored": 3266,
+          "ssim": 0.8023,
+          "total": 3297
+        },
+        "libreoffice": {
+          "exact_pages": 3020,
+          "page_error": 0,
+          "paged": 3020,
+          "scored": 3020,
+          "ssim": 0.6926,
+          "total": 3297
+        },
+        "published": {
+          "exact_pages": 3192,
+          "page_error": 0,
+          "paged": 3192,
+          "scored": 3192,
+          "ssim": 0.7875,
+          "total": 3297
+        }
+      },
+      "fonts": {
+        "commit": {
+          "advertised": 0,
+          "base_latin": 0,
+          "captures": 0,
+          "failed": 0,
+          "loaded": 0,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 0,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 (workspace)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        },
+        "published": {
+          "advertised": 0,
+          "base_latin": 0,
+          "captures": 0,
+          "failed": 0,
+          "loaded": 0,
+          "missing": 0,
+          "not_measured": {
+            "errored": 0,
+            "timed_out": 0
+          },
+          "reasons": {},
+          "requested": 0,
+          "sources": [
+            "@betteroffice/fonts@0.5.0 and @betteroffice/fonts-cjk@0.5.0 (local release copy)"
+          ],
+          "unattributed": {
+            "failed": 0,
+            "loaded": 0
+          }
+        }
+      },
+      "libreoffice_version": "26.2.3.2",
+      "published_version": "0.6.1",
+      "recalc": {
+        "cohort": 667,
+        "commit": {
+          "correct": 895660,
+          "failures": 0,
+          "fully_matching": 645,
+          "mean_ms": 274,
+          "total": 896033,
+          "workbooks": 667
+        },
+        "eligible": 669,
+        "excluded": {
+          "external_links": 319,
+          "manual_calculation": 26,
+          "no_cached_values": 7,
+          "no_formulas": 2417,
+          "non_excel_producer": 83,
+          "unreadable": 5
+        },
+        "libreoffice": {
+          "correct": 866528,
+          "failures": 2,
+          "fully_matching": 504,
+          "mean_ms": 1103,
+          "package_size_limit_failures": 2,
+          "total": 896033,
+          "workbooks": 667
+        },
+        "libreoffice_version": "26.2.3.2",
+        "match_rule": "numbers-to-15-significant-digits-and-exact-text-booleans-errors",
+        "measured": "2026-12-07",
+        "method": "clear-formula-caches-and-compare-with-excel-saved-values",
+        "set_apart": {
+          "nondeterministic": 33,
+          "volatile": 3024
+        },
+        "source_commit": "bc445066e8d9830b12de73360ba2fe737c1bbe0a",
+        "time": {
+          "channels": {
+            "commit": {
+              "failures": 0,
+              "median_ms": 43,
+              "round_means_ms": [
+                340,
+                252,
+                228
+              ],
+              "round_spread": 0.409
+            },
+            "libreoffice": {
+              "failures": 1,
+              "median_ms": 623,
+              "round_means_ms": [
+                1304,
+                1051,
+                955
+              ],
+              "round_spread": 0.316
+            }
+          },
+          "common": 199,
+          "method": "sequential-paired-sample-v1",
+          "ratio_to_libreoffice": {
+            "ci95": [
+              0.0655,
+              0.0907
+            ],
+            "geometric_mean": 0.0776
+          },
+          "rounds": 3,
+          "sample_size": 200,
+          "seed": "betteroffice-timing-v1"
+        },
+        "workbooks": 3526
+      },
+      "reference_versions": [
+        "16.114"
+      ],
+      "roundtrip": {
+        "commit": {
+          "parsed": 3297,
+          "preserved": 0,
+          "total": 3297
+        },
+        "libreoffice": {
+          "parsed": 3296,
+          "preserved": 0,
+          "total": 3297
+        },
+        "published": {
+          "parsed": 3297,
+          "preserved": 0,
+          "total": 3297
+        }
+      },
+      "samples": 3297
+    }
+  },
+  "run_attempt": "1",
+  "run_date": "2026-12-06",
+  "run_kind": "private",
+  "run_url": "https://github.com/openooxml/betteroffice/actions/runs/47606319637",
+  "schema_version": 1,
+  "source_sha": "bc445066e8d9830b12de73360ba2fe737c1bbe0a"
+}

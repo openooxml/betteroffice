@@ -1,6 +1,13 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { configureFontCdn } from '@betteroffice/fonts';
+import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import {
+  getFontCdnConfiguration, getPageRemoteFontProvider, setFontCdnConfiguration, setPageRemoteFontProvider,
+} from '../../../shared/office-session/fontCdnRuntime';
+import type { createDefaultFontPainter } from './defaultFonts';
 import { defaultFontPainterModule, useDefaultFonts } from './useDefaultFonts';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -22,7 +29,7 @@ function painterModule() {
   const ready = new Promise<void>((resolve) => { release = resolve; });
   const painter = { adopt: mock((_list: DisplayList) => {}),
     paint: mock((list: DisplayList, paint: (list: DisplayList) => void) => { paint(list); return true; }), dispose: mock(() => {}) };
-  const create = mock(() => painter);
+  const create = mock((..._args: Parameters<typeof createDefaultFontPainter>) => painter);
   const load = spyOn(defaultFontPainterModule, 'load').mockImplementation(async () => {
     await ready;
     return { createDefaultFontPainter: create } as unknown as Awaited<ReturnType<typeof defaultFontPainterModule.load>>;
@@ -77,6 +84,30 @@ function ownerHook(initial: unknown) {
 const settleModule = (module: ReturnType<typeof painterModule>) =>
   act(async () => { module.release(); await Promise.resolve(); await Promise.resolve(); });
 
+test('page provider changes preserve the painter and its opening frame across rerenders', async () => {
+  const cdn = getFontCdnConfiguration();
+  const previous = getPageRemoteFontProvider();
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  configureFontCdn({ baseUrl: false, remote: 'google' });
+  const module = painterModule();
+  const { result, rerender } = renderHook(({ remote }: { remote?: RemoteFontProvider }) =>
+    useDefaultFonts('owner', decoder, undefined, () => {}, undefined, remote), { initialProps: {} });
+  const text = frame('Tahoma');
+  expect(result.current(text, () => {})).toBe(false);
+  await settleModule(module);
+  expect(module.painter.adopt).toHaveBeenCalledWith(text);
+
+  configureFontCdn({ baseUrl: false, remote: 'off' });
+  await act(async () => { rerender({}); });
+  expect(module.create).toHaveBeenCalledTimes(1);
+  expect(module.painter.dispose).not.toHaveBeenCalled();
+  expect(module.create.mock.calls[0]?.[2]?.remoteFonts).toBeUndefined();
+  expect(result.current(text, () => {})).toBe(true);
+
+  await act(async () => { rerender({ remote: 'bunny' }); });
+  expect(module.create.mock.calls.map(([, , options]) => options?.remoteFonts)).toEqual([undefined, 'bunny']);
+});
+
 test('a frame painted before the workbook owner commits passes to the owner\'s painter', async () => {
   const module = painterModule();
   const { result, rerender } = ownerHook(null);
@@ -104,4 +135,20 @@ test('a frame from a replaced workbook does not pass to the next painter', async
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(module.create).toHaveBeenCalledTimes(4);
   expect(module.painter.adopt).not.toHaveBeenCalled();
+});
+
+test('the painter asks the latest loadFontFace, and replacing it does not recreate the painter', async () => {
+  const module = painterModule();
+  const hosted = new ArrayBuffer(4);
+  const first = mock(async (_request: FontFaceRequest): Promise<ArrayBuffer | null> => null);
+  const second = mock(async (_request: FontFaceRequest): Promise<ArrayBuffer | null> => hosted);
+  const { rerender } = renderHook(({ load }) => useDefaultFonts('owner', decoder, undefined, () => {}, undefined, undefined, load),
+    { initialProps: { load: first } });
+  await settleModule(module);
+  rerender({ load: second });
+  expect(module.create).toHaveBeenCalledTimes(1);
+  const request = { family: 'Brand Sans', bold: false, italic: true };
+  expect(await module.create.mock.calls[0]![2]!.loadFontFace!(request)).toBe(hosted);
+  expect(second).toHaveBeenCalledWith(request);
+  expect(first).not.toHaveBeenCalled();
 });

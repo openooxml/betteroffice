@@ -61,6 +61,7 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     const fields = new Map<ProposalEdit['type'], readonly string[]>([
       ['addTextBox', ['ref', 'slideId', 'draft']],
       ['addShape', ['ref', 'slideId', 'draft']],
+      ['addLine', ['ref', 'slideId', 'draft']],
       ['addPicture', ['ref', 'slideId', 'draft']],
       ['removeShape', ['slideId', 'shapeId']],
       ['reorderShape', ['slideId', 'shapeId', 'to']],
@@ -121,7 +122,12 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     if (!content.ok) return null;
     const steps: PptxEditStep[] = [];
     const canonicalEdits: ProposalEdit[] = [];
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const validLineEndProp = (value: unknown) => value === undefined || value === null ||
+      onlyKeys(value, ['type', 'width', 'length']);
+    const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
+      validLineEndProp((value as Record<string, unknown>).headEnd) &&
+      validLineEndProp((value as Record<string, unknown>).tailEnd);
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -133,7 +139,7 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
       if (!validValues(values) || edit.type === 'replaceText' && edit.style != null && !style(edit.style, true) ||
         edit.type === 'formatText' && !style(edit.patch) ||
         edit.type === 'setShapeRect' && !onlyKeys(edit.rect, ['x', 'y', 'width', 'height']) ||
-        edit.type === 'setShapeStroke' && !onlyKeys(edit.stroke, ['color', 'widthPt'])) return null;
+        edit.type === 'setShapeStroke' && !validStrokeProp(edit.stroke)) return null;
       canonicalEdits.push(edit);
       if (staged) continue;
       if ('storyId' in edit) {
@@ -150,7 +156,7 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setSlideNotes'].includes(edit.type)) return null;
-        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
+        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
         if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;
@@ -237,8 +243,22 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     }
     case 'setShapeStroke': {
       const stroke = args[2];
-      return shape.kind === 'shape' && stroke && (stroke.color === undefined || typeof stroke.color === 'string' && /^#[0-9a-f]{6}$/i.test(stroke.color)) &&
-        (stroke.widthPt === undefined || Number.isFinite(stroke.widthPt) && stroke.widthPt >= 0 && stroke.widthPt <= 1584)
+      const dashes = ['solid', 'dot', 'dash', 'lgDash', 'dashDot', 'lgDashDot', 'lgDashDotDot', 'sysDash', 'sysDot', 'sysDashDot', 'sysDashDotDot'];
+      const lineEnds = ['none', 'triangle', 'stealth', 'diamond', 'oval', 'arrow'];
+      const lineEndSizes = ['sm', 'med', 'lg'];
+      const validLineEnd = (end: unknown) => end === undefined || end === null || Boolean(
+        end && typeof end === 'object' && !Array.isArray(end) &&
+        Object.keys(end).every((key) => ['type', 'width', 'length'].includes(key)) &&
+        lineEnds.includes((end as { type?: string }).type as string) &&
+        ((end as { width?: unknown }).width === undefined || (end as { width?: unknown }).width === null || lineEndSizes.includes((end as { width?: string }).width as string)) &&
+        ((end as { length?: unknown }).length === undefined || (end as { length?: unknown }).length === null || lineEndSizes.includes((end as { length?: string }).length as string))
+      );
+      return shape.kind === 'shape' && stroke && typeof stroke === 'object' && !Array.isArray(stroke) &&
+        Object.keys(stroke).every((key) => ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd'].includes(key)) &&
+        (stroke.color === undefined || typeof stroke.color === 'string' && /^#[0-9a-f]{6}$/i.test(stroke.color)) &&
+        (stroke.widthPt === undefined || Number.isFinite(stroke.widthPt) && stroke.widthPt >= 0 && stroke.widthPt <= 1584) &&
+        (stroke.dash === undefined || typeof stroke.dash === 'string' && dashes.includes(stroke.dash)) &&
+        validLineEnd(stroke.headEnd) && validLineEnd(stroke.tailEnd)
         ? () => handle.setShapeStroke(slide.id, shape.id, stroke) : null;
     }
     case 'setShapeAdjust': {

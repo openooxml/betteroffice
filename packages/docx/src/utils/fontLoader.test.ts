@@ -4,6 +4,7 @@ import * as fontManager from '@betteroffice/fonts';
 import { fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -73,7 +74,7 @@ class FakeFontFaceSetLoadEvent extends Event {
 }
 
 beforeAll(() => {
-  setRemoteFontProvider('bunny');
+  setPageRemoteFontProvider(undefined);
   Object.assign(globalThis, { FontFace: FakeFontFace, FontFaceSetLoadEvent: FakeFontFaceSetLoadEvent });
   const probe = {
     font: '',
@@ -109,7 +110,7 @@ beforeAll(() => {
 afterEach(() => {
   jest.useRealTimers();
   configureDefaultFonts({});
-  setRemoteFontProvider('bunny');
+  setPageRemoteFontProvider(undefined);
   added.length = 0;
   dispatched.length = 0;
   statusAtConstruction = 'loaded';
@@ -737,6 +738,35 @@ test('the remote provider defaults to Bunny and the Google toggle is sugar for i
   expect(getRemoteFontProvider()).toBe('off');
   setRemoteFontProvider({ cssUrl: new URL('https://fonts.example.eu/css') });
   expect(getRemoteFontProvider()).toEqual({ cssUrl: 'https://fonts.example.eu/css' });
+});
+
+test('the DOCX setter shares the spreadsheet page provider and the getter sees configureFontCdn', () => {
+  const cdn = getFontCdnConfiguration();
+  try {
+    setRemoteFontProvider('off');
+    expect(getPageRemoteFontProvider()).toBe('off');
+    expect(getFontCdnConfiguration()).toEqual(cdn);
+    fontManager.configureFontCdn({ baseUrl: false, remote: 'google' });
+    expect(getRemoteFontProvider()).toBe('google');
+    expect(isGoogleFontsEnabled()).toBe(true);
+  } finally {
+    setFontCdnConfiguration(cdn);
+  }
+});
+
+test('the DOCX setter warns once and keeps the stored provider for each invalid value', () => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    setRemoteFontProvider('google');
+    for (const provider of ['unknown', { cssUrl: 'http://fonts.example/css' }, { cssUrl: 'file:///fonts.css' }, {}, undefined]) {
+      warn.mockClear();
+      expect(() => setRemoteFontProvider(provider as Parameters<typeof setRemoteFontProvider>[0])).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(getPageRemoteFontProvider()).toBe('google');
+    }
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test('look-alikes come from the shared substitution table', () => {

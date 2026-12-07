@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -180,6 +181,25 @@ test('merges original samples in plan order and retains failed channel coverage'
   );
 });
 
+test('keeps only dotted Office reference versions and sorts them by component', () => {
+  const input = plan();
+  const [planned] = input.samples;
+  const [report] = reports();
+  const [measured] = report.samples;
+  const officeVersions = [
+    '16.112.3', '16.95.0', '16', '16.95.0', '16.95.0.2', '16.0.19127.20000', '26.2',
+    '12345', '123.4', '', 'v16', '16.95.0.2.1', 'references/synthetic.docx', 16,
+  ];
+  input.formats = ['docx'];
+  input.samples = officeVersions.map((version, index) => ({
+    ...planned,
+    id: `synthetic-${index}`,
+    metadata: { ...planned.metadata, reference: { ...planned.metadata.reference, version } },
+  }));
+  report.samples = input.samples.map(({ id }) => ({ ...measured, id }));
+  expect(mergeReports(input, [report]).reference_versions.docx).toEqual(['16.0.19127.20000', '16.95.0', '16.95.0.2', '16.112.3', '26.2']);
+});
+
 test('rejects missing, duplicate, mismatched, source-mismatched, and cross-format reports', () => {
   expect(() => mergeReports(plan(), reports().slice(0, 1))).toThrow(
     'missing pptx report'
@@ -359,9 +379,30 @@ test('writes a public aggregate beside the section that names no sample', async 
     expect([aggregate.formats.docx.samples, aggregate.formats.pptx.samples, aggregate.formats.xlsx.samples]).toEqual([2, 1, 0]);
     for (const leak of ['docx-a', 'docx-b', 'pptx-c', 'a'.repeat(64), 'corpus.example'])
       expect(text.includes(leak) && leak).toBe(false);
-    const { renderLargeSection, renderSection } = (await import('./readme.mjs')) as any;
-    const report = JSON.parse(await readFile(join(paths.output, 'report.json'), 'utf8'));
-    expect(renderLargeSection(aggregate, { date: '2026-11-17' })).toBe(renderSection(report, { privateCorpus: true, date: '2026-11-17' }));
+    const section = await readFile(join(paths.output, 'section.md'), 'utf8');
+    expect(section).toContain('<!-- BEGIN GENERATED VISUAL FIDELITY -->');
+    expect(section).toContain('https://www.npmjs.com/package/@betteroffice/docx/');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writes the private section with a link to the run attempt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fidelity-merge-'));
+  try {
+    const paths = await writeFixture(root);
+    const result = spawnSync(process.execPath, [join(import.meta.dir, 'merge.mjs')], {
+      encoding: 'utf8',
+      env: {
+        QUALITY_PLAN: paths.plan, QUALITY_PARTS: paths.parts, QUALITY_OUTPUT: paths.output, QUALITY_PRIVATE: 'true',
+        QUALITY_RUN_DATE: '2026-11-17', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'openooxml/betteroffice',
+        GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2',
+      },
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const section = await readFile(join(paths.output, 'section.md'), 'utf8');
+    expect(section).toContain('by [run 123](https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2) on 2026-11-17; documents are not public');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

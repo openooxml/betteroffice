@@ -162,9 +162,10 @@ export type TableRow = {
 
 // rows that stay in the collapsed data tables only
 const TABLE_ONLY = /^(scored\/total|parse success)$/i;
+const QUALIFIER = / \((public set|at [0-9a-f]{8})\)$|, (public set)(?=\)$)/;
 const lowerIsBetter = (label: string) => /error|time/i.test(label);
 const isTime = (label: string) => /time/i.test(label);
-const isSsim = (label: string) => /^ssim$/i.test(label);
+const isSsim = (label: string) => /^ssim$/i.test(label.replace(QUALIFIER, ""));
 
 // every other row the README publishes for each format, SSIM first, then the other quality rows, then timing rows, sized for a bar:
 // ratios, percentages and SSIM sit on a fixed 0 to 1 scale, errors and times on the larger of the two
@@ -175,13 +176,13 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
       ...f.rows.filter((row) => !isSsim(row.label) && !isTime(row.label)),
       ...f.rows.filter((row) => isTime(row.label)),
     ]
-      .filter((row) => !TABLE_ONLY.test(row.label))
+      .filter((row) => !TABLE_ONLY.test(row.label.replace(QUALIFIER, "")))
       .map((row) => {
         const ours = quantity(row.ours);
         const theirs = quantity(row.theirs);
         const better = lowerIsBetter(row.label) ? "lower" : "higher";
-        const fixed = better === "higher" && ours !== null && theirs !== null && ours <= 1 && theirs <= 1;
-        const full = fixed ? 1 : Math.max(ours ?? 0, theirs ?? 0);
+        const largest = Math.max(ours ?? 0, theirs ?? 0);
+        const full = better === "higher" && largest <= 1 ? 1 : largest;
         const share = (value: number | null) => (value === null ? null : full > 0 ? value / full : 0);
         return {
           format: f.format,
@@ -194,10 +195,12 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
   );
 }
 
-const shown = (row: TableRow) => row.label.replace(/ \(avg\)$/, "");
+const shown = (row: TableRow) => row.label.replace(QUALIFIER, "").replace(/ \(avg\)$/, "");
+
+type ChartCaption = { text: string; link?: { label: string; href: string } };
 
 // slim bar pairs; a down arrow after the label marks lower-is-better rows, explained once in the legend
-export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme): string | null {
+export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme, caption?: ChartCaption): string | null {
   const rows = tableRows(formats);
   if (rows.length === 0) return null;
   const c = PALETTE[theme];
@@ -221,7 +224,10 @@ export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme): str
       y += 18;
     }
     const arrow = row.better === "lower" ? ` <tspan fill="${c.dim}">↓</tspan>` : "";
-    body += `<g data-row="${esc(row.format)}:${esc(row.label)}"><text x="0" y="${y + pair / 2 + 4}" font-size="12" fill="${c.fg}">${esc(shown(row))}${arrow}</text>`;
+    const match = row.label.match(QUALIFIER);
+    const qualifier = match?.[1] ?? match?.[2];
+    const marker = qualifier ? ` <tspan fill="${c.dim}" font-size="10">· ${esc(qualifier)}</tspan>` : "";
+    body += `<g data-row="${esc(row.format)}:${esc(row.label)}"><text x="0" y="${y + pair / 2 + 4}" font-size="12" fill="${c.fg}">${esc(shown(row))}${arrow}${marker}</text>`;
     for (const [offset, bar, ours] of [[0, row.ours, true], [barHeight + 2, row.theirs, false]] as const) {
       body += `<rect x="${barX}" y="${y + offset}" width="${plot}" height="${barHeight}" fill="${c.track}" fill-opacity="${c.trackOpacity}"/>`;
       if (bar.share !== null) {
@@ -234,6 +240,13 @@ export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme): str
     y += pitch;
   }
   body += `<text x="0" y="${y + 6}" font-size="11" fill="${c.dim}">Same scorer and Office references for both engines.</text>`;
+  if (caption) {
+    y += 16;
+    const link = caption.link
+      ? ` · <a href="${esc(caption.link.href)}" text-decoration="underline">${esc(caption.link.label)}</a>`
+      : "";
+    body += `<text x="0" y="${y + 6}" font-size="10" fill="${c.dim}">${esc(caption.text)}${link}</text>`;
+  }
   return frame(width, y + 12, benchmarksHeadline(formats), body);
 }
 

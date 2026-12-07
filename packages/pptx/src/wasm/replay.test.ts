@@ -143,6 +143,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'insertParagraphBreak', args: [story, 2] });
   apply({ method: 'setParagraphAlignment', args: [story, 0, 2, 'ctr'] });
   apply({ method: 'addShape', args: [slide, { name: 'Replay shape', geometry: 'roundRect', rect, fill: '#123456' }] });
+  apply({ method: 'addLine', args: [slide, { name: 'Replay line', from: { x: 100000, y: 100000 }, to: { x: 900000, y: 500000 }, stroke: { color: '#334155', widthPt: 1.5, dash: 'dash', tailEnd: { type: 'triangle' } } }] });
   const shape = peer.snapshot().slides[0].shapes.find((shape) => shape.name === 'Replay shape')!.id;
   apply({ method: 'moveShape', args: [slide, shape, 200000, 300000] });
   apply({ method: 'resizeShape', args: [slide, shape, 2100000, 1000000] });
@@ -198,7 +199,7 @@ test('all_supported_ops_match_across_handles', async () => {
   expect(peer.save()).toEqual(finalBytes);
   expect([...seen].sort()).toEqual([
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addPicture',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -419,7 +420,7 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
   const peer = keep(openPresentationPeerDeck(source, identity, fonts()));
   const methods = [
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addPicture',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',

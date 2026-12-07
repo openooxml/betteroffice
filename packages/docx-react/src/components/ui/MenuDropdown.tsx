@@ -2,7 +2,7 @@
  * MenuDropdown — a reusable dropdown menu with text label trigger
  *
  * Uses position:fixed so dropdowns escape overflow:auto/hidden ancestors.
- * Supports submenu panels that appear to the right on hover (Google Docs style).
+ * Supports nested submenu panels.
  */
 
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
@@ -22,7 +22,7 @@ export interface MenuItem {
   description?: string;
   /** Custom content to render instead of a simple menu item */
   customContent?: ReactNode;
-  /** Submenu content that appears to the right on hover */
+  /** Content for a nested submenu. */
   submenuContent?: (closeMenu: () => void) => ReactNode;
   submenuRole?: 'menu' | 'dialog';
 }
@@ -50,6 +50,7 @@ interface MenuDropdownProps {
   triggerClassName?: string;
   title?: string;
   description?: string;
+  hiddenToolbarUnits?: readonly HTMLElement[];
 }
 
 const triggerStyle: CSSProperties = {
@@ -107,11 +108,18 @@ const shortcutStyle: CSSProperties = {
   color: 'var(--doc-text-muted)',
 };
 
+const VIEWPORT_MARGIN = 8;
+const VIEWPORT_INSET = `calc(100vw - ${2 * VIEWPORT_MARGIN}px)`;
+const DROPDOWN_GAP = 2;
+const SUBMENU_TOP = -4;
+
 const submenuPanelStyle: CSSProperties = {
-  position: 'absolute',
-  left: '100%',
-  top: -4,
-  marginLeft: 2,
+  position: 'fixed',
+  width: 'max-content',
+  maxWidth: VIEWPORT_INSET,
+  maxHeight: `calc(100vh - ${2 * VIEWPORT_MARGIN}px)`,
+  boxSizing: 'border-box',
+  overflow: 'auto',
   backgroundColor: 'var(--doc-surface)',
   border: '1px solid var(--doc-border)',
   borderRadius: 6,
@@ -119,6 +127,59 @@ const submenuPanelStyle: CSSProperties = {
   padding: 8,
   zIndex: 1001,
 };
+
+function panelHeight(panel: HTMLElement, visibleHeight: number) {
+  return Math.max(visibleHeight, panel.scrollHeight + panel.offsetHeight - panel.clientHeight);
+}
+
+function viewportLeft(left: number, width: number) {
+  return Math.max(VIEWPORT_MARGIN, Math.min(left, window.innerWidth - VIEWPORT_MARGIN - width));
+}
+
+function positionDropdown(panel: HTMLElement, trigger: HTMLElement) {
+  const anchor = trigger.getBoundingClientRect();
+  const naturalHeight = panelHeight(panel, panel.getBoundingClientRect().height);
+  const belowTop = Math.max(VIEWPORT_MARGIN, anchor.bottom + DROPDOWN_GAP);
+  const aboveBottom = Math.min(window.innerHeight - VIEWPORT_MARGIN, anchor.top - DROPDOWN_GAP);
+  const below = Math.max(0, window.innerHeight - VIEWPORT_MARGIN - belowTop);
+  const above = Math.max(0, aboveBottom - VIEWPORT_MARGIN);
+  const opensAbove = naturalHeight > below && above > below;
+
+  panel.style.maxHeight = `${opensAbove ? above : below}px`;
+  const { width, height } = panel.getBoundingClientRect();
+  panel.style.left = `${viewportLeft(anchor.left, width)}px`;
+  panel.style.top = `${opensAbove ? aboveBottom - height : belowTop}px`;
+}
+
+function positionSubmenu(panel: HTMLElement, menu: HTMLElement) {
+  if (panel.style.position === 'static') return true;
+  const anchor = panel.parentElement!.getBoundingClientRect();
+  const menuBounds = menu.getBoundingClientRect();
+  if (anchor.height === 0 && menuBounds.height === 0) return true;
+  const scrollportTop = menuBounds.top + menu.clientTop;
+  const rowTop = Math.max(anchor.top, scrollportTop);
+  if (rowTop >= Math.min(anchor.bottom, scrollportTop + menu.clientHeight)) return false;
+
+  const { width, height } = panel.getBoundingClientRect();
+  const viewportRight = window.innerWidth - VIEWPORT_MARGIN;
+  const viewportBottom = window.innerHeight - VIEWPORT_MARGIN;
+  const fitsRight = menuBounds.right + width <= viewportRight;
+  const fitsLeft = anchor.left - width >= VIEWPORT_MARGIN;
+
+  if (fitsRight || fitsLeft) {
+    const top = Math.min(rowTop + SUBMENU_TOP, viewportBottom - height);
+    panel.style.left = `${fitsRight ? menuBounds.right : anchor.left - width}px`;
+    panel.style.top = `${Math.max(VIEWPORT_MARGIN, top)}px`;
+  } else {
+    menu.style.width = `${menuBounds.width}px`;
+    menu.style.height = `${menuBounds.height}px`;
+    panel.style.position = 'static';
+    panel.style.width = 'auto';
+    panel.style.maxHeight = 'none';
+    panel.style.setProperty('--docx-submenu-min-width', '0px');
+  }
+  return true;
+}
 
 function focusMenuItem(menu: HTMLElement, key: string) {
   const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')).filter(
@@ -149,6 +210,7 @@ export function MenuDropdown({
   triggerClassName,
   title,
   description,
+  hiddenToolbarUnits,
 }: MenuDropdownProps) {
   const menuId = useId();
   const [isOpen, setIsOpen] = useState(false);
@@ -158,17 +220,23 @@ export function MenuDropdown({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<'Home' | 'End' | 'submenu' | null>(null);
-  const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number }>({
-    top: 0,
-    left: 0,
-  });
 
-  const closeMenu = useCallback(() => {
-    if (dropdownRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+  const resetMenu = useCallback(() => {
     pendingFocus.current = null;
     setIsOpen(false);
     setOpenSubmenuLabel(null);
   }, []);
+
+  const closeMenu = useCallback(() => {
+    if (dropdownRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+    resetMenu();
+  }, [resetMenu]);
+
+  useLayoutEffect(() => {
+    if (isOpen && hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current))) {
+      resetMenu();
+    }
+  }, [hiddenToolbarUnits, isOpen, resetMenu]);
 
   const focusSubmenu = () => {
     submenuRef.current
@@ -195,20 +263,28 @@ export function MenuDropdown({
     }
   };
 
-  useLayoutEffect(() => {
-    if (!isOpen || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    setDropdownPos({ top: rect.bottom + 2, left: rect.left });
-  }, [isOpen]);
+  const updateSubmenuPosition = useCallback(() => {
+    const submenu = submenuRef.current;
+    const menu = dropdownRef.current;
+    if (submenu && menu) {
+      if (positionSubmenu(submenu, menu)) return;
+      if (submenu.contains(document.activeElement)) {
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    }
+    if (pendingFocus.current === 'submenu') pendingFocus.current = null;
+    setOpenSubmenuLabel(null);
+  }, []);
 
   useLayoutEffect(() => {
-    const panel = dropdownRef.current;
-    if (!isOpen || !panel) return;
-    const overflow = panel.getBoundingClientRect().right - (window.innerWidth - 8);
-    if (overflow > 0) {
-      setDropdownPos((pos) => ({ ...pos, left: Math.max(8, pos.left - overflow) }));
+    const menu = dropdownRef.current;
+    if (menu && triggerRef.current && submenuRef.current?.style.position !== 'static') {
+      menu.style.width = 'max-content';
+      menu.style.height = '';
+      positionDropdown(menu, triggerRef.current);
     }
-  }, [isOpen, dropdownPos.left]);
+    if (openSubmenuLabel !== null) updateSubmenuPosition();
+  }, [disabled, isOpen, items, openSubmenuLabel, updateSubmenuPosition]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -240,7 +316,13 @@ export function MenuDropdown({
       }
     }
 
-    function handleScroll() {
+    function handleScroll(event: Event) {
+      if (event.target === submenuRef.current) return;
+      const menu = dropdownRef.current;
+      if (menu && event.target === menu) {
+        if (submenuRef.current) updateSubmenuPosition();
+        return;
+      }
       closeMenu();
     }
 
@@ -255,13 +337,15 @@ export function MenuDropdown({
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleEscape);
     window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', closeMenu);
     return () => {
       document.removeEventListener('focusin', handleFocusOutside);
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEscape);
       window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', closeMenu);
     };
-  }, [isOpen, closeMenu]);
+  }, [isOpen, closeMenu, updateSubmenuPosition]);
 
   const handleItemClick = (item: MenuItem) => {
     if (item.disabled || item.submenuContent) return;
@@ -376,19 +460,41 @@ export function MenuDropdown({
           role="menu"
           aria-label={label}
           data-docx-escape-layer="true"
+          data-toolbar-popup={hiddenToolbarUnits ? '' : undefined}
           style={{
             position: 'fixed',
-            top: dropdownPos.top,
-            left: dropdownPos.left,
+            width: 'max-content',
+            minWidth: `min(200px, ${VIEWPORT_INSET})`,
+            maxWidth: VIEWPORT_INSET,
+            boxSizing: 'border-box',
+            overflow: 'auto',
             backgroundColor: 'var(--doc-surface)',
             border: '1px solid var(--doc-border)',
             borderRadius: 6,
             boxShadow: '0 4px 12px var(--doc-shadow)',
             padding: '4px 0',
             zIndex: 10000,
-            minWidth: 200,
           }}
           onMouseDown={(e) => e.preventDefault()}
+          onMouseLeave={() => {
+            const row = submenuRef.current?.parentElement;
+            if (row && !row.contains(document.activeElement)) setOpenSubmenuLabel(null);
+          }}
+          onMouseOut={(event) => {
+            if (event.target !== event.currentTarget) return;
+            const submenu = submenuRef.current;
+            const row = submenu?.parentElement;
+            if (
+              submenu?.style.position === 'fixed' &&
+              row &&
+              event.relatedTarget instanceof Node &&
+              event.currentTarget.contains(event.relatedTarget) &&
+              !row.contains(event.relatedTarget) &&
+              !row.contains(document.activeElement)
+            ) {
+              setOpenSubmenuLabel(null);
+            }
+          }}
           onKeyDown={handleMenuKeyDown}
         >
           {items.map((entry, i) => {
@@ -405,7 +511,7 @@ export function MenuDropdown({
             }
 
             const hasSubmenu = !!item.submenuContent;
-            const isSubmenuOpen = openSubmenuLabel === item.label;
+            const isSubmenuOpen = hasSubmenu && openSubmenuLabel === item.label;
             const reason = item.disabled ? item.description : undefined;
             const reasonId = reason ? `${menuId}-${i}` : undefined;
             const submenuId = `${menuId}-submenu-${i}`;
@@ -413,7 +519,6 @@ export function MenuDropdown({
             return (
               <div
                 key={item.label}
-                style={{ position: 'relative' }}
                 onMouseEnter={(event) => {
                   if (!hasSubmenu || item.disabled) return;
                   if (submenuRef.current?.contains(document.activeElement) && !isSubmenuOpen) {
@@ -424,8 +529,25 @@ export function MenuDropdown({
                   setOpenSubmenuLabel(item.label);
                 }}
                 onMouseLeave={(event) => {
-                  if (isSubmenuOpen && !event.currentTarget.contains(document.activeElement))
-                    setOpenSubmenuLabel(null);
+                  const submenu = submenuRef.current;
+                  if (
+                    !isSubmenuOpen ||
+                    !submenu ||
+                    submenu.style.position === 'static' ||
+                    event.currentTarget.contains(document.activeElement)
+                  ) {
+                    return;
+                  }
+                  if (event.relatedTarget === dropdownRef.current) {
+                    const { right } = event.currentTarget.getBoundingClientRect();
+                    if (
+                      event.clientX >= Math.floor(right) &&
+                      submenu.getBoundingClientRect().left >= right
+                    ) {
+                      return;
+                    }
+                  }
+                  setOpenSubmenuLabel(null);
                 }}
               >
                 <button
@@ -486,7 +608,7 @@ export function MenuDropdown({
                     </span>
                   )}
                 </button>
-                {hasSubmenu && isSubmenuOpen && (
+                {isSubmenuOpen && (
                   <div
                     ref={submenuRef}
                     id={submenuId}

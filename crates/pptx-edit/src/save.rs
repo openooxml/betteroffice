@@ -14,7 +14,7 @@ use pptx_parse::{
 use yrs::Transact;
 
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
-use crate::deck::baseline_snapshot;
+use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::paragraph::find_placeholder;
 use crate::{
@@ -990,6 +990,14 @@ fn shape_add(
             )
         })
         .transpose()?;
+    let connector = is_connector_geometry(&shape.geometry)
+        && paragraphs.is_none()
+        && !shape.text_box
+        && shape.placeholder.is_none()
+        && shape
+            .fill
+            .as_ref()
+            .is_none_or(|fill| fill.fill_type == "none");
     let story_autofit = shape
         .text_stories
         .first()
@@ -1013,6 +1021,7 @@ fn shape_add(
             shape.geometry.clone()
         },
         text_box: shape.text_box,
+        connector,
         x: shape.x,
         y: shape.y,
         width: shape.width,
@@ -1048,6 +1057,7 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         name: shape.name.clone(),
         geometry: "rect".to_owned(),
         text_box: false,
+        connector: false,
         x: shape.x,
         y: shape.y,
         width: shape.width,
