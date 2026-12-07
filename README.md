@@ -73,7 +73,7 @@ What to install for which language, with a first example each:
 
 BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so line breaks and pagination match Office.
 
-- **Loads only what a document needs.** Browser editors fetch fonts as a document needs them. A small preflight WebAssembly module (`fontPreflight`) estimates which fonts a document opens with, without the full engine.
+- **Loads only what a document needs.** Browser editors fetch fonts as a document needs them. A small preflight WebAssembly module (`fontPreflight`) estimates which fonts a document opens with while the main engine is still initializing, so they can start loading early.
 - **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
 - **Yours to control.** Browser editors load packs from jsDelivr by default, outside open fonts from Bunny Fonts. Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the first editor mounts to turn off both, so fonts come only from installed packs and the fonts you supply. `remote` also takes `'google'` or `{ cssUrl }`.
 - **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
