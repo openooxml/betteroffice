@@ -1,9 +1,11 @@
 import type { PictureSource } from '@betteroffice/xlsx';
+import { readImageHeader } from './imageHeader';
 
 const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp',
 };
 const MAX_BITMAP_BYTES = 256 * 1024 * 1024;
+const MAX_DECODED_PICTURE_BYTES = 64 * 1024 * 1024;
 const MAX_PART_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
 
@@ -48,10 +50,16 @@ export function sheetPictures(
       requests.set(assetId, 'failed');
       return;
     }
+    const header = readImageHeader(bytes);
+    if (!header || header.type !== type
+      || header.width * header.height * 4 > Math.min(MAX_DECODED_PICTURE_BYTES, MAX_BITMAP_BYTES - bitmapBytes)) {
+      requests.set(assetId, 'failed');
+      return;
+    }
 
     let bitmap: ImageBitmap;
     try {
-      bitmap = await createImageBitmap(new Blob([bytes], { type }));
+      bitmap = await createImageBitmap(new Blob([bytes], { type: header.type }));
     } catch {
       if (!disposed) requests.set(assetId, 'failed');
       return;
