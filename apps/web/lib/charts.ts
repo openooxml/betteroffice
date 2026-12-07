@@ -162,9 +162,10 @@ export type TableRow = {
 
 // rows that stay in the collapsed data tables only
 const TABLE_ONLY = /^(scored\/total|parse success)$/i;
+const QUALIFIER = / \((public set|at [0-9a-f]{8})\)$|, (public set)(?=\)$)/;
 const lowerIsBetter = (label: string) => /error|time/i.test(label);
 const isTime = (label: string) => /time/i.test(label);
-const isSsim = (label: string) => /^ssim$/i.test(label);
+const isSsim = (label: string) => /^ssim$/i.test(label.replace(QUALIFIER, ""));
 
 // every other row the README publishes for each format, SSIM first, then the other quality rows, then timing rows, sized for a bar:
 // ratios, percentages and SSIM sit on a fixed 0 to 1 scale, errors and times on the larger of the two
@@ -175,7 +176,7 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
       ...f.rows.filter((row) => !isSsim(row.label) && !isTime(row.label)),
       ...f.rows.filter((row) => isTime(row.label)),
     ]
-      .filter((row) => !TABLE_ONLY.test(row.label))
+      .filter((row) => !TABLE_ONLY.test(row.label.replace(QUALIFIER, "")))
       .map((row) => {
         const ours = quantity(row.ours);
         const theirs = quantity(row.theirs);
@@ -194,7 +195,7 @@ export function tableRows(formats: FidelityFormat[]): TableRow[] {
   );
 }
 
-const shown = (row: TableRow) => row.label.replace(/ \(avg\)$/, "");
+const shown = (row: TableRow) => row.label.replace(QUALIFIER, "").replace(/ \(avg\)$/, "");
 
 type ChartCaption = { text: string; link?: { label: string; href: string } };
 
@@ -223,7 +224,10 @@ export function benchmarksChartSvg(formats: FidelityFormat[], theme: Theme, capt
       y += 18;
     }
     const arrow = row.better === "lower" ? ` <tspan fill="${c.dim}">↓</tspan>` : "";
-    body += `<g data-row="${esc(row.format)}:${esc(row.label)}"><text x="0" y="${y + pair / 2 + 4}" font-size="12" fill="${c.fg}">${esc(shown(row))}${arrow}</text>`;
+    const match = row.label.match(QUALIFIER);
+    const qualifier = match?.[1] ?? match?.[2];
+    const marker = qualifier ? ` <tspan fill="${c.dim}" font-size="10">· ${esc(qualifier)}</tspan>` : "";
+    body += `<g data-row="${esc(row.format)}:${esc(row.label)}"><text x="0" y="${y + pair / 2 + 4}" font-size="12" fill="${c.fg}">${esc(shown(row))}${arrow}${marker}</text>`;
     for (const [offset, bar, ours] of [[0, row.ours, true], [barHeight + 2, row.theirs, false]] as const) {
       body += `<rect x="${barX}" y="${y + offset}" width="${plot}" height="${barHeight}" fill="${c.track}" fill-opacity="${c.trackOpacity}"/>`;
       if (bar.share !== null) {

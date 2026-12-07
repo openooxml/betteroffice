@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { CollaborationProvider } from "@betteroffice/docx/collaboration";
 import { configureDefaultFonts } from "@betteroffice/docx/layout";
-import { setGoogleFontsEnabled } from "@betteroffice/docx/utils";
 import type { DocxPlugin, DocxPluginGrant } from "@betteroffice/docx-react";
 import { DemoTopBar, barText } from "../components/DemoTopBar";
 import {
@@ -21,7 +20,6 @@ import { isFatalDocxError } from "./docxError";
 import { planDemoSession } from "../../lib/demoSession";
 
 configureDefaultFonts({ load: () => import("@betteroffice/fonts/cdn") });
-setGoogleFontsEnabled(false);
 
 // The editor is browser-only (canvas + wasm + worker); keep it out of SSR.
 const DocxEditor = dynamic(

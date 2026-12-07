@@ -21,10 +21,24 @@ for binding in "$@"; do
     status=1
     break
   fi
+  inputs=(-F "inputs[dry_run]=false")
+  if [ -n "${CANARY_VERSIONS:-}" ]; then
+    if ! version=$(jq -er --arg binding "$binding" '.[$binding] | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+-canary\\.[0-9]{14}$"))' <<< "$CANARY_VERSIONS"); then
+      echo "::error::Missing or invalid canary version for $label."
+      status=1
+      break
+    fi
+    if [ "${DRY_RUN:-}" != true ] && [ "${DRY_RUN:-}" != false ]; then
+      echo "::error::DRY_RUN must be true or false for a canary."
+      status=1
+      break
+    fi
+    inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version")
+  fi
   if run=$(gh api --method POST -H "X-GitHub-Api-Version: 2026-03-10" \
     "repos/$GH_REPO/actions/workflows/$workflow/dispatches" \
     -f ref=main -f "inputs[binding]=$binding" -f "inputs[sha]=$SHA" \
-    -F "inputs[dry_run]=false" --jq '.workflow_run_id') && [ -n "$run" ]; then
+    "${inputs[@]}" --jq '.workflow_run_id') && [ -n "$run" ]; then
     runs+=("$run:$label")
   else
     echo "::error::Dispatching the publish of $label failed."

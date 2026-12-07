@@ -110,17 +110,17 @@ secret after the release and add the missing Trusted Publishers.
 
 ## Canary releases
 
-Once a day `release.yml` publishes the pending npm changes as a canary: the
-document, React and i18n packages of docx, xlsx and pptx and the font packages, versioned
-below the coming release (for example `0.7.0-canary.20261127031700`) under the
-`canary` dist-tag. Native packages, the packages that need them, crates and
-Python bindings have no canary. A run builds the current main commit only once
-its CI has passed, publishes nothing when that commit already has a canary or no
-changeset is pending, and never moves `latest`.
+Once a day `release.yml` publishes all npm packages under the `canary` dist-tag.
+Versions look like `0.7.0-canary.20261127031700`. The native platform packages
+publish before their roots, and all three roots publish before agents. A run
+builds the current main commit only after its CI passes, publishes nothing when
+that commit already has a canary or no changeset is pending, and never moves
+`latest`.
 
 - Install: `npm install @betteroffice/docx@canary`.
-- Trigger: run **Release** on main with `canary` checked; `dry_run` (on by default) packs
-  and install-checks the tarballs and uploads them as the `npm-canary` artifact.
+- Trigger: run **Release** on main with `canary` checked. With `dry_run` (on by
+  default), the workflow packages the canary for validation and dispatches the
+  native workflows for their packed install checks.
 - Turn on or off: the schedule runs only while the repository variable
   `CANARY_RELEASE` is `true`.
 

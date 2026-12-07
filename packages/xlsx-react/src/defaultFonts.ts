@@ -1,4 +1,4 @@
-import { fontCdnCacheKey, getFontCdnConfiguration } from '../../../shared/office-session/fontCdnRuntime';
+import { fontCdnCacheKey, getFontCdnConfiguration, getPageRemoteFontProvider } from '../../../shared/office-session/fontCdnRuntime';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../shared/fontCdnDiagnostics';
 import { importFonts } from '../../../shared/office-session/fontModules';
 import { nonCjkScriptUnicodeRange } from '../../../shared/office-session/textScripts';
@@ -348,9 +348,10 @@ export function createDefaultFontPainter(
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
       adoptFontSet(document.fonts);
+      const remoteFontProvider = options.remoteFonts ?? getPageRemoteFontProvider() ?? 'bunny';
       const bundled = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
         : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
-      const registered = !bundled && !script && options.remoteFonts === 'off'
+      const registered = !bundled && !script && remoteFontProvider === 'off'
         ? facesOf(document.fonts, fontFamily.trim()) : undefined;
       // the editor's own substitute makes a family measure as installed, so it does not count.
       const substitute = registered !== undefined
@@ -358,10 +359,9 @@ export function createDefaultFontPainter(
         && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocallyForSubstitute(fontFamily.trim()));
       const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'word') : undefined);
       if (!face) {
-        const provider = options.remoteFonts ?? 'bunny';
-        if (script || provider === 'off' || maxBytes !== Infinity) return false;
+        if (script || remoteFontProvider === 'off' || maxBytes !== Infinity) return false;
         onRemote();
-        const { success, partial } = await loadRemoteFace(fontFamily, bold, italic, provider, owner, remoteHeld, () => !disposed, text);
+        const { success, partial } = await loadRemoteFace(fontFamily, bold, italic, remoteFontProvider, owner, remoteHeld, () => !disposed, text);
         if (partial) onPartial();
         return success;
       }

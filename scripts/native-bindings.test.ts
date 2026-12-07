@@ -481,9 +481,9 @@ describe('native package release wiring', () => {
     expect(refusal.run).toContain('exit 1');
     const validate = job.steps.find((step: any) => step.name === 'Validate packages');
     const upload = job.steps.find((step: any) => step.name === 'Publish packages');
-    expect(validate.if).toBe('inputs.dry_run');
+    expect(validate.if).toBe("inputs.canary_version == '' && inputs.dry_run");
     expect(validate.run).toContain('--dry-run --no-gh-release');
-    expect(upload.if).toBe('${{ !inputs.dry_run }}');
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
     expect(upload.run).toBe('npm publish --access public');
   });
 
