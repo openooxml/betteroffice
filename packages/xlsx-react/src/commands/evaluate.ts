@@ -70,6 +70,7 @@ export interface XlsxCommandEnvironment {
   proposalsPanelOpen: boolean;
   fontFamilies: readonly string[];
   fontSizes: readonly number[];
+  unsupportedCommands?: ReadonlySet<XlsxCommandId>;
   /** Commands the host left without an implementation. */
   hostDisabled?: ReadonlySet<XlsxCommandId>;
   /** Sheet names in tab order and the active index; absent where clipboard, row and sheet commands are not wired. */
@@ -512,8 +513,9 @@ function evaluate<K extends XlsxCommandId>(
       ? 'read-only'
       : null;
   let evaluation: Evaluation<K>;
-  if (WORKBOOK_COMMANDS.has(id) && !env.workbook) evaluation = { gate: 'unsupported-command' };
-  else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
+  if (env.unsupportedCommands?.has(id) || (WORKBOOK_COMMANDS.has(id) && !env.workbook)) {
+    evaluation = { gate: 'unsupported-command' };
+  } else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
   else if (!CELL_COMMANDS.has(id)) evaluation = evaluateSession(id, args, env);
   else if (env.selection === null) evaluation = { gate: 'cell-selection-required' };
   else if (env.selection === 'chart') evaluation = { gate: 'unsupported-selection' };
