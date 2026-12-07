@@ -7753,29 +7753,34 @@ impl TextHit {
                 w: right - left,
                 h: line.height,
             };
-            let bounds = rotated_extent(range, self.rect, self.transform);
             let Some((frame, transform)) = self.table else {
-                return Some(bounds);
+                return Some(rotated_extent(range, self.rect, self.transform));
             };
-            let [x, y, w, h] = bounds;
-            let left = x.max(frame.x);
-            let top = y.max(frame.y);
-            let right = (x + w).min(frame.x + frame.w);
-            let bottom = (y + h).min(frame.y + frame.h);
-            (left <= right && top <= bottom).then(|| {
-                rotated_extent(
-                    PxRect {
-                        x: left,
-                        y: top,
-                        w: right - left,
-                        h: bottom - top,
-                    },
-                    frame,
-                    transform,
-                )
-            })
+            let range = if self.overflow {
+                range
+            } else {
+                clip_text_range(range, self.rect)?
+            };
+            let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
+            let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
+            Some(rotated_extent(clipped, frame, transform))
         })
     }
+}
+
+fn clip_text_range(range: PxRect, clip: PxRect) -> Option<PxRect> {
+    let left = range.x.max(clip.x);
+    let top = range.y.max(clip.y);
+    let right = (range.x + range.w).min(clip.x + clip.w);
+    let bottom = (range.y + range.h).min(clip.y + clip.h);
+    let visible_x = left < right || (range.w == 0.0 && left == right);
+    let visible_y = top < bottom || (range.h == 0.0 && top == bottom);
+    (visible_x && visible_y).then_some(PxRect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    })
 }
 
 /// Maps a slide point back into the unrotated frame `rect` was laid out in.

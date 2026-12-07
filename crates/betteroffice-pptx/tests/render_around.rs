@@ -1,5 +1,8 @@
 #![cfg(feature = "raster")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
 use betteroffice_pptx::{
     Anchor, Margin, PngTarget, PositionedTextLine, Presentation, Primitive, Rect, RenderAround,
     RenderOptions, ShapeSnapshot, ShapeTarget, TextRange,
@@ -7,6 +10,26 @@ use betteroffice_pptx::{
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CountAllocations;
+
+unsafe impl GlobalAlloc for CountAllocations {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountAllocations = CountAllocations;
 
 fn deck() -> Presentation {
     let mut presentation = Presentation::open(FIXTURE).unwrap();
@@ -417,6 +440,22 @@ fn a_table_cell_range_is_located_inside_its_table() {
 }
 
 #[test]
+fn a_clipped_table_cell_range_stops_at_its_own_cell_edge() {
+    let table = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="952500" y="952500"/><a:ext cx="3048000" cy="952500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="190500"/><a:gridCol w="2857500"/></a:tblGrid><a:tr h="952500"><a:tc><a:txBody><a:bodyPr wrap="none" horzOverflow="clip" lIns="0" rIns="0"/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>WWWWWW</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let presentation = deck_with(table);
+    let visible = presentation
+        .locate(&Anchor::Text(text_range(&presentation, 0, 6)))
+        .unwrap()[0]
+        .bounds;
+    assert_eq!((visible.x, visible.width), (100.0, 20.0));
+
+    let suffix = text_range(&presentation, 2, 6);
+    let rendered = presentation.render_slide(0).unwrap();
+    assert!(rendered.story_bounds(&suffix.story_id, 2, 6).is_empty());
+    assert!(presentation.locate(&Anchor::Text(suffix)).is_err());
+}
+
+#[test]
 fn a_text_anchor_rejects_a_story_from_another_shape() {
     let first = textbox(2, "", 600_000, &["ABC"]);
     let second = textbox(3, "", 600_000, &["DEF"]);
@@ -477,7 +516,10 @@ fn a_wide_group_includes_the_bounds_of_all_its_children() {
     let last = rendered
         .shape_bounds(&root.children.last().unwrap().id)
         .unwrap();
+    ALLOCATIONS.set(0);
     let bounds = rendered.shape_bounds(&root.id).unwrap();
+    let allocations = ALLOCATIONS.get();
+    assert!(allocations < 100, "{allocations} allocations");
     assert_eq!(
         bounds,
         [first[0], first[1], last[0] + last[2] - first[0], first[3]]
