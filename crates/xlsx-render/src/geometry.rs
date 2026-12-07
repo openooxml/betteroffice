@@ -138,6 +138,21 @@ fn frozen_bands_from(sheet: &Sheet, view: CellRef) -> (Range<RowId>, Range<ColId
     )
 }
 
+/// the width wrapped text in `col` fits rows to: the column's own, also before
+/// a frozen band, where the screen shows it at no width.
+fn fit_width(sheet: &Sheet, columns: &Sizes, scale: ColumnScale, band: ColId, col: ColId) -> f32 {
+    if col >= band {
+        return columns.width(col);
+    }
+    sheet.col_widths.get(&col).map_or(columns.default, |&width| {
+        if sheet.col_hidden(col) {
+            0.0
+        } else {
+            scale.pixels(width)
+        }
+    })
+}
+
 /// row height in points -> pixels at 96dpi.
 pub fn row_pt_to_px(pt: f64) -> f32 {
     (pt * PX_PER_PT) as f32
@@ -1134,7 +1149,7 @@ impl GridGeometry {
             styles,
             row_defaults,
             normal,
-            |col| columns.width(col),
+            |col| fit_width(sheet, &columns, column_scale, frozen_cols.start, col),
             inset,
             fit,
         );
@@ -1214,9 +1229,9 @@ impl GridGeometry {
             .default_row_height_pt
             .unwrap_or(DEFAULT_ROW_HEIGHT_PT);
         let floor = autofit_floor(sheet, default_pt, RowFit::Screen);
-        let before_band = self.frozen_bands(sheet).0.start;
+        let (band_rows, band_cols) = self.frozen_bands(sheet);
         for row in rows {
-            if row < before_band {
+            if row < band_rows.start {
                 self.rows.set(row, Some(0.0));
                 continue;
             }
@@ -1241,7 +1256,13 @@ impl GridGeometry {
                         styles,
                         style,
                         cell,
-                        self.columns.width(at.col),
+                        fit_width(
+                            sheet,
+                            &self.columns,
+                            self.column_scale,
+                            band_cols.start,
+                            at.col,
+                        ),
                         self.inset,
                         normal,
                         RowFit::Screen,
@@ -1290,7 +1311,8 @@ impl GridGeometry {
                     }
                 })
             };
-            if self.columns.value(col) != size {
+            // a column before the band keeps no width but still wraps its rows.
+            if col < before_band || self.columns.value(col) != size {
                 self.columns.set(col, size);
                 resized.insert(col);
             }
