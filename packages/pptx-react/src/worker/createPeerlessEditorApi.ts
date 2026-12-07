@@ -8,6 +8,7 @@ import { invokePeerless } from './peerlessObjectCommands';
 import { peerlessGestureActive } from './peerlessViewStore';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import type { PptxCommandStore } from '../commands/types';
+import { validateAsyncFontFace } from '../fontFaces';
 import type { PptxPointPosition } from '../PptxEditor';
 import type { PptxWorkerEditorApi } from './createWorkerEditorApi';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
@@ -74,6 +75,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     run.require();
     if (peerlessGestureActive(run.store)) throw new PptxCommandAdmissionError('gesture-active');
   }
+  function admitMutation(): void {
+    admit();
+    if (run.store.getSnapshot().editState.readOnly) throw new PptxCommandAdmissionError('read-only');
+  }
   async function fenced<T>(operation: () => Promise<T>): Promise<T> {
     admit();
     await run.store.fence();
@@ -86,13 +91,19 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   const read = <K extends PresentationCommandAccessMethod>(method: K, ...args: Parameters<PresentationCommandAccessMethods[K]>) =>
     fenced(() => run.client.access?.(method, ...args) ?? Promise.reject(new PptxWorkerUnsupportedError(method)));
   const register = async (face: PptxFontFace, fallback: boolean): Promise<number> => {
-    admit();
-    const operation = run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes: face.bytes.slice().buffer },
+    admitMutation();
+    validateAsyncFontFace(face);
+    const ack = await run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes: face.bytes.slice().buffer },
       fallback, inputTime: performance.now(), undoGroup: 'font' } }, caller);
-    await run.installFont(face);
-    const ack = await operation;
     run.require();
-    if (ack.fontId === undefined) throw new Error(ack.outcomes[0]?.reason ?? 'Font registration refused');
+    if (ack.fontId === undefined) {
+      const reason = ack.outcomes[0]?.reason;
+      if (reason === 'invalid-payload' || reason === 'read-only') {
+        throw new PptxCommandAdmissionError(reason === 'invalid-payload' ? 'invalid-arguments' : reason);
+      }
+      throw new Error(reason ?? 'Font registration refused');
+    }
+    await run.installFont(face);
     await run.client.flush();
     await installed();
     return ack.fontId;
@@ -162,7 +173,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     }),
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
-    admit();
+    admitMutation();
     const ack = await invokePeerless(run, { method, args } as PresentationCommandMutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');

@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { act, render, waitFor } from '@testing-library/react';
 import type { AsyncCollaborationReplica } from '@betteroffice/pptx';
-import { open, story } from './worker/peerlessTestHarness';
+import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
+import { deck, open, story } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
@@ -172,6 +173,126 @@ test('the root exports the command admission error and no unavailable error', ()
   expect(error).toMatchObject({ name: 'PptxCommandAdmissionError', code: 'read-only' });
   expect(publicApi).not.toHaveProperty('PptxAsyncEditorUnavailableError');
 });
+
+async function openAsyncEditor(route: 'worker' | 'in-thread', readOnly = false) {
+  if (route === 'worker') return open({ readOnly });
+  const file = await deck();
+  const font = await readFile(new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
+  let api: PptxAsyncEditorApi | undefined;
+  const view = render(<PptxEditor file={file} fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]}
+    experimentalWorkerOpen={false} readOnly={readOnly} onReady={(ready) => { api = ready; }} />);
+  await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
+  return { api: api!, view };
+}
+
+const commentDraft = { author: 'Writer', text: 'Comment', created: '2026-01-01T00:00:00Z' };
+const asyncMutationMethods = [...PRESENTATION_COMMAND_MUTATIONS, 'registerFont', 'registerFallbackFont'] as const;
+
+async function expectInvalidArguments(operation: Promise<unknown>) {
+  await expect(operation).rejects.toBeInstanceOf(publicApi.PptxCommandAdmissionError);
+  await expect(operation).rejects.toMatchObject({ code: 'invalid-arguments' });
+}
+
+for (const route of ['worker', 'in-thread'] as const) {
+  for (const code of ['invalid-arguments', 'read-only'] as const) {
+    test(`${route} handleAsync mutations reject with ${code}`, async () => {
+      const { api, view } = await openAsyncEditor(route, code === 'read-only');
+      try {
+        const access = await api.handleAsync();
+        const slide = (await access.snapshot()).slides[0]!;
+        const shapeId = slide.shapes[0]!.id;
+        const font = { family: 'Invalid Sans', bytes: new Uint8Array() };
+        const args: Record<typeof asyncMutationMethods[number], unknown[]> = {
+          insertTableRow: [slide.id, shapeId, -1, 'before'],
+          deleteTableRow: [slide.id, shapeId, -1],
+          insertTableColumn: [slide.id, shapeId, -1, 'before'],
+          deleteTableColumn: [slide.id, shapeId, -1],
+          setShapeFill: [slide.id, shapeId, '#abcd'],
+          setShapeStroke: [slide.id, shapeId, { widthPt: -1 }],
+          setShapeAdjust: [slide.id, shapeId, { 'invalid-name': 1 }],
+          removeShape: [slide.id, 'missing-shape'],
+          bringShapeToFront: [slide.id, 'missing-shape'],
+          sendShapeToBack: [slide.id, 'missing-shape'],
+          bringShapeForward: [slide.id, 'missing-shape'],
+          sendShapeBackward: [slide.id, 'missing-shape'],
+          insertSlide: [-1],
+          deleteSlide: ['missing-slide'],
+          moveSlide: [slide.id, -1],
+          duplicateSlide: [slide.id, -1],
+          setSlideNotes: [slide.id, '\u0000'],
+          addComment: [slide.id, { ...commentDraft, text: '' }],
+          replyToComment: ['missing-comment', commentDraft],
+          setCommentStatus: ['missing-comment', true],
+          setCommentPosition: ['missing-comment', { xEmu: 0, yEmu: 0 }],
+          removeComment: ['missing-comment'],
+          setCommentFlavor: ['unknown'],
+          propose: ['Writer', null, []],
+          acceptProposal: ['missing-proposal'],
+          rejectProposal: ['missing-proposal'],
+          registerFont: [font],
+          registerFallbackFont: [font],
+        };
+        const refusals: { method: typeof asyncMutationMethods[number]; code: unknown }[] = [];
+        await act(async () => {
+          for (const method of asyncMutationMethods) {
+            try {
+              await Reflect.apply(access[method], access, args[method]);
+              refusals.push({ method, code: 'resolved' });
+            } catch (error) {
+              refusals.push({ method, code: error instanceof publicApi.PptxCommandAdmissionError ? error.code : error });
+            }
+          }
+        });
+        expect(refusals).toEqual(asyncMutationMethods.map((method) => ({ method, code })));
+      } finally { view.unmount(); }
+    }, 30_000);
+  }
+
+  test(`${route} handleAsync refuses a reply to a legacy comment`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const access = await api.handleAsync();
+      const slideId = (await access.snapshot()).slides[0]!.id;
+      await act(async () => {
+        await access.setCommentFlavor('legacy');
+        const { commentId } = await access.addComment(slideId, commentDraft);
+        await expectInvalidArguments(access.replyToComment(commentId, commentDraft));
+      });
+    } finally { view.unmount(); }
+  }, 30_000);
+
+  test(`${route} handleAsync refuses comments positioned on only one axis`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const access = await api.handleAsync();
+      const slideId = (await access.snapshot()).slides[0]!.id;
+      await act(async () => {
+        for (const position of [{ xEmu: 100 }, { yEmu: 100 }]) {
+          await expectInvalidArguments(access.addComment(slideId, { ...commentDraft, ...position }));
+        }
+      });
+    } finally { view.unmount(); }
+  }, 30_000);
+
+  test(`${route} handleAsync mutations undo one at a time`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const access = await api.handleAsync();
+      const slideIds = async () => (await access.snapshot()).slides.map((slide) => slide.id);
+      const before = await slideIds();
+      await act(async () => {
+        await access.insertSlide(before.length);
+        await access.insertSlide(before.length + 1);
+      });
+      const after = await slideIds();
+      expect(after.slice(0, -2)).toEqual(before);
+      await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+      expect(await slideIds()).toEqual(after.slice(0, -1));
+      await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+      expect(await slideIds()).toEqual(before);
+    } finally { view.unmount(); }
+  }, 30_000);
+}
 
 test('peer-less collaboration without a clientId generates one for the session and the replica', async () => {
   const initial = await open();

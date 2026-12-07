@@ -782,6 +782,11 @@ export declare function navigateGeometry(index: NavigationIndex & {
 }, selection: PresentationCommandSelected | null, motion: PresentationCommandMotion, extend: boolean, text?: string): PresentationCommandSelection | null;
 export {};
 
+// ---- session/commandOperations.d.ts ----
+import { type PresentationHandle } from '../wasm/loader';
+import type { PresentationCommandMutation } from './commandProtocol';
+export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null;
+
 // ---- session/commandProtocol.d.ts ----
 import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';
 import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
@@ -4937,6 +4942,8 @@ export type { PptxWorkerSession, PptxWorkerSessionOptions } from './session/comm
 export { presentationSharedInputs } from './session/commandSharedInput';
 /** @internal */
 export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+/** @internal */
+export { prepareCommandOperation } from './session/commandOperations';
 /** @internal */
 export { frameAssetIds } from './session/frame';
 /** @internal */

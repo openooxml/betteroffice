@@ -1,8 +1,20 @@
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxPaintFont } from '../../../shared/office-session/render/pptxWorkerRender';
 import { useMemo, useRef } from 'react';
+import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 
 export const FONT_FALLBACK_MESSAGE = 'Font faces failed to load; text uses fallback fonts.';
+
+export function validateAsyncFontFace(face: PptxFontFace): void {
+  if (!face || typeof face.family !== 'string' || !face.family ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(face.family) ||
+    !ArrayBuffer.isView(face.bytes) || Object.prototype.toString.call(face.bytes) !== '[object Uint8Array]' ||
+    face.bytes.byteLength === 0 || face.bytes.byteLength > 64 * 1024 * 1024 ||
+    face.bold !== undefined && typeof face.bold !== 'boolean' ||
+    face.italic !== undefined && typeof face.italic !== 'boolean') {
+    throw new PptxCommandAdmissionError('invalid-arguments');
+  }
+}
 
 function warnFontFallback(): void { console.warn(FONT_FALLBACK_MESSAGE); }
 

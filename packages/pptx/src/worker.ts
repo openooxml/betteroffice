@@ -55,6 +55,8 @@ export { presentationSharedInputs } from './session/commandSharedInput';
 /** @internal */
 export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
 /** @internal */
+export { prepareCommandOperation } from './session/commandOperations';
+/** @internal */
 export { frameAssetIds } from './session/frame';
 /** @internal */
 export { decodeCommandDisplayList, indexGeometry, indexHitGeometry, findLine, transformedRect,
