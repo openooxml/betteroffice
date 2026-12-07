@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
@@ -96,7 +99,7 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(publisher['timeout-minutes']).toBe(140);
+    expect(publisher['timeout-minutes']).toBe(150);
     expect(dispatch.run.trim()).toBe([
       'CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")',
       'export CANARY_VERSIONS',
@@ -104,18 +107,6 @@ describe('canary workflow', () => {
     ].join('\n'));
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
-    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
-    expect(dispatcher).toContain('inputs[canary_version]');
-    const post = dispatcher.indexOf('gh api --method POST');
-    const collect = dispatcher.indexOf('runs+=("$run:$label")');
-    const watch = dispatcher.indexOf('timeout "${minutes}m" gh run watch "$run" --exit-status');
-    expect(post).toBeGreaterThan(-1);
-    expect(collect).toBeGreaterThan(post);
-    expect(watch).toBeGreaterThan(collect);
-    expect(dispatcher.slice(collect, watch)).toMatch(/\ndone\n[\s\S]*for entry in "\$\{runs\[@\]\}"; do/);
-    expect(dispatcher).toContain('if [ "$result" -ne 0 ] && [ "$status" -eq 0 ]; then\n      status=1\n      cancel_canaries');
-    expect(dispatcher).toContain('gh run cancel "$run"');
-    expect(dispatcher).toContain('$label timed out after $minutes minutes');
     const upload = publisher.steps.find((candidate: any) => candidate.name === 'Publish the canary');
     expect(publisher.steps.indexOf(dispatch)).toBeLessThan(publisher.steps.indexOf(upload));
     expect(upload.if).toContain("steps.native.outcome == 'success'");
@@ -126,16 +117,7 @@ describe('canary workflow', () => {
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
   });
 
-  test('validates canary dispatch inputs and forwards the dry run without an npm upload', () => {
-    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
-    expect(dispatcher).toContain('if [ -n "${CANARY_VERSIONS:-}" ]; then');
-    expect(dispatcher).toContain('jq -er --arg binding "$binding"');
-    expect(dispatcher).toContain('-canary\\\\.[0-9]{14}$');
-    expect(dispatcher).toContain('<<< "$CANARY_VERSIONS"); then\n      echo "::error::Missing or invalid canary version for $label."\n      status=1\n      break');
-    expect(dispatcher).toContain('if [ "${DRY_RUN:-}" != true ] && [ "${DRY_RUN:-}" != false ]; then\n      echo "::error::DRY_RUN must be true or false for a canary."\n      status=1\n      break');
-    expect(dispatcher).toContain('inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version"');
-    expect(dispatcher).toContain('inputs[canary_parent]=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT');
-    expect(dispatcher).toContain('"${inputs[@]}" --jq');
+  test('forwards the dry run without an npm upload', () => {
     expect(canary.outputs.dry_run).toBe('${{ steps.still-idle.outputs.dry_run }}');
     expect(step('Check again that no release is running').run).toContain('echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"');
     expect(publisher.steps.find((candidate: any) => candidate.id === 'native').env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
@@ -170,6 +152,178 @@ describe('canary workflow', () => {
     );
     expect(step('Install the canary tarballs in an empty project').if).toBe("steps.published.outputs.build == 'true'");
     expect(step('Upload the canary tarballs').if).toBe("steps.published.outputs.build == 'true'");
+  });
+});
+
+describe('canary native dispatcher', () => {
+  const bindings = ['docx', 'xlsx', 'pptx'];
+  const sha = 'a'.repeat(40);
+  const version = '0.7.0-canary.20261205031700';
+  const versions = Object.fromEntries(bindings.map((binding) => [binding, version]));
+  const repo = 'openooxml/betteroffice';
+  const parent = '98/2';
+  const workflow = 'publish-native.yml';
+  const runTitle = (binding: string, parentRef = parent) =>
+    `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
+  const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
+  const post = (binding: string) => [
+    'api --method POST -H X-GitHub-Api-Version: 2026-03-10',
+    `repos/${repo}/actions/workflows/${workflow}/dispatches`,
+    `-f ref=main -f inputs[binding]=${binding} -f inputs[sha]=${sha}`,
+    `-F inputs[dry_run]=true -f inputs[canary_version]=${version} -f inputs[canary_parent]=${parent} --jq .workflow_run_id`
+  ].join(' ');
+
+  function dispatch(env: Record<string, string> = {}) {
+    const directory = mkdtempSync(join(tmpdir(), 'canary-dispatch-'));
+    try {
+      const log = join(directory, 'gh.log');
+      const check = join(directory, 'check-publisher-files.sh');
+      const listed = {
+        workflow_runs: [
+          run(4200, runTitle('docx')),
+          ...(env.POST_RESULT === 'failed' ? [run(4201, runTitle('xlsx'))] : []),
+          run(4300, runTitle('xlsx', '98/1')),
+          run(4301, runTitle('xlsx'), 'maintainer')
+        ]
+      };
+      writeFileSync(log, '');
+      writeFileSync(check, 'exit 0\n');
+      writeFileSync(join(directory, 'gh'), [
+        '#!/bin/sh',
+        'echo "$@" >> "$GH_LOG"',
+        'case "$1 $2" in',
+        '  "api --method") case "$*" in',
+        '    *"inputs[binding]=docx"*) [ "$POST_RESULT" != missing ] || exit 0; echo 4200 ;;',
+        '    *"inputs[binding]=xlsx"*) [ "$POST_RESULT" != failed ] || exit 1; echo 4201 ;;',
+        '    *"inputs[binding]=pptx"*) echo 4202 ;;',
+        '  esac ;;',
+        '  "api --paginate") cat <<\'JSON\'',
+        JSON.stringify(listed),
+        'JSON',
+        '  ;;',
+        '  "run watch")',
+        '    [ "$WATCH_RESULT" != 0 ] || exit 0',
+        '    if [ "$3" = 4201 ]; then',
+        '      until grep -q "^run watch 4200 " "$GH_LOG" && grep -q "^run watch 4202 " "$GH_LOG"; do sleep 0.05; done',
+        '      exit "$WATCH_RESULT"',
+        '    fi',
+        '    trap "exit 143" TERM',
+        '    i=0',
+        '    while [ "$i" -lt 60 ]; do sleep 0.05; i=$((i + 1)); done',
+        '    echo "watch finished $3" >> "$GH_LOG"',
+        '  ;;',
+        '  "run view")',
+        '    if [ "$3" = 4201 ] && [ "$WATCH_RESULT" = 1 ]; then echo failure; fi',
+        '  ;;',
+        '  "run cancel")',
+        '    if [ "$3" = 4200 ] && [ "$RETRY_CANCEL" = true ]; then',
+        '      [ "$(grep -c "^run cancel 4200$" "$GH_LOG")" -ge 3 ] || exit 1',
+        '    fi',
+        '  ;;',
+        '  *) exit 2 ;;',
+        'esac'
+      ].join('\n'), { mode: 0o755 });
+      writeFileSync(join(directory, 'timeout'), [
+        '#!/bin/sh',
+        'if [ "$1" = -k ]; then shift 2; fi',
+        'shift',
+        'exec "$@"'
+      ].join('\n'), { mode: 0o755 });
+      const result = spawnSync('bash', [
+        fileURLToPath(new URL('./dispatch-publishers.sh', import.meta.url)),
+        workflow, '110', '@betteroffice/%s-native', ...bindings
+      ], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        encoding: 'utf8',
+        timeout: 8_000,
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          GH_LOG: log,
+          GH_REPO: repo,
+          SHA: sha,
+          GITHUB_SERVER_URL: 'https://github.com',
+          GITHUB_RUN_ID: '98',
+          GITHUB_RUN_ATTEMPT: '2',
+          CHECK_PUBLISHER_FILES: check,
+          CANARY_VERSIONS: JSON.stringify(versions),
+          DRY_RUN: 'true',
+          POST_RESULT: '',
+          WATCH_RESULT: '0',
+          RETRY_CANCEL: 'false',
+          ...env
+        }
+      });
+      expect(result.error).toBeUndefined();
+      const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        calls,
+        posts: calls.filter((call) => call.startsWith('api --method POST')),
+        watches: calls.filter((call) => call.startsWith('run watch ')),
+        cancels: calls.filter((call) => call.startsWith('run cancel '))
+      };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  test('dispatches all three canaries before watching them and succeeds when all succeed', () => {
+    const result = dispatch();
+    expect(result.status).toBe(0);
+    expect(result.calls.slice(0, 3)).toEqual(bindings.map(post));
+    expect(result.watches.sort()).toEqual([4200, 4201, 4202].map((id) => `run watch ${id} --exit-status`));
+    expect(result.cancels).toEqual([]);
+    for (const binding of bindings) expect(result.stdout).toContain(`@betteroffice/${binding}-native succeeded`);
+  });
+
+  test('stops after a failed POST and cancels both known and recovered runs', () => {
+    const result = dispatch({ POST_RESULT: 'failed' });
+    expect(result.status).toBe(1);
+    expect(result.posts).toEqual(['docx', 'xlsx'].map(post));
+    expect(result.watches).toEqual([]);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201']);
+    expect(result.stdout).toContain('Cancellation requested for @betteroffice/docx-native');
+    expect(result.stdout).toContain('Dispatching the publish of @betteroffice/xlsx-native failed');
+    expect(result.stdout).toContain('@betteroffice/pptx-native was not dispatched');
+  });
+
+  test('recovers the first run when its POST returned no ID', () => {
+    const result = dispatch({ POST_RESULT: 'missing' });
+    expect(result.status).toBe(1);
+    expect(result.posts).toEqual([post('docx')]);
+    expect(result.watches).toEqual([]);
+    expect(result.cancels).toEqual(['run cancel 4200']);
+  });
+
+  test.each([
+    ['1', ['run cancel 4200', 'run cancel 4202'], '@betteroffice/xlsx-native watch failed'],
+    ['124', ['run cancel 4200', 'run cancel 4201', 'run cancel 4202'], '@betteroffice/xlsx-native timed out']
+  ] as const)('stops watching siblings after a watch exits %s', (exitCode, cancels, message) => {
+    const result = dispatch({ WATCH_RESULT: exitCode });
+    expect(result.status).toBe(1);
+    expect(result.watches).toHaveLength(3);
+    expect(result.cancels).toEqual(cancels);
+    expect(result.stdout).toContain(message);
+    expect(result.calls.some((call) => call.startsWith('watch finished '))).toBe(false);
+  });
+
+  test('retries a cancellation that fails twice', () => {
+    const result = dispatch({ POST_RESULT: 'failed', RETRY_CANCEL: 'true' });
+    expect(result.status).toBe(1);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4200', 'run cancel 4200', 'run cancel 4201']);
+    expect(result.stdout).toContain('Cancellation requested for @betteroffice/docx-native');
+  });
+
+  test.each([
+    [{ CANARY_VERSIONS: '{"docx":"0.7.0"}' }, 'Missing or invalid canary version'],
+    [{ DRY_RUN: 'yes' }, 'DRY_RUN must be true or false']
+  ] as const)('rejects invalid canary inputs before dispatching', (env, message) => {
+    const result = dispatch(env);
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.stdout).toContain(message);
   });
 });
 

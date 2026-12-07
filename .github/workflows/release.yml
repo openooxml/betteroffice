@@ -738,8 +738,8 @@ jobs:
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
-    # The 110-minute watches run in parallel, leaving 30 minutes for setup, dispatch, both gates and the final publish.
-    timeout-minutes: 140
+    # The 110-minute watches run in parallel, leaving 40 minutes for setup, dispatch, cleanup, both gates and the final publish.
+    timeout-minutes: 150
     permissions:
       contents: read
       actions: write
