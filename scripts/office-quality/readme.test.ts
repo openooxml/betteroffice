@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
+import { parseLargeSet } from '../../shared/large-set';
 import { mergeReports } from './merge.mjs';
 import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
@@ -778,16 +779,94 @@ test.each([
   ['earlier commit', 'abcd1234'.repeat(5),
     ` (at <a href="https://github.com/openooxml/betteroffice/commit/${'abcd1234'.repeat(5)}">abcd1234</a>)`,
     ' (at abcd1234)'],
-])('the README labels recalculation results measured at the %s', (_, source_commit, qualifier, plain) => {
-  const aggregate = { ...merged(fullReport()), run_date: DATE };
-  Object.assign(aggregate.formats.xlsx.recalc, { source_commit });
+])('the README uses recalculation summary times measured at the %s when there is no XLSX timing report', (_, source_commit, qualifier, plain) => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const { recalc, timing } = aggregate.formats.xlsx;
+  expect(timing).toBeUndefined();
+  Object.assign(recalc, { source_commit });
+  recalc.commit.mean_ms = 100;
+  recalc.libreoffice.mean_ms = 410;
   const section = renderLargeSection(aggregate);
   const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
   expect(section.match(/BetterOffice \(<a href="[^"]+">aaaaaaaa<\/a>\)/g)).toHaveLength(3);
-  expect(section).toContain(row(`Recalc accuracy${qualifier}`, '100.00%', '87.50%'));
-  expect(section).toContain(row(`Recalc time (avg)${qualifier}`, '100 ms', '410 ms'));
+  const accuracy = row(`Recalc accuracy${qualifier}`, '100.00%', '87.50%');
+  const time = row(`Recalc time (avg)${qualifier}`, '100 ms', '410 ms');
+  expect(section).toContain(`${accuracy}\n${time}`);
   expect(alt).toContain(`XLSX Recalc accuracy${plain} 100.00% vs 87.50%`);
   expect(alt).toContain(`XLSX Recalc time (avg)${plain} 100 ms vs 410 ms`);
+});
+
+const committedLargeSet = async () => JSON.parse(await readFile(new URL('large-set.json', import.meta.url), 'utf8'));
+
+function expectRecalcTimeRejected(aggregate: unknown, field = '') {
+  expect(() => renderLargeSection(aggregate)).toThrow(`Invalid large-set.json.formats.xlsx.recalc.time${field}`);
+  expect(parseLargeSet(aggregate)).toBeNull();
+}
+
+function expectRecalcTimeAccepted(aggregate: unknown) {
+  expect(() => renderLargeSection(aggregate)).not.toThrow();
+  expect(parseLargeSet(aggregate)).not.toBeNull();
+}
+
+test('the recalculation timing summary rejects workbook details', async () => {
+  const aggregate = await committedLargeSet();
+  aggregate.formats.xlsx.recalc.time.channels.commit.samples = [{ id: 'synthetic-1' }];
+  expectRecalcTimeRejected(aggregate, '.channels.commit: unexpected field');
+});
+
+test('the recalculation timing seed must be a plain name', async () => {
+  const aggregate = await committedLargeSet();
+  const { run_date: date, ...undated } = aggregate;
+  const { time } = aggregate.formats.xlsx.recalc;
+  for (const seed of ['a', `1${'-'.repeat(63)}`]) {
+    time.seed = seed;
+    expectRecalcTimeAccepted(aggregate);
+  }
+  for (const seed of ['private/workbook.xlsx', 'seed\nprivate', 'seed\n', 'Seed', '-seed', 'a'.repeat(65)]) {
+    time.seed = seed;
+    expectRecalcTimeRejected(aggregate, '.seed');
+    expect(() => renderLargeSection(undated, { date })).toThrow('Invalid large-set.json.formats.xlsx.recalc.time.seed');
+  }
+});
+
+test.each(['commit', 'libreoffice', 'published'])('recalculation timing bounds the %s round means', async (engine) => {
+  const aggregate = await committedLargeSet();
+  const { time } = aggregate.formats.xlsx.recalc;
+  const side = time.channels[engine] ??= { failures: 0 };
+  side.round_means_ms = Array(time.rounds).fill(1);
+  expectRecalcTimeAccepted(aggregate);
+  side.round_means_ms.push(1);
+  const field = `.channels.${engine}.round_means_ms`;
+  expectRecalcTimeRejected(aggregate, field);
+
+  delete time.rounds;
+  side.round_means_ms = Array(10).fill(1);
+  expectRecalcTimeAccepted(aggregate);
+  side.round_means_ms.push(1);
+  expectRecalcTimeRejected(aggregate, field);
+});
+
+test('an empty recalculation timing summary is rejected', async () => {
+  const aggregate = await committedLargeSet();
+  aggregate.formats.xlsx.recalc.time = {};
+  expectRecalcTimeRejected(aggregate);
+});
+
+test('a published recalculation timing channel requires the same fields as the other channels', async () => {
+  const aggregate = await committedLargeSet();
+  const { channels } = aggregate.formats.xlsx.recalc.time;
+  channels.published = { ...channels.commit };
+  expectRecalcTimeAccepted(aggregate);
+  delete channels.published.failures;
+  expectRecalcTimeRejected(aggregate, '.channels.published.failures');
+});
+
+test('a recalculation timing ratio can be null when there are no common timings', async () => {
+  const aggregate = await committedLargeSet();
+  const { time } = aggregate.formats.xlsx.recalc;
+  time.common = 0;
+  time.ratio_to_libreoffice = null;
+  expectRecalcTimeAccepted(aggregate);
 });
 
 test('the large set summary rejects document rows, file names, sample IDs and paths', () => {

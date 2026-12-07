@@ -598,6 +598,7 @@
           "correct": 895660,
           "failures": 0,
           "fully_matching": 645,
+          "mean_ms": 274,
           "total": 896033,
           "workbooks": 667
         },
@@ -614,6 +615,7 @@
           "correct": 866528,
           "failures": 2,
           "fully_matching": 504,
+          "mean_ms": 1103,
           "package_size_limit_failures": 2,
           "total": 896033,
           "workbooks": 667
@@ -627,6 +629,42 @@
           "volatile": 3024
         },
         "source_commit": "bc445066e8d9830b12de73360ba2fe737c1bbe0a",
+        "time": {
+          "channels": {
+            "commit": {
+              "failures": 0,
+              "median_ms": 43,
+              "round_means_ms": [
+                340,
+                252,
+                228
+              ],
+              "round_spread": 0.409
+            },
+            "libreoffice": {
+              "failures": 1,
+              "median_ms": 623,
+              "round_means_ms": [
+                1304,
+                1051,
+                955
+              ],
+              "round_spread": 0.316
+            }
+          },
+          "common": 199,
+          "method": "sequential-paired-sample-v1",
+          "ratio_to_libreoffice": {
+            "ci95": [
+              0.0655,
+              0.0907
+            ],
+            "geometric_mean": 0.0776
+          },
+          "rounds": 3,
+          "sample_size": 200,
+          "seed": "betteroffice-timing-v1"
+        },
         "workbooks": 3526
       },
       "reference_versions": [

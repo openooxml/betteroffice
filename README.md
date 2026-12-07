@@ -87,7 +87,7 @@ BetterOffice ships open fonts with the same advance widths as the Microsoft core
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="https://betteroffice.dev/api/charts/benchmarks.svg?theme=dark">
-<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8239 vs 0.7762, DOCX Exact page counts 1537/1776 vs 1353/1776, PPTX SSIM 0.9202 vs 0.8958, XLSX SSIM 0.8023 vs 0.6926, XLSX Recalc accuracy 99.96% vs 96.71%; average time per file, lower is better: DOCX Render time (avg) 248 ms vs 575 ms, PPTX Render time (avg) 233 ms vs 1701 ms." width="100%">
+<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8239 vs 0.7762, DOCX Exact page counts 1537/1776 vs 1353/1776, PPTX SSIM 0.9202 vs 0.8958, XLSX SSIM 0.8023 vs 0.6926, XLSX Recalc accuracy 99.96% vs 96.71%; average time per file, lower is better: DOCX Render time (avg) 248 ms vs 575 ms, PPTX Render time (avg) 233 ms vs 1701 ms, XLSX Recalc time (avg) 274 ms vs 1103 ms." width="100%">
 </picture>
 
 <details>
@@ -125,6 +125,7 @@ Page agreement is reported separately from SSIM.
 <tr><td>SSIM</td><td align="right">0.8023</td><td align="right">0.6926</td></tr>
 <tr><td>Scored/total</td><td align="right">3266/3297</td><td align="right">3020/3297</td></tr>
 <tr><td>Recalc accuracy</td><td align="right">99.96%</td><td align="right">96.71%</td></tr>
+<tr><td>Recalc time (avg)</td><td align="right">274 ms</td><td align="right">1103 ms</td></tr>
 <tr><td>Parse success</td><td align="right">100.00%</td><td align="right">99.97%</td></tr>
 </table>
 

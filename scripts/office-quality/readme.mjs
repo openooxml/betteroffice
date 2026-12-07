@@ -589,7 +589,29 @@ const FONT_ARM = {
   unattributed: { loaded: isCount, failed: isCount },
   not_measured: { timed_out: isCount, errored: isCount },
 };
-const TIMING_RATIO = nullable({ geometric_mean: Number.isFinite, ci95: [Number.isFinite] });
+const TIMING_STATS = { median_ms: isMean, round_means_ms: [isMean], round_spread: isMean };
+const TIMING_RATIO = { geometric_mean: Number.isFinite, ci95: [Number.isFinite] };
+const RECALC_TIME = {
+  channels: engineFields({ ...TIMING_STATS, failures: isCount }),
+  common: isCount, method: enumValue('sequential-paired-sample-v1'), ratio_to_libreoffice: nullable(TIMING_RATIO),
+  rounds: isCount, sample_size: isCount, seed: (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value),
+};
+
+function checkRecalcTime(value, field) {
+  checkSummaryValue(value, RECALC_TIME, field);
+  for (const key of ['channels', 'common', 'method', 'ratio_to_libreoffice', 'sample_size', 'seed']) {
+    if (!Object.hasOwn(value, key)) throw new Error(`Invalid ${field}.${key}: missing field`);
+  }
+  for (const channel of ENGINES) {
+    const side = value.channels[channel];
+    if (channel === 'published' && side === undefined) continue;
+    if (!isCount(side?.failures)) throw new Error(`Invalid ${field}.channels.${channel}.failures: missing count`);
+    if (side.round_means_ms?.length > (value.rounds ?? 10))
+      throw new Error(`Invalid ${field}.channels.${channel}.round_means_ms: too many rounds`);
+  }
+  return true;
+}
+
 const RECALC_SUMMARY = {
   ...engineFields({
     correct: isCount, total: isCount, workbooks: isCount, fully_matching: isCount, mean_ms: isMean,
@@ -608,6 +630,7 @@ const RECALC_SUMMARY = {
     no_formulas: isCount, non_excel_producer: isCount, unreadable: isCount,
   },
   set_apart: { nondeterministic: isCount, volatile: isCount },
+  time: checkRecalcTime,
 };
 const FORMAT_SUMMARY = {
   samples: isCount,
@@ -624,8 +647,8 @@ const FORMAT_SUMMARY = {
   timing: {
     method: enumValue('sequential-paired-sample-v1'), sample_size: isCount, sample: isCount,
     timed_by_every_engine: isCount, rounds: isCount, notes_not_converged: isCount, processors: isCount,
-    channels: engineFields({ successful: isCount, mean_ms: isMean, median_ms: isMean, round_means_ms: [isMean], round_spread: isMean }),
-    ratio_to_libreoffice: { published: TIMING_RATIO, commit: TIMING_RATIO },
+    channels: engineFields({ ...TIMING_STATS, successful: isCount, mean_ms: isMean }),
+    ratio_to_libreoffice: { published: nullable(TIMING_RATIO), commit: nullable(TIMING_RATIO) },
   },
   failures: [{
     area: enumValue('render', 'timing', 'recalc', 'parse', 'roundtrip', 'probe'),
@@ -694,6 +717,8 @@ export function renderLargeSection(aggregate, {
   if (!isDate(date))
     throw new Error('Invalid date: provide run_date in aggregate.json or pass --date YYYY-MM-DD');
   if (aggregate.run_date !== undefined) checkSummaryValue(aggregate, LARGE_SET, 'large-set.json');
+  else if (aggregate.formats.xlsx.recalc?.time !== undefined)
+    checkRecalcTime(aggregate.formats.xlsx.recalc.time, 'large-set.json.formats.xlsx.recalc.time');
   for (const [name, value] of [['--timing-sample-size', timingSampleSize], ['--missing-reference', missingReference]])
     if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0))
       throw new Error(`${name} must be a non-negative integer`);
