@@ -547,6 +547,17 @@ test('a dragged column width converts in the digit its frame names', () => {
   expect(clampTrackSize('col', 5000, 5)).toBe(1700);
 });
 
+test('a boundary drag clamps a column to the widest a 5pt digit stores', () => {
+  // excel's 255-digit limit at a 5pt digit (Calibri 10) is 1275pt, 1700px.
+  const { container } = mount(handlers, 1, { ...geometry, columnDigitPt: 5 });
+  const band = container.querySelector('[data-testid="xlsx-column-headers"]')!;
+  stubRect(band);
+  fireEvent.pointerDown(band, { button: 0, clientX: 80, clientY: 0, pointerId: 1 });
+  fireEvent.pointerMove(band, { clientX: 3000, clientY: 0, pointerId: 1 });
+  fireEvent.pointerUp(band, { clientX: 3000, clientY: 0, pointerId: 1 });
+  expect(resizes).toEqual([{ axis: 'col', index: 0, size: 1700 }]);
+});
+
 test('header bands are absent by default', () => {
   const { container } = render(<SheetGrid frame={frame(geometry)} zoom={1}><div data-testid="child" /></SheetGrid>);
   expect(container.querySelector('[data-testid="xlsx-grid"]')).toBeNull();

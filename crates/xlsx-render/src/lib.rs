@@ -4186,8 +4186,9 @@ mod tests {
 
     #[test]
     fn stacked_ghost_exactly_filling_a_default_column_stays_whole() {
-        let texts = default_cell_ghost_texts("$1,000.00", "$2,000.00");
-        assert_eq!(texts, vec!["$2,000.00", "$1,000.00"]);
+        // ten characters of the stacked ghost fill the 70.67px default column's 66.67px exactly.
+        let texts = default_cell_ghost_texts("$1,000.00", "$20,000.00");
+        assert_eq!(texts, vec!["$20,000.00", "$1,000.00"]);
     }
 
     #[test]

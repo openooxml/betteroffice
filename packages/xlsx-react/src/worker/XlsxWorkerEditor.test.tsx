@@ -10143,6 +10143,26 @@ describe('workbook worker editor header interactions', () => {
         rowOffsets: Array.from({ length: 10 }, (_, index) => index * 24) } } };
     });
   };
+  it('writes a dragged legacy column width in the digit its frame names', async () => {
+    const host = harness();
+    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
+    Object.assign(host.editMethods, { applyOps });
+    const base = host.sessionMethods.frame.getMockImplementation()!;
+    host.sessionMethods.frame.mockImplementation(async (...args) => {
+      const painted = await base(...args);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, columnDigitPt: 5 } } };
+    });
+    const view = await mountLegacy();
+    // a 5pt digit (Calibri 10): B, 96px, dragged to 131px is 98.25pt, a stored 5030/256.
+    const band = view.getByTestId('xlsx-column-headers');
+    fireEvent.pointerDown(band, { button: 0, clientX: 192, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 1 });
+    fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 1 });
+    expect(applyOps).toHaveBeenCalledTimes(1);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 5030 / 256 }]);
+  });
+
   it('writes a dragged column width in characters, not pixels', async () => {
     const host = harness();
     const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
