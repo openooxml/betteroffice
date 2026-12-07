@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import type { DocxReviewSnapshot } from '@betteroffice/docx/yrs';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
@@ -29,6 +29,8 @@ function reviewFixture() {
   fixture.viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection: fixture.selection,
     editState: { ...view.editState!, documentVersion: 'native', currentRevisionId: '7' } });
   const reveal = mock(async (_target: { kind: 'revision'; revisionId: string } | { kind: 'comment'; id: number }) => true);
+  fixture.read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: 'native',
+    value: request.kind === 'readRevisions' ? review.revisions : { version: 'native', paragraphs: [] } })) as never);
   fixture.controller.update({ read: fixture.read as never, readAt: readAt as never, focus() {}, zoom: 1, scrollToReviewTarget: reveal });
   const feed = async () => {
     const reviewRead = await fixture.controller.query({ kind: 'reviewSnapshot' });
@@ -118,7 +120,8 @@ test('a queued review command settles as replaced instead of reaching the next d
   expect(next.submit).not.toHaveBeenCalled();
 });
 
-function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture>, onSuggestedInsert?: (text: string) => void) {
+function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture>,
+  { onSuggestedInsert, refuseFirstEdit = false }: { onSuggestedInsert?: (text: string) => void; refuseFirstEdit?: boolean } = {}) {
   const applied: string[] = [];
   const decided = new Set<string>();
   const revisionAt: Record<string, string | undefined> = { p1: '7', p2: '9' };
@@ -131,6 +134,7 @@ function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture
       const seq = tickets.length + 1;
       const ack: Promise<TicketOutcome> = Promise.all([options?.after?.ack, seq === 1 ? gate : undefined]).then(([previous]) => {
         if (previous?.status === 'refused' || previous?.status === 'cancelled') return { seq, status: 'cancelled', reason: 'dependency-refused' };
+        if (seq === 1 && refuseFirstEdit) return { seq, status: 'refused', reason: 'invalid-payload' };
         if ('expectVersion' in payload && payload.expectVersion !== session.state.editState?.documentVersion) return { seq, status: 'refused', reason: 'stale-version' };
         const revisionId = (payload as { revisionId?: string }).revisionId;
         if (revisionId !== undefined && decided.has(revisionId)) return { seq, status: 'refused', reason: 'unknown-revision' };
@@ -173,9 +177,9 @@ test.each([
   await fixture.feed();
   const changes = controller.trackedChanges();
   const sites: ReturnType<typeof site>[] = [];
-  const { applied, release, type } = workerAdmission(fixture, text => {
+  const { applied, release, type } = workerAdmission(fixture, { onSuggestedInsert(text) {
     sites.push({ ...site('13', 'p1', 0, text.length), preview: text });
-  });
+  } });
   read.mockImplementation((async () => ({ status: 'ok', version: viewStore.getSnapshot().editState!.documentVersion, value: sites })) as never);
   try {
     expect(await controller.ref.commands.execute('editingMode', { mode: 'suggesting' })).toEqual({ ok: true, status: 'executed' });
@@ -251,14 +255,42 @@ test.each([
   ['stale expected version', '7', 'stale-version', 'command-failed'],
   ['host proposal revision', '11', 'tracked-revision-conflict', 'command-failed'],
   ['unknown revision', '12', 'unknown-revision', 'revision-not-found'],
+  ['lone surrogate revision id', '\uD800', 'invalid-payload', 'revision-not-found'],
 ] as const)('explicit worker revision decisions preserve the failure code for %s', async (_title, revisionId, reason, code) => {
   const { controller, submit, feed, read } = reviewFixture();
   await feed();
-  expect(controller.environment().revisionIds.has(revisionId)).toBe(reason !== 'unknown-revision');
+  const unknown = code === 'revision-not-found';
+  expect(controller.environment().revisionIds.has(revisionId)).toBe(!unknown);
   if (reason === 'read-only') controller.update({ read: read as never, focus() {}, zoom: 1, readOnly: true });
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } }) as never);
   for (const command of ['reviewAccept', 'reviewReject'] as const) {
     expect(await controller.ref.commands.execute(command, { revisionId })).toMatchObject({ ok: false, failure: { code } });
   }
-  if (reason === 'read-only') expect(submit).not.toHaveBeenCalled();
+  if (unknown) expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
+  if (unknown || reason === 'read-only') expect(submit).not.toHaveBeenCalled();
+});
+
+test('a scoped review decision without a gesture refuses an unknown revision before checking gesture policy', async () => {
+  const { controller, submit, feed } = reviewFixture();
+  await feed();
+  const scoped = controller.commands.scoped({ gesture: () => false, deny: () => null, subscribe: () => () => {} });
+  expect(await scoped.execute('reviewReject', { revisionId: 'missing' }))
+    .toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('an unknown revision is refused without admission behind a pending edit the worker refuses', async () => {
+  const fixture = reviewFixture();
+  await fixture.feed();
+  const { controller, binding } = fixture;
+  const { release, type } = workerAdmission(fixture, { refuseFirstEdit: true });
+  const submit = spyOn(binding.commands, 'submit');
+  try {
+    const edit = type('x');
+    const decision = controller.ref.commands.execute('reviewAccept', { revisionId: 'missing' });
+    release();
+    expect(await edit).toMatchObject({ status: 'refused' });
+    expect(await decision).toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+    expect(submit).not.toHaveBeenCalled();
+  } finally { binding.admission.dispose(); }
 });

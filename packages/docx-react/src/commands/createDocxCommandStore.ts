@@ -268,7 +268,7 @@ function defaultShortcuts(mac: boolean): ResolvedShortcuts {
   return table;
 }
 
-export function createDocxCommandController(route: 'local' | 'worker' = 'local'): DocxCommandController {
+export function createDocxCommandController(hasRevision?: (revisionId: string) => Promise<boolean>): DocxCommandController {
   let binding: DocxCommandBinding | null = null;
   let pluginCommands = new Map<DocxPluginCommandId, DocxPluginCommandBinding>();
   let pluginToolbarIds: readonly DocxPluginCommandId[] = Object.freeze([]);
@@ -327,10 +327,10 @@ export function createDocxCommandController(route: 'local' | 'worker' = 'local')
     return gate ? { enabled: false, disabledReason: gate } : command.state();
   };
 
-  const compute = (id: AnyCommandId, args: unknown, env: DocxCommandEnvironment | null, deferRevisionIdCheck = false) =>
+  const compute = (id: AnyCommandId, args: unknown, env: DocxCommandEnvironment | null) =>
     isPluginCommandId(id)
       ? pluginState(id, env)
-      : (evaluateDocxCommand(id, args as never, env, deferRevisionIdCheck) as DocxCommandState);
+      : (evaluateDocxCommand(id, args as never, env) as DocxCommandState);
 
   let round = 0;
 
@@ -436,6 +436,7 @@ export function createDocxCommandController(route: 'local' | 'worker' = 'local')
       : mutatingBuiltIn(id);
     const deferred = origin !== undefined;
     let clipboardText: Promise<string> | undefined;
+    let revision: { id: string; origin: DocxCommandOrigin } | undefined;
     const attempt = (): DocxPluginCommandResult | Promise<DocxPluginCommandResult> => {
       if (deferred) {
         const stale = origin ? current.resume(origin) : 'editor-unavailable';
@@ -444,7 +445,13 @@ export function createDocxCommandController(route: 'local' | 'worker' = 'local')
       const denied = scope?.deny(id) ?? null;
       if (denied) return failure(denied, environment(true));
       const env = environment(true);
-      const state = compute(id, args, env, route === 'worker');
+      if (revision) {
+        const stale = current.resume(revision.origin);
+        if (stale) return failure(stale, env);
+      }
+      const state = compute(id, args, revision && env
+        ? { ...env, revisionIds: new Set([...env.revisionIds, revision.id]) }
+        : env);
       if (!state.enabled) return { ok: false, failure: state.disabledReason };
       if (scope && mutatingBuiltIn(id) && !gesture) return failure('unsupported-policy', env);
       return perform(env!, clipboardText);
@@ -453,6 +460,20 @@ export function createDocxCommandController(route: 'local' | 'worker' = 'local')
     // A viewer has no edit peer to wait for: its gates refuse document changes at once.
     const admitted = (deferred || ordered) && !(mutating && current.isViewer?.());
     try {
+      if (hasRevision && (id === 'reviewAccept' || id === 'reviewReject')) {
+        const revisionId = (args as DocxCommandArgs['reviewAccept'])?.revisionId;
+        const env = revisionId ? environment(true) : null;
+        if (revisionId && env && !env.revisionIds.has(revisionId)) {
+          const state = compute(id, args, env);
+          if (!state.enabled && state.disabledReason.code === 'revision-not-found') {
+            const document = capture('document');
+            if (!document || !await hasRevision(revisionId).catch(() => false)) {
+              return { ok: false, failure: state.disabledReason };
+            }
+            revision = { id: revisionId, origin: document };
+          }
+        }
+      }
       if (id === 'pasteAsPlainText' && current.readClipboardText && (!scope || gesture) &&
           !scope?.deny(id) && compute(id, args, environment(false)).enabled) {
         try {

@@ -114,7 +114,8 @@ export function createPeerlessShellController(initial: Options) {
   let closed = false;
   const changes = new Set<(change: DocxDocumentChange) => void>();
   const selections = new Set<(selection: SelectionState | null) => void>();
-  const commands = createDocxCommandController('worker');
+  const commands = createDocxCommandController(async revisionId =>
+    (await read({ kind: 'readRevisions' })).some(site => site.revisionId === revisionId));
   let translate = translation(options);
   let internalMode: NonNullable<DocxEditorProps['mode']> = 'editing';
   let fontRevision = 0;

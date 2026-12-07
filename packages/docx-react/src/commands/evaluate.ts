@@ -474,20 +474,18 @@ function evaluateEditingMode(
 
 function evaluateRevision(
   env: DocxCommandEnvironment,
-  args: DocxCommandArgs['reviewAccept'] | undefined,
-  deferRevisionIdCheck: boolean
+  args: DocxCommandArgs['reviewAccept'] | undefined
 ): Gate {
   const gate = writeGate(env);
   if (gate) return gate;
-  if (args) return deferRevisionIdCheck || env.revisionIds.has(args.revisionId) ? null : 'revision-not-found';
+  if (args) return env.revisionIds.has(args.revisionId) ? null : 'revision-not-found';
   return env.currentRevisionId ? null : 'revision-required';
 }
 
 function evaluate<K extends DocxCommandId>(
   id: K,
   args: DocxCommandArgs[K] | undefined,
-  env: DocxCommandEnvironment,
-  deferRevisionIdCheck: boolean
+  env: DocxCommandEnvironment
 ): Evaluation<K> {
   const current = selection(env);
   const context = current?.context;
@@ -656,7 +654,7 @@ function evaluate<K extends DocxCommandId>(
       return result(evaluateEditingMode(env, args as DocxCommandArgs['editingMode'] | undefined));
     case 'reviewAccept':
     case 'reviewReject':
-      return { gate: evaluateRevision(env, args as DocxCommandArgs['reviewAccept'] | undefined, deferRevisionIdCheck) };
+      return { gate: evaluateRevision(env, args as DocxCommandArgs['reviewAccept'] | undefined) };
     case 'reviewPrevious':
     case 'reviewNext':
       return { gate: documentGate(env) ?? (env.revisions.length > 0 ? null : 'no-revisions') };
@@ -725,14 +723,13 @@ export function contributedCommandGate(
 export function evaluateDocxCommand<K extends DocxCommandId>(
   id: K,
   args: DocxCommandArgs[K] | undefined,
-  env: DocxCommandEnvironment | null,
-  deferRevisionIdCheck = false
+  env: DocxCommandEnvironment | null
 ): DocxCommandState<K> {
   if (!env) {
     return { enabled: false, disabledReason: commandReason('editor-unavailable', null) };
   }
   const evaluation: Evaluation<K> = validArgs(id, args)
-    ? env.supportedCommands && !env.supportedCommands.has(id) ? { gate: 'unsupported-command' } : evaluate(id, args, env, deferRevisionIdCheck)
+    ? env.supportedCommands && !env.supportedCommands.has(id) ? { gate: 'unsupported-command' } : evaluate(id, args, env)
     : { gate: documentGate(env) ?? 'invalid-arguments' };
   const presentation: {
     active?: boolean | 'mixed';
