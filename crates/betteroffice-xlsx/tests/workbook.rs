@@ -11090,6 +11090,44 @@ fn set_chart_anchor_refuses_what_a_save_cannot_write() {
     assert_eq!(reopened.model().sheets[0].charts[0].anchor, resized);
 }
 
+#[test]
+fn set_chart_anchor_takes_rows_a_saved_view_puts_before_its_frozen_band() {
+    let mut parts = ooxml_opc::unzip_parts(&charted_fixture()).unwrap();
+    let worksheet = "xl/worksheets/sheet1.xml";
+    let xml = test_part_text(&parts, worksheet).replace(
+        r#"<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2""#,
+        r#"<sheetView topLeftCell="A21" workbookViewId="0"><pane ySplit="1" topLeftCell="A22""#,
+    );
+    set_test_part(&mut parts, worksheet, xml.into_bytes());
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let info = workbook.sheet_info_for(SheetId(0)).unwrap();
+    assert_eq!(info.frozen_rows, 21);
+    let ChartAnchor::TwoCell { from, to, edit_as } = workbook.model().sheets[0].charts[0].anchor
+    else {
+        panic!("two-cell anchor");
+    };
+    let moved = ChartAnchor::TwoCell {
+        from: AnchorCell {
+            row: from.row + 1,
+            ..from
+        },
+        to: AnchorCell {
+            row: to.row - 1,
+            ..to
+        },
+        edit_as,
+    };
+    let repin = chart_repin_op(&workbook, moved);
+    assert!(
+        workbook
+            .apply_ops(vec![repin], CalculationOptions::default())
+            .unwrap()
+            .applied
+    );
+    let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(reopened.model().sheets[0].charts[0].anchor, moved);
+}
+
 /// A resize reaches a live peer as the anchor its author wrote: both sides end
 /// on one anchor whose untouched `from` marker still sits on the hidden column.
 #[test]
