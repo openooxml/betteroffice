@@ -266,6 +266,7 @@ impl EditingDoc {
                 report: SessionSaveReport::default(),
             });
         }
+        let version = self.version();
         let (bytes, report, written, identities, body_part) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
@@ -317,6 +318,10 @@ impl EditingDoc {
             return Err(Unsupported::WholePart { part: body_part }.into());
         }
         changed_parts.extend(saved_parts.into_keys());
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
+        if self.version() == version {
+            *saved_revision_ids = None;
+        }
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
