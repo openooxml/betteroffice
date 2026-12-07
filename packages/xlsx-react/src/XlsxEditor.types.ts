@@ -132,8 +132,8 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   /** Load bundled workbook fonts. Defaults to true. */
   defaultFonts?: boolean;
   /**
-   * Where fonts with no bundled metric-compatible face are fetched from. Defaults to `'bunny'`
-   * (fonts.bunny.net); `'off'` never fetches.
+   * Where fonts with no bundled metric-compatible face are fetched from. Defaults to the page-wide
+   * value from `configureFontCdn`, or `'bunny'` when unset. Use `'off'` to disable these requests.
    */
   remoteFonts?: RemoteFontProvider;
   /**

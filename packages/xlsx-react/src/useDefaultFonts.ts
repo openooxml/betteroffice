@@ -11,7 +11,7 @@ export function useDefaultFonts(
   defaultFonts: boolean | undefined, repaint: () => void, settled?: () => void,
   remoteFonts?: RemoteFontProvider, loadFontFace?: FontFaceLoader,
 ) {
-  const remote = JSON.stringify(remoteFonts ?? 'bunny');
+  const remote = JSON.stringify(remoteFonts);
   const loadFontFaceRef = useRef(loadFontFace);
   loadFontFaceRef.current = loadFontFace;
   const hostFaces = Boolean(loadFontFace);
@@ -32,7 +32,8 @@ export function useDefaultFonts(
     void defaultFontPainterModule.load().then(({ createDefaultFontPainter }) => {
       if (state.current !== current) return;
       current.painter = createDefaultFontPainter(decoder, () => repaintRef.current(),
-        { onSettled: () => settledRef.current?.(), remoteFonts: JSON.parse(remote) as RemoteFontProvider,
+        { onSettled: () => settledRef.current?.(),
+          remoteFonts: remote === undefined ? undefined : JSON.parse(remote) as RemoteFontProvider,
           ...(hostFaces ? { loadFontFace: (request) => loadFontFaceRef.current?.(request) ?? Promise.resolve(null) } : {}) });
       if (current.last) current.painter.adopt(current.last);
     }, () => {

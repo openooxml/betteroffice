@@ -1267,7 +1267,9 @@ where
         }) else {
             continue;
         };
-        let color = if hyperlink.is_some() {
+        let use_link_style =
+            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
+        let color = if use_link_style {
             hyperlink_color.clone()
         } else {
             color
@@ -1315,7 +1317,7 @@ where
                             && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, hyperlink.is_some())
+                        text_runs::cell_runs(&text, runs, styles, use_link_style)
                     }
                     _ => Vec::new(),
                 }
@@ -1487,7 +1489,7 @@ where
             align,
             bold,
             italic,
-            underline: hyperlink.is_some() || underline,
+            underline: hyperlink_only || use_link_style || underline,
             underline_style,
             strike,
             highlight: None,
@@ -3763,6 +3765,41 @@ mod tests {
             DrawCmd::Line { y1, y2, width, color, .. }
                 if *y1 == dr && *y2 == dr && *width == PANE_DIVIDER_WIDTH
                     && &**color == PANE_DIVIDER_COLOR
+        )));
+    }
+
+    #[test]
+    fn frozen_rows_keep_stored_heights_under_a_declared_default() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.default_row_height_pt = Some(15.0);
+        sheet.row_heights = [(0, 15.0), (1, 24.0)].into();
+        sheet.freeze_pane = Some(FreezePane::new(2, 0, CellRef::new(2, 0)));
+        sheet.set_cell(CellRef::new(2, 0), text_cell("body"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+
+        let dl = build_display_list(
+            &wb,
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .unwrap();
+
+        let band_height = 20.0 + 32.0;
+        assert_eq!(dl.grid.frozen_rows, Some(2));
+        assert_eq!(
+            &dl.grid.row_offsets[..4],
+            &[0.0, 20.0, band_height, band_height + 20.0]
+        );
+        assert_eq!(dl.grid.divider_y, Some(band_height));
+        assert!(dl.commands.iter().any(|command| matches!(
+            command,
+            DrawCmd::Text { text, clip, .. } if &**text == "body" && clip.y == band_height
         )));
     }
 
