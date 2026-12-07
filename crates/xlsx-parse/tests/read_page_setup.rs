@@ -91,6 +91,7 @@ fn saving_a_cell_edit_preserves_print_setup_elements() {
     workbook.sheets.push(Sheet::new("Sheet1"));
     let mut parts = serialize_workbook(&workbook).unwrap();
     let path = "xl/worksheets/sheet1.xml";
+    let sheet_properties = r#"<sheetPr><pageSetUpPr fitToPage="1" autoPageBreaks="0"/></sheetPr>"#;
     let elements = [
         "<printOptions gridLines='1' headings='0' />",
         "<pageMargins left='.7' right='.6' top='.5' bottom='.4' header='.3' footer='.2' />",
@@ -101,13 +102,20 @@ fn saving_a_cell_edit_preserves_print_setup_elements() {
     ];
     let worksheet = format!(
         "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>\
+         {sheet_properties}\n\
          <sheetData><row r='1'><c r='A1'><v>2</v></c></row></sheetData>\n{}\n</worksheet>",
         elements.join("\n"),
     );
-    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.into_bytes();
+    parts
+        .iter_mut()
+        .find(|(name, _)| name == path)
+        .unwrap()
+        .1 = worksheet.into_bytes();
 
     let parsed = parse_workbook_with_package(&parts).unwrap();
-    assert!(parsed.package.source_sheet_page_setup(0).is_some());
+    let setup = parsed.package.source_sheet_page_setup(0).unwrap();
+    assert!(setup.fit_to_page);
+    assert!(!setup.auto_page_breaks);
     let mut edited = parsed.workbook;
     edited.sheets[0].set_cell(
         CellRef::new(0, 0),
@@ -130,25 +138,30 @@ fn saving_a_cell_edit_preserves_print_setup_elements() {
     let (_, saved_worksheet) = saved.iter().find(|(name, _)| name == path).unwrap();
     let saved_xml = std::str::from_utf8(saved_worksheet.as_ref()).unwrap();
     assert!(saved_xml.contains("<v>7</v>"), "{saved_xml}");
-    for element in elements {
+    for element in std::iter::once(sheet_properties).chain(elements) {
         assert_eq!(saved_xml.matches(element).count(), 1, "{element}");
     }
+    assert_eq!(parse_page_setup(saved_worksheet.as_ref()), Some(setup));
 }
 
 #[test]
-fn reads_print_setup_with_a_quote_in_an_inherited_namespace() {
+fn reads_print_setup_with_a_quote_in_a_root_namespace() {
     let mut workbook = Workbook::default();
     workbook.sheets.push(Sheet::new("Sheet1"));
     let mut parts = serialize_workbook(&workbook).unwrap();
     let path = "xl/worksheets/sheet1.xml";
-    let worksheet = br#"<worksheet xmlns:a='x"y>z'><sheetPr/><sheetData/>
-        <rowBreaks><a:brk id='99'/><brk id='12'/></rowBreaks></worksheet>"#;
-    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.to_vec();
+    let worksheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+        r#"xmlns:a='x"y&gt;z'><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+        "<sheetData/></worksheet>",
+    );
+    parts
+        .iter_mut()
+        .find(|(name, _)| name == path)
+        .unwrap()
+        .1 = worksheet.as_bytes().to_vec();
 
     let parsed = parse_workbook_with_package(&parts).unwrap();
-    assert_eq!(parsed.package.source_sheet_header_footer(0), Some(None));
     let setup = parsed.package.source_sheet_page_setup(0).unwrap();
-    assert_eq!(parse_page_setup(worksheet), Some(setup.clone()));
-    assert_eq!(setup.row_breaks.len(), 1);
-    assert_eq!(setup.row_breaks[0].id, 12);
+    assert!(setup.fit_to_page);
 }

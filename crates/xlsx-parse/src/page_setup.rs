@@ -1,9 +1,5 @@
-use std::ops::ControlFlow;
 use std::str::FromStr;
 
-use quick_xml::events::Event;
-use quick_xml::name::ResolveResult;
-use quick_xml::{NsReader, Reader};
 use serde::{Deserialize, Serialize};
 use xlsx_model::sheet_qualifier::{
     parse_sheet_token, qualified_target, sheet_names_equal, skip_string,
@@ -11,9 +7,8 @@ use xlsx_model::sheet_qualifier::{
 use xlsx_model::{CellRange, CellRef, DefinedName, MAX_COLS, MAX_ROWS, SheetId};
 
 use crate::ParseError;
-use crate::package::{XmlAttribute, XmlChild, XmlTemplate, attributes, attributes_from_fragment};
+use crate::package::{XmlAttribute, XmlTemplate, attributes_from_fragment};
 use crate::read::parse_index;
-use crate::xml::{utf8_bom_len, xml_err};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +183,13 @@ pub(crate) fn from_template(template: &XmlTemplate) -> Result<SheetPageSetup, Pa
         setup.copies = number(&attributes, "copies");
         setup.use_printer_defaults = bool_attribute(&attributes, "usePrinterDefaults", true);
     }
+    if let Some(properties) = template.child("sheetPr")
+        && let Some(attributes) =
+            child_attributes(&template.capture_child(properties)?, "pageSetUpPr")?
+    {
+        setup.fit_to_page = bool_attribute(&attributes, "fitToPage", false);
+        setup.auto_page_breaks = bool_attribute(&attributes, "autoPageBreaks", true);
+    }
     if let Some(attributes) = child_attributes(template, "pageMargins")? {
         setup.margins = margins(&attributes);
     }
@@ -198,27 +200,8 @@ pub(crate) fn from_template(template: &XmlTemplate) -> Result<SheetPageSetup, Pa
         setup.grid_lines = bool_attribute(&attributes, "gridLines", false);
         setup.grid_lines_set = bool_attribute(&attributes, "gridLinesSet", true);
     }
-    let properties = template.child("sheetPr");
-    let row_breaks = template.child("rowBreaks");
-    let col_breaks = template.child("colBreaks");
-    if properties.is_some() || row_breaks.is_some() || col_breaks.is_some() {
-        let metadata = template.render_repeated("sheetData", &[], &[])?;
-        let root = root_start(&metadata)?;
-        let namespace = template.root_namespace();
-        if let Some(properties) = properties {
-            visit_nested_attributes(root, properties, b"pageSetUpPr", namespace, |attributes| {
-                setup.fit_to_page = bool_attribute(attributes, "fitToPage", false);
-                setup.auto_page_breaks = bool_attribute(attributes, "autoPageBreaks", true);
-                ControlFlow::Break(())
-            })?;
-        }
-        if let Some(container) = row_breaks {
-            setup.row_breaks = breaks(root, container, namespace)?;
-        }
-        if let Some(container) = col_breaks {
-            setup.col_breaks = breaks(root, container, namespace)?;
-        }
-    }
+    setup.row_breaks = breaks(template, "rowBreaks")?;
+    setup.col_breaks = breaks(template, "colBreaks")?;
     Ok(setup)
 }
 
@@ -235,7 +218,7 @@ fn child_attributes(
 fn attribute<'a>(attributes: &'a [XmlAttribute], name: &str) -> Option<&'a str> {
     attributes
         .iter()
-        .find(|attribute| attribute.name == name)
+        .find(|attribute| !attribute.name.contains(':') && attribute.name == name)
         .map(|attribute| attribute.value.as_str())
 }
 
@@ -256,8 +239,10 @@ fn number<T: FromStr>(attributes: &[XmlAttribute], name: &str) -> Option<T> {
 }
 
 fn margins(attributes: &[XmlAttribute]) -> Option<PageMargins> {
-    let inches =
-        |name| number::<f64>(attributes, name).filter(|value| value.is_finite() && *value >= 0.0);
+    let inches = |name| {
+        number::<f64>(attributes, name)
+            .filter(|value| value.is_finite() && !value.is_sign_negative())
+    };
     Some(PageMargins {
         left: inches("left")?,
         right: inches("right")?,
@@ -268,89 +253,23 @@ fn margins(attributes: &[XmlAttribute]) -> Option<PageMargins> {
     })
 }
 
-fn root_start(source: &[u8]) -> Result<&[u8], ParseError> {
-    let source = &source[utf8_bom_len(source)..];
-    let mut reader = Reader::from_reader(source);
-    loop {
-        let before = reader.buffer_position() as usize;
-        match reader.read_event().map_err(xml_err)? {
-            Event::Start(_) => return Ok(&source[before..reader.buffer_position() as usize]),
-            Event::Eof => return Err(ParseError::Malformed("missing worksheet root".into())),
-            _ => {}
-        }
-    }
-}
-
-fn visit_nested_attributes(
-    root: &[u8],
-    container: &XmlChild,
-    name: &[u8],
-    expected_namespace: Option<&str>,
-    mut visit: impl FnMut(&[XmlAttribute]) -> ControlFlow<()>,
-) -> Result<(), ParseError> {
-    let mut fragment = root.to_vec();
-    fragment.extend_from_slice(&container.bytes);
-    let mut reader = NsReader::from_reader(fragment.as_slice());
-    reader.read_event().map_err(xml_err)?;
-    match reader.read_event().map_err(xml_err)? {
-        Event::Start(_) => {}
-        Event::Empty(_) => return Ok(()),
-        _ => {
-            return Err(ParseError::Malformed(
-                "missing print setup container".into(),
-            ));
-        }
-    }
-    loop {
-        let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
-        let (element, has_end) = match event {
-            Event::Start(element) => (element, true),
-            Event::Empty(element) => (element, false),
-            Event::End(_) | Event::Eof => return Ok(()),
-            _ => continue,
-        };
-        if element.local_name().as_ref() == name
-            && matches_namespace(namespace, expected_namespace)
-            && visit(&attributes(&element)?).is_break()
-        {
-            return Ok(());
-        }
-        if has_end {
-            reader.read_to_end(element.name()).map_err(xml_err)?;
-        }
-    }
-}
-
-fn matches_namespace(namespace: ResolveResult<'_>, expected: Option<&str>) -> bool {
-    match namespace {
-        ResolveResult::Unbound => expected.is_none(),
-        ResolveResult::Bound(namespace) => {
-            expected.is_some_and(|ns| namespace.as_ref() == ns.as_bytes())
-        }
-        ResolveResult::Unknown(prefix) => expected
-            .and_then(|ns| ns.strip_prefix('\0'))
-            .is_some_and(|ns| prefix.as_slice() == ns.as_bytes()),
-    }
-}
-
-fn breaks(
-    root: &[u8],
-    container: &XmlChild,
-    namespace: Option<&str>,
-) -> Result<Vec<PageBreak>, ParseError> {
+fn breaks(template: &XmlTemplate, name: &str) -> Result<Vec<PageBreak>, ParseError> {
     let mut breaks = Vec::new();
-    visit_nested_attributes(root, container, b"brk", namespace, |attributes| {
-        if let Some(id) = number(attributes, "id") {
-            breaks.push(PageBreak {
-                id,
-                min: number(attributes, "min"),
-                max: number(attributes, "max"),
-                manual: bool_attribute(attributes, "man", false),
-                pt: bool_attribute(attributes, "pt", false),
-            });
+    if let Some(container) = template.child(name) {
+        let container = template.capture_child(container)?;
+        for child in container.children_named("brk") {
+            let attributes = attributes_from_fragment(&child.bytes)?;
+            if let Some(id) = number(&attributes, "id") {
+                breaks.push(PageBreak {
+                    id,
+                    min: number(&attributes, "min"),
+                    max: number(&attributes, "max"),
+                    manual: bool_attribute(&attributes, "man", false),
+                    pt: bool_attribute(&attributes, "pt", false),
+                });
+            }
         }
-        ControlFlow::Continue(())
-    })?;
+    }
     Ok(breaks)
 }
 
@@ -734,7 +653,7 @@ mod tests {
 
     #[test]
     fn invalid_margin_discards_the_entire_element() {
-        for value in ["-0.1", "NaN", "inf", "-inf"] {
+        for value in ["-0.1", "-0.0", "NaN", "inf", "-inf"] {
             let xml = format!(
                 r#"<worksheet><pageMargins left="1" right="1" top="1" bottom="1"
                     header="0" footer="{value}"/></worksheet>"#,
