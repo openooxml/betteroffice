@@ -2065,7 +2065,6 @@ impl Workbook {
             frozen_cols: content.frozen_cols,
             initial_scroll_x: content.initial_scroll_x,
             initial_scroll_y: content.initial_scroll_y,
-            zoom_scale: sheet.format.window.zoom_scale,
         };
         *self
             .sheet_info_cache
@@ -2112,7 +2111,6 @@ impl Workbook {
             frozen_cols: content.frozen_cols,
             initial_scroll_x: content.initial_scroll_x,
             initial_scroll_y: content.initial_scroll_y,
-            zoom_scale: sheet_ref.format.window.zoom_scale,
         })
     }
 

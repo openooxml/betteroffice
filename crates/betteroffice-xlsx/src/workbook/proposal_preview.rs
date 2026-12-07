@@ -134,7 +134,8 @@ impl Workbook {
             ..
         } = self.proposal_outcome(id, calculation)?;
         let sheet_ref = after.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
-        let geometry = GridGeometry::new(sheet_ref, &after.styles);
+        // drawn from A1 as `render_sheet` draws it, not from the sheet's saved view.
+        let geometry = GridGeometry::from_first_cell(sheet_ref, &after.styles);
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let runs = |at: CellRef| {
             if written.contains(&(sheet, at)) {

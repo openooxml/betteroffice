@@ -58,12 +58,12 @@ pub struct SheetInfo {
     pub active_sheet: SheetId,
     pub content_width: f32,
     pub content_height: f32,
+    /// where the frozen band ends on screen, counted from A1: past the pane's
+    /// own count when a saved view starts the band past A1.
     pub frozen_rows: u32,
     pub frozen_cols: u32,
     pub initial_scroll_x: f32,
     pub initial_scroll_y: f32,
-    /// the sheet's saved zoom in percent, when it has one.
-    pub zoom_scale: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

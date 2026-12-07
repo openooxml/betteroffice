@@ -9382,6 +9382,21 @@ it('peerless opens each sheet at its own saved zoom the first time it is shown',
   await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
 });
 
+it('peerless shows a sheet without a saved zoom at 100% once another sheet showed its own', async () => {
+  const host = peerlessHarness();
+  host.sheetView.mockImplementation(async (sheet: number) => ({
+    sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
+    frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, ...(sheet === 0 ? { zoomScale: 70 } : {}),
+  }));
+  const view = await host.mount();
+  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(0.7));
+  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
+  const switched = host.sent[host.sent.length - 1]!;
+  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+  await act(async () => host.ack(switched, { selection: switched.payload.selection, paint: true }));
+  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1));
+});
+
 it('peerless keys a saved zoom to the sheet, not its place, when the sheets are reordered', async () => {
   const host = peerlessHarness();
   const zoomAt = [70, 150];

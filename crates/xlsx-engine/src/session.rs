@@ -1519,11 +1519,9 @@ impl Session {
             .workbook
             .sheet_info()
             .map_err(|error| error.to_string())?;
-        let auto_filter = self
-            .workbook
-            .auto_filter(info.active_sheet)
-            .map_err(|error| error.to_string())?;
-        Ok(SheetInfo::new(info, auto_filter))
+        self.workbook
+            .sheet_info_wire(info)
+            .map_err(|error| error.to_string())
     }
 
     fn edit_result(&self, result: MutationResult) -> Result<String, String> {

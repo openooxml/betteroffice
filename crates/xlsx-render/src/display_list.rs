@@ -268,7 +268,9 @@ pub struct PathStroke {
 pub struct GridMeta {
     pub start_row: u32,
     pub start_col: u32,
-    /// Leading tracks pinned by the frozen pane; absent when nothing is frozen.
+    /// where the frozen pane's band ends: the tracks before it are pinned, and
+    /// those before `frozen_row_start`/`frozen_col_start` are out of view.
+    /// absent when nothing is frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_rows: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +291,8 @@ pub struct GridMeta {
     pub row_indices: Option<Vec<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub col_indices: Option<Vec<u32>>,
+    /// hidden tracks as inclusive spans; on screen also the tracks out of view
+    /// before a frozen band.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_row_spans: Vec<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

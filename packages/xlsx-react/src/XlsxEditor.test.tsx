@@ -810,6 +810,25 @@ describe('XlsxEditor grid pointer handling', () => {
     ]);
   });
 
+  it('keeps the frozen row band of a saved view when the header menu freezes columns', async () => {
+    const zip = await JSZip.loadAsync(plain.bytes);
+    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    // the saved view starts at A6 with one frozen row and the body from A7: Excel freezes row 6.
+    zip.file('xl/worksheets/sheet1.xml', sheet.replace('<dimension ref="A1:D62"/>', '<dimension ref="A1:D62"/>'
+      + '<sheetViews><sheetView topLeftCell="A6" workbookViewId="0"><pane ySplit="1" topLeftCell="A7" '
+      + 'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'));
+    const view = await mountWithHeaders(fixtureFrom(await zip.generateAsync({ type: 'uint8array' })));
+    const band = view.surface.closest('[data-testid="xlsx-grid"]')!
+      .querySelector('[data-testid="xlsx-column-headers"]')!;
+    const applyOps = spyOn(view.workbook(), 'applyOps');
+    fireEvent.contextMenu(band.querySelector('[data-col="2"]')!, { button: 2, clientX: 220, clientY: 5 });
+    const menu = await waitFor(() => view.view.getByTestId('xlsx-column-header-menu'));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
+    expect(applyOps.mock.calls[0]![0]).toEqual([
+      { type: 'setFreezePane', sheet: 0, pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } },
+    ]);
+  });
+
   it('commits the open editor and moves the selection when another cell is clicked', async () => {
     const view = await mountEditor();
 

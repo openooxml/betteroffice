@@ -91,8 +91,8 @@ impl Workbook {
                 Op::RestoreColStyles { .. }
                 | Op::RestoreArrayFormula { .. }
                 | Op::ClipArrayFormula { .. } => {}
-                // a pane decides which tracks lie before its frozen band, so the
-                // sheet's geometry, when the sheet's view starts past A1
+                // a pane decides which tracks lie before its frozen band, so a pane
+                // change rebuilds the geometry of a sheet whose view starts past A1.
                 Op::SetFreezePane { sheet, .. } => {
                     if self.model.sheet(*sheet).is_some_and(|sheet| {
                         sheet

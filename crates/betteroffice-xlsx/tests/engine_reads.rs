@@ -325,7 +325,6 @@ fn sheet_info_keeps_its_public_literal_and_destructuring_shape() {
         frozen_cols,
         initial_scroll_x,
         initial_scroll_y,
-        zoom_scale,
     } = workbook.sheet_info().unwrap();
     let info = SheetInfo {
         sheet_ids,
@@ -337,7 +336,6 @@ fn sheet_info_keeps_its_public_literal_and_destructuring_shape() {
         frozen_cols,
         initial_scroll_x,
         initial_scroll_y,
-        zoom_scale,
     };
     assert_eq!(info, workbook.sheet_info().unwrap());
 }

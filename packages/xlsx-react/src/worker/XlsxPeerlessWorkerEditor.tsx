@@ -892,6 +892,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const geometryRevision = useRef(0);
   // sheets, by id, whose saved zoom was applied: each takes it on its first activation only.
   const zoomedSheets = useRef(new Set<string>());
+  // once a sheet's zoomScale applied, a sheet without one opens at its default, 100% (ECMA-376 §18.3.1.87).
+  const savedZoom = useRef(false);
   const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const refreshSheetGeometry = useCallback((paint = false) => {
     const owner = ownerRef.current;
@@ -913,7 +915,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const id = sheetId(next.sheet);
       if (changedSheet && id && !zoomedSheets.current.has(id)) {
         zoomedSheets.current.add(id);
-        if (propsRef.current.initialZoom === undefined && next.zoomScale) setZoom(initialZoomScale(next.zoomScale / 100));
+        const zoom = next.zoomScale ?? (savedZoom.current ? 100 : undefined);
+        if (propsRef.current.initialZoom === undefined && zoom) {
+          savedZoom.current = true;
+          setZoom(initialZoomScale(zoom / 100));
+        }
       }
       if (changedSheet) restoreSheetScroll(view);
       if (paint || changedSheet) sourceRef.current?.schedule();
@@ -1322,7 +1328,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (!sameSelection(selectionRef.current, selected)) void selectionNavigation.select(selected,
         { ...navigationOptions(), apply: (resolved) => { placeSelection(sheet, resolved); return true; } }, sheet);
       zoomedSheets.current = new Set(activeSheetId.current ? [activeSheetId.current] : []);
-      if (propsRef.current.initialZoom === undefined && next.zoomScale) setZoom(initialZoomScale(next.zoomScale / 100));
+      const zoom = propsRef.current.initialZoom === undefined ? next.zoomScale : undefined;
+      savedZoom.current = Boolean(zoom);
+      if (zoom) setZoom(initialZoomScale(zoom / 100));
       restoreSheetScroll(next);
     };
     const initial = run.session.initialPaint;

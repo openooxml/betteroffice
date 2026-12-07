@@ -25,7 +25,8 @@ pub struct SheetInfoWire {
 }
 
 impl SheetInfoWire {
-    /// Combines typed sheet metadata with its auto-filter.
+    /// Combines typed sheet metadata with its auto-filter, without the saved
+    /// zoom: [`Workbook::sheet_info_wire`] adds it.
     pub fn new(info: SheetInfo, auto_filter: Option<String>) -> Self {
         Self {
             sheet_ids: info.sheet_ids,
@@ -38,7 +39,7 @@ impl SheetInfoWire {
             initial_scroll_x: info.initial_scroll_x,
             initial_scroll_y: info.initial_scroll_y,
             auto_filter,
-            zoom_scale: info.zoom_scale,
+            zoom_scale: None,
         }
     }
 }
@@ -191,8 +192,15 @@ impl Workbook {
     }
 
     fn sheet_info_wire_json(&self, info: SheetInfo) -> Result<String> {
-        let auto_filter = self.auto_filter(info.active_sheet)?;
-        read_json(&SheetInfoWire::new(info, auto_filter))
+        read_json(&self.sheet_info_wire(info)?)
+    }
+
+    /// The binding payload of `info`: its sheet's auto-filter and saved zoom.
+    pub fn sheet_info_wire(&self, info: SheetInfo) -> Result<SheetInfoWire> {
+        let sheet = info.active_sheet;
+        let mut wire = SheetInfoWire::new(info, self.auto_filter(sheet)?);
+        wire.zoom_scale = self.sheet(sheet)?.format.window.zoom_scale;
+        Ok(wire)
     }
 
     /// Serializes editable cell input with array-formula membership.
