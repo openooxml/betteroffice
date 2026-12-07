@@ -36,7 +36,16 @@ fn png_size_requires_a_complete_ihdr() {
 #[test]
 fn png_size_rejects_invalid_color_and_bit_depth_pairs() {
     let mut header = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
-    for (color, depth) in [(0, 3), (1, 8), (2, 4), (3, 16), (4, 2), (5, 8), (6, 4), (7, 8)] {
+    for (color, depth) in [
+        (0, 3),
+        (1, 8),
+        (2, 4),
+        (3, 16),
+        (4, 2),
+        (5, 8),
+        (6, 4),
+        (7, 8),
+    ] {
         header[24] = depth;
         header[25] = color;
         assert_eq!(png_size(&header), None, "color {color}, depth {depth}");

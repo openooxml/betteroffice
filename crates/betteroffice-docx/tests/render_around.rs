@@ -490,13 +490,23 @@ fn an_inline_footnote_reference_shares_its_paragraphs_line_rectangle() {
 fn a_collapsed_range_has_zero_width_at_the_logical_edge() {
     for (runs, rtl) in [
         (r#"<w:r><w:t>ABC</w:t></w:r>"#, false),
-        (r#"<w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>אבג</w:t></w:r>"#, true),
+        (
+            r#"<w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>אבג</w:t></w:r>"#,
+            true,
+        ),
     ] {
         let document = run_fixture(runs);
         let middle = document.locate(&range((0, 1), (0, 2))).unwrap()[0].bounds;
         let last = document.locate(&range((0, 2), (0, 3))).unwrap()[0].bounds;
         for (offset, x) in [
-            (1, if rtl { middle.x + middle.width } else { middle.x }),
+            (
+                1,
+                if rtl {
+                    middle.x + middle.width
+                } else {
+                    middle.x
+                },
+            ),
             (3, if rtl { last.x } else { last.x + last.width }),
         ] {
             let hits = document.locate(&range((0, offset), (0, offset))).unwrap();

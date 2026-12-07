@@ -101,8 +101,8 @@ fn crop_axis(
     let widened_start = offset(widened.0);
     let widened_end = offset(widened.1 + 1);
     let anchor_start = offset(anchor.0);
-    let anchor_edge = f64::from(offset(anchor.1 + 1))
-        .max(f64::from(anchor_start) + f64::from(anchor_extent));
+    let anchor_edge =
+        f64::from(offset(anchor.1 + 1)).max(f64::from(anchor_start) + f64::from(anchor_extent));
     let origin = round_up((anchor_edge - f64::from(limit)).max(f64::from(widened_start)));
     let full_extent = widened_end - origin;
     let required_extent = round_up(anchor_edge - f64::from(origin));
@@ -165,12 +165,10 @@ impl Workbook {
         };
         let geometry = self.sheet_geometry(sheet)?;
         let anchor_bounds = viewport_for_range_with_geometry(&geometry, range);
-        let anchor_width = round_up(
-            f64::from(geometry.col_x(range.end.col + 1)) - f64::from(anchor_bounds.x),
-        );
-        let anchor_height = round_up(
-            f64::from(geometry.row_y(range.end.row + 1)) - f64::from(anchor_bounds.y),
-        );
+        let anchor_width =
+            round_up(f64::from(geometry.col_x(range.end.col + 1)) - f64::from(anchor_bounds.x));
+        let anchor_height =
+            round_up(f64::from(geometry.row_y(range.end.row + 1)) - f64::from(anchor_bounds.y));
         let scale = scale_to_fit(request.scale, anchor_width, request.max_width);
         let scale = scale_to_fit(scale, anchor_height, request.max_height);
         if !scale.is_finite() || scale <= 0.0 {

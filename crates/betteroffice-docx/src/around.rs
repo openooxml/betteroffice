@@ -569,10 +569,7 @@ impl RangeGeometry<'_> {
                     for (start, paragraph) in map.paragraph_blocks {
                         let (slot, id) = &map.paragraphs[paragraph as usize];
                         if map.stories[*slot as usize] == story
-                            && selection
-                                .by_paragraph
-                                .get(id)
-                                .is_some_and(Vec::is_empty)
+                            && selection.by_paragraph.get(id).is_some_and(Vec::is_empty)
                         {
                             let pos = start as i64 + 1;
                             positions.entry(id.clone()).or_default().push((pos, pos));
@@ -622,7 +619,10 @@ fn page_range_index<'page, 'index>(
         Entry::Vacant(entry) => {
             let primitives = region_primitives(occurrence, page)
                 .ok_or_else(|| Error::Render("anchor's page region could not be built".into()))?;
-            entry.insert(RangeRectIndex::new(primitives, occurrence.page_index as usize))
+            entry.insert(RangeRectIndex::new(
+                primitives,
+                occurrence.page_index as usize,
+            ))
         }
     };
     Ok(index)
@@ -773,8 +773,7 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
         })
         .collect();
     let position = |id: &str| {
-        ends
-            .iter()
+        ends.iter()
             .position(|&(_, para_id)| para_id == id)
             .ok_or_else(|| Error::ParagraphNotFound(id.to_owned()))
     };
@@ -839,9 +838,7 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
                 CaretEdge::Leading
             });
             if projected == 0 {
-                selected
-                    .by_paragraph
-                    .insert(para_id.to_owned(), Vec::new());
+                selected.by_paragraph.insert(para_id.to_owned(), Vec::new());
                 break;
             }
             from = from.min(projected - 1);

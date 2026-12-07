@@ -87,8 +87,9 @@ pub fn plan_crop(
         if page_width == 0 || page_height == 0 {
             return Err(SIZE_ERROR.to_owned());
         }
-        let next = axis_scale_limit((left, right), page_width, max_width, scale)
-            .min(axis_scale_limit((top, bottom), page_height, max_height, scale));
+        let next = axis_scale_limit((left, right), page_width, max_width, scale).min(
+            axis_scale_limit((top, bottom), page_height, max_height, scale),
+        );
         if next == scale {
             break (page_width, page_height);
         }
