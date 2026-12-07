@@ -249,6 +249,29 @@ fn a_frozen_band_past_a1_takes_only_its_own_stored_heights() {
 }
 
 #[test]
+fn a_frozen_column_band_past_a1_takes_only_its_own_width() {
+    let mut workbook = Workbook::open(&source()).unwrap();
+    let band = |workbook: &Workbook| {
+        let grid = opening_frame(workbook, 2).grid;
+        (grid.divider_x, grid.col_offsets[..2].to_vec())
+    };
+    // column C keeps its default width; A and B lie before the band.
+    let width = workbook.cell_rect(SheetId(2), CellRef::new(0, 2)).unwrap().w;
+    assert_eq!(band(&workbook), (Some(width), vec![0.0, width]));
+    workbook
+        .apply_ops(
+            vec![Op::SetColWidth {
+                sheet: SheetId(2),
+                col: 0,
+                width: Some(30.0),
+            }],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(band(&workbook), (Some(width), vec![0.0, width]));
+}
+
+#[test]
 fn the_pane_a_header_menu_writes_for_columns_keeps_the_row_band() {
     let mut workbook = Workbook::open(&source()).unwrap();
     // "Freeze columns A to B" on "Frozen": one row from row 7 kept, two columns from A1.
