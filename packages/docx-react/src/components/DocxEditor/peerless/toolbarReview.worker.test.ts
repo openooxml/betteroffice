@@ -103,22 +103,13 @@ test.each([
       const decision = controller.ref.commands.execute(command, { revisionId: target.id });
       releaseTypingAck.resolve();
       expect(await typing!.ack).toMatchObject({ status: 'applied' });
-      const result = await decision;
+      expect(await decision).toEqual({ ok: true, status: 'executed' });
       expect(sent).toEqual([
         expect.objectContaining({ kind: 'insertText', payload: { text: '!' } }),
         expect.objectContaining({ kind, payload: expect.objectContaining({ revisionId: target.id }) }),
       ]);
-      const remaining = (await controller.ref.readRevisions()).revisions;
-      const text = engine.paragraphs('body').map(paragraph => paragraph.text);
-      if (result.ok) {
-        expect(result).toEqual({ ok: true, status: 'executed' });
-        expect(remaining).toEqual([survivor]);
-        expect(text).toEqual(['Seed!', targetText, 'Second']);
-      } else {
-        expect(result).toMatchObject({ ok: false, failure: { code: 'command-failed', message: 'stale-version' } });
-        expect(remaining).toEqual(revisions);
-        expect(text).toEqual(['Seed!', 'Target:First', 'Second']);
-      }
+      expect((await controller.ref.readRevisions()).revisions).toEqual([survivor]);
+      expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['Seed!', targetText, 'Second']);
     } finally {
       releaseTypingAck.resolve();
       controller.dispose();

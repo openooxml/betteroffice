@@ -129,8 +129,8 @@ export function createPeerlessShellController(initial: Options) {
   let reviewIdentity: PeerlessViewSnapshot['identity'] | null = null;
   let proposalTail: Promise<unknown> = Promise.resolve();
   let revisions: { binding: PeerlessEditSessionBinding; key: string; value: WorkerRevisionState } | null = null;
-  let revisionRead: { ids: Set<string> | null } = { ids: null };
-  const clearRevisionRead = () => { revisionRead = { ids: null }; };
+  let revisionRead: { value: { ids: Set<string>; version: string; viewVersion: number } | null } = { value: null };
+  const clearRevisionRead = () => { revisionRead = { value: null }; };
   let documentKey: unknown;
   let generation = 0;
   let nativeProbe: { binding: PeerlessEditSessionBinding; identity: PeerlessViewSnapshot['identity']; version: number; token: Promise<string> } | null = null;
@@ -225,7 +225,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const revisionEnvironment = (view: PeerlessViewSnapshot | null | undefined) => {
     const state = revisions?.binding === binding ? revisions?.value : null;
-    const readIds = revisionRead.ids;
+    const readIds = revisionRead.value?.ids;
     return { revisions: state?.navigation ?? [],
       revisionIds: readIds?.size ? new Set([...(state?.ids ?? []), ...readIds]) : state?.ids ?? new Set<string>(),
       currentRevisionId: view?.editState?.currentRevisionId ?? null };
@@ -277,8 +277,12 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
     if (view.version !== current.viewStore.getSnapshot().version || !sameIdentity(view.identity, current.viewStore.getSnapshot().identity)) throw new WorkerReadSupersededError('Worker read was superseded');
     if (request.kind === 'readRevisions' && revisionReadAtStart === revisionRead) {
-      revisionRead.ids = new Set((result.value as DocxDocumentReadValues['readRevisions']).map(site => site.revisionId));
-      commands.refresh();
+      revisionRead.value = {
+        ids: new Set((result.value as DocxDocumentReadValues['readRevisions']).map(site => site.revisionId)),
+        version: result.version,
+        viewVersion: view.version,
+      };
+      emit(commands.refresh, undefined);
     }
     return result.value;
   };
@@ -1087,7 +1091,13 @@ export function createPeerlessShellController(initial: Options) {
       const value = workerRevisions(review.value, sidebar?.value ?? null);
       if (!value) return;
       const key = JSON.stringify([[...value.ids], value.navigation, value.entries, [...value.anchors]]);
-      if (revisions?.binding === binding && revisions.key === key) return;
+      const read = revisionRead.value;
+      const caughtUp = read && (review.version === read.version || queryOrigins.get(review)!.version > read.viewVersion);
+      if (caughtUp) revisionRead.value = null;
+      if (revisions?.binding === binding && revisions.key === key) {
+        if (caughtUp) commands.refresh();
+        return;
+      }
       revisions = { binding: binding!, key, value };
       publish();
     },

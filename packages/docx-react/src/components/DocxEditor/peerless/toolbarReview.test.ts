@@ -76,6 +76,51 @@ test('worker tracked changes skip host proposals and survive until a newer read 
   expect(controller.environment().revisions).toEqual([]);
 });
 
+test.each(['read', 'later'])('a projection at the %s version retires a resolved read id', async (projectionVersion) => {
+  const { controller, read, submit, viewStore } = toolbarFixture();
+  let version = 'older';
+  read.mockImplementation((async (request: { kind: string }) => ({ version,
+    value: request.kind === 'readRevisions' ? [site('13', 'p1', 0, 3)] : { version, paragraphs: [] } })) as never);
+  const readAt = async (_request: unknown, expectVersion: string) => expectVersion === version
+    ? { status: 'ok', version, value: { version, revisions: [], proposals: { proposals: [] } } }
+    : { status: 'superseded' };
+  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1 });
+  const older = await controller.query({ kind: 'reviewSnapshot' });
+
+  version = 'read';
+  const { revisions: [revision] } = await controller.ref.readRevisions();
+  const args = { revisionId: revision!.id };
+  const { commands } = controller.ref;
+  controller.revisions(older, null);
+  expect(commands.getState('reviewAccept', args)).toMatchObject({ enabled: true });
+  expect(await commands.execute('reviewAccept', args)).toEqual({ ok: true, status: 'executed' });
+  expect(submit).toHaveBeenCalledWith({ kind: 'acceptRevision', payload: args }, { fence: true });
+  submit.mockClear();
+
+  version = projectionVersion;
+  if (version === 'later') {
+    const view = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(view.identity, { ...view, epoch: view.identity.epoch, version: view.version + 1 });
+  }
+  controller.revisions(await controller.query({ kind: 'reviewSnapshot' }), null);
+  expect(commands.getState('reviewAccept', args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
+  expect(await commands.execute('reviewAccept', args)).toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('readRevisions resolves when a command subscriber throws', async () => {
+  const { controller, read } = toolbarFixture();
+  read.mockImplementationOnce((async () => ({ version: 'native', value: [site('13', 'p1', 0, 3)] })) as never);
+  const { commands } = controller.ref;
+  expect(commands.getState('reviewAccept', { revisionId: '13' })).toMatchObject({ enabled: false });
+  const listener = mock(() => { throw new Error('Subscriber failed'); });
+  const unsubscribe = commands.subscribe(listener);
+  try {
+    expect(await controller.ref.readRevisions()).toMatchObject({ revisions: [{ id: '13' }] });
+    expect(listener).toHaveBeenCalledTimes(1);
+  } finally { unsubscribe(); }
+});
+
 test('worker next and previous reveal the change the worker finds from the selection', async () => {
   const { controller, viewStore, parity, reveal, feed, readAt, adjacent, selection } = reviewFixture();
   expect(controller.commands.store.getState('reviewNext')).toMatchObject({ enabled: false, disabledReason: { code: 'no-revisions' } });
