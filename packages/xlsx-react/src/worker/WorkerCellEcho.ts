@@ -1,5 +1,6 @@
 import {
-  cellRect, paintDisplayList, rangeRect, type CellInputEdit, type DisplayList, type DrawCmd, type Rect, type TextCmd,
+  cellRect, paintDisplayList, rangeRect, type CellInputEdit, type DisplayList, type DrawCmd, type PictureSource,
+  type Rect, type TextCmd,
 } from '@betteroffice/xlsx';
 import type { WorkbookAck } from '@betteroffice/xlsx/worker';
 import type { PeerlessWorkerPaintSource as WorkerPaintSource, WorkerPaintResult } from './PeerlessWorkerPaintSource';
@@ -23,6 +24,8 @@ export interface WorkerCellEchoOptions {
   source: WorkerPaintSource;
   context(): CanvasRenderingContext2D | null;
   withScriptFonts?(displayList: DisplayList): DisplayList;
+  /** The pictures the frame draws, so an echo over one repaints it. */
+  resolveImage?: (assetId: string) => PictureSource | null;
   maxPatches?: number;
   maxTextLength?: number;
 }
@@ -322,7 +325,9 @@ export class WorkerCellEcho {
       context.beginPath();
       for (const rect of damaged) context.rect(rect.x, rect.y, rect.w, rect.h);
       context.clip();
-      paintDisplayList(context, this.options.withScriptFonts?.(displayList) ?? displayList, scale);
+      const { resolveImage } = this.options;
+      paintDisplayList(context, this.options.withScriptFonts?.(displayList) ?? displayList, scale, undefined,
+        resolveImage ? { resolveImage } : undefined);
     } finally { context.restore(); }
   }
 }
