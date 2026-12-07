@@ -1605,6 +1605,11 @@ export function clear_measure_fonts(): void;
 export function close_display_list(handle: number): void;
 
 /**
+ * @internal
+ */
+export function compare_docx_native(original: Uint8Array, revised: Uint8Array, options: string): { result: string; docx?: Uint8Array };
+
+/**
  * Decodes one font pack face (codec "zstd" or "woff2t+zstd") with this engine's linked decoder.
  * Returns owned bytes and an optional transformed payload. Non-zstd input passes through.
  * The default output limit is 64 MiB; woff2t decoding is always capped at 64 MiB.
@@ -1940,6 +1945,7 @@ export interface InitOutput {
     readonly build_display_list_json: (a: number, b: number) => [number, number, number, number];
     readonly clear_measure_fonts: () => [number, number];
     readonly close_display_list: (a: number) => void;
+    readonly compare_docx_native: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];
     readonly editsession_accept_change: (a: number, b: number, c: number) => [number, number, number, number];

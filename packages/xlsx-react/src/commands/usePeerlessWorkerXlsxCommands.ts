@@ -196,6 +196,17 @@ export function createPeerlessWorkerXlsxCommandBinding(
     const range = restored ? peerlessRange(restored) :
       current.selection ? null : view.selection ? normalizeRange(view.selection) : null;
     const sheet = restored ? state.sheets?.find((entry) => entry.id === restored.sheetId)?.index ?? view.sheet : view.sheet;
+    const sheets = current.menu && state.sheets ? [...state.sheets].sort((a, b) => a.index - b.index) : undefined;
+    let left: number | undefined;
+    let right: number | undefined;
+    for (const entry of sheets ?? []) {
+      if (entry.hidden || entry.index === view.sheet) continue;
+      if (entry.index > view.sheet) {
+        right = entry.index;
+        break;
+      }
+      left = entry.index;
+    }
     return {
       status: current.status(), readOnly: current.readOnly() || current.coordinator.readOnly || state.readOnly === true,
       allowHostProposals: current.allowHostProposals?.(),
@@ -214,9 +225,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
       proposals: view.proposalsAvailable ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId })) : null,
       proposalsPanelOpen: view.proposalsPanelOpen, fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
       fontSizes: DEFAULT_FONT_SIZES, translate: current.translate,
-      workbook: current.menu && state.sheets ? {
-        sheets: [...state.sheets].sort((a, b) => a.index - b.index).map((entry) => entry.name),
+      workbook: sheets ? {
+        sheets: sheets.map((entry) => entry.name),
         active: view.sheet,
+        visibleNeighbors: { left, right },
         clipboardRead: typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function',
       } : undefined,
       hostDisabled: state.selectionEditable === false ? new Set(
@@ -350,10 +362,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
         }
         case 'deleteSheet': {
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
-          const remaining = workbook.sheets.filter((_, index) => index !== workbook.active);
-          const next = remaining[Math.min(workbook.active, remaining.length - 1)];
+          const next = workbook.visibleNeighbors?.right ?? workbook.visibleNeighbors?.left;
+          if (next === undefined) return fail('last-sheet');
           input = { kind: 'applyOps', payload: { args: [[{ type: 'removeSheet', index: workbook.active, target: sheetTarget }]] } };
-          settle = () => menu.activate(next);
+          settle = () => menu.activate(workbook.sheets[next]);
           break;
         }
         case 'renameSheet': {
@@ -365,7 +377,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
         }
         case 'moveSheet': {
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
-          const to = workbook.active + (argsRecord.direction === 'left' ? -1 : 1);
+          const to = workbook.visibleNeighbors?.[argsRecord.direction === 'left' ? 'left' : 'right'];
+          if (to === undefined) return fail('sheet-at-edge');
           input = { kind: 'applyOps', payload: { args: [[{ type: 'moveSheet', from: workbook.active, to, target: sheetTarget }]] } };
           const moved = workbook.sheets[workbook.active];
           settle = () => menu.activate(moved);

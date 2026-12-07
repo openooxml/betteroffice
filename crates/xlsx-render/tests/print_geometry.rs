@@ -429,7 +429,8 @@ fn screen_geometry_keeps_its_own_defaults() {
         number(&mut sheet, 0, None);
         let grid = GridGeometry::new(&sheet, &styles);
         assert_pt((grid.col_x(1) - grid.col_x(0)) / PX_PER_PT, column_pt);
-        assert_pt(row_pt(&grid, 0), 12.5);
+        // 10pt text keeps the sheet's 12.75pt rows on screen.
+        assert_pt(row_pt(&grid, 0), 12.75);
         assert_pt(row_pt(&grid, 1), 12.75);
     }
 }
