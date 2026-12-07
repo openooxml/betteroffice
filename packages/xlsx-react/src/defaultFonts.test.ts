@@ -1071,7 +1071,7 @@ test('remote fonts off skips a substitute when a real bold face appears', async 
   document.fonts.add(realBold);
   await painter.load(display({ family, bold: true }));
   expect(lastResort).toHaveBeenCalledTimes(1);
-  expect(added).toEqual([substitute, realBold]);
+  expect(added).toEqual([substitute, realBold as unknown as typeof substitute]);
 });
 
 test('remote fonts off, a last resort face does not count as the family installed for its other styles', async () => {
