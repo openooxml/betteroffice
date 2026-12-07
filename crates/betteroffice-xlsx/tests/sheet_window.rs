@@ -342,6 +342,8 @@ fn a_sheet_without_a_pane_opens_at_its_top_left() {
 #[test]
 fn a_pane_set_in_the_editor_freezes_from_row_one() {
     let mut workbook = Workbook::open(&source()).unwrap();
+    // a grid drawn from the saved view's band, which the new pane replaces.
+    opening_frame(&workbook, 0);
     workbook
         .apply_ops(
             vec![Op::SetFreezePane {
@@ -355,6 +357,7 @@ fn a_pane_set_in_the_editor_freezes_from_row_one() {
     assert_eq!(info.frozen_rows, 2);
     let frame = opening_frame(&workbook, 0);
     assert_eq!(frame.grid.start_row, 0);
+    assert_eq!(frame.grid.divider_y, Some(40.0));
     assert_eq!(texts(&frame)[..3], ["r1", "r2", "r3"]);
 }
 
