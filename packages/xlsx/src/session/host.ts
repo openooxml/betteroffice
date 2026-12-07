@@ -604,6 +604,7 @@ export function createWorkbookSessionHost(
     sheets: () => sheets({ ...workbook().sheetInfo(),
       ...(commands?.throughSeq ? { sheetIds: commands.sheetIds } : {}) }),
     calculationStatus: () => workbook().calculationStatus(),
+    mediaBytes: (_, assetId) => transferBytes(workbook().mediaBytes(assetId)),
     renderPng: (_, target, pngOptions = {}) => renderPng(target, pngOptions),
     renderPngFonts: (_, target, pngOptions = {}) => workbookPngFonts(workbook(), target, { ...pngOptions, fonts: undefined }),
     exportStructured: (_, options) => exported(options),

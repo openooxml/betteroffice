@@ -84,6 +84,7 @@ import {
   PeerlessWorkerOverlay, PeerlessWorkerPresence,
 } from './PeerlessWorkerSurface';
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
+import { sheetPictures } from './sheetPictures';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 
@@ -270,6 +271,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const mutation = useRef(0);
   const sourceRef = useRef<PeerlessWorkerPaintSource | null>(null);
   const echoRef = useRef<WorkerCellEcho | null>(null);
+  const picturesRef = useRef<ReturnType<typeof sheetPictures> | null>(null);
   const dragging = useRef(false);
   const [selectionFinished, setSelectionFinished] = useState(0);
   const clickStart = useRef<CellAddr | null>(null);
@@ -1272,6 +1274,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     acknowledgedSelection.current = null;
     pluginNavigation.current = null;
     if (!run) return;
+    const resolveImage = sheetPictures((assetId) => run.session.call.mediaBytes(assetId),
+      () => { if (run.current && !run.failure) sourceRef.current?.schedule(); });
+    picturesRef.current = resolveImage;
     const source = new PeerlessWorkerPaintSource({
       generation: run.generation, commandIdentity: run.session.commandIdentity,
       capture, isCurrent: () => run.current && !run.failure,
@@ -1292,7 +1297,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         canvas.height = Math.round(request.height * request.dpr);
         canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
         canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
-          (list) => paintDisplayList(context, list, request.dpr * request.zoom)) ? 'settled' : 'pending';
+          (list) => paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage }))
+          ? 'settled' : 'pending';
         canvas.dataset.workerSequence = String(frame.sequence);
         canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
         canvas.dataset.paintSource = frame.source; canvas.dataset.workerZoom = String(request.zoom);
@@ -1319,7 +1325,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     });
     sourceRef.current = source;
     const echo = new WorkerCellEcho({ source, context: () => canvasRef.current?.getContext('2d') ?? null,
-      withScriptFonts: paintWithDefaultFonts.withScriptFonts });
+      withScriptFonts: paintWithDefaultFonts.withScriptFonts, resolveImage });
     echoRef.current = echo;
     const sheet = run.session.editState.activeSheet ?? run.session.state.activeSheet;
     activeSheetId.current = sheetId(sheet);
@@ -1343,12 +1349,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     else void run.session.call.sheetView(sheet).then((next) => {
       openView(next); source.schedule();
     }).catch((error) => run.fail(error));
-    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); };
+    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
     return () => {
       cancelGestures(); presentation.cancel();
-      echo.dispose(); source.dispose(); coordinator.retire(); draftController.dispose();
+      echo.dispose(); source.dispose(); resolveImage.dispose(); coordinator.retire(); draftController.dispose();
       if (sourceRef.current === source) sourceRef.current = null;
       if (echoRef.current === echo) echoRef.current = null;
+      if (picturesRef.current === resolveImage) picturesRef.current = null;
     };
   }, [run, coordinator, draftController, capture, cancelChartResize]);
   useEffect(() => {
@@ -1428,7 +1435,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   }, [run, run?.ready, props.readOnly, props.allowHostProposals, coordinator, draftController, cancelChartResize]);
   useEffect(() => {
     if (!run?.failure) return;
-    echoRef.current?.dispose(); sourceRef.current?.dispose(); coordinator.fail(run.failure); draftController.dispose();
+    echoRef.current?.dispose(); sourceRef.current?.dispose(); picturesRef.current?.dispose();
+    coordinator.fail(run.failure); draftController.dispose();
     chartDrag.current = null; nudge.current = null; cancelChartResize();
   }, [run, run?.failure, coordinator, draftController, cancelChartResize]);
 

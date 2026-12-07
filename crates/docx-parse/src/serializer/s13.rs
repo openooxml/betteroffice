@@ -95,7 +95,7 @@ pub struct S13SelectiveSave {
 }
 
 /// Main-document body paragraphs to replace, guarded by the digest of the part they address.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraphs {
     /// Lowercase hex SHA-256 of the source main document part.
@@ -106,7 +106,7 @@ pub struct S13SourceParagraphs {
 /// A `w:p` at `path` (element-child ordinals from the part's root element) whose content is
 /// written from the model paragraph at body block `block`, which must be the story block at that
 /// path. The source start tag and `w:pPr` are kept.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraph {
     pub path: Vec<u32>,
