@@ -1039,6 +1039,23 @@ test('a last resort face stays while a live painter with remote fonts off draws 
   expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
 });
 
+test('a last resort face a remote face would replace goes with its last live painter, and the other editors repaint', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+  const repaints = repaint.mock.calls.length;
+  offline.dispose();
+  expect(added.map((face) => 'remote' in face)).toEqual([true]);
+  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
+});
+
 test('a remote load that brings no face keeps the last resort face', async () => {
   const { added } = browser();
   const { remoteLoads, remoteServes } = provider();

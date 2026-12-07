@@ -37,6 +37,10 @@ const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
 const substituteFamilies = new Set<string>();
 /** The live painters drawing with each substitute registration, by its key. */
 const substituteHolders = new Map<string, Set<symbol>>();
+/** Substitutes a remote face replaces once their last holder is disposed, by registration key. */
+const heldRemovals = new Map<string, { face: FontFace; fontSet: FontFaceSet }>();
+/** Each live painter's repaint, for a face another painter removed. */
+const liveRepaints = new Set<() => void>();
 
 function installedLocally(family: string): boolean {
   let context: CanvasRenderingContext2D | null = null;
@@ -104,7 +108,10 @@ async function loadRemoteFace(
           const substitute = substituteFaces.get(face);
           if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
           // an editor with remote fonts off still draws with it, and its painter counts it as loaded.
-          if (substituteHolders.get(substitute.key)?.size) continue;
+          if (substituteHolders.get(substitute.key)?.size) {
+            heldRemovals.set(substitute.key, { face, fontSet });
+            continue;
+          }
           fontSet.delete(face);
           registeredFaces.delete(substitute.key);
         }
@@ -177,6 +184,7 @@ function adoptFontSet(fontSet: FontFaceSet): void {
   pendingFaces.clear();
   substituteFamilies.clear();
   substituteHolders.clear();
+  heldRemovals.clear();
   activeFontSet = fontSet;
 }
 
@@ -234,6 +242,8 @@ export function createDefaultFontPainter(
   const scriptFamilies = new Map<string, string>();
   const hostMisses = new Set<string>();
   const heldSubstitutes = new Set<string>();
+  const repaintForOthers = () => repaint();
+  liveRepaints.add(repaintForOthers);
   let disposed = false;
   let changed = false;
   let unsettledPaint = false;
@@ -517,8 +527,20 @@ export function createDefaultFontPainter(
       remoteHeld.clear();
       for (const owners of interests) owners.delete(owner);
       interests.clear();
-      for (const key of heldSubstitutes) substituteHolders.get(key)?.delete(owner);
+      liveRepaints.delete(repaintForOthers);
+      let removed = false;
+      for (const key of heldSubstitutes) {
+        const holders = substituteHolders.get(key);
+        holders?.delete(owner);
+        const held = heldRemovals.get(key);
+        if (!held || holders?.size) continue;
+        held.fontSet.delete(held.face);
+        registeredFaces.delete(key);
+        heldRemovals.delete(key);
+        removed = true;
+      }
       heldSubstitutes.clear();
+      if (removed) for (const repaintOther of liveRepaints) repaintOther();
       pending.clear();
       scriptFamilies.clear();
       lastPainted = undefined;
