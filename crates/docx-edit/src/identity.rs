@@ -117,8 +117,7 @@ pub(crate) fn platform_random<const N: usize>() -> Option<[u64; N]> {
 fn draw_entropy(document: Option<&EditingDoc>) -> [u64; 2] {
     static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let counter = DRAWS.fetch_add(1, Ordering::Relaxed);
-    let bytes_hash = document.map_or(0, EditingDoc::opening_package_hash);
-    bare_wasm_entropy(counter, bytes_hash)
+    bare_wasm_entropy(counter, document)
 }
 
 #[cfg(any(
@@ -129,9 +128,10 @@ fn draw_entropy(document: Option<&EditingDoc>) -> [u64; 2] {
         not(all(feature = "wasm", target_arch = "wasm32"))
     )
 ))]
-fn bare_wasm_entropy(counter: u64, bytes_hash: u64) -> [u64; 2] {
+fn bare_wasm_entropy(counter: u64, document: Option<&EditingDoc>) -> [u64; 2] {
     use crate::batch::splitmix64;
     let draw = splitmix64(counter);
+    let bytes_hash = document.map_or(0, EditingDoc::opening_package_hash);
     [splitmix64(draw), splitmix64(draw ^ 1 ^ bytes_hash)]
 }
 
@@ -3284,7 +3284,7 @@ impl EditingDoc {
     /// shared seed needs, and is otherwise freshly minted. System-origin and
     /// outside undo.
     ///
-    /// On bare Wasm, identical packages opened in fresh instances can share session IDs and version tokens.
+    /// On bare Wasm, fresh instances can share session IDs and version tokens for identical packages or openings without a retained source package (unsourced documents, previews, peer bootstraps).
     pub fn begin_opening(&self, generation: Option<&str>) {
         self.clear_edit_provenance();
         self.save_story_states.lock().unwrap().clear();
@@ -3296,10 +3296,13 @@ impl EditingDoc {
             .insert(&mut txn, GENERATION, generation);
     }
 
-    #[cfg(all(
-        target_family = "wasm",
-        target_os = "unknown",
-        not(all(feature = "wasm", target_arch = "wasm32"))
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
     ))]
     pub(crate) fn opening_package_hash(&self) -> u64 {
         match self.source.lock().unwrap().as_ref() {
@@ -9161,12 +9164,35 @@ mod tests {
     }
 
     #[test]
-    fn bare_wasm_entropy_distinguishes_documents_at_the_same_counter() {
-        let entropy = |text| {
+    fn bare_wasm_opening_distinguishes_seeded_packages_at_the_same_counter() {
+        let open = |text| {
             let bytes = save_seed_package(&format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
-            bare_wasm_entropy(0, digest_prefix(&crate::seed::package_digest(&bytes)))
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            document
         };
-        assert_ne!(entropy("Hello"), entropy("Sorry"));
+        let hello = open("Hello");
+        let sorry = open("Sorry");
+        let hello_hash = hello.opening_package_hash();
+        let sorry_hash = sorry.opening_package_hash();
+        assert_ne!(hello_hash, 0);
+        assert_ne!(sorry_hash, 0);
+        assert_ne!(hello_hash, sorry_hash);
+
+        assert_ne!(
+            bare_wasm_entropy(0, Some(&hello)),
+            bare_wasm_entropy(0, Some(&sorry))
+        );
+        let nonce = |document: &EditingDoc, entropy| {
+            crate::batch::mix_nonce(
+                document.client_id(),
+                0,
+                document.bare_wasm_version_entropy(entropy),
+                0,
+            )
+        };
+        assert_ne!(nonce(&hello, 0), nonce(&sorry, 0));
+        assert_ne!(nonce(&hello, hello_hash), nonce(&sorry, sorry_hash));
     }
 
     #[test]

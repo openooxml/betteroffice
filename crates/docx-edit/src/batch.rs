@@ -116,10 +116,14 @@ pub(crate) fn splitmix64(mut value: u64) -> u64 {
 
 pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
     let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    mix_nonce(client_id, sequence, entropy, clock_entropy())
+}
+
+pub(crate) fn mix_nonce(client_id: u64, sequence: u64, entropy: u64, clock: u64) -> u64 {
     splitmix64(
         splitmix64(sequence ^ client_id.rotate_left(32))
             ^ splitmix64(entropy)
-            ^ splitmix64(clock_entropy()),
+            ^ splitmix64(clock),
     )
 }
 

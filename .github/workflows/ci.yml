@@ -602,8 +602,9 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: |
           package_id=$(cargo pkgid --locked wasm-bindgen)
-          version=${package_id##*@}
-          if ! test -n "$version" || [[ "$version" == "$package_id" || "$package_id" == *$'\n'* ]]; then
+          fragment=${package_id##*#}
+          version=${fragment##*@}
+          if [[ -z "$version" || "$fragment" == "$package_id" || "$package_id" == *$'\n'* ]]; then
             echo '::error::Expected one locked wasm-bindgen version'
             exit 1
           fi
