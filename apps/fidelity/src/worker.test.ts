@@ -108,6 +108,50 @@ test('end-to-end timings share the bucket guards', async () => {
   expect(await (await get('/e2enope')).text()).toBe('asset');
 });
 
+test('large image requests are gated by the deployed manifest before contacting storage', async () => {
+  const token = 'b'.repeat(32);
+  const withdrawn = 'c'.repeat(32);
+  const current = `large/${sha}/docx/${token}/page_0001.ours.png`;
+  const reference = current.replace('.ours.', '.ref.');
+  const refused = [
+    current.replace(sha, 'd'.repeat(40)),
+    current.replace(token, withdrawn),
+    current.replace('0001', '0002'),
+    current.replace('docx', 'pptx'),
+    current.replace('.ours.', '.diff.'),
+    current.replace('0001', '00001'),
+    `large/${sha}/docx/${token}/`,
+    'large/?list-type=2',
+    `${current}?list-type=2`,
+  ];
+  let manifest: unknown = { commit: sha, images: { docx: { 3: { token, pages: 1 } } } };
+  const reads: string[] = [];
+  const store = Object.fromEntries([...refused, current, reference].map((key) => [key, object('png')]));
+  const env = {
+    ASSETS: { fetch: async (request: Request) =>
+      new URL(request.url).pathname === '/large-set-numbered.json' ? Response.json(manifest) : new Response('asset') },
+    RENDERS: { get: async (key: string) => { reads.push(key); return store[key] ?? null; } },
+  } as unknown as Env;
+  for (const key of refused) {
+    const response = await get(`/${key}`, env);
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+  }
+  expect(reads).toEqual([]);
+  for (const key of [current, reference]) {
+    const response = await get(`/${key}`, env);
+    expect(await response.text()).toBe('png');
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+  }
+  expect(reads).toEqual([current, reference]);
+  expect(await (await get(`/${current}`, env, { method: 'HEAD' })).text()).toBe('');
+  manifest = { commit: sha };
+  expect((await get(`/${current}`, env)).status).toBe(404);
+  expect(reads).toEqual([current, reference, current]);
+});
+
 test('the entry module exports only its handler, which workerd requires', () => {
   expect(Object.keys(entry)).toEqual(['default']);
 });

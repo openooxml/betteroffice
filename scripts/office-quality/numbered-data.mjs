@@ -2,7 +2,9 @@ import { isFailureClass } from './failures.mjs';
 
 /** @typedef {'docx' | 'pptx' | 'xlsx'} NumberedFormat */
 /** @typedef {{similarity: (number | null)[], pages: (number | null)[], reference_pages: (number | null)[], timing_ms: (number | null)[], status: string[]}} NumberedColumns */
-/** @typedef {{schema: 1, commit: string, run_url: string, formats: Record<NumberedFormat, NumberedColumns>}} CompactNumbered */
+/** @typedef {{token: string, pages: number}} NumberedImages */
+/** @typedef {Partial<Record<NumberedFormat, Record<string, NumberedImages>>>} ImageManifest */
+/** @typedef {{schema: 1, commit: string, run_url: string, formats: Record<NumberedFormat, NumberedColumns>, images?: ImageManifest}} CompactNumbered */
 
 export const FORMATS = /** @type {const} */ (['docx', 'pptx', 'xlsx']);
 export const NUMBERED_COLUMNS = ['similarity', 'pages', 'reference_pages', 'timing_ms', 'status'];
@@ -14,6 +16,7 @@ export const similarityValue = (value) => Number.isFinite(value) && Math.abs(val
 export const countValue = (value) => Number.isSafeInteger(value) && value >= 0;
 export const numberedStatus = (value) => value === 'scored' || value === 'other' || isFailureClass(value);
 export const nullable = (valid, value) => value === null || valid(value);
+export const isImageToken = (value) => typeof value === 'string' && value.length === 32 && /^[a-f0-9]{32}$/.test(value);
 
 export function exactFields(value, fields) {
   return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype &&
@@ -50,7 +53,9 @@ export function parseCompactNumbered(text) {
 
 /** @returns {CompactNumbered} */
 export function validateCompactNumbered(value) {
-  if (!exactFields(value, ['schema', 'commit', 'run_url', 'formats']) || value.schema !== 1 ||
+  const fields = ['schema', 'commit', 'run_url', 'formats'];
+  if (value && Object.hasOwn(value, 'images')) fields.push('images');
+  if (!exactFields(value, fields) || value.schema !== 1 ||
       typeof value.commit !== 'string' || value.commit.length !== 40 || !/^[a-f0-9]{40}$/.test(value.commit) ||
       normalizedRun(value.run_url) === null || !exactFields(value.formats, FORMATS)) invalid();
   for (const format of FORMATS) {
@@ -66,7 +71,26 @@ export function validateCompactNumbered(value) {
           !nullable(countValue, timing_ms[index])) invalid();
     }
   }
+  if (fields.includes('images')) validateImages(value.images, value.formats);
   return value;
+}
+
+function validateImages(images, formats) {
+  if (!images || !exactFields(images, Object.keys(images)) ||
+      !Object.keys(images).every((format) => FORMATS.includes(format))) invalid();
+  const tokens = new Set();
+  for (const [format, entries] of Object.entries(images)) {
+    if (!entries || !exactFields(entries, Object.keys(entries))) invalid();
+    const { pages, reference_pages, status } = formats[format];
+    for (const [rank, image] of Object.entries(entries)) {
+      const n = Number(rank);
+      if (!Number.isSafeInteger(n) || n < 1 || String(n) !== rank || status[n - 1] !== 'scored' ||
+          !exactFields(image, ['token', 'pages']) || !isImageToken(image.token) || tokens.has(image.token) ||
+          !Number.isSafeInteger(image.pages) || image.pages < 1 ||
+          image.pages > Math.min(pages[n - 1] ?? Infinity, reference_pages[n - 1] ?? Infinity)) invalid();
+      tokens.add(image.token);
+    }
+  }
 }
 
 /** @param {CompactNumbered} numbered */
