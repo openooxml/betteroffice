@@ -531,6 +531,27 @@ test.each(['reviewAccept', 'reviewReject'] as const)('onReady can execute %s by 
   );
 });
 
+test('a revision id read from a previous document is refused after replacement', async () => {
+  const { controller, binding, read } = fixture();
+  const next = fixture();
+  const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
+  const sites = [{ revisionId: '123:4', kind: 'insertion', author: 'Ann', date: null, preview: 'New', range }];
+  read.mockImplementationOnce((async () => ({ status: 'ok', version: '0', value: sites })) as never);
+  const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
+  next.binding.commands = { submit } as never;
+  controller.opening('first');
+  controller.attach(binding);
+  const { revisions: [revision] } = await controller.ref.readRevisions();
+  const args = { revisionId: revision!.id };
+  expect(controller.ref.commands.getState('reviewAccept', args)).toMatchObject({ enabled: true });
+
+  controller.opening('second');
+  controller.attach(next.binding);
+  expect(await controller.ref.commands.execute('reviewAccept', args))
+    .toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
 test('scrollToChange matches a string revision id exactly and reports unknown ids', async () => {
   const { controller, binding } = fixture();
   const known = new Set(['123:4', '7']);

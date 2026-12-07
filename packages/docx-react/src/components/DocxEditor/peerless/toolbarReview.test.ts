@@ -29,8 +29,6 @@ function reviewFixture() {
   fixture.viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection: fixture.selection,
     editState: { ...view.editState!, documentVersion: 'native', currentRevisionId: '7' } });
   const reveal = mock(async (_target: { kind: 'revision'; revisionId: string } | { kind: 'comment'; id: number }) => true);
-  fixture.read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: 'native',
-    value: request.kind === 'readRevisions' ? review.revisions : { version: 'native', paragraphs: [] } })) as never);
   fixture.controller.update({ read: fixture.read as never, readAt: readAt as never, focus() {}, zoom: 1, scrollToReviewTarget: reveal });
   const feed = async () => {
     const reviewRead = await fixture.controller.query({ kind: 'reviewSnapshot' });
@@ -186,12 +184,13 @@ test.each([
     const edit = type('New');
     release();
     expect(await edit).toMatchObject({ status: 'applied' });
+    const args = { revisionId: '13' };
+    expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
     const { revisions: [revision] } = await controller.ref.readRevisions();
     expect(revision).toMatchObject({ id: '13', preview: 'New' });
     expect(controller.trackedChanges()).toBe(changes);
-    const args = { revisionId: revision!.id };
-    expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
-    expect(await controller.ref.commands.execute(command, args)).toEqual({ ok: true, status: 'executed' });
+    expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: true });
+    expect(await controller.ref.commands.execute(command, { revisionId: revision!.id })).toEqual({ ok: true, status: 'executed' });
     expect(applied).toEqual(['New', `${intent} 13`]);
   } finally { binding.admission.dispose(); }
 });
@@ -266,7 +265,6 @@ test.each([
   for (const command of ['reviewAccept', 'reviewReject'] as const) {
     expect(await controller.ref.commands.execute(command, { revisionId })).toMatchObject({ ok: false, failure: { code } });
   }
-  if (unknown) expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
   if (unknown || reason === 'read-only') expect(submit).not.toHaveBeenCalled();
 });
 
@@ -279,36 +277,15 @@ test('a scoped review decision without a gesture refuses an unknown revision bef
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('a plugin without a grant cannot look up unprojected revisions', async () => {
-  const { controller, read, submit } = reviewFixture();
+test('a scoped review decision checks the grant before revision membership', async () => {
+  const { controller, submit } = reviewFixture();
   const scoped = controller.commands.scoped({ gesture: () => false, deny: () => 'permission-denied', subscribe: () => () => {} });
   expect(controller.environment().revisionIds.size).toBe(0);
   const results = await Promise.all(['missing', '7'].map(revisionId => scoped.execute('reviewReject', { revisionId })));
-  expect(read).not.toHaveBeenCalled();
   for (const result of results) {
     expect(result).toMatchObject({ ok: false, failure: { code: 'permission-denied' } });
   }
   expect(submit).not.toHaveBeenCalled();
-});
-
-test('a review decision submits the original id when its args change during the worker read', async () => {
-  const { controller, feed, read, submit } = reviewFixture();
-  await feed();
-  const args = { revisionId: '13' };
-  const workerResult = { status: 'ok', version: 'native', value: [site('13', 'p1', 0, 3)] };
-  const started = Promise.withResolvers<void>();
-  const pending = Promise.withResolvers<typeof workerResult>();
-  read.mockImplementationOnce((() => {
-    started.resolve();
-    return pending.promise;
-  }) as never);
-  const decision = controller.ref.commands.execute('reviewAccept', args);
-  await Promise.race([started.promise, decision]);
-  expect(read).toHaveBeenLastCalledWith({ kind: 'readRevisions' });
-  args.revisionId = '9';
-  pending.resolve(workerResult);
-  expect(await decision).toEqual({ ok: true, status: 'executed' });
-  expect(submit).toHaveBeenCalledWith({ kind: 'acceptRevision', payload: { revisionId: '13' } }, { fence: true });
 });
 
 test('an unknown revision is refused without admission behind a pending edit the worker refuses', async () => {

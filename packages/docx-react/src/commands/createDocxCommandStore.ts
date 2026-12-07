@@ -268,7 +268,7 @@ function defaultShortcuts(mac: boolean): ResolvedShortcuts {
   return table;
 }
 
-export function createDocxCommandController(hasRevision?: (revisionId: string) => Promise<boolean>): DocxCommandController {
+export function createDocxCommandController(): DocxCommandController {
   let binding: DocxCommandBinding | null = null;
   let pluginCommands = new Map<DocxPluginCommandId, DocxPluginCommandBinding>();
   let pluginToolbarIds: readonly DocxPluginCommandId[] = Object.freeze([]);
@@ -405,7 +405,7 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
     if (changed) notify();
   };
 
-  type Perform<R> = (env: DocxCommandEnvironment, args: unknown, clipboardText?: Promise<string>) => R | Promise<R>;
+  type Perform<R> = (env: DocxCommandEnvironment, clipboardText?: Promise<string>) => R | Promise<R>;
 
   function run(
     id: DocxCommandId,
@@ -436,7 +436,6 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
       : mutatingBuiltIn(id);
     const deferred = origin !== undefined;
     let clipboardText: Promise<string> | undefined;
-    let revision: { id: string; origin: DocxCommandOrigin } | undefined;
     const attempt = (): DocxPluginCommandResult | Promise<DocxPluginCommandResult> => {
       if (deferred) {
         const stale = origin ? current.resume(origin) : 'editor-unavailable';
@@ -445,42 +444,15 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
       const denied = scope?.deny(id) ?? null;
       if (denied) return failure(denied, environment(true));
       const env = environment(true);
-      if (revision) {
-        const stale = current.resume(revision.origin);
-        if (stale) return failure(stale, env);
-      }
-      const state = compute(id, args, revision && env
-        ? { ...env, revisionIds: new Set([...env.revisionIds, revision.id]) }
-        : env);
+      const state = compute(id, args, env);
       if (!state.enabled) return { ok: false, failure: state.disabledReason };
       if (scope && mutatingBuiltIn(id) && !gesture) return failure('unsupported-policy', env);
-      return perform(env!, args, clipboardText);
+      return perform(env!, clipboardText);
     };
+    const ordered = !isPluginCommandId(id) && current.ordered(id, args as never);
+    // A viewer has no edit peer to wait for: its gates refuse document changes at once.
+    const admitted = (deferred || ordered) && !(mutating && current.isViewer?.());
     try {
-      let revisionId: string | undefined;
-      if ((id === 'reviewAccept' || id === 'reviewReject') && args && typeof args === 'object' && !Array.isArray(args)) {
-        const { revisionId: explicitId, ...rest } = args as NonNullable<DocxCommandArgs['reviewAccept']>;
-        revisionId = explicitId;
-        args = { ...rest, revisionId };
-      }
-      const ordered = !isPluginCommandId(id) && current.ordered(id, args as never);
-      // A viewer has no edit peer to wait for: its gates refuse document changes at once.
-      const admitted = (deferred || ordered) && !(mutating && current.isViewer?.());
-      if (hasRevision && revisionId) {
-        const env = environment(true);
-        if (env && !env.revisionIds.has(revisionId)) {
-          const state = compute(id, args, env);
-          if (!state.enabled && state.disabledReason.code === 'revision-not-found') {
-            const denied = scope?.deny(id);
-            if (denied) return failure(denied, env);
-            const document = capture('document');
-            if (!document || !await hasRevision(revisionId).catch(() => false)) {
-              return { ok: false, failure: state.disabledReason };
-            }
-            revision = { id: revisionId, origin: document };
-          }
-        }
-      }
       if (id === 'pasteAsPlainText' && current.readClipboardText && (!scope || gesture) &&
           !scope?.deny(id) && compute(id, args, environment(false)).enabled) {
         try {
@@ -513,7 +485,7 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
     if (!isDocxCommandId(id) && !isPluginCommandId(id)) {
       return Promise.resolve(failure('unsupported-command', environment(false)));
     }
-    return run(id, args, (env, commandArgs, clipboardText) => perform(id, commandArgs, env, clipboardText), undefined, scope);
+    return run(id, args, (env, clipboardText) => perform(id, args, env, clipboardText), undefined, scope);
   };
 
   const getDescriptor = (id: AnyCommandId) =>
@@ -578,7 +550,7 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
       prepare(id, target) {
         const origin = capture(target);
         return {
-          execute: (args) => run(id, args, (env, commandArgs, clipboardText) => binding!.perform(id, commandArgs as never, env, clipboardText), origin, scope),
+          execute: (args) => run(id, args, (env, clipboardText) => binding!.perform(id, args, env, clipboardText), origin, scope),
         };
       },
     });
@@ -618,7 +590,7 @@ export function createDocxCommandController(hasRevision?: (revisionId: string) =
       return {
         execute: (args) => {
           const current = binding;
-          return run(id, args, (env, commandArgs, clipboardText) => current!.perform(id, commandArgs as never, env, clipboardText), origin);
+          return run(id, args, (env, clipboardText) => current!.perform(id, args, env, clipboardText), origin);
         },
       };
     },

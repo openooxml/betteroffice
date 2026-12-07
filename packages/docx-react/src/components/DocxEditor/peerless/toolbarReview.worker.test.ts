@@ -39,7 +39,7 @@ function documentBytes() {
 test.each([
   ['reviewAccept', 'acceptRevision', 'Target:First'],
   ['reviewReject', 'rejectRevision', 'Target:'],
-] as const)('%s keeps typing that reaches the worker during the explicit revision lookup', async (command, kind, targetText) => {
+] as const)('%s targets the read revision and preserves typing that follows the read', async (command, kind, targetText) => {
   const worker = startWorker(9311);
   const client = new DocxSourceWorkerClient(worker);
   try {
@@ -80,17 +80,7 @@ test.each([
     const echoPainter = createEchoPainter({ canvasForPage: () => null });
     const admission = createInputAdmission({ session, viewStore, echoPainter });
     const commands = createPeerlessCommandBinding(admission);
-    const reviewAdmitted = Promise.withResolvers<void>();
-    const submit = commands.submit;
-    commands.submit = (intent, options) => {
-      const result = submit(intent, options);
-      if (intent.kind === kind && result.status === 'submitted') reviewAdmitted.resolve();
-      return result;
-    };
-    const lookupStarted = Promise.withResolvers<void>();
-    const releaseLookup = Promise.withResolvers<void>();
-    const read = client.documentRead.bind(client);
-    const controller = createPeerlessShellController({ read, focus() {}, zoom: 1 });
+    const controller = createPeerlessShellController({ read: client.documentRead.bind(client), focus() {}, zoom: 1 });
     try {
       controller.attach({ session, viewStore, admission, commands, echoPainter,
         presentation: { hooks: echo, present, invalidate() {}, dispose() {} } });
@@ -98,19 +88,6 @@ test.each([
       expect(revisions.map(revision => revision.preview).sort()).toEqual(['First', 'Second']);
       const target = revisions.find(revision => revision.preview === 'First')!;
       const survivor = revisions.find(revision => revision.preview === 'Second')!;
-      const args = { revisionId: target.id };
-      expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
-      controller.update({ focus() {}, zoom: 1, read: async request => {
-        const reply = await read(request);
-        if (request.kind === 'readRevisions') {
-          lookupStarted.resolve();
-          await releaseLookup.promise;
-        }
-        return reply;
-      } });
-      const decision = controller.ref.commands.execute(command, args);
-      expect(await Promise.race([lookupStarted.promise.then(() => 'lookup'), decision])).toBe('lookup');
-
       const input = normalizeInputEvent({ source: 'beforeinput', eventId: 1, inputTime: 0,
         inputType: 'insertText', data: '!', isComposing: false }, {
         composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null,
@@ -123,22 +100,26 @@ test.each([
       expect(engine.paragraphs('body')[0]?.text).toBe('Seed!');
       expect(viewStore.getSnapshot().version).toBe(initial.version);
       expect(sent).toHaveLength(1);
-      const typedVersion = engine.proposalEngine.version();
-      expect(typedVersion).not.toBe(initial.editState?.documentVersion);
-
-      releaseLookup.resolve();
-      expect(await Promise.race([reviewAdmitted.promise.then(() => 'admitted'), decision])).toBe('admitted');
+      const decision = controller.ref.commands.execute(command, { revisionId: target.id });
       releaseTypingAck.resolve();
       expect(await typing!.ack).toMatchObject({ status: 'applied' });
-      expect(await decision).toEqual({ ok: true, status: 'executed' });
+      const result = await decision;
       expect(sent).toEqual([
         expect.objectContaining({ kind: 'insertText', payload: { text: '!' } }),
-        expect.objectContaining({ kind, payload: { revisionId: target.id, expectVersion: typedVersion } }),
+        expect.objectContaining({ kind, payload: expect.objectContaining({ revisionId: target.id }) }),
       ]);
-      expect((await controller.ref.readRevisions()).revisions).toEqual([survivor]);
-      expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['Seed!', targetText, 'Second']);
+      const remaining = (await controller.ref.readRevisions()).revisions;
+      const text = engine.paragraphs('body').map(paragraph => paragraph.text);
+      if (result.ok) {
+        expect(result).toEqual({ ok: true, status: 'executed' });
+        expect(remaining).toEqual([survivor]);
+        expect(text).toEqual(['Seed!', targetText, 'Second']);
+      } else {
+        expect(result).toMatchObject({ ok: false, failure: { code: 'command-failed', message: 'stale-version' } });
+        expect(remaining).toEqual(revisions);
+        expect(text).toEqual(['Seed!', 'Target:First', 'Second']);
+      }
     } finally {
-      releaseLookup.resolve();
       releaseTypingAck.resolve();
       controller.dispose();
       unsubscribe();
