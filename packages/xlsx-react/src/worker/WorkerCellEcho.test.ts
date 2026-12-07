@@ -61,6 +61,20 @@ describe('WorkerCellEcho', () => {
     expect(drawn).toEqual([bitmap]);
   });
 
+  test('an echo paints its text under every picture, as the frame paints pictures over cell text', () => {
+    const under = { width: 2, height: 2 } as ImageBitmap;
+    const over = { width: 3, height: 3 } as ImageBitmap;
+    const pictures = new Map([['xl/media/image1.png', under], ['xl/media/image2.png', over]]);
+    const { echo, install, context } = harness(8, (assetId) => pictures.get(assetId) ?? null);
+    expect(install(0, 'initial', 0, {}, [{ op: 'image', x: 0, y: 0, w: 96, h: 24, assetId: 'xl/media/image1.png' },
+      { op: 'image', x: 48, y: 0, w: 96, h: 24, assetId: 'xl/media/image2.png' }])).toBe(true);
+    const order: unknown[] = [];
+    Object.assign(context, { fillText: (value: string) => { order.push(value); },
+      drawImage: (image: unknown) => { order.push(image); } });
+    echo.patch(1, [{ sheet: 0, row: 0, col: 0, text: 'typed' }]);
+    expect(order).toEqual(['typed', under, over]);
+  });
+
   test('paste inspects visible entries after an offscreen prefix within its budget', () => {
     const { echo, request, install, text } = harness(2);
     request.viewport.y = 999 * 24;
