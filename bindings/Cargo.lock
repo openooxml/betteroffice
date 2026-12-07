@@ -103,6 +103,8 @@ dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-docx-raster",
  "betteroffice-fonts",
+ "betteroffice-metafile",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "serde_json",

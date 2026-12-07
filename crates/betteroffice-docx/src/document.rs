@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::Arc;
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 use std::sync::Mutex;
 #[cfg(feature = "fonts")]
 use std::sync::PoisonError;
@@ -90,7 +90,7 @@ pub struct Document {
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     default_limits: bool,
-    #[cfg(any(feature = "fonts", feature = "raster"))]
+    #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
     pub(crate) fonts: Mutex<crate::font::FontRegistry>,
     #[cfg(feature = "fonts")]
     pub(crate) font_manager: FontManager,
@@ -220,7 +220,7 @@ impl Document {
                 source_depth: nesting_depth,
                 opened_ids: authored_ids.clone(),
                 authored_ids,
-                #[cfg(any(feature = "fonts", feature = "raster"))]
+                #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
                 fonts: Mutex::new(crate::font::FontRegistry::default()),
                 #[cfg(feature = "fonts")]
                 font_manager,
