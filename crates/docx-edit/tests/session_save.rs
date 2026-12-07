@@ -6,8 +6,8 @@ use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{ChangeTarget, EditCtx, EditingDoc, seed_from_docx};
-use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
+use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, seed_from_docx};
+use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -892,6 +892,53 @@ fn repro_revision_mapping_is_per_save() {
         [first, second, default, selective, plain].map(|saved| revision_ids(&saved.bytes)),
         [101, 202, 1, 101, 1].map(|id| vec![("<w:ins ", id)])
     );
+}
+
+#[test]
+fn seeded_save_request_preserves_saved_revision_ids() {
+    let source = package(SELECTIVE_BODY);
+    let session = EditingDoc::new(7);
+    seed_from_docx(&session, &source).unwrap();
+    let paragraphs = session.paragraphs("body").unwrap();
+    let context = EditCtx::local(REVIEWER, DATE);
+    let suggest = |paragraph: usize, text: &str| {
+        session
+            .insert_text(
+                &context.clone().suggesting(),
+                session
+                    .paragraph_mark_position(&paragraphs[paragraph].para_id)
+                    .unwrap(),
+                text,
+                FormatPolicy::Inherit,
+            )
+            .unwrap()
+    };
+    let save_request = |options: &SessionSaveOptions| {
+        let request = session.save_docx_request(options).unwrap().unwrap();
+        write_docx_s13(request, &source).unwrap()
+    };
+    let default = SessionSaveOptions::default();
+
+    let beta = suggest(1, " second insertion");
+    let first = revision_ids(&save_request(&default));
+    assert_eq!(first, [("<w:ins ", 1)]);
+    suggest(0, " first insertion");
+    let second = revision_ids(&save_request(&default));
+    assert_eq!(second, [("<w:ins ", 2), first[0]]);
+
+    let seeded = save_request(&SessionSaveOptions {
+        seed: Some("a".repeat(64)),
+        ..SessionSaveOptions::default()
+    });
+    assert_eq!(revision_ids(&seeded), second);
+
+    let accepted = session
+        .accept_change(&context, &ChangeTarget::Revision(first[0].1.to_string()))
+        .unwrap();
+    assert_eq!(accepted.revision_ids, beta.revision_ids);
+    let saved = save_request(&default);
+    assert_eq!(revision_ids(&saved), [second[0]]);
+    assert!(document_xml(&saved).contains("second insertion"));
 }
 
 #[test]

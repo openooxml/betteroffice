@@ -404,22 +404,27 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
-        if options.seed.is_some()
-            || options.source_paragraphs.is_some()
-            || !options.revision_ids.is_empty()
-        {
-            return self
-                .save_docx_request_with_body_check(options)
-                .map(|prepared| prepared.map(|prepared| prepared.request));
-        }
+        self.save_docx_request_with_body_check(options)
+            .map(|prepared| prepared.map(|prepared| prepared.request))
+    }
+
+    pub(crate) fn save_docx_request_with_body_check(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        let retain_plain_text_edits = options.seed.is_none()
+            && options.source_paragraphs.is_none()
+            && options.revision_ids.is_empty();
         let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let unchanged = self.unchanged_since_seeded();
         let determinism = save_determinism(&source, options, unchanged);
-        let stamping = options.update_modified_date || options.modified_by.is_some();
-        if unchanged && !stamping {
+        let unchanged = unchanged && !options.update_modified_date && options.modified_by.is_none();
+        if !retain_plain_text_edits || unchanged {
             determinism
                 .validate()
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        }
+        if unchanged && retain_plain_text_edits {
             return Ok(None);
         }
         let version = self.version();
@@ -430,7 +435,8 @@ impl EditingDoc {
             .as_ref()
             .map(|(_, ids)| ids.clone())
             .unwrap_or_default();
-        let Some(mut prepared) = self.prepare_save(options, &source, false, determinism, true)?
+        let Some(mut prepared) =
+            self.prepare_save(options, &source, unchanged, determinism, retain_plain_text_edits)?
         else {
             return Ok(None);
         };
@@ -442,29 +448,6 @@ impl EditingDoc {
         let mut saved = self.saved_revision_ids.lock().unwrap();
         if self.version() == version {
             *saved = Some((version, saved_ids));
-        }
-        Ok(Some(prepared.request))
-    }
-
-    pub(crate) fn save_docx_request_with_body_check(
-        &self,
-        options: &SessionSaveOptions,
-    ) -> Result<Option<PreparedSave>, SessionSaveError> {
-        let source = self.source_index().ok_or(SessionSaveError::NoSource)?;
-        let unchanged = self.unchanged_since_seeded();
-        let determinism = save_determinism(&source, options, unchanged);
-        determinism
-            .validate()
-            .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        let unchanged = unchanged && !options.update_modified_date && options.modified_by.is_none();
-        let Some(mut prepared) =
-            self.prepare_save(options, &source, unchanged, determinism, false)?
-        else {
-            return Ok(None);
-        };
-        if !prepared.session_revision_placeholders.is_empty() {
-            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
-            prepared.assign_revision_ids(&parts, None)?;
         }
         Ok(Some(prepared))
     }
