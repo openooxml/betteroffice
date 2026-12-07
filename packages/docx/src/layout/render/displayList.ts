@@ -784,8 +784,8 @@ export interface DecorationPrimitive extends DocAttrs {
   w: number;
   h: number;
   color: string;
-  // dashed rule instead of a solid one — set for the tracked-change insertion
-  // underline (the painter's `border-bottom: 2px dashed`). Absent = solid.
+  // dashed rule instead of a solid one, set for a dash-style underline and a
+  // hyphen tab leader. Absent = solid.
   dashed?: boolean;
   // dotted rule instead of a solid one — set for hidden-run dotted underline.
   dotted?: boolean;

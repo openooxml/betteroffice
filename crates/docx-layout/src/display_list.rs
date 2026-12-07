@@ -1371,8 +1371,8 @@ pub struct DecorationPrimitive {
     pub w: Number,
     pub h: Number,
     pub color: String,
-    /// Dashed rule instead of a solid one, used for the tracked-change
-    /// insertion underline. Omitted for a plain solid decoration.
+    /// Dashed rule instead of a solid one, set for a dash-style underline and a
+    /// hyphen tab leader. Omitted for a plain solid decoration.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dashed: bool,
     /// dotted rule instead of a solid one — set for hidden-run dotted underline.
@@ -4129,7 +4129,7 @@ fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormat
 /// words take the revision color as a deletion's do, as Word marks both.
 fn run_color(fmt: &RunFormattingIn) -> String {
     if fmt.is_deletion == Some(true) {
-        return "#c62828".to_string();
+        return REVISION_DEL_COLOR.to_string();
     }
     if fmt.is_insertion == Some(true) {
         return REVISION_INS_COLOR.to_string();
@@ -9052,9 +9052,6 @@ fn underline_decoration(
     })
 }
 
-/// one styled text slice: comment tint and highlight paint behind the glyphs,
-/// the text primitive itself, then underline/strike over it
-#[allow(clippy::too_many_arguments)]
 /// A run's tracked insertion or deletion, which its words and its tab leaders
 /// carry, so a known author colors them alike.
 fn run_change(fmt: &RunFormattingIn) -> Option<Revision> {
@@ -9076,6 +9073,9 @@ fn run_change(fmt: &RunFormattingIn) -> Option<Revision> {
     })
 }
 
+/// one styled text slice: comment tint and highlight paint behind the glyphs,
+/// the text primitive itself, then underline/strike over it
+#[allow(clippy::too_many_arguments)]
 fn emit_text_segment(
     prims: &mut Vec<Primitive>,
     text: &str,

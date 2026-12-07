@@ -338,8 +338,7 @@ async function drawPrimitiveCore(
       }
       if (primitive.dashed || primitive.dotted) {
         // dashed/dotted rules: stroke a segmented line along the decoration
-        // rect's vertical center instead of filling it. Tracked insertions use
-        // dashed; hidden text uses dotted.
+        // rect's vertical center instead of filling it.
         const thickness = Math.max(primitive.h, 1);
         const dash = primitive.dotted ? thickness : Math.max(Math.round(thickness * 2), 2);
         const gap = primitive.dotted ? Math.max(Math.round(thickness * 2), 2) : dash;
