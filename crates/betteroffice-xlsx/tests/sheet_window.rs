@@ -255,8 +255,23 @@ fn a_frozen_column_band_past_a1_takes_only_its_own_width() {
         let grid = opening_frame(workbook, 2).grid;
         (grid.divider_x, grid.col_offsets[..2].to_vec())
     };
-    // column C keeps its default width; A and B lie before the band.
-    let width = workbook.cell_rect(SheetId(2), CellRef::new(0, 2)).unwrap().w;
+    // column C's width on the same sheet without its saved view, which hides nothing.
+    let mut parts = ooxml_opc::unzip_parts(&source()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/worksheets/sheet3.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replace(r#"topLeftCell="C1" "#, "")
+        .replace(
+            r#"<pane xSplit="1" topLeftCell="D1" activePane="topRight" state="frozen"/>"#,
+            "",
+        )
+        .into_bytes();
+    let unscrolled = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let width = unscrolled.cell_rect(SheetId(2), CellRef::new(0, 2)).unwrap().w;
+    assert!(width > 0.0);
     assert_eq!(band(&workbook), (Some(width), vec![0.0, width]));
     workbook
         .apply_ops(
