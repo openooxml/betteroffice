@@ -1,8 +1,8 @@
 #![cfg(feature = "raster")]
 
 use betteroffice_xlsx::{
-    Anchor, CellRange, CellRef, Error, FreezePane, Margin, RenderAround, RenderOptions, RenderedArea,
-    Sheet, SheetId, Workbook, WorkbookModel,
+    Anchor, CellRange, CellRef, Error, FreezePane, Margin, RenderAround, RenderOptions,
+    RenderedArea, Sheet, SheetId, Workbook, WorkbookModel,
 };
 use xlsx_render::geometry::{geometry_prefix_counters, reset_geometry_counters};
 
