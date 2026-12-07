@@ -17,7 +17,10 @@ import { fontAssetResponse, withBrowserFontGlobals } from './fontAssets.test-sup
 import { openProgressiveFace, openSlicedFace, sliceSourceOf } from './progressive-entry';
 import { parseSkeleton } from './slices';
 import { writeFontCdnTree } from '../../../scripts/fonts/cdn-tree';
-import { getFontCdnConfiguration, implicitFontCdnBases, setFontCdnConfiguration, type FontCdnConfiguration } from '../../../shared/office-session/fontCdnRuntime';
+import {
+  getFontCdnConfiguration, getPageRemoteFontProvider, implicitFontCdnBases, setFontCdnConfiguration,
+  setPageRemoteFontProvider, type FontCdnConfiguration,
+} from '../../../shared/office-session/fontCdnRuntime';
 import { createFontPackResponder, createWorkerFontPacks, type FontPackRequest } from '../../../shared/office-session/optionalFontPacks';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
 import { setWorkerFontAssets } from './workerAssets';
@@ -88,6 +91,64 @@ afterEach(() => {
   setFontCdnConfiguration(previousConfiguration);
   setWorkerFontAssets(async () => undefined);
   globalThis.fetch = originalFetch;
+});
+
+test('configureFontCdn stores and replaces the remote provider and keeps it when omitted', () => {
+  const previous = getPageRemoteFontProvider();
+  try {
+    fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
+    expect(getPageRemoteFontProvider()).toBe('off');
+    fonts.configureFontCdn({ baseUrl: 'https://packs.example/' });
+    expect(getPageRemoteFontProvider()).toBe('off');
+    const cssUrl = new URL('http://fonts.example/css');
+    fonts.configureFontCdn({ baseUrl: false, remote: { cssUrl } });
+    expect(getPageRemoteFontProvider()).toEqual({ cssUrl: cssUrl.href });
+  } finally {
+    setPageRemoteFontProvider(previous);
+  }
+});
+
+test('invalid remote providers leave both settings untouched', () => {
+  const restore = withBrowserFontGlobals();
+  const previous = getPageRemoteFontProvider();
+  try {
+    setPageRemoteFontProvider('off');
+    const implicit = getFontCdnConfiguration();
+    for (const remote of ['unknown' as 'bunny', { cssUrl: 'file:///fonts.css' }]) {
+      expect(() => fonts.configureFontCdn({ baseUrl: false, remote })).toThrow(TypeError);
+      expect(getPageRemoteFontProvider()).toBe('off');
+      expect(getFontCdnConfiguration()).toEqual(implicit);
+    }
+  } finally {
+    setPageRemoteFontProvider(previous);
+    restore();
+  }
+});
+
+test('the page remote provider is independent of implicit and explicit pack CDN settings', () => {
+  const restore = withBrowserFontGlobals();
+  const previous = getPageRemoteFontProvider();
+  try {
+    const implicit = { baseUrl: 'https://cdn.jsdelivr.net/npm/', timeoutMs: 10_000, implicit: true };
+    const implicitKey = fontCdn.fontCdnCacheKey();
+    setPageRemoteFontProvider('off');
+    expect(getPageRemoteFontProvider()).toBe('off');
+    expect(getFontCdnConfiguration()).toEqual(implicit);
+    expect(fontCdn.fontCdnCacheKey()).toBe(implicitKey);
+    expect(fontCdn.workerFontCdnConfiguration(undefined)).toBeUndefined();
+
+    const explicit = { baseUrl: 'https://packs.example/', timeoutMs: 1234 };
+    fonts.configureFontCdn(explicit);
+    const explicitKey = fontCdn.fontCdnCacheKey();
+    fonts.configureFontCdn({ ...explicit, remote: 'google' });
+    expect(getPageRemoteFontProvider()).toBe('google');
+    expect(getFontCdnConfiguration()).toEqual(explicit);
+    expect(fontCdn.fontCdnCacheKey()).toBe(explicitKey);
+    expect(fontCdn.workerFontCdnConfiguration(undefined)).toEqual(explicit);
+  } finally {
+    setPageRemoteFontProvider(previous);
+    restore();
+  }
 });
 
 test('CDN loading starts disabled and preserves missing-pack errors', async () => {

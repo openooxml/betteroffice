@@ -77,7 +77,7 @@ BetterOffice ships open fonts with the same advance widths as the Microsoft core
 
 - **Loads only what a document needs.** Browser editors fetch fonts as a document needs them, and the DOCX and PPTX editors can load CJK fonts in slices. A small preflight WebAssembly module (`fontPreflight`, experimental) estimates the fonts a document opens with, without the full engine.
 - **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
-- **Yours to control.** Browser editors load packs from jsDelivr by default: bundle them yourself, or call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to fetch no packs. The spreadsheet editor fetches open fonts outside the packs from Bunny Fonts; switch to Google Fonts or your own URL, or turn remote fonts off.
+- **Yours to control.** Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before mounting an editor to disable jsDelivr fallback and the spreadsheet's default remote font source. Installed packs still load, and an explicit spreadsheet `remoteFonts` prop takes precedence.
 - **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
 **Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).

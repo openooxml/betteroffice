@@ -1,7 +1,12 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { configureFontCdn } from '@betteroffice/fonts';
+import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import {
+  getFontCdnConfiguration, getPageRemoteFontProvider, setFontCdnConfiguration, setPageRemoteFontProvider,
+} from '../../../shared/office-session/fontCdnRuntime';
 import type { createDefaultFontPainter } from './defaultFonts';
 import { defaultFontPainterModule, useDefaultFonts } from './useDefaultFonts';
 
@@ -78,6 +83,27 @@ function ownerHook(initial: unknown) {
 
 const settleModule = (module: ReturnType<typeof painterModule>) =>
   act(async () => { module.release(); await Promise.resolve(); await Promise.resolve(); });
+
+test('the hook honors the page provider on each render and gives an explicit prop priority', async () => {
+  const cdn = getFontCdnConfiguration();
+  const previous = getPageRemoteFontProvider();
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  configureFontCdn({ baseUrl: false, remote: 'google' });
+  const module = painterModule();
+  const providers = () => module.create.mock.calls.map(([, , options]) => options?.remoteFonts);
+  const { rerender } = renderHook(({ remote }: { remote?: RemoteFontProvider }) =>
+    useDefaultFonts('owner', decoder, undefined, () => {}, undefined, remote), { initialProps: {} });
+  await settleModule(module);
+  expect(providers()).toEqual(['google']);
+
+  configureFontCdn({ baseUrl: false, remote: 'off' });
+  expect(providers()).toEqual(['google']);
+  await act(async () => { rerender({}); });
+  expect(providers()).toEqual(['google', 'off']);
+
+  await act(async () => { rerender({ remote: 'bunny' }); });
+  expect(providers()).toEqual(['google', 'off', 'bunny']);
+});
 
 test('a frame painted before the workbook owner commits passes to the owner\'s painter', async () => {
   const module = painterModule();

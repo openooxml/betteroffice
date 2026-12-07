@@ -37,9 +37,10 @@ deterministic and works without network access.
 ## Fonts you don't bundle on the web
 
 In the browser, a family with no bundled face can be fetched from a font service that speaks the
-Google Fonts CSS API. The spreadsheet editor and viewer take the provider as `remoteFonts`.
-For documents, `setRemoteFontProvider` in `@betteroffice/docx` stores the choice for future use
-and has no effect on font loading today.
+Google Fonts CSS API. The spreadsheet editor and viewer use the page-wide provider from
+`configureFontCdn({ baseUrl, remote })` unless you pass a `remoteFonts` prop. The
+`setRemoteFontProvider` helper in `@betteroffice/docx` sets the same page-wide provider for
+spreadsheet editors and viewers on the page.
 
 | Provider | Requests go to | Notes |
 | --- | --- | --- |
@@ -76,12 +77,15 @@ menu lists.
 
 ## Font network access
 
-In the browser, packs you haven't installed load from jsDelivr. In every editor, call
-`configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` before the first editor mounts and
-before any font preparation such as `preparePresentationFontDecoder` to turn that off: fonts from
-those packs then fall back, exports included. It is one setting for the whole page, workers
-included, and stops only the CDN fallback for packs, and pack files, you have not installed; it does
-not stop a remote font provider.
+Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the
+first editor mounts or any font preparation starts. This keeps automatic font requests on the
+page's own origin. Installed packs and same-origin `fonts[].src` still load from your app. To also
+stop automatic font requests in the spreadsheet and presentation editors, set `defaultFonts={false}`.
+Omit app-supplied font URLs to avoid those requests too. An explicit spreadsheet `remoteFonts` prop
+takes precedence over the page setting.
+
+For separate control, `baseUrl: false` disables jsDelivr fallback for missing pack files, including
+in workers and exports. A call that omits `remote` keeps the page's current remote provider.
 
 | Editor | To keep font requests on your origin |
 | --- | --- |
