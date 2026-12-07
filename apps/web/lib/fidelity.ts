@@ -102,10 +102,12 @@ export function quantity(value: string): number | null {
   return number[2] === "%" ? Number(number[1]) / 100 : Number(number[1]);
 }
 
+const metricLabel = (label: string) => label.replace(/ \(public set\)$|, public set(?=\)$)/, "");
+
 export function fidelityCharts(f: FidelityFormat): FidelityChart[] {
   const charts: FidelityChart[] = [];
   for (const spec of CHARTS) {
-    const row = f.rows.find((r) => r.label === spec.row);
+    const row = f.rows.find((r) => metricLabel(r.label) === spec.row);
     if (!row) continue;
     const ours = quantity(row.ours);
     const theirs = quantity(row.theirs);
@@ -113,9 +115,9 @@ export function fidelityCharts(f: FidelityFormat): FidelityChart[] {
     const full = spec.group === "quality" ? 1 : Math.max(ours, theirs);
     if (!(full > 0) || ours > full || theirs > full) continue;
     charts.push({
-      row: spec.row,
+      row: row.label,
       label: spec.label,
-      hint: spec.hint(OFFICE[f.format] ?? "Office", NOUN[f.format] ?? "file"),
+      hint: spec.hint(OFFICE[f.format] ?? "Office", NOUN[f.format] ?? "file") + (row.label === spec.row ? "" : " · public set"),
       better: spec.better,
       group: spec.group,
       bars: [

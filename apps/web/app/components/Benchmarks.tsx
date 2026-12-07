@@ -43,7 +43,7 @@ function Bars({ bars, labelColumn }: { bars: FidelityBar[]; labelColumn: string 
       {bars.map((bar) => (
         <div key={bar.who} className={`grid ${labelColumn} items-center gap-2.5`}>
           <dt className={`${mono} ${bar.ours ? "text-fg" : "text-dim"}`}>{bar.who}</dt>
-          <dd className="grid grid-cols-[1fr_3.25rem] items-center gap-2.5">
+          <dd className="grid grid-cols-[1fr_4rem] items-center gap-2.5">
             <span aria-hidden="true" className="h-2 bg-line-soft">
               <span
                 className={`block h-full ${bar.ours ? "bg-acc" : "bg-dim/55"}`}

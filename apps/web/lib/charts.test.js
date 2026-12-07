@@ -13,21 +13,6 @@ const COMPLEX = parseAgentEvals(README, ["complex"]);
 const FORMATS = parseFidelity(README);
 
 const altOf = (name) => README.match(new RegExp(`<img src="https://betteroffice\\.dev/api/charts/${name}\\.svg" alt="([^"]+)" width="\\d+%">`))?.[1];
-const LARGE_CHART_URL = "https://betteroffice.dev/api/charts/benchmarks-large.svg";
-
-function expectChartPictures(readme) {
-  const pictures = readme.match(/<picture>[\s\S]*?<\/picture>/g);
-  const large = readme.match(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/)?.[0];
-  const hasLargeChart = readme.includes(LARGE_CHART_URL);
-  expect(pictures).toHaveLength(hasLargeChart ? 3 : 2);
-  if (hasLargeChart) {
-    const largePictures = pictures.filter((picture) => picture.includes(LARGE_CHART_URL));
-    expect(largePictures).toHaveLength(1);
-    expect(large).toContain(largePictures[0]);
-  }
-  expect(readme.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(large ? 3 : 2);
-  expect(readme.match(/<\/details>/g)).toHaveLength(large ? 3 : 2);
-}
 
 const SVGS = () => {
   const out = [];
@@ -56,17 +41,11 @@ describe("README chart embeds", () => {
       expect(alt).not.toMatch(/[–—]/);
       expect(README).toContain(`<img src="https://betteroffice.dev/api/charts/${name}.svg" alt="${alt}" width="100%">`);
     }
-    expectChartPictures(README);
+    expect(README.match(/<picture>[\s\S]*?<\/picture>/g)).toHaveLength(2);
+    expect(README.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(2);
+    expect(README.match(/<\/details>/g)).toHaveLength(2);
     expect(README).not.toContain("perf.svg");
     expect(README).not.toMatch(/<p align="center">\s*<picture>/);
-  });
-
-  test("accepts the optional third picture inside the generated large set block", () => {
-    const publicReadme = README.replace(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/, "");
-    const picture = `<picture><img src="${LARGE_CHART_URL}"></picture>`;
-    const block = `<!-- BEGIN GENERATED LARGE SET -->\n${picture}\n<details>\n<summary>Data</summary>\n</details>\n<!-- END GENERATED LARGE SET -->`;
-    expectChartPictures(`${publicReadme}\n${block}`);
-    expect(() => expectChartPictures(`${publicReadme}\n${block.replace(picture, "")}\n${picture}`)).toThrow();
   });
 
   test("alt text carries the numbers of the tables next to it", () => {
@@ -184,21 +163,38 @@ describe("chart SVGs", () => {
     }
   });
 
-  test("lower-is-better rows are marked and sized against the larger value", () => {
-    const rows = tableRows(FORMATS);
+  const publicSetQualifier = / \(public set\)$|, public set(?=\)$)/;
+  const unqualifiedReadme = README.replace(/<td>(Recalc [^<]+)<\/td>/g, (_, label) => `<td>${label.replace(publicSetQualifier, "")}</td>`);
+  test.each([
+    ["README", FORMATS],
+    ["unqualified recalc rows", parseFidelity(unqualifiedReadme)],
+  ])("lower-is-better rows are marked and sized against the larger value (%s)", (_, formats) => {
+    const rows = tableRows(formats);
     const error = rows.find((row) => row.label === "Absolute page error");
     expect(error.better).toBe("lower");
-    expect(error.ours.share).toBe(0);
+    expect(error.ours.share).toBeCloseTo(457 / 1030, 4);
     expect(error.theirs.share).toBe(1);
-    const bench = benchmarksChartSvg(FORMATS, "light");
-    for (const label of ["Absolute page error", "Render time", "Recalc time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
-    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(FORMATS).filter((row) => row.better === "lower").length);
-    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan/);
+    const bench = benchmarksChartSvg(formats, "light");
+    const xlsxRows = formats.find(({ format }) => format === "xlsx").rows;
+    const hasPublicSet = (metric) => xlsxRows.some(({ label }) => label.startsWith(metric) && publicSetQualifier.test(label));
+    for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
+    if (hasPublicSet("Recalc time")) {
+      expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
+    } else {
+      expect(bench).toContain('>Recalc time <tspan fill="#6b6b6b">↓</tspan></text>');
+    }
+    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(formats).filter((row) => row.better === "lower").length);
+    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
+    if (hasPublicSet("Recalc accuracy")) {
+      expect(bench).toMatch(/>Recalc accuracy <tspan [^>]+>· public set<\/tspan><\/text>/);
+    } else {
+      expect(bench).toContain(">Recalc accuracy</text>");
+    }
     expect(bench.match(/>↓ lower is better<\/text>/g)).toHaveLength(1);
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");
     expect(bench).not.toContain("marks rows");
-    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8519, 4);
+    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8239, 4);
     expect(rows.find((row) => row.label === "Render time (avg)").theirs.share).toBe(1);
   });
 

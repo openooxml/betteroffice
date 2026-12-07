@@ -73,7 +73,7 @@ test('only the reconciler publishes reports and renders after every format succe
     step.uses?.startsWith('oven-sh/setup-bun@')
   );
   const readme = publish.steps.findIndex(
-    (step: any) => step.name === PUBLIC_WRITER
+    (step: any) => step.name === README_WRITER
   );
   expect(merge).toBeGreaterThan(-1);
   expect(runtime).toBeGreaterThan(merge);
@@ -223,11 +223,8 @@ const steps = Object.entries<any>(workflow.jobs).flatMap(([job, definition]) =>
 const CORPUS_FREE = new Set(['build-native.mjs', 'build-format.mjs', 'build-roundtrip.mjs', 'native-fonts.ts',
   'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'shards.mjs', 'readme.mjs']);
 const BINARY_ARTIFACTS = /^(docx-native-\$\{\{ matrix\.channel \}\}|docx-native-fonts|xlsx-native-\$\{\{ matrix\.channel \}\}|pptx-native-\$\{\{ matrix\.channel \}\}|roundtrip-native-\$\{\{ matrix\.format \}\}-\$\{\{ matrix\.channel \}\})$/;
-const README = "${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}";
-const PUBLIC_README = "${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' }}";
-const LARGE_README = '${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}';
-const PUBLIC_WRITER = 'Replace the generated public README block';
-const LARGE_WRITER = 'Replace the generated large set README block';
+const README = '${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}';
+const README_WRITER = 'Replace the generated README benchmark block';
 const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
 
@@ -304,8 +301,7 @@ test('private runs publish only the aggregate and numbered data and skip the ass
         false)
       expect({ job, name: step.name ?? uses, if: step.if }).toEqual({ job, name: step.name ?? uses, if: expect.stringMatching(PRIVATE_OFF) });
     if (step.name === 'Detect a changed report') expect(step.if).toBe(README);
-    if (step.name === PUBLIC_WRITER) expect(step.if).toBe(PUBLIC_README);
-    if (step.name === LARGE_WRITER) expect(step.if).toBe(LARGE_README);
+    if (step.name === README_WRITER) expect(step.if).toBe(README);
     const cache = step.env?.QUALITY_ASSET_CACHE;
     if (cache !== undefined) expect(cache).toStartWith('${{ !inputs.private_corpus && ');
   }
@@ -535,7 +531,7 @@ test('a private run commits the README only when publish_readme asks for it', ()
   expect(merge.env?.QUALITY_PRIVATE ?? workflow.env.QUALITY_PRIVATE).toBe("${{ inputs.private_corpus && 'true' || 'false' }}");
 });
 
-test('only a default showcase run commits the README; report-only runs publish nothing', () => {
+test('only private runs can commit the README and report-only runs skip publishing', () => {
   expect(workflow.on.workflow_dispatch.inputs.report_only).toEqual({
     description: "Keep the results in this run's artifacts; never commit the README or publish renders",
     default: false, required: false, type: 'boolean',
@@ -544,40 +540,35 @@ test('only a default showcase run commits the README; report-only runs publish n
   expect(guard.if).toBe('inputs.report_only && inputs.publish_renders');
   expect(guard.run).toContain('exit 1');
   expect(prepare.steps.indexOf(guard)).toBeLessThan(prepare.steps.findIndex((step: any) => step.id === 'plan'));
-  const readme = publish.steps.filter((step: any) => [PUBLIC_WRITER, LARGE_WRITER, 'Detect a changed report'].includes(step.name));
-  expect(readme.map((step: any) => step.if)).toEqual([PUBLIC_README, LARGE_README, README]);
+  const readme = publish.steps.filter((step: any) => [README_WRITER, 'Detect a changed report'].includes(step.name));
+  expect(readme.map((step: any) => step.if)).toEqual([README, README]);
   for (const step of publish.steps.filter((step: any) => /README|bot token/.test(step.name ?? '') && !readme.includes(step)))
     expect(step.if.replace(/ && !?inputs\.readme_pr$/, '')).toBe("steps.changed.outputs.value == 'true'");
 });
 
-test('a public run writes the public block from section.md and a private run the large set block from aggregate.json, both dated by prepare', () => {
+test('only a private run with publish_readme stages the README and aggregate summary', () => {
   const runUrl = '--run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"';
-  const date = '--date "${{ needs.prepare.outputs.run-date }}"';
   const writers = steps.filter(({ step }) => String(step.run ?? '').includes('readme.mjs'))
     .map(({ job, step }) => ({ job, name: step.name, if: step.if, run: String(step.run).trim().split('\n').at(-1) }));
   expect(writers).toEqual([
-    { job: 'publish', name: PUBLIC_WRITER, if: PUBLIC_README,
-      run: `node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" ${runUrl} ${date} README.md` },
-    { job: 'publish', name: LARGE_WRITER, if: LARGE_README,
-      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "\${chart[@]}" README.md` },
+    { job: 'publish', name: README_WRITER, if: README,
+      run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md` },
   ]);
-  expect(publish.steps.find((step: any) => step.name === LARGE_WRITER).env.BENCHMARK_RUN_DATE).toBe('${{ needs.prepare.outputs.run-date }}');
-  expect(README).toBe(`\${{ (${PUBLIC_README.slice(4, -3)}) || (${LARGE_README.slice(4, -3)}) }}`);
+  expect(publish.steps.find((step: any) => step.name === README_WRITER).env).toMatchObject({
+    BENCHMARK_RUN_DATE: '${{ needs.prepare.outputs.run-date }}',
+    QUALITY_LARGE_SET_SUMMARY: '${{ runner.temp }}/fidelity-report/large-set.json',
+  });
+  const staging = steps.filter(({ step }) => /git add[^\n]*README\.md/.test(step.run ?? ''));
+  expect(staging).toHaveLength(1);
+  expect(staging[0]).toMatchObject({ job: 'publish', step: { id: 'changed', if: README } });
+  expect(staging[0].step.run).toContain('cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json\ngit add -- README.md scripts/office-quality/large-set.json');
   expect(publish.needs).toContain('prepare');
   expect(prepare.outputs['run-date']).toBe('${{ steps.run-date.outputs.date }}');
   expect(String(prepare.steps.find((step: any) => step.id === 'run-date')?.run ?? '').trim()).toBe('echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"');
 });
 
-test('the large chart defaults off and reaches only the large set README writer through its environment', () => {
-  expect(workflow.on.workflow_dispatch.inputs.large_chart).toEqual({
-    description: 'Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.',
-    default: false, required: false, type: 'boolean',
-  });
-  const writer = publish.steps.find((step: any) => step.name === LARGE_WRITER);
-  expect(writer.env.QUALITY_LARGE_CHART).toBe('${{ inputs.large_chart }}');
-  expect(writer.run).not.toContain('${{');
-  expect(writer.run).toStartWith('chart=()\nif [[ "$QUALITY_LARGE_CHART" == true ]]; then\n  chart+=(--large-chart)\nfi\n');
-  expect(steps.filter(({ step }) => JSON.stringify(step).includes('inputs.large_chart')).map(({ step }) => step)).toEqual([writer]);
+test('the workflow has no separate chart input', () => {
+  expect(workflow.on.workflow_dispatch.inputs.large_chart).toBeUndefined();
 });
 
 test('the README writer runs from the workflow revision, not the measured branch', () => {
@@ -593,8 +584,8 @@ test('the README writer runs from the workflow revision, not the measured branch
       'persist-credentials': false,
     }),
   }]);
-  const writers = publish.steps.filter((step: any) => [PUBLIC_WRITER, LARGE_WRITER].includes(step.name));
-  expect(writers.map((step: any) => step.name)).toEqual([PUBLIC_WRITER, LARGE_WRITER]);
+  const writers = publish.steps.filter((step: any) => step.name === README_WRITER);
+  expect(writers).toHaveLength(1);
   for (const writer of writers) {
     expect(publish.steps.indexOf(tools[0])).toBeLessThan(publish.steps.indexOf(writer));
     expect(String(writer.run).trim().split('\n').at(-1)).toStartWith('node .workflow-tools/scripts/office-quality/readme.mjs ');
