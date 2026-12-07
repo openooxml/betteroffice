@@ -31,6 +31,7 @@ interface SubstituteFace {
 }
 
 const remoteFaces = new Map<string, RemoteTask>();
+const loadedRemoteFaces = new WeakSet<FontFace>();
 let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
 const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
@@ -79,9 +80,11 @@ function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
     : [];
 }
 
-function hasNonSubstituteFace(faces: readonly FontFace[], weight: number, style: string): boolean {
+function blocksSubstitute(faces: readonly FontFace[], weight: number, style: string): boolean {
   return faces.some((face) => {
-    if (substituteFaces.has(face) || face.style !== style) return false;
+    if (substituteFaces.has(face)) return false;
+    if (!loadedRemoteFaces.has(face)) return true;
+    if (face.style !== style) return false;
     const [start, end = start] = String(face.weight).trim().split(/\s+/)
       .map((value) => value === 'normal' ? 400 : value === 'bold' ? 700 : Number(value));
     return weight >= Math.min(start, end) && weight <= Math.max(start, end);
@@ -128,6 +131,7 @@ async function loadRemoteFace(
       const style = italic ? 'italic' : 'normal';
       const faces = await remote.loadRemoteFontFaces(fontFamily, fontFamily, { weight, style }, fontSet,
         { provider, signal: controller.signal, text });
+      for (const face of faces) loadedRemoteFaces.add(face);
       // a look-alike without this style serves its regular face, which a substitute of this style would hide.
       if (faces.length > 0 && !faces.some((face) => Number(face.weight) === weight && face.style === style)) {
         for (const face of facesOf(fontSet, fontFamily.trim())) {
@@ -143,9 +147,12 @@ async function loadRemoteFace(
         }
       }
       return { success: true, partial: false };
-    })().catch((error: unknown) => ({
-      success: false, partial: ((error as { faces?: unknown[] } | null)?.faces?.length ?? 0) > 0,
-    }));
+    })().catch((error: unknown) => {
+      const faces = (error as { faces?: FontFace[] } | null)?.faces;
+      if (!Array.isArray(faces)) return { success: false, partial: false };
+      for (const face of faces) loadedRemoteFaces.add(face);
+      return { success: false, partial: faces.length > 0 };
+    });
     const created: RemoteTask = { done, owners: new Set(), controller };
     task = created;
     remoteFaces.set(key, created);
@@ -238,7 +245,7 @@ function registerFace(
       if (!bytes || (byteLength !== undefined && bytes.byteLength !== byteLength)) return false;
       if (!current()) return false;
       const loaded = await new FontFace(family, bytes, descriptors).load();
-      if (!current() || (substitute && hasNonSubstituteFace(
+      if (!current() || (substitute && blocksSubstitute(
         facesOf(fontSet, family.trim()), substitute.weight, substitute.style,
       ))) return false;
       fontSet.add(loaded);
@@ -347,7 +354,7 @@ export function createDefaultFontPainter(
         ? facesOf(document.fonts, fontFamily.trim()) : undefined;
       // the editor's own substitute makes a family measure as installed, so it does not count.
       const substitute = registered !== undefined
-        && !hasNonSubstituteFace(registered, bold ? 700 : 400, italic ? 'italic' : 'normal')
+        && !blocksSubstitute(registered, bold ? 700 : 400, italic ? 'italic' : 'normal')
         && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocallyForSubstitute(fontFamily.trim()));
       const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'word') : undefined);
       if (!face) {

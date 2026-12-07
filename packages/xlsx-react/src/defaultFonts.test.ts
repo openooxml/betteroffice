@@ -1079,6 +1079,19 @@ test('remote fonts off skips a substitute when a real bold face appears', async 
   expect(added).toEqual([substitute, realBold as unknown as typeof substitute]);
 });
 
+test('remote fonts off skips a bold substitute when a real regular face appears', async () => {
+  const family = 'Tahoma';
+  const { added } = browser();
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family }));
+  expect(added.map((face) => [face.family, face.weight])).toEqual([[family, '400']]);
+  document.fonts.add(await new FontFace(family, new ArrayBuffer(4), { weight: '400' }).load());
+  await painter.load(display({ family, bold: true }));
+  expect(added.map((face) => [face.family, face.weight])).toEqual([[family, '400'], [family, '400']]);
+  expect(lastResort).toHaveBeenCalledTimes(1);
+});
+
 test('remote fonts off, a last resort face does not count as the family installed for its other styles', async () => {
   const { added } = browser();
   const { fonts } = (globalThis as unknown as { document: { fonts: FontFaceSet } }).document;
