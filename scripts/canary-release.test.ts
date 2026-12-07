@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -100,7 +100,8 @@ describe('canary workflow', () => {
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
     expect(dispatch.run).toContain('for binding in docx xlsx pptx; do');
-    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' \"$binding\"");
+    expect(publisher['timeout-minutes']).toBe(360);
+    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' \"$binding\"");
     expect(dispatch.run).toContain('canary-release.mjs native-versions');
     expect(dispatch.run).toContain('export CANARY_VERSIONS');
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
@@ -294,6 +295,17 @@ describe('canary release gates', () => {
     for (const set of [[], [snapshot, snapshot], [root]]) {
       expect(() => checkNativeVersion(root, version, parent.id, set)).toThrow('does not match the snapshot');
     }
+  });
+
+  test('requires a live native upload parent that matches the plan', () => {
+    const waiting = (commit: string) => checkNativeContext(commit, env, runGit, github());
+    const gone = (commit: string) => checkNativeContext(commit, env, runGit, github({ releaseRuns: [] }));
+    const reason = 'The canary release that requested these tarballs is no longer waiting for them';
+    expect(() => checkNativeUpload(sha, null, gone)).toThrow(reason);
+    expect(() => checkNativeUpload(sha, undefined, waiting)).toThrow(reason);
+    expect(() => checkNativeUpload(sha, parent.id, gone)).toThrow(reason);
+    expect(() => checkNativeUpload(sha, parent.id + 1, waiting)).toThrow(reason);
+    expect(() => checkNativeUpload(sha, parent.id, waiting)).not.toThrow();
   });
 
   test('fails a blocked final gate and identifies the published native versions', () => {

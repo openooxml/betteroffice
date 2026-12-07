@@ -689,17 +689,20 @@ function packNative(destination, sha, binding, version) {
   writeJson(join(destination, PLAN), { parent });
 }
 
+export function checkNativeUpload(sha, parent, checkContext = checkNativeContext) {
+  const liveParent = checkContext(sha);
+  if (liveParent == null || liveParent !== parent) {
+    throw new Error('The canary release that requested these tarballs is no longer waiting for them');
+  }
+}
+
 function publishNative(destination, sha, binding, version) {
   const { root, platforms } = nativeEntries(binding, version);
   checkPackedNative(destination, root, platforms, sha);
   const { parent } = plan(destination);
   publishTarballs(destination, nativePublishOrder(root, platforms), {
     ...registry,
-    beforeUpload: () => {
-      if ((checkNativeContext(sha) ?? null) !== parent) {
-        throw new Error('The canary release that requested these tarballs is no longer waiting for them');
-      }
-    }
+    beforeUpload: () => checkNativeUpload(sha, parent)
   }, true);
 }
 

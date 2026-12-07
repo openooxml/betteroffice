@@ -738,6 +738,7 @@ jobs:
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
+    # Three 110-minute watches leave 30 minutes for setup, dispatch overhead, both gates and Publish the canary (no step timeouts).
     timeout-minutes: 360
     permissions:
       contents: read
@@ -782,7 +783,7 @@ jobs:
           CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
           export CANARY_VERSIONS
           for binding in docx xlsx pptx; do
-            bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' "$binding"
+            bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' "$binding"
           done
 
       - name: Check again after the native canaries
