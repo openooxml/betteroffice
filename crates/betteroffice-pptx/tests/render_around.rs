@@ -1,8 +1,8 @@
 #![cfg(feature = "raster")]
 
 use betteroffice_pptx::{
-    Anchor, Margin, PngTarget, Presentation, Rect, RenderAround, RenderOptions, ShapeSnapshot,
-    ShapeTarget, TextRange,
+    Anchor, Margin, PngTarget, PositionedTextLine, Presentation, Primitive, Rect, RenderAround,
+    RenderOptions, ShapeSnapshot, ShapeTarget, TextRange,
 };
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -213,12 +213,15 @@ fn textbox(id: u32, xfrm_attrs: &str, height: u32, paragraphs: &[&str]) -> Strin
     )
 }
 
+fn group(id: u32, children: &str) -> String {
+    format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{id}" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="4000000"/><a:chOff x="0" y="0"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm></p:grpSpPr>{children}</p:grpSp>"#,
+    )
+}
+
 #[test]
 fn a_group_is_located_and_cropped_through_its_children() {
-    let group = format!(
-        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="4000000"/><a:chOff x="0" y="0"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm></p:grpSpPr>{}</p:grpSp>"#,
-        textbox(3, "", 600_000, &["Grouped"])
-    );
+    let group = group(2, &textbox(3, "", 600_000, &["Grouped"]));
     let presentation = deck_with(&group);
     let snapshot = presentation.snapshot().unwrap();
     let anchor = Anchor::Shape(ShapeTarget {
@@ -298,4 +301,182 @@ fn overflowing_text_of_a_flipped_shape_stays_inside_its_bounds() {
             "{rect:?} {bounds:?}"
         );
     }
+}
+
+fn text_range(presentation: &Presentation, start: u32, end: u32) -> TextRange {
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = &slide.shapes[0];
+    TextRange {
+        slide_id: slide.id.clone(),
+        shape_id: shape.id.clone(),
+        story_id: shape.text_stories[0].id.clone(),
+        start,
+        end,
+    }
+}
+
+fn text_line(presentation: &Presentation) -> PositionedTextLine {
+    presentation
+        .render_slide(0)
+        .unwrap()
+        .display_list
+        .primitives
+        .into_iter()
+        .find_map(|primitive| match primitive {
+            Primitive::TextBox { lines, .. } => lines.into_iter().next(),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_first_rtl_character_is_located_at_its_visual_edge() {
+    let text = textbox(2, "", 600_000, &["אבג ABC"])
+        .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
+    let presentation = deck_with(&text);
+    let line = text_line(&presentation);
+    let start = line.caret_stops[0].x;
+    let next = line.caret_stops[1].x;
+    assert!(start > next);
+    let range = Anchor::Text(text_range(&presentation, 0, 1));
+    let hit = presentation.locate(&range).unwrap()[0].bounds;
+    assert!((hit.x - f64::from(next)).abs() < 0.01, "{hit:?}");
+    assert!((hit.x + hit.width - f64::from(start)).abs() < 0.01, "{hit:?}");
+}
+
+#[test]
+fn a_range_ending_at_a_bidi_run_boundary_uses_its_own_run_edge() {
+    let text = textbox(2, "", 600_000, &["אבגABC"])
+        .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
+    let presentation = deck_with(&text);
+    let line = text_line(&presentation);
+    let hebrew = line.runs.iter().find(|run| run.start == 0).unwrap();
+    let range = Anchor::Text(text_range(&presentation, 0, 3));
+    let hit = presentation.locate(&range).unwrap()[0].bounds;
+    assert!((hit.x - f64::from(hebrew.x)).abs() < 0.01, "{hit:?}");
+    assert!((hit.width - f64::from(hebrew.width)).abs() < 0.01, "{hit:?}");
+}
+
+#[test]
+fn a_rotated_text_range_and_its_carets_follow_the_visual_line() {
+    let rtl = |transform| {
+        textbox(2, transform, 600_000, &["אבג"])
+            .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#)
+    };
+    let flat = deck_with(&rtl(""));
+    let rotated = deck_with(&rtl(r#" rot="5400000""#));
+    let line = text_line(&flat);
+    let mut turned_y = Vec::new();
+    for (offset, x) in [(0, line.caret_stops[0].x), (3, line.caret_stops[3].x)] {
+        let flat_range = Anchor::Text(text_range(&flat, offset, offset));
+        let flat_hit = flat.locate(&flat_range).unwrap()[0].bounds;
+        assert!((flat_hit.x - f64::from(x)).abs() < 0.01);
+        assert_eq!(flat_hit.width, 0.0);
+
+        let rotated_range = Anchor::Text(text_range(&rotated, offset, offset));
+        let turned = rotated.locate(&rotated_range).unwrap()[0].bounds;
+        assert!((turned.width - flat_hit.height).abs() < 0.01, "{turned:?}");
+        assert!(turned.height < 0.01, "{turned:?}");
+        turned_y.push(turned.y);
+    }
+    let advance = f64::from(line.caret_stops[0].x - line.caret_stops[3].x);
+    assert!((turned_y[0] - turned_y[1] - advance).abs() < 0.01);
+
+    let range = Anchor::Text(text_range(&rotated, 0, 3));
+    let hit = rotated.locate(&range).unwrap()[0].bounds;
+    assert!((hit.y - turned_y[1]).abs() < 0.01);
+    assert!((hit.height - advance).abs() < 0.01);
+}
+
+#[test]
+fn a_table_cell_range_is_located_inside_its_table() {
+    let table = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1000000" y="1000000"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/></a:tblGrid><a:tr h="1000000"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>ABC</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let presentation = deck_with(table);
+    let range = text_range(&presentation, 0, 1);
+    let frame = presentation
+        .locate(&Anchor::Shape(ShapeTarget {
+            slide_id: range.slide_id.clone(),
+            shape_id: range.shape_id.clone(),
+        }))
+        .unwrap()[0]
+        .bounds;
+    let first = presentation.locate(&Anchor::Text(range)).unwrap()[0].bounds;
+    let full = presentation
+        .locate(&Anchor::Text(text_range(&presentation, 0, 3)))
+        .unwrap()[0]
+        .bounds;
+    assert!(inside(&frame, &first), "{frame:?} {first:?}");
+    assert!(
+        first.width > 0.0 && first.width < full.width,
+        "{first:?} {full:?}"
+    );
+}
+
+#[test]
+fn a_text_anchor_rejects_a_story_from_another_shape() {
+    let first = textbox(2, "", 600_000, &["ABC"]);
+    let second = textbox(3, "", 600_000, &["DEF"]);
+    let presentation = deck_with(&(first + &second));
+    let mut range = text_range(&presentation, 0, 1);
+    range.shape_id = presentation.snapshot().unwrap().slides[0].shapes[1]
+        .id
+        .clone();
+    assert!(presentation.locate(&Anchor::Text(range)).is_err());
+}
+
+#[test]
+fn a_reversed_text_range_is_refused() {
+    let presentation = deck_with(&textbox(2, "", 600_000, &["ABCD"]));
+    let range = text_range(&presentation, 3, 1);
+    let rendered = presentation.render_slide(0).unwrap();
+    assert!(rendered.story_bounds(&range.story_id, 3, 1).is_empty());
+    assert!(presentation.locate(&Anchor::Text(range)).is_err());
+}
+
+#[test]
+fn a_deeply_nested_group_includes_its_painted_descendant() {
+    let mut content = textbox(67, "", 600_000, &["Grouped"]);
+    for id in (2..67).rev() {
+        content = group(id, &content);
+    }
+    let presentation = deck_with(&content);
+    let snapshot = presentation.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let root = &slide.shapes[0];
+    let mut leaf = root;
+    while let Some(child) = leaf.children.first() {
+        leaf = child;
+    }
+    let rendered = presentation.render_slide(0).unwrap();
+    let expected = rendered.shape_bounds(&leaf.id).unwrap();
+    assert_eq!(rendered.shape_bounds(&root.id), Some(expected));
+}
+
+#[test]
+fn a_wide_group_includes_the_bounds_of_all_its_children() {
+    use std::fmt::Write as _;
+
+    let mut children = String::new();
+    for id in 3..19_003 {
+        let x = id * 200;
+        write!(
+            children,
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Shape"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="10000" cy="10000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:spPr></p:sp>"#,
+        )
+        .unwrap();
+    }
+    let presentation = deck_with(&group(2, &children));
+    let snapshot = presentation.snapshot().unwrap();
+    let root = &snapshot.slides[0].shapes[0];
+    let rendered = presentation.render_slide(0).unwrap();
+    let first = rendered.shape_bounds(&root.children[0].id).unwrap();
+    let last = rendered
+        .shape_bounds(&root.children.last().unwrap().id)
+        .unwrap();
+    let bounds = rendered.shape_bounds(&root.id).unwrap();
+    assert_eq!(
+        bounds,
+        [first[0], first[1], last[0] + last[2] - first[0], first[3]]
+    );
 }

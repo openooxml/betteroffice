@@ -1,6 +1,6 @@
 //! Where an anchor lies on its slide, and a crop of the slide around it.
 
-use pptx_render::{FontSubstitution, RenderedSlide};
+use pptx_render::{FontSubstitution, Primitive, RenderedSlide};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, FontPolicy, Presentation, RenderOptions, Result, ShapeTarget, TextRange};
@@ -104,6 +104,21 @@ fn refusal(message: &str) -> Error {
     Error::Raster(message.to_owned())
 }
 
+fn owns_story(primitives: &[Primitive], range: &TextRange) -> bool {
+    primitives.iter().any(|primitive| match primitive {
+        Primitive::TextBox {
+            shape_id, story_id, ..
+        } => {
+            shape_id.as_deref() == Some(range.shape_id.as_str())
+                && story_id.as_deref() == Some(range.story_id.as_str())
+        }
+        Primitive::Table { primitives, .. } | Primitive::Chart { primitives, .. } => {
+            owns_story(primitives, range)
+        }
+        _ => false,
+    })
+}
+
 impl Presentation {
     fn slide_index(&self, slide_id: &str) -> Result<usize> {
         self.slide_ids()?
@@ -124,11 +139,19 @@ impl Presentation {
                 .map(rect)
                 .into_iter()
                 .collect(),
-            Anchor::Text(range) => rendered
-                .story_bounds(&range.story_id, range.start, range.end)
-                .into_iter()
-                .map(rect)
-                .collect(),
+            Anchor::Text(range) => {
+                if range.start > range.end {
+                    return Err(refusal("the text range ends before it starts"));
+                }
+                if !owns_story(&rendered.display_list.primitives, range) {
+                    return Err(refusal("the story is not shown on the named shape"));
+                }
+                rendered
+                    .story_bounds(&range.story_id, range.start, range.end)
+                    .into_iter()
+                    .map(rect)
+                    .collect()
+            }
         };
         if rects.is_empty() {
             return Err(refusal("the anchor is not shown on the slide"));
@@ -164,19 +187,17 @@ impl Presentation {
             Anchor::Text(_) => hit.rects.iter().map(|r| r.height).fold(0.0, f64::max),
             Anchor::Shape(_) => LINE_PX,
         };
-        let margin = match request.margin {
-            Margin::Px(px) => px,
-            Margin::Lines(lines) => lines * line,
+        let (margin, unit) = match request.margin {
+            Margin::Px(px) => (px, 1.0),
+            Margin::Lines(lines) => (lines, line),
+        };
+        if !margin.is_finite() || margin < 0.0 {
+            return Err(refusal("margin must be finite and nonnegative"));
         }
-        .max(0.0);
         let bounds = hit.bounds;
         let plan = ooxml_raster::plan_crop(
-            [
-                bounds.x - margin,
-                bounds.y - margin,
-                bounds.width + 2.0 * margin,
-                bounds.height + 2.0 * margin,
-            ],
+            [bounds.x, bounds.y, bounds.width, bounds.height],
+            margin * unit,
             (
                 f64::from(rendered.display_list.width),
                 f64::from(rendered.display_list.height),
