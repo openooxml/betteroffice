@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::hash::{DefaultHasher, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use docx_layout::footnotes::{
     assign_note_presentations, attach_note_areas, attach_note_areas_with, build_note_presentations,
     calculate_note_reserved_heights, collect_note_refs, map_note_anchors_to_pages,
     map_notes_to_pages, note_item_content, note_item_outline, reservation_surplus_pages,
-    stabilize_note_layout, stamp_note_pages,
+    stabilize_note_layout, stabilize_note_layout_retiring, stamp_note_pages,
 };
 use docx_layout::header_footer::{
     HeaderFooterKind, HeaderFooterMetrics, HeaderFooterPayload, HeaderFooterType,
@@ -46,6 +47,7 @@ use docx_layout::types::{
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
+use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
 mod retain;
@@ -466,6 +468,10 @@ thread_local! {
     static BODY_MEASUREMENT_WORK: RefCell<(Vec<usize>, u64)> = const { RefCell::new((Vec::new(), 0)) };
     static HEADER_FOOTER_MEASUREMENTS: Cell<usize> = const { Cell::new(0) };
     static REGION_FULL_PASSES: Cell<usize> = const { Cell::new(0) };
+    /// Note passes of plain relayouts placed in full and resumed from a retained pass.
+    static NOTE_PASS_PLACEMENTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// Whether a resumed note pass is checked against a full placement.
+    static NOTE_PASS_FULL_CHECK: Cell<bool> = const { Cell::new(true) };
     /// Table patches applied in place and by copy.
     static TABLE_PATCHES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     static SHIFT_SAFETY_WORK: Cell<usize> = const { Cell::new(0) };
@@ -3059,6 +3065,8 @@ struct PaginationState {
     layout: Option<Layout>,
     checkpoints: Vec<LayoutCheckpoint>,
     region_placements: Vec<RegionPlacementState>,
+    /// The note passes of the last plain relayout.
+    note_passes: Option<RetainedNotePasses>,
     block_fingerprints: Vec<Fingerprint>,
     measured_spacing: Vec<BlockSpacing>,
     /// The flowed endnote blocks that end the last pass's arena, kept aside while the arena
@@ -3100,9 +3108,15 @@ struct FlowedTail {
 
 impl PaginationState {
     fn invalidate_measured_reuse(&mut self) {
+        self.note_passes = None;
         self.measured_with = None;
         self.measured_table_wrap_frames.clear();
         self.settled_picture_frames.clear();
+    }
+
+    fn invalidate_checkpoints(&mut self) {
+        self.checkpoints.clear();
+        self.note_passes = None;
     }
 
     /// Takes the flowed endnote blocks out of the retained arena, so the next edit walks and
@@ -3121,7 +3135,7 @@ impl PaginationState {
             remove_flowed(&mut input.measured, flow.inserted());
             remove_flowed(&mut self.block_fingerprints, flow.inserted());
             remove_flowed(&mut self.measured_spacing, flow.inserted());
-            self.checkpoints.clear();
+            self.invalidate_checkpoints();
             self.region_placements.clear();
             return;
         }
@@ -3146,7 +3160,7 @@ impl PaginationState {
         match self.flowed_tail.as_mut() {
             Some(tail) => tail.fragments = fragments,
             None if !fragments.is_empty() => {
-                self.checkpoints.clear();
+                self.invalidate_checkpoints();
                 self.region_placements.clear();
             }
             None => {}
@@ -3172,7 +3186,7 @@ impl PaginationState {
             })
         });
         if !restorable {
-            self.checkpoints.clear();
+            self.invalidate_checkpoints();
             self.region_placements.clear();
             return;
         }
@@ -4522,13 +4536,381 @@ type ResidentWalkOut<'a> = (
 );
 
 /// The dirty-block walk of `resident_layout_input_from_blocks`. With `take`, reused extents move
-/// out of `previous` and `moved` records `(previous index, measured index)` for each one.
+/// out of `previous` and `moved` records `(previous index, measured index)` for each one; the
+/// reused tables [`positions_adoptable`] admits move out too, recorded in the last vector, and
+/// take their new positions once the walk succeeds.
 type PlainResidentWalkOut<'a> = (
     &'a mut Vec<MeasuredBlock>,
     &'a mut Vec<Fingerprint>,
     &'a mut Vec<(usize, usize)>,
     &'a mut Vec<FontChainDependencies>,
+    &'a mut Vec<(usize, usize)>,
 );
+
+#[cfg(test)]
+thread_local! {
+    /// Reused tables the plain walk copied from the new lowering, and those it moved out of the
+    /// retained arena instead.
+    static PLAIN_WALK_REUSE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static PLAIN_WALK_TABLE_COPIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether a reused block can move out of the retained arena and take the positions of the
+/// equal block lowered now through [`adopt_block_positions`]: a table whose cells hold only such
+/// tables and paragraphs of text, tab, line break and field runs.
+fn positions_adoptable(block: &LayoutBlock) -> bool {
+    let LayoutBlock::Table(table) = block else {
+        return false;
+    };
+    table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .flat_map(|cell| &cell.blocks)
+        .all(|block| match block {
+            LayoutBlock::Paragraph(paragraph) => paragraph.runs.iter().all(|run| {
+                matches!(
+                    run,
+                    Run::Text(_) | Run::Tab(_) | Run::LineBreak(_) | Run::Field(_)
+                )
+            }),
+            LayoutBlock::Table(_) => positions_adoptable(block),
+            _ => false,
+        })
+}
+
+fn blocks_have_no_negative_zero(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+    (previous, next).serialize(RejectNegativeZero).is_ok()
+}
+
+#[derive(Debug)]
+struct NegativeZero;
+
+impl fmt::Display for NegativeZero {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("negative zero")
+    }
+}
+
+impl std::error::Error for NegativeZero {}
+
+impl ser::Error for NegativeZero {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self
+    }
+}
+
+struct RejectNegativeZero;
+
+impl Serializer for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _: bool) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i8(self, _: i8) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i16(self, _: i16) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i32(self, _: i32) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i64(self, _: i64) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_i128(self, _: i128) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u8(self, _: u8) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u16(self, _: u16) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u32(self, _: u32) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u64(self, _: u64) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_u128(self, _: u128) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_f32(self, value: f32) -> Result<(), NegativeZero> {
+        if value.to_bits() == (-0.0_f32).to_bits() {
+            return Err(NegativeZero);
+        }
+        Ok(())
+    }
+
+    fn serialize_f64(self, value: f64) -> Result<(), NegativeZero> {
+        if value.to_bits() == (-0.0_f64).to_bits() {
+            return Err(NegativeZero);
+        }
+        Ok(())
+    }
+
+    fn serialize_char(self, _: char) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_str(self, _: &str) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_none(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple(self, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, NegativeZero> {
+        Ok(self)
+    }
+
+    fn collect_str<T: fmt::Display + ?Sized>(self, _: &T) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeSeq for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTuple for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleStruct for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleVariant for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeMap for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), NegativeZero> {
+        key.serialize(Self)
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStruct for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStructVariant for RejectNegativeZero {
+    type Ok = ();
+    type Error = NegativeZero;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), NegativeZero> {
+        value.serialize(Self)
+    }
+
+    fn end(self) -> Result<(), NegativeZero> {
+        Ok(())
+    }
+}
+
+/// Copies the positions of `source` into `target`, a block [`positions_adoptable`] admits that is
+/// equal to `source` but for them.
+fn adopt_block_positions(target: &mut LayoutBlock, source: &LayoutBlock) {
+    match (target, source) {
+        (LayoutBlock::Table(target), LayoutBlock::Table(source)) => {
+            (target.pm_start, target.pm_end) = (source.pm_start, source.pm_end);
+            for (row, source) in target.rows.iter_mut().zip(&source.rows) {
+                for (cell, source) in row.cells.iter_mut().zip(&source.cells) {
+                    for (block, source) in cell.blocks.iter_mut().zip(&source.blocks) {
+                        adopt_block_positions(block, source);
+                    }
+                }
+            }
+        }
+        (LayoutBlock::Paragraph(target), LayoutBlock::Paragraph(source)) => {
+            (target.pm_start, target.pm_end) = (source.pm_start, source.pm_end);
+            for (run, source) in target.runs.iter_mut().zip(&source.runs) {
+                match (run, source) {
+                    (Run::Text(run), Run::Text(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::Tab(run), Run::Tab(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::LineBreak(run), Run::LineBreak(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    (Run::Field(run), Run::Field(source)) => {
+                        (run.pm_start, run.pm_end) = (source.pm_start, source.pm_end);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 fn resident_walk_plain(
     blocks: &(impl BlockSource + ?Sized),
@@ -4551,7 +4933,7 @@ fn resident_walk_plain(
         &LayoutBlock,
         &mut LayoutBlock,
     ) -> Result<BlockExtent, String>,
-    (measured, block_fingerprints, moved, dependencies): PlainResidentWalkOut<'_>,
+    (measured, block_fingerprints, moved, dependencies, moved_blocks): PlainResidentWalkOut<'_>,
 ) -> Result<(u64, u64), String> {
     let structure = || "resident plain-text input changed the block structure".to_owned();
     let identity = || "resident plain-text input changed stable block identity".to_owned();
@@ -4626,30 +5008,53 @@ fn resident_walk_plain(
         let previous_fingerprint = previous_fingerprints[index];
         let previous_block = &previous[index].block;
         let spacing_clean = previous_spacing[index].matches(next_block, line_px);
-        let region_retained_block = region.and_then(|(regions, widths, previous_widths)| {
-            if !spacing_clean
-                || widths.get(block_index) != previous_widths.get(index)
-                || matches!(previous[index].measure, BlockExtent::Unsupported)
-                    != matches!(next_block, LayoutBlock::Unsupported)
-            {
-                return None;
-            }
-            if next_block == previous_block {
-                return Some(next_block.clone());
-            }
-            let owned = normalize_retained_block(blocks, block_index, regions, 0);
-            (owned == *previous_block).then_some(owned)
+        let clean_region = region.filter(|(_, widths, previous_widths)| {
+            spacing_clean
+                && widths.get(block_index) == previous_widths.get(index)
+                && matches!(previous[index].measure, BlockExtent::Unsupported)
+                    == matches!(next_block, LayoutBlock::Unsupported)
         });
+        let directly_equal = || {
+            spacing_clean
+                && (region.is_none() || clean_region.is_some())
+                && next_block == previous_block
+        };
+        let copy_retained_block = |directly_equal| {
+            let normalize_with = if directly_equal {
+                None
+            } else {
+                Some(clean_region?.0)
+            };
+            #[cfg(test)]
+            if matches!(next_block, LayoutBlock::Table(_)) {
+                PLAIN_WALK_TABLE_COPIES.with(|copies| copies.set(copies.get() + 1));
+            }
+            if let Some(regions) = normalize_with {
+                let owned = normalize_retained_block(blocks, block_index, regions, 0);
+                (owned == *previous_block).then_some(owned)
+            } else {
+                Some(next_block.clone())
+            }
+        };
         let (Some((next_id, _)), Some((previous_id, _))) = (
             paragraph_identity(next_block),
             paragraph_identity(previous_block),
         ) else {
-            let retained_block = if region.is_some() {
-                region_retained_block
+            let directly_equal = directly_equal();
+            let adopt = directly_equal
+                && take
+                && positions_adoptable(previous_block)
+                && relative_run_position_fingerprint(previous_block)
+                    == relative_run_position_fingerprint(next_block)
+                && blocks_have_no_negative_zero(previous_block, next_block);
+            let block = if adopt {
+                moved_blocks.push((index, measured.len()));
+                Some(take_block(&mut previous[index].block))
             } else {
-                (spacing_clean && next_block == previous_block).then(|| next_block.clone())
+                copy_retained_block(directly_equal)
             };
-            let Some(retained_block) = retained_block else {
+            let Some(block) = block else {
+                let previous_block = &previous[index].block;
                 let (true, Some(next_id), Some(previous_id)) = (
                     any_block,
                     fragment_identity(next_block),
@@ -4687,10 +5092,18 @@ fn resident_walk_plain(
                     .unwrap_or_else(FontChainDependencies::unknown),
             );
             let measure = reuse(previous, index, measured.len());
-            measured.push(MeasuredBlock {
-                block: retained_block,
-                measure,
-            });
+            #[cfg(test)]
+            if matches!(next_block, LayoutBlock::Table(_)) {
+                PLAIN_WALK_REUSE.with(|reuse| {
+                    let (copied, adopted) = reuse.get();
+                    reuse.set(if adopt {
+                        (copied, adopted + 1)
+                    } else {
+                        (copied + 1, adopted)
+                    });
+                });
+            }
+            measured.push(MeasuredBlock { block, measure });
             block_fingerprints.push(previous_fingerprint);
             resident_reused_blocks = resident_reused_blocks.wrapping_add(1);
             continue;
@@ -4700,7 +5113,7 @@ fn resident_walk_plain(
             return Err(identity());
         }
         let next_retained_block = if region.is_some() {
-            region_retained_block
+            copy_retained_block(directly_equal())
         } else {
             let mut owned = next_block.clone();
             suppress_contextual_spacing(blocks, block_index, &mut owned);
@@ -5980,6 +6393,266 @@ fn region_reservation_restart_index(
     (first < input.measured.len()).then_some(dirty.min(first))
 }
 
+/// Checks a note pass resumed from a retained pass against a full placement of its input.
+#[cfg(test)]
+fn assert_note_pass_matches_full(input: &LayoutInput, resumed: &Layout, regions: &DocumentRegions) {
+    let mut fresh = input.clone();
+    let mut full = docx_layout::place::layout_document(&mut fresh).unwrap();
+    apply_document_regions(&mut full, regions);
+    let sections = |layout: &Layout| {
+        layout
+            .pages
+            .iter()
+            .map(|page| page.region_section_index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sections(resumed),
+        sections(&full),
+        "resumed note pass sections"
+    );
+    assert_eq!(
+        serde_json::to_value(resumed).unwrap(),
+        serde_json::to_value(&full).unwrap(),
+        "resumed note pass"
+    );
+}
+
+/// The note passes of a plain relayout, kept so the next relayout places each pass from the
+/// pass that ran with the same options, as its final pass resumes from the retained layout.
+#[derive(Debug)]
+struct RetainedNotePasses {
+    /// The retained pagination's `layout_epoch` when the passes were kept. They were placed
+    /// from that pagination's arena, and describe it while no other pass replaced it.
+    layout_epoch: u64,
+    /// The placement fingerprints of that arena.
+    fingerprints: Vec<Fingerprint>,
+    passes: Vec<RetainedNotePass>,
+}
+
+#[derive(Debug)]
+struct RetainedNotePass {
+    options: Vec<u8>,
+    layout: Layout,
+    checkpoints: Vec<LayoutCheckpoint>,
+}
+
+fn note_pass_prefix_matches(previous: &LayoutInput, next: &LayoutInput, end: usize) -> bool {
+    fn fragment_positions(block: &LayoutBlock) -> [Option<f64>; 4] {
+        match block {
+            LayoutBlock::Paragraph(block) => [block.pm_start, None, None, None],
+            LayoutBlock::Table(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::Image(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::Shape(block) => {
+                [block.pm_start, block.pm_end, block.doc_start, block.doc_end]
+            }
+            LayoutBlock::Chart(block) => {
+                [block.pm_start, block.pm_end, block.doc_start, block.doc_end]
+            }
+            LayoutBlock::TextBox(block) => [block.pm_start, block.pm_end, None, None],
+            LayoutBlock::SectionBreak(_)
+            | LayoutBlock::PageBreak(_)
+            | LayoutBlock::ColumnBreak(_)
+            | LayoutBlock::Reserved(_)
+            | LayoutBlock::Unsupported => [None; 4],
+        }
+    }
+
+    fn position_is_safe(position: Option<f64>) -> bool {
+        const POSITION_LIMIT: f64 = (1_u64 << 52) as f64;
+        position.is_none_or(|value| {
+            value.is_finite() && value.fract() == 0.0 && (0.0..POSITION_LIMIT).contains(&value)
+        })
+    }
+
+    fn paragraph_positions_are_safe(block: &LayoutBlock) -> bool {
+        let LayoutBlock::Paragraph(paragraph) = block else {
+            return true;
+        };
+        position_is_safe(paragraph.pm_end)
+            && paragraph.runs.iter().all(|run| {
+                let has_nested_positions = match run {
+                    Run::Image(run) => run.inline_shape.is_some() || run.inline_chart.is_some(),
+                    Run::Text(run) => run.inline_sdt_widget.is_some(),
+                    Run::Tab(_)
+                    | Run::LineBreak(_)
+                    | Run::Field(_)
+                    | Run::Reserved(_)
+                    | Run::Unsupported => false,
+                };
+                !has_nested_positions
+                    && position_is_safe(run.pm_start())
+                    && position_is_safe(run.pm_end())
+            })
+    }
+
+    previous
+        .measured
+        .get(..end)
+        .zip(next.measured.get(..end))
+        .is_some_and(|(previous, next)| {
+            previous.iter().zip(next).all(|(previous, next)| {
+                let previous_positions = fragment_positions(&previous.block);
+                let next_positions = fragment_positions(&next.block);
+                previous_positions == next_positions
+                    && previous_positions
+                        .into_iter()
+                        .chain(next_positions)
+                        .all(position_is_safe)
+                    && paragraph_positions_are_safe(&previous.block)
+                    && paragraph_positions_are_safe(&next.block)
+            })
+        })
+}
+
+/// Pages the kept note passes of a relayout may hold together: every pass of a fixpoint that
+/// settles in a few passes over a few hundred pages, and the earliest passes of a longer
+/// document or a longer settling.
+const MAX_RETAINED_NOTE_PASS_PAGES: usize = 2048;
+
+/// Places the note passes of one plain relayout. A pass whose options a retained pass shares
+/// resumes from it where the final pass would resume from the retained layout (the same
+/// eligibility, dirty block and incremental placement), so it lays out what a full placement
+/// does; every other pass is placed in full. The note fixpoint still starts from no
+/// reservation and takes the passes it always took.
+struct NotePassPlacer {
+    previous: Option<RetainedNotePasses>,
+    /// The placement fingerprints of this relayout's arena, refined as the final pass refines
+    /// them; `None` when its passes neither resume nor are kept.
+    fingerprints: Option<Vec<Fingerprint>>,
+    /// The options and checkpoints of each placed pass whose layout is still in use.
+    placed: VecDeque<(Vec<u8>, Vec<LayoutCheckpoint>)>,
+    kept: Vec<RetainedNotePass>,
+    kept_pages: usize,
+}
+
+impl NotePassPlacer {
+    /// Places `input`, reporting whether it resumed from a retained pass.
+    fn place(
+        &mut self,
+        input: &mut LayoutInput,
+        retained: &PaginationState,
+    ) -> Result<(Layout, bool), docx_layout::LayoutError> {
+        let options = serde_json::to_vec(&input.options)
+            .map_err(|error| docx_layout::LayoutError::Invalid(error.to_string()))?;
+        let resumed = match self.resume(input, &options, retained) {
+            Some(Ok(run)) => Some(run.checkpointed),
+            Some(Err(docx_layout::LayoutError::Unsupported(_))) | None => None,
+            Some(Err(error)) => return Err(error),
+        };
+        let incremental = resumed.is_some();
+        #[cfg(test)]
+        NOTE_PASS_PLACEMENTS.with(|counts| {
+            let (full, resumed) = counts.get();
+            counts.set(if incremental {
+                (full, resumed + 1)
+            } else {
+                (full + 1, resumed)
+            });
+        });
+        let run = match resumed {
+            Some(run) => run,
+            None => docx_layout::place::layout_document_checkpointed(input)?,
+        };
+        self.placed.push_back((options, run.checkpoints));
+        Ok((run.layout, incremental))
+    }
+
+    fn resume(
+        &mut self,
+        input: &mut LayoutInput,
+        options: &[u8],
+        retained: &PaginationState,
+    ) -> Option<Result<docx_layout::place::IncrementalLayout, docx_layout::LayoutError>> {
+        let next = self.fingerprints.as_ref()?;
+        let previous = self.previous.as_mut()?;
+        let index = previous
+            .passes
+            .iter()
+            .position(|pass| pass.options.as_slice() == options)?;
+        let mut pass = previous.passes.swap_remove(index);
+        if pass.checkpoints.is_empty()
+            || previous.fingerprints.len() != next.len()
+            || !incremental_structure_eligible(retained, input, None)
+        {
+            return None;
+        }
+        let dirty = previous
+            .fingerprints
+            .iter()
+            .zip(next)
+            .position(|(previous, next)| previous != next)?;
+        let dirty = section_start_of_first_changed_break(
+            &input.measured,
+            &previous.fingerprints,
+            next,
+            dirty,
+        );
+        if !note_pass_prefix_matches(retained.input.as_ref()?, input, dirty) {
+            return None;
+        }
+        let mut ids = HashSet::with_capacity(input.measured.len());
+        if input
+            .measured
+            .iter()
+            .filter_map(|measured| measured.block.block_id())
+            .any(|id| {
+                let key = match id {
+                    BlockId::Str(id) => (Some(id.as_str()), 0),
+                    BlockId::Num(id) => (None, if *id == 0.0 { 0 } else { id.to_bits() }),
+                };
+                !ids.insert(key)
+            })
+        {
+            return None;
+        }
+        Some(docx_layout::place::layout_document_incremental_ranges(
+            input,
+            &mut pass.layout,
+            &pass.checkpoints,
+            &previous.fingerprints,
+            next,
+            dirty,
+        ))
+    }
+
+    /// Takes back a placed layout the note fixpoint no longer uses, in placement order.
+    fn retire(&mut self, mut layout: Layout) {
+        let Some((options, checkpoints)) = self.placed.pop_front() else {
+            return;
+        };
+        if self.fingerprints.is_none()
+            || self.kept_pages + layout.pages.len() > MAX_RETAINED_NOTE_PASS_PAGES
+        {
+            return;
+        }
+        self.kept_pages += layout.pages.len();
+        // The fixpoint stamps its last layout's notes; a pass placed afresh carries none.
+        for page in &mut layout.pages {
+            page.footnote_ids = None;
+            page.footnote_columns = None;
+            page.note_areas = None;
+        }
+        self.kept.push(RetainedNotePass {
+            options,
+            layout,
+            checkpoints,
+        });
+    }
+
+    /// The passes to keep for a pagination whose arena has `fingerprints`.
+    fn keep(self, pagination: &PaginationState) -> Option<RetainedNotePasses> {
+        let fingerprints = self.fingerprints?;
+        (fingerprints == pagination.block_fingerprints && !self.kept.is_empty()).then(|| {
+            RetainedNotePasses {
+                layout_epoch: pagination.layout_epoch,
+                fingerprints,
+                passes: self.kept,
+            }
+        })
+    }
+}
+
 fn place_region_pass(
     input: &mut LayoutInput,
     fingerprints: &[Fingerprint],
@@ -6390,7 +7063,7 @@ impl EngineSession {
             pagination.invalidate_measured_reuse();
             pagination.measured_float_width_policy = None;
             pagination.set_font_dependencies(Vec::new(), None);
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.block_fingerprints.clear();
             pagination.measured_spacing.clear();
             pagination.float_flow.clear();
@@ -6438,7 +7111,7 @@ impl EngineSession {
         if preserve_patch {
             pagination.input_lowering = None;
             pagination.retain_matches.clear();
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
             return;
         }
@@ -7895,6 +8568,7 @@ impl EngineSession {
             self.consume_relayout_trigger();
             format!("parse: {error}")
         })?;
+        self.pagination.borrow_mut().note_passes = None;
         let mut input = request.input;
         let mut headers_footers = None;
         let mut header_measurement = None;
@@ -8997,6 +9671,9 @@ impl EngineSession {
         trigger: RelayoutTrigger,
     ) -> Result<PreparedRegionLayout, String> {
         self.certified_measurement_epoch.set(None);
+        if trigger != RelayoutTrigger::Interactive {
+            self.pagination.borrow_mut().note_passes = None;
+        }
         if !trigger.uses_region_path() {
             self.clear_region_retention();
         } else {
@@ -9039,7 +9716,7 @@ impl EngineSession {
             }
         }) {
             let mut pagination = self.pagination.borrow_mut();
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
         let request: RegionLayoutInput =
@@ -9555,6 +10232,7 @@ impl EngineSession {
         let _moved = (!self.pagination.borrow().moved_blocks.is_empty())
             .then(|| MovedArenaGuard(&self.pagination));
         let PreparedRegionLayout {
+            trigger,
             input_json,
             request_fingerprint,
             mut input,
@@ -9705,6 +10383,51 @@ impl EngineSession {
             .unwrap_or_default();
         let mut restamped_pages = Vec::new();
         self.pagination.borrow_mut().restore_flowed_tail();
+        // Note passes resume from the last relayout's passes over an arena every pass shares
+        // and the final pass keeps: no page-side wrapping that reshapes it per pass, no
+        // prefix cut, and fingerprints refined as the final pass refines them.
+        let note_placer = if refs.is_empty() {
+            self.pagination.borrow_mut().note_passes = None;
+            None
+        } else {
+            let retained = self.pagination.borrow_mut().note_passes.take();
+            let pagination = self.pagination.borrow();
+            let fingerprints = (trigger != RelayoutTrigger::Preview
+                && base_input.is_none()
+                && !provisional
+                && exact_cut.is_none()
+                && revision_preview_key == pagination.revision_preview_key
+                && !flow_wrapping_remeasures(
+                    input.measured.iter().map(|measured| &measured.block),
+                    &input.options,
+                    &regions,
+                ))
+            .then(|| {
+                let mut fingerprints = block_fingerprints.clone();
+                self.prepare_placement_fingerprints_plain(
+                    &pagination,
+                    &input,
+                    &mut fingerprints,
+                    Some((revision_preview_key, &revision_preview, main_body)),
+                    pagination.options_fingerprint,
+                )
+                .map(|()| fingerprints)
+            })
+            .transpose()?;
+            let previous = retained.filter(|retained| {
+                fingerprints.is_some()
+                    && retained.layout_epoch == pagination.layout_epoch
+                    && retained.fingerprints == pagination.block_fingerprints
+            });
+            drop(pagination);
+            Some(RefCell::new(NotePassPlacer {
+                previous,
+                fingerprints,
+                placed: VecDeque::new(),
+                kept: Vec::new(),
+                kept_pages: 0,
+            }))
+        };
         let (mut initial_layout, mut arena) = if refs.is_empty() {
             self.layout_document_value_with_fingerprints(
                 input,
@@ -9732,8 +10455,18 @@ impl EngineSession {
                 .expect("layout retained after successful pagination");
             (layout, None)
         } else {
-            let layout =
-                docx_layout::place::layout_document(&mut input).map_err(layout_error_message)?;
+            let (layout, _resumed) = note_placer
+                .as_ref()
+                .expect("a note placer with notes")
+                .borrow_mut()
+                .place(&mut input, &self.pagination.borrow())
+                .map_err(layout_error_message)?;
+            #[cfg(test)]
+            if _resumed && NOTE_PASS_FULL_CHECK.with(Cell::get) {
+                let mut stamped = layout.clone();
+                apply_document_regions(&mut stamped, &regions);
+                assert_note_pass_matches_full(&input, &stamped, &regions);
+            }
             (layout, Some(input))
         };
         apply_document_regions_tracked(&mut initial_layout, &regions, &mut restamped_pages);
@@ -9790,8 +10523,14 @@ impl EngineSession {
             base_input.as_ref().or(arena.as_ref()),
             &flow,
         )?;
+        if !flow.is_empty()
+            && let Some(placer) = &note_placer
+        {
+            // Flowed endnotes change the arena after the initial pass.
+            placer.borrow_mut().fingerprints = None;
+        }
         let mut note_pass_reshaped = false;
-        let stabilized = stabilize_note_layout(
+        let stabilized = stabilize_note_layout_retiring(
             |reserved| {
                 let mut copy;
                 let mut copied_pictures;
@@ -9818,9 +10557,22 @@ impl EngineSession {
                         |input, _| docx_layout::place::layout_document(input),
                     )?;
                 note_pass_reshaped |= base_input.is_none() && reshaped;
-                let mut layout = docx_layout::place::layout_document(pass)?;
+                let (mut layout, _resumed) = note_placer
+                    .as_ref()
+                    .expect("a note placer with notes")
+                    .borrow_mut()
+                    .place(pass, &self.pagination.borrow())?;
                 apply_document_regions_tracked(&mut layout, &regions, &mut restamped_pages);
+                #[cfg(test)]
+                if _resumed && NOTE_PASS_FULL_CHECK.with(Cell::get) {
+                    assert_note_pass_matches_full(pass, &layout, &regions);
+                }
                 Ok(layout)
+            },
+            |layout| {
+                if let Some(placer) = &note_placer {
+                    placer.borrow_mut().retire(layout);
+                }
             },
             &refs,
             &notes.contents,
@@ -9834,6 +10586,9 @@ impl EngineSession {
             pictures = base_pictures;
         }
         if let Some(mut final_input) = base_input.or(arena) {
+            if let Some(placer) = &note_placer {
+                placer.borrow_mut().retire(stabilized.layout);
+            }
             final_input.options.footnote_reserved_heights =
                 reservation_options(&stabilized.reserved_heights);
             let reshaped = resident_body
@@ -9869,6 +10624,12 @@ impl EngineSession {
             }
             previous_notes = taken;
             restamped_pages.clear();
+            if let Some(placer) = note_placer {
+                let mut pagination = self.pagination.borrow_mut();
+                pagination.note_passes = (!reshaped)
+                    .then(|| placer.into_inner().keep(&pagination))
+                    .flatten();
+            }
         } else {
             self.pagination.borrow_mut().layout = Some(stabilized.layout);
         }
@@ -10059,7 +10820,7 @@ impl EngineSession {
         pagination.measured_with_floats = has_floats;
         // Checkpoints of a prefix pass describe a cut document.
         if provisional {
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
         }
         drop(pagination);
         if let (true, Some(render_env)) = (resident_body && !provisional, parsed_render_env) {
@@ -10480,7 +11241,9 @@ impl EngineSession {
                 }
             }
         } else {
-            self.pagination.borrow_mut().layout = Some(stabilized.layout);
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.note_passes = None;
+            pagination.layout = Some(stabilized.layout);
         }
         placement_passes.previous.clear();
         let mut pagination = self.pagination.borrow_mut();
@@ -10678,7 +11441,7 @@ impl EngineSession {
         pagination.measured_with_floats = has_floats;
         // Checkpoints of a prefix pass describe a cut document.
         if provisional {
-            pagination.checkpoints.clear();
+            pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
         drop(pagination);
@@ -12109,6 +12872,7 @@ impl EngineSession {
                     &mut block_fingerprints,
                     &mut moved,
                     &mut font_dependencies,
+                    &mut moved_blocks,
                 ),
             )
         };
@@ -12118,11 +12882,9 @@ impl EngineSession {
         let (resident_measure_calls, resident_reused_blocks) = match walked {
             Ok(counts) => counts,
             Err(error) => {
-                if uses_region_path {
-                    for &(from, to) in &moved_blocks {
-                        previous.measured[from].block =
-                            std::mem::replace(&mut measured[to].block, LayoutBlock::Unsupported);
-                    }
+                for &(from, to) in &moved_blocks {
+                    previous.measured[from].block =
+                        std::mem::replace(&mut measured[to].block, LayoutBlock::Unsupported);
                 }
                 for (from, to) in moved {
                     previous.measured[from].measure =
@@ -12137,10 +12899,26 @@ impl EngineSession {
             {
                 pagination.retain_match_calls += moved_blocks.len() as u64;
             }
-            pagination
-                .moved_blocks
-                .extend(moved_blocks.into_iter().map(|(from, _)| from));
+        } else {
+            // The plain walk measures in block order, so a moved block's measured index is its
+            // index in `blocks`.
+            for &(_, to) in &moved_blocks {
+                let source = blocks.get(to).expect("moved block within source length");
+                adopt_block_positions(&mut measured[to].block, source);
+                #[cfg(any(test, debug_assertions))]
+                {
+                    assert_eq!(&measured[to].block, source, "moved block {to}");
+                    assert_eq!(
+                        serde_json::to_vec(&measured[to].block).unwrap(),
+                        serde_json::to_vec(source).unwrap(),
+                        "moved block {to} took every position"
+                    );
+                }
+            }
         }
+        pagination
+            .moved_blocks
+            .extend(moved_blocks.into_iter().map(|(from, _)| from));
         let mut measurement = self.measurement.borrow_mut();
         measurement.resident_measure_calls = measurement
             .resident_measure_calls
@@ -14973,6 +15751,7 @@ mod tests {
 
     mod note_anchor_tests;
     mod note_keystroke_tests;
+    mod note_pass_tests;
 
     #[test]
     fn the_paragraph_mark_face_leaves_the_font_set_fingerprint_alone() {

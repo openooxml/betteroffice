@@ -563,7 +563,7 @@ enum Effect {
         alignment: Option<String>,
     },
     Notes(String),
-    Background(Option<ShapeFill>),
+    Background(Option<Box<ShapeFill>>),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -1191,7 +1191,7 @@ fn plan_background(
                 || (!slide.background_edited && deck.declares_source_background(slide))
         }
     };
-    let effect = changes.then_some(Effect::Background(fill));
+    let effect = changes.then(|| Effect::Background(fill.map(Box::new)));
     Ok(Planned::property(
         index,
         requested,
@@ -1472,7 +1472,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
-                stage.set_slide_background(&context, slide, background.as_ref())?;
+                stage.set_slide_background(&context, slide, background.as_deref())?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;

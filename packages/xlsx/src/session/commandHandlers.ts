@@ -567,6 +567,7 @@ export interface WorkbookCommandState {
   editState?: WorkbookEditState;
   info?: SheetInfo;
   editableSheets?: boolean[];
+  hiddenSheets?: boolean[];
   formattingDirty?: boolean;
   mergesDirty?: boolean;
   catalogDirty?: boolean;
@@ -601,6 +602,7 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
     const catalog = handle.readCells({ ranges: [] });
     if (!catalog.ok) throw new Error(catalog.failure.message);
     state.editableSheets = catalog.sheets.map((sheet) => sheet.editable);
+    state.hiddenSheets = catalog.sheets.map((sheet) => sheet.visibility === 'hidden' || sheet.visibility === 'veryHidden');
   }
   const history = handle.historyState();
   const selected = JSON.stringify(state.selection);
@@ -625,7 +627,8 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
   const next: WorkbookEditState = { canUndo: history.canUndo, canRedo: history.canRedo,
     formatting, formattingAvailable, selectionEditable, mergedRanges: mergedRanges ?? [],
     calculation: handle.calculationStatus(),
-    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index] })) : previous!.sheets,
+    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index],
+      ...(state.hiddenSheets?.[index] ? { hidden: true as const } : {}) })) : previous!.sheets,
     activeSheet: info.activeSheet, readOnly: state.readOnly,
     ...(state.historyReset ? { historyReset: true } : {}) };
   const changed: Partial<WorkbookEditState> = {};

@@ -1,21 +1,23 @@
-import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
+import type { DisplayList, DrawCmd, PictureSource, TextCmd } from '@betteroffice/xlsx';
 import type { WorkbookCommandFrame } from '@betteroffice/xlsx/worker';
 import { describe, expect, test } from 'bun:test';
 import { WorkerCellEcho } from './WorkerCellEcho';
 import { PeerlessWorkerPaintSource as WorkerPaintSource, type WorkerPaintRequest } from './PeerlessWorkerPaintSource';
 
-function harness(maxPatches = 8) {
+function harness(maxPatches = 8, resolveImage?: (assetId: string) => PictureSource | null) {
   const request: WorkerPaintRequest = {
     generation: 1, sheet: 0, navigation: 0, width: 192, height: 48, zoom: 1, dpr: 1,
     viewport: { x: 0, y: 0, width: 192, height: 48 },
   };
   const text: string[] = [];
   const clips: number[][] = [];
+  const drawn: unknown[] = [];
   const context = {
     save() {}, restore() {}, setTransform() {}, beginPath() {}, clip() {}, clearRect() {},
     rect(...rect: number[]) { clips.push(rect); },
     fillText(value: string) { text.push(value); },
     fillRect() {},
+    drawImage(image: unknown) { drawn.push(image); },
   } as unknown as CanvasRenderingContext2D;
   const errors: unknown[] = [];
   const source = new WorkerPaintSource({
@@ -25,14 +27,14 @@ function harness(maxPatches = 8) {
     publish: (painted) => { text.push(`frame:${painted.version}`); },
     onError: (error) => { errors.push(error); },
   });
-  const echo = new WorkerCellEcho({ source, context: () => context, maxPatches });
-  const install = (coversThroughSeq: number, value = 'final', startRow = 0, cell: Partial<TextCmd> = {}) => {
+  const echo = new WorkerCellEcho({ source, context: () => context, maxPatches, ...(resolveImage ? { resolveImage } : {}) });
+  const install = (coversThroughSeq: number, value = 'final', startRow = 0, cell: Partial<TextCmd> = {}, extra: DrawCmd[] = []) => {
     const captured = source.captureCommandFrame()!;
     const displayList: DisplayList = {
       width: 192, height: 48,
       commands: [{ op: 'fillRect', x: 0, y: 0, w: 192, h: 48, color: '#ffffff' },
         { op: 'text', text: value, x: 8, y: 18, fontSize: 11, color: '#123456', bold: true,
-          clip: { x: 0, y: 0, w: 96, h: 24 }, ...cell }],
+          clip: { x: 0, y: 0, w: 96, h: 24 }, ...cell }, ...extra],
       grid: { startRow, startCol: 0, rowOffsets: [0, 24, 48], colOffsets: [0, 96, 192, 288] },
     };
     const frame: WorkbookCommandFrame = {
@@ -45,10 +47,34 @@ function harness(maxPatches = 8) {
   expect(install(0, 'initial')).toBe(true);
   text.length = 0;
   clips.length = 0;
-  return { source, echo, text, clips, errors, context, install, request };
+  return { source, echo, text, clips, drawn, errors, context, install, request };
 }
 
 describe('WorkerCellEcho', () => {
+  test('an echo repaints a picture under the edited cell through the frame\'s resolveImage', () => {
+    const bitmap = { width: 2, height: 2 } as ImageBitmap;
+    const { echo, install, drawn } = harness(8, (assetId) => assetId === 'xl/media/image1.png' ? bitmap : null);
+    expect(install(0, 'initial', 0, {}, [{ op: 'image', x: 0, y: 0, w: 96, h: 24, assetId: 'xl/media/image1.png' }]))
+      .toBe(true);
+    drawn.length = 0;
+    echo.patch(1, [{ sheet: 0, row: 0, col: 0, text: 'typed' }]);
+    expect(drawn).toEqual([bitmap]);
+  });
+
+  test('an echo paints its text under every picture, as the frame paints pictures over cell text', () => {
+    const under = { width: 2, height: 2 } as ImageBitmap;
+    const over = { width: 3, height: 3 } as ImageBitmap;
+    const pictures = new Map([['xl/media/image1.png', under], ['xl/media/image2.png', over]]);
+    const { echo, install, context } = harness(8, (assetId) => pictures.get(assetId) ?? null);
+    expect(install(0, 'initial', 0, {}, [{ op: 'image', x: 0, y: 0, w: 96, h: 24, assetId: 'xl/media/image1.png' },
+      { op: 'image', x: 48, y: 0, w: 96, h: 24, assetId: 'xl/media/image2.png' }])).toBe(true);
+    const order: unknown[] = [];
+    Object.assign(context, { fillText: (value: string) => { order.push(value); },
+      drawImage: (image: unknown) => { order.push(image); } });
+    echo.patch(1, [{ sheet: 0, row: 0, col: 0, text: 'typed' }]);
+    expect(order).toEqual(['typed', under, over]);
+  });
+
   test('paste inspects visible entries after an offscreen prefix within its budget', () => {
     const { echo, request, install, text } = harness(2);
     request.viewport.y = 999 * 24;

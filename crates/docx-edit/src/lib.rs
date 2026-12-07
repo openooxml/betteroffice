@@ -73,9 +73,9 @@ use yrs::{
 use crate::sticky_positions::{sticky_index, sticky_offset};
 
 mod batch;
+mod checkpoint;
 mod comment_references;
-#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-mod compare;
+pub mod compare;
 pub mod content_controls;
 mod control_source;
 mod control_values;
@@ -197,6 +197,8 @@ pub use seed::{
     opaque_seed_budget_exceeded, seed_docx_preview, seed_from_docx, seed_from_docx_with_generation,
 };
 // Used by betteroffice-docx; not part of the stable API.
+#[doc(hidden)]
+pub use checkpoint::SessionCheckpoint;
 #[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
@@ -1021,6 +1023,8 @@ pub struct EditingDoc {
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     ids: session_ids::SessionIds,
+    checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
+    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,
@@ -1167,6 +1171,8 @@ impl EditingDoc {
             package_depth: Cell::new(0),
             client_id,
             ids: session_ids::SessionIds::new(client_id),
+            checkpoint_ids: Mutex::default(),
+            saved_revision_ids: Mutex::default(),
             direct_batches: AtomicBool::new(false),
             direct_batches_applied: AtomicU64::new(0),
             host_edit_depth: Arc::new(AtomicU32::new(0)),
@@ -1284,11 +1290,29 @@ impl EditingDoc {
 
     /// Invalidates every version handed out so far. `entropy` is mixed into the new nonce.
     pub(crate) fn rotate_version(&self, entropy: u64) {
+        #[cfg(all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        ))]
+        let entropy = self.bare_wasm_version_entropy(entropy);
         self.save_story_states.lock().unwrap().clear();
         self.version_nonce.store(
             batch::mint_nonce(self.client_id, entropy),
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
+    ))]
+    fn bare_wasm_version_entropy(&self, entropy: u64) -> u64 {
+        batch::splitmix64(entropy ^ batch::splitmix64(self.opening_package_hash()))
     }
 
     /// Retains the opened package's style and structure context and rotates the version.
@@ -2812,12 +2836,17 @@ impl EditingDoc {
 }
 
 pub(crate) fn decode_peer_update_v1(bytes: &[u8]) -> EditResult<Update> {
-    if bytes.len() > MAX_UPDATE_BYTES {
+    check_peer_update_size(bytes.len())?;
+    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+}
+
+fn check_peer_update_size(len: usize) -> EditResult<()> {
+    if len > MAX_UPDATE_BYTES {
         return Err(EditError::InvalidUpdate(format!(
             "update exceeds {MAX_UPDATE_BYTES} bytes"
         )));
     }
-    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+    Ok(())
 }
 
 /// The story `story_id`, or why it cannot be read or written: a cell that a table of a live

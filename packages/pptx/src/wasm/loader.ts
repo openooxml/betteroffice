@@ -1,4 +1,5 @@
 import { upgradeExportFaces } from './exportFaces';
+import { fontFaceBytes } from './fontFaceBytes';
 import initWasmModule, {
   decodeFontFace as decodePackedFontFace,
   decodeTiffPng,
@@ -641,9 +642,14 @@ function openPresentationInternal(
     const message = 'client id must be a positive safe integer below Number.MAX_SAFE_INTEGER - 1';
     throw peer ? new PresentationPeerError('clientId', message) : new Error(message);
   }
+  const copyPeerFace = (font: PngFontFace, fallback: boolean) => {
+    const bytes = new Uint8Array(fontFaceBytes(font));
+    const { family, bold, italic, face } = font;
+    return { family, bold, italic, bytes, face, fallback };
+  };
   const faces = peer ? [
-    ...(options.fonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: false })),
-    ...(options.fallbackFonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: true })),
+    ...(options.fonts ?? []).map((face) => copyPeerFace(face, false)),
+    ...(options.fallbackFonts ?? []).map((face) => copyPeerFace(face, true)),
   ] : [];
   const peerUpdate = peer && options.initialUpdate !== undefined
     ? options.initialUpdate : undefined;
@@ -668,15 +674,18 @@ function openPresentationInternal(
     throw peer ? peerError(error) : error;
   }
   const exportFaces = new Map<number, PngFontFace & { id: number; fallback?: boolean }>();
-  const keepFace = (id: number, font: PngFontFace, fallback = false) => {
-    const { family, bold = false, italic = false, bytes, face } = font;
+  const keepFace = (id: number, font: PngFontFace, bytes: Uint8Array, fallback: boolean) => {
+    const { family, bold = false, italic = false, face } = font;
     exportFaces.set(id, { id, family, bold, italic, bytes: bytes.slice(), fallback, ...(face && { face }) });
     return id;
   };
+  const registerAndKeepFace = (font: PngFontFace, bytes: Uint8Array, fallback = false) =>
+    keepFace(registerFont(renderer, font, bytes, fallback), font, bytes, fallback);
+
   if (!peer) {
     try {
-      for (const face of options.fonts ?? []) keepFace(registerFont(renderer, face), face);
-      for (const face of options.fallbackFonts ?? []) keepFace(registerFont(renderer, face, true), face, true);
+      for (const face of options.fonts ?? []) registerAndKeepFace(face, fontFaceBytes(face));
+      for (const face of options.fallbackFonts ?? []) registerAndKeepFace(face, fontFaceBytes(face), true);
     } catch (error) {
       try { renderer.free(); } catch {}
       try { doc.free(); } catch {}
@@ -931,10 +940,10 @@ function openPresentationInternal(
       );
     },
     registerFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face)), face);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face)));
     },
     registerFallbackFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face, true)), face, true);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face), true));
     },
     replaceExportFace(family: string, bytes: Uint8Array, keep?: (face: { id: number; bold?: boolean; italic?: boolean }) => boolean): void {
       upgradeExportFaces(exportFaces.values(), family, bytes, keep);
@@ -997,8 +1006,8 @@ function openPresentationInternal(
       if (!options) return wasmCall(() => renderer.saveBytes(doc));
       const saver = construct(() => new PptxRenderer());
       try {
-        for (const face of options.fonts) wasmCall(() => registerFont(saver, face));
-        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, true));
+        for (const face of options.fonts) wasmCall(() => registerFont(saver, face, fontFaceBytes(face)));
+        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, fontFaceBytes(face), true));
         return wasmCall(() => saver.saveBytes(doc));
       } finally {
         saver.free();
@@ -1407,7 +1416,7 @@ function openPresentationInternal(
           }
           manifest = JSON.stringify(entries);
           wasmCall(() => {
-            for (const face of faces) keepFace(registerFont(renderer, face, face.fallback), face, face.fallback);
+            for (const face of faces) registerAndKeepFace(face, face.bytes, face.fallback);
             if (peer.kind === 'peer') doc.registerPeerFontsJson(manifest);
           });
           faces.length = 0;
@@ -1499,10 +1508,10 @@ function requestJson(request: unknown): string {
   });
 }
 
-function registerFont(renderer: PptxRenderer, face: PptxFontFace, fallback = false): number {
+function registerFont(renderer: PptxRenderer, face: PptxFontFace, bytes: Uint8Array, fallback = false): number {
   try {
     const register = fallback ? renderer.registerFallbackFont : renderer.registerFont;
-    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, face.bytes);
+    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, bytes);
   } catch (error) {
     throw toError(error);
   }

@@ -4,7 +4,6 @@ use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{Hyperlink, InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::theme::{Theme, resolve_theme_font_ref};
-use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -979,17 +978,8 @@ fn source_spans(
     if sources.is_empty() {
         return Vec::new();
     }
-    let diff = diff_tokens(
-        original,
-        live,
-        DiffLimits::new(usize::MAX, 1 << 20, LimitFallback::ReplaceMiddle),
-    )
-    .expect("replace fallback handles the budget");
-    let mut matches = diff
-        .hunks
-        .iter()
-        .filter(|hunk| hunk.kind == DiffKind::Equal)
-        .peekable();
+    let regions = source_text_matches(original, live);
+    let mut matches = regions.iter().peekable();
     let mut original_end = 0;
     let mut live_end = 0;
     let mut mapped = |offset| {
@@ -1045,6 +1035,184 @@ fn source_spans(
         start = end;
     }
     spans
+}
+
+struct TextMatch {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+const MATCH_BUDGET: usize = 1 << 20;
+
+/// The equal regions of `original` and `current`, matched as `yrsToDocument` matches source runs;
+/// past [`MATCH_BUDGET`] steps an unmatched middle is left as replaced.
+fn source_text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
+    fn visit(
+        before: &[char],
+        after: &[char],
+        source: usize,
+        live: usize,
+        matches: &mut Vec<TextMatch>,
+        budget: &mut usize,
+    ) {
+        let shorter = before.len().min(after.len());
+        let prefix = before
+            .iter()
+            .zip(after)
+            .take_while(|(left, right)| left == right)
+            .count();
+        if prefix > 0 {
+            matches.push(TextMatch {
+                old: source..source + prefix,
+                new: live..live + prefix,
+            });
+        }
+        let suffix = before[prefix..]
+            .iter()
+            .rev()
+            .zip(after[prefix..].iter().rev())
+            .take(shorter - prefix)
+            .take_while(|(left, right)| left == right)
+            .count();
+        let old_middle = &before[prefix..before.len() - suffix];
+        let new_middle = &after[prefix..after.len() - suffix];
+        if !old_middle.is_empty()
+            && !new_middle.is_empty()
+            && let Some((x, y)) = edit_midpoint(old_middle, new_middle, budget)
+            && (x > 0 || y > 0)
+            && (x < old_middle.len() || y < new_middle.len())
+        {
+            visit(
+                &old_middle[..x],
+                &new_middle[..y],
+                source + prefix,
+                live + prefix,
+                matches,
+                budget,
+            );
+            visit(
+                &old_middle[x..],
+                &new_middle[y..],
+                source + prefix + x,
+                live + prefix + y,
+                matches,
+                budget,
+            );
+        }
+        if suffix > 0 {
+            let (old_end, new_end) = (source + before.len(), live + after.len());
+            matches.push(TextMatch {
+                old: old_end - suffix..old_end,
+                new: new_end - suffix..new_end,
+            });
+        }
+    }
+
+    let mut matches = Vec::new();
+    let mut budget = MATCH_BUDGET;
+    visit(original, current, 0, 0, &mut matches, &mut budget);
+    matches
+}
+
+fn edit_scratch_size(old_len: isize, new_len: isize, budget: usize) -> Option<(isize, usize)> {
+    // At distance d the two buffers use 4d + 6 slots, and the walk needs at least 2d + 1 steps.
+    let budget_limit = isize::try_from(budget.checked_sub(7)? / 6).ok()?;
+    let limit = ((old_len + new_len + 1) / 2).min(budget_limit);
+    Some((limit, (2 * limit + 3) as usize))
+}
+
+fn edit_midpoint(
+    original: &[char],
+    current: &[char],
+    budget: &mut usize,
+) -> Option<(usize, usize)> {
+    let (old_len, new_len) = (original.len() as isize, current.len() as isize);
+    let (limit, width) = edit_scratch_size(old_len, new_len, *budget)?;
+    let offset = limit + 1;
+    let scratch_width = 2 * width;
+    *budget = budget.checked_sub(scratch_width)?;
+    let mut scratch = Vec::new();
+    scratch.try_reserve_exact(scratch_width).ok()?;
+    scratch.resize(scratch_width, -1_isize);
+    let (forward, backward) = scratch.split_at_mut(width);
+    forward[(offset + 1) as usize] = 0;
+    backward[(offset + 1) as usize] = 0;
+    let delta = old_len - new_len;
+    let odd = delta % 2 != 0;
+    let at = |values: &[isize], index: isize| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| values.get(index).copied())
+    };
+    let (mut forward_start, mut forward_end, mut backward_start, mut backward_end) = (0, 0, 0, 0);
+    for distance in 0..=limit {
+        let mut diagonal = -distance + forward_start;
+        while diagonal <= distance - forward_end {
+            let index = (offset + diagonal) as usize;
+            let mut x = if diagonal == -distance
+                || (diagonal != distance && forward[index - 1] < forward[index + 1])
+            {
+                forward[index + 1]
+            } else {
+                forward[index - 1] + 1
+            };
+            let mut y = x - diagonal;
+            let start = x;
+            while x < old_len && y < new_len && original[x as usize] == current[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            *budget = budget.checked_sub(1 + (x - start) as usize)?;
+            forward[index] = x;
+            if x > old_len {
+                forward_end += 2;
+            } else if y > new_len {
+                forward_start += 2;
+            } else if odd
+                && let Some(reached) = at(backward, offset + delta - diagonal)
+                && reached >= 0
+                && x >= old_len - reached
+            {
+                return Some((x as usize, y as usize));
+            }
+            diagonal += 2;
+        }
+        let mut diagonal = -distance + backward_start;
+        while diagonal <= distance - backward_end {
+            let index = (offset + diagonal) as usize;
+            let mut x = if diagonal == -distance
+                || (diagonal != distance && backward[index - 1] < backward[index + 1])
+            {
+                backward[index + 1]
+            } else {
+                backward[index - 1] + 1
+            };
+            let mut y = x - diagonal;
+            let start = x;
+            while x < old_len
+                && y < new_len
+                && original[(old_len - x - 1) as usize] == current[(new_len - y - 1) as usize]
+            {
+                x += 1;
+                y += 1;
+            }
+            *budget = budget.checked_sub(1 + (x - start) as usize)?;
+            backward[index] = x;
+            if x > old_len {
+                backward_end += 2;
+            } else if y > new_len {
+                backward_start += 2;
+            } else if !odd
+                && let Some(start) = at(forward, offset + delta - diagonal)
+                && start >= 0
+                && start >= old_len - x
+            {
+                return Some((start as usize, (start - delta + diagonal) as usize));
+            }
+            diagonal += 2;
+        }
+    }
+    None
 }
 
 fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
@@ -1156,5 +1324,39 @@ mod tests {
             .unwrap()
             .is_some()
         );
+    }
+
+    #[test]
+    fn source_text_matching_stops_at_its_budget() {
+        let original: Vec<char> = format!("x{}y", "a".repeat(200_000)).chars().collect();
+        let current: Vec<char> = format!("x{}y", "b".repeat(200_000)).chars().collect();
+        let matches = source_text_matches(&original, &current);
+        let ranges: Vec<_> = matches
+            .iter()
+            .map(|m| (m.old.clone(), m.new.clone()))
+            .collect();
+        assert_eq!(ranges, [(0..1, 0..1), (200_001..200_002, 200_001..200_002)]);
+    }
+
+    #[test]
+    fn repro_m5_edit_midpoint_bounds_scratch_by_budget() {
+        let len = 262_144;
+        let mut budget = 32;
+        let (_, width) = edit_scratch_size(len, len, budget).unwrap();
+        assert!(2 * width * size_of::<isize>() <= 4096);
+        assert_eq!(edit_scratch_size(len, len, 0), None);
+
+        let original = vec!['a'; len as usize];
+        let current = vec!['b'; original.len()];
+        assert_eq!(edit_midpoint(&original, &current, &mut budget), None);
+    }
+
+    #[test]
+    fn read1_u4_charges_both_scratch_buffers_to_the_match_budget() {
+        let mut budget = 20;
+        let (_, width) = edit_scratch_size(1, 1, budget).unwrap();
+        assert!(edit_midpoint(&['a'], &['b'], &mut budget).is_some());
+        assert!(budget <= 20 - 2 * width);
+        assert_eq!(edit_midpoint(&['a'], &['b'], &mut 6), None);
     }
 }

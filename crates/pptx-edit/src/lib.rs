@@ -55,7 +55,9 @@ pub use deck::baseline_snapshot;
 #[doc(hidden)]
 pub use metafile::MetafileSvgCache;
 pub use model::*;
-pub use ooxml_drawingml::{ColorValue, GradientFill, GradientStop, LineEnd, ShapeFill};
+pub use ooxml_drawingml::{
+    ColorValue, GradientFill, GradientStop, LineEnd, PatternFill, ShapeFill,
+};
 #[doc(hidden)]
 pub use peer::{PeerError, PeerFont};
 pub use proposal_diff::*;

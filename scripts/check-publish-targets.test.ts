@@ -874,7 +874,7 @@ describe('release wiring', () => {
 
   test('rehearsals and refs that fail the main comparison use a separate concurrency group per ref', () => {
     expect(release.concurrency).toEqual({
-      group: "${{ github.ref == 'refs/heads/main' && inputs.rehearse != true && 'release' || format('release-rehearsal-{0}', github.ref) }}",
+      group: "${{ (github.event_name == 'schedule' || inputs.canary == true) && format('release-canary-{0}', github.run_id) || (github.ref == 'refs/heads/main' && inputs.rehearse != true && 'release' || format('release-rehearsal-{0}', github.ref)) }}",
       'cancel-in-progress': false
     });
     expect(release.on.workflow_dispatch.inputs.rehearse).toEqual({
@@ -886,7 +886,7 @@ describe('release wiring', () => {
 
   test('plans before the gate without installing workspace dependencies', () => {
     const plan = release.jobs.plan;
-    expect(plan.if).toBe("github.ref == 'refs/heads/main' || inputs.rehearse == true");
+    expect(plan.if).toBe("github.event_name != 'schedule' && inputs.canary != true && (github.ref == 'refs/heads/main' || inputs.rehearse == true)");
     expect(plan['runs-on']).toBe('ubuntu-latest');
     expect(plan['timeout-minutes']).toBe(20);
     expect(plan.permissions).toEqual({ contents: 'read' });
@@ -949,6 +949,7 @@ describe('release wiring', () => {
     ]);
     expect(job.if).toBe([
       "${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.rehearse != true &&",
+      "github.event_name != 'schedule' && inputs.canary != true &&",
       "needs.plan.result == 'success' &&",
       "(needs.test.result == 'success' || needs.test.result == 'skipped') &&",
       "(needs.native-build.result == 'success' ||",
@@ -964,7 +965,7 @@ describe('release wiring', () => {
   });
 
   test('rehearsals cannot reach a job that publishes or dispatches', () => {
-    const publishCommand = /\b(?:(?:npm|bun|changeset|cargo)\s+publish\b|gh\s+workflow\s+run\b|gh\s+api\b[^\n;]*\bdispatches\b|dispatch-publishers\.sh\b|gh\s+release\s+create\b|git\s+push\b|publish:crates\b|held-npm-packages\.mjs\b|twine\b|docker\s+push\b|pypi\/)/i;
+    const publishCommand = /\b(?:(?:npm|bun|changeset|cargo)\s+publish\b|canary-release\.mjs\s+publish\b|gh\s+workflow\s+run\b|gh\s+api\b[^\n;]*\bdispatches\b|dispatch-publishers\.sh\b|gh\s+release\s+create\b|git\s+push\b|publish:crates\b|held-npm-packages\.mjs\b|twine\b|docker\s+push\b|pypi\/)/i;
     const publishAction = /^(?:changesets\/action@|pypa\/gh-action-pypi-publish@|docker\/build-push-action@|softprops\/action-gh-release@|pypi\/)/i;
     const distFiles = ['native-dist.yml', 'python-dist.yml'];
 
@@ -1006,9 +1007,12 @@ describe('release wiring', () => {
     }
 
     const publishing = Object.keys(release.jobs).filter((id) => canPublish(release.jobs[id])).sort();
-    expect(publishing).toEqual(['held-npm', 'native-npm', 'python-pypi', 'release', 'wopi-image']);
+    expect(publishing).toEqual(['canary-publish', 'held-npm', 'native-npm', 'python-pypi', 'release', 'wopi-image']);
     for (const id of publishing) {
-      if (id === 'release') {
+      if (id === 'canary-publish') {
+        expect(release.jobs[id].needs).toBe('canary');
+        expect(release.jobs.canary.if).toContain("github.ref == 'refs/heads/main'");
+      } else if (id === 'release') {
         expect(release.jobs[id].if).toContain("github.ref == 'refs/heads/main'");
         expect(release.jobs[id].if).toContain('inputs.rehearse != true');
       } else {
@@ -1017,7 +1021,7 @@ describe('release wiring', () => {
     }
 
     const gates = Object.keys(release.jobs).filter((id) => !publishing.includes(id) && !requiresRelease(id)).sort();
-    expect(gates).toEqual(['native-build', 'native-build-retry', 'plan', 'python-build', 'python-build-retry', 'test']);
+    expect(gates).toEqual(['canary', 'native-build', 'native-build-retry', 'plan', 'python-build', 'python-build-retry', 'test']);
     for (const id of gates) {
       expect(release.jobs[id].secrets, id).toBeUndefined();
       const job = release.jobs[id];
@@ -1508,14 +1512,14 @@ describe('npm fallback token', () => {
     expect(held.env.NODE_AUTH_TOKEN).toBe(fallback);
     const upload = nativePublish.jobs.publish.steps.find((step: any) => step.name === 'Publish packages');
     expect(upload.env).toEqual({ NODE_AUTH_TOKEN: fallback, NPM_CONFIG_PROVENANCE: 'true' });
-    expect(upload.if).toBe('${{ !inputs.dry_run }}');
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
   });
 
   test('each note sees only whether the secret is set, prints a fixed line, and runs right before publishing', () => {
     const jobs: Array<[any, string, string | undefined]> = [
       [release.jobs.release, 'Release PR or publish', "needs.plan.outputs.publishing == 'true'"],
       [release.jobs['held-npm'], 'Publish held packages and create releases', undefined],
-      [nativePublish.jobs.publish, 'Publish packages', '${{ !inputs.dry_run }}']
+      [nativePublish.jobs.publish, 'Publish packages', "${{ inputs.canary_version == '' && !inputs.dry_run }}"]
     ];
     for (const [job, publish, gate] of jobs) {
       const jobNames = job.steps.map((step: any) => step.name);

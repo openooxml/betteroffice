@@ -37,8 +37,10 @@ deterministic and works without network access.
 ## Fonts you don't bundle on the web
 
 In the browser, a family with no bundled face can be fetched from a font service that speaks the
-Google Fonts CSS API. The spreadsheet editor and viewer take the provider as `remoteFonts`; the
-document editor reads it from `setRemoteFontProvider` in `@betteroffice/docx`.
+Google Fonts CSS API. The spreadsheet editor and viewer use the page-wide provider from
+`configureFontCdn({ baseUrl, remote })` unless you pass a `remoteFonts` prop. The
+`setRemoteFontProvider` helper in `@betteroffice/docx` sets the same page-wide provider for
+spreadsheet editors and viewers on the page.
 
 | Provider | Requests go to | Notes |
 | --- | --- | --- |
@@ -60,9 +62,9 @@ keep those families local. A family installed on the viewer's machine is used di
 fetched.
 
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
-The spreadsheet editor measures and paints text in the browser and uses fetched faces today. The
-document and presentation editors don't fetch remote faces yet: families without a bundled face
-lay out and paint with the generic family until those editors measure with the fetched faces.
+The spreadsheet editor measures and paints text in the browser with fetched faces. The document
+and presentation editors don't fetch remote faces: families without a bundled face lay out and
+paint with the generic family.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
@@ -73,9 +75,30 @@ OpenType bytes of at most 64 MiB: larger bytes, bytes the editor cannot read, an
 takes longer than 5 seconds fall back too. Their `fontFamilies` prop sets the families the font
 menu lists.
 
-## Fully offline
+## Font network access
 
-Install the font packs, serve them from your own origin (the default, or your own `baseUrl`;
-not the `@betteroffice/fonts/cdn` entry, which loads from a public CDN) and set the provider to `'off'`
-(`remoteFonts="off"`, `setRemoteFontProvider('off')`). The editors then make no font request
-outside your origin.
+Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the
+first editor mounts or any font preparation starts. This turns off the jsDelivr pack fallback and the
+remote open-font source, so with installed packs and same-origin `fonts[].src` no font request leaves
+the page's own origin. Packs loaded through `@betteroffice/fonts/cdn` (see the table) and an explicit
+spreadsheet `remoteFonts` prop are not covered. To also
+stop automatic font requests in the spreadsheet and presentation editors, set `defaultFonts={false}`.
+Omit app-supplied font URLs to avoid those requests too. An explicit spreadsheet `remoteFonts` prop
+takes precedence over the page setting.
+
+The DOCX `setRemoteFontProvider` sets the same page value, and the deprecated `setGoogleFontsEnabled(false)`
+maps to `'off'`: either call now also stops spreadsheet editors and viewers on the same page that use
+the page default from starting new remote font loads (DOCX itself still fetches no remote open fonts).
+To keep them, pass `remoteFonts` to those editors or call `configureFontCdn` with `remote` afterwards.
+
+For separate control, `baseUrl: false` disables jsDelivr fallback for missing pack files, including
+in workers and exports. A call that omits `remote` keeps the page's current remote provider.
+
+| Editor | To keep font requests on your origin |
+| --- | --- |
+| Document | Use same-origin URLs for `fonts[].src` and any `baseUrl` passed to `configureDefaultFonts`. |
+| Spreadsheet | Set `remote: 'off'` with `configureFontCdn` to cover every editor and viewer on the page. A `remoteFonts` prop on an individual editor or viewer overrides the page setting. |
+| Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
+
+Serve installed font assets and any fonts your app loads from your origin, and avoid
+`@betteroffice/fonts/cdn`, which ignores this setting and uses its own CDN URLs by default.

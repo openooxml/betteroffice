@@ -464,7 +464,8 @@ describe('CI runner routing', () => {
       'Free disk space',
       'Detect Rust workspace',
       './.github/actions/rust-toolchain',
-      'Swatinem/rust-cache@v2',
+      'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd',
+      'Route Cargo through mbx',
     ];
     expect(rust.steps.map(stepLabel)).toEqual([
       ...setup,
@@ -485,8 +486,12 @@ describe('CI runner routing', () => {
       ...setup,
       'Clippy optional features',
       'Test optional features',
+      'Read the locked wasm-bindgen version',
+      'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
+      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'Test JavaScript-free WebAssembly',
     ]);
-    for (const step of features.steps.slice(-2)) {
+    for (const step of features.steps.slice(-6)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });

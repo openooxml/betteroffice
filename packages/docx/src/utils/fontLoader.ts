@@ -9,6 +9,7 @@
  */
 
 import { isImplicitFontCdnError } from '../../../../shared/fontCdnDiagnostics';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
 import {
   hasDefaultFontSource,
   hostedFontFamilies,
@@ -124,8 +125,6 @@ function joinRequesters(
 
 // Track overall loading state
 let isLoadingAny = false;
-
-let remoteFontProvider: RemoteFontProvider = DEFAULT_REMOTE_FONT_PROVIDER;
 
 // Families registered through this module's face loaders — raw buffers
 // (DOCX-embedded fonts) and consumer URLs (the `fonts` prop). Both are
@@ -649,25 +648,27 @@ export function isFontLoaded(fontFamily: string): boolean {
 }
 
 /**
- * Choose where the editor fetches document fonts it does not bundle (families
- * with no bundled metric-compatible face): `'bunny'` (fonts.bunny.net, the
- * default), `'google'`, `{ cssUrl }` for your own Google-compatible endpoint,
- * or `'off'` for no remote font requests at all. Page-global, like the rest of
- * this module; call it before loading documents.
+ * Sets the page-wide remote font provider used by spreadsheet editors on the same page.
+ * DOCX fetches no remote open fonts. Call before the first editor mounts.
  *
  * @public
  */
 export function setRemoteFontProvider(provider: RemoteFontProvider): void {
-  remoteFontProvider = typeof provider === 'object' ? { cssUrl: String(provider.cssUrl) } : provider;
+  try {
+    if (provider === undefined) throw new TypeError('Unknown remote font provider');
+    setPageRemoteFontProvider(provider);
+  } catch {
+    console.warn('Ignoring invalid remote font provider');
+  }
 }
 
 /**
- * The provider set with {@link setRemoteFontProvider}.
+ * Returns the page-wide remote font provider for spreadsheet editors, defaulting to `'bunny'`.
  *
  * @public
  */
 export function getRemoteFontProvider(): RemoteFontProvider {
-  return remoteFontProvider;
+  return getPageRemoteFontProvider() ?? DEFAULT_REMOTE_FONT_PROVIDER;
 }
 
 /**
@@ -686,7 +687,7 @@ export function setGoogleFontsEnabled(enabled: boolean): void {
  * @public
  */
 export function isGoogleFontsEnabled(): boolean {
-  return remoteFontProvider === 'google';
+  return getRemoteFontProvider() === 'google';
 }
 
 /**

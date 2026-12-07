@@ -50,6 +50,8 @@ export const docxExtras = {
 export const docxWasmOnly = {
   'EditSession.prototype.project_document_json': { reason: 'exposes the WASM document projection for diagnostics', backs: 'the projection parity harness' },
   'EditSession.prototype.project_story_json': { reason: 'exposes the WASM story projection for diagnostics', backs: 'the projection parity harness' },
+  'EditSession.prototype.save_docx_native': { reason: 'exposes the Rust session save for diagnostics', backs: 'the native session save parity test' },
+  compare_docx_native: { reason: 'exposes the Rust compare and its native session save for diagnostics', backs: 'the native compare parity test' },
 } satisfies Record<string, Extra>;
 
 const WASM_CLASSES = {

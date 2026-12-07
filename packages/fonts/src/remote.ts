@@ -1,3 +1,4 @@
+import { parseRemoteFontCssUrl } from '../../../shared/office-session/remoteFontUrl';
 import { resolveWordFamilySubstitute } from './substitutes';
 
 export {
@@ -84,10 +85,7 @@ function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 function providerBase(provider: RemoteFontProvider): URL | null {
   if (provider === 'off') return null;
-  const base = new URL(typeof provider === 'object' ? String(provider.cssUrl) : PROVIDER_CSS[provider]);
-  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))) {
-    throw new TypeError(`Remote font CSS must be served over https: ${base.href}`);
-  }
+  const base = parseRemoteFontCssUrl(typeof provider === 'object' ? String(provider.cssUrl) : PROVIDER_CSS[provider]);
   base.search = '';
   base.hash = '';
   return base;

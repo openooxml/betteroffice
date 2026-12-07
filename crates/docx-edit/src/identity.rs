@@ -22,6 +22,7 @@ mod unit_matches;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -42,8 +43,8 @@ use yrs::{
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
 use crate::{
-    EditCtx, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId, map_string,
-    pilcrows, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
+    map_string, pilcrows, story_ref,
 };
 
 /// Pilcrow key: a Word paragraph ID the session allocated.
@@ -61,14 +62,17 @@ pub(crate) const SOURCE_PARAGRAPH_IDS: &str = "sourceParagraphIds";
 pub(crate) const SESSION: &str = "session";
 pub(crate) const GENERATION: &str = "generation";
 
-/// A new opening generation: 128 bits, unique per call.
-fn fresh_generation() -> String {
-    let [high, low] = entropy();
+fn fresh_generation(document: &EditingDoc) -> String {
+    let [high, low] = draw_entropy(Some(document));
     format!("{high:016x}{low:016x}")
 }
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub(crate) fn entropy() -> [u64; 2] {
+    draw_entropy(None)
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     platform_random().unwrap_or_else(|| [fallback_draw(), fallback_draw()])
 }
 
@@ -105,8 +109,49 @@ pub(crate) fn platform_random<const N: usize>() -> Option<[u64; N]> {
     }))
 }
 
-#[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]
-pub(crate) fn entropy() -> [u64; 2] {
+#[cfg(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    not(all(feature = "wasm", target_arch = "wasm32"))
+))]
+fn draw_entropy(document: Option<&EditingDoc>) -> [u64; 2] {
+    static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let counter = DRAWS.fetch_add(1, Ordering::Relaxed);
+    bare_wasm_entropy(counter, document)
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn bare_wasm_entropy(counter: u64, document: Option<&EditingDoc>) -> [u64; 2] {
+    use crate::batch::splitmix64;
+    let draw = splitmix64(counter);
+    let bytes_hash = document.map_or(0, EditingDoc::opening_package_hash);
+    [splitmix64(draw), splitmix64(draw ^ 1 ^ bytes_hash)]
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn digest_prefix(digest: &str) -> u64 {
+    u64::from_str_radix(&digest[..16], 16).expect("package digest is SHA-256")
+}
+
+#[cfg(not(any(
+    all(feature = "wasm", target_arch = "wasm32"),
+    all(target_family = "wasm", target_os = "unknown")
+)))]
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     use std::hash::{BuildHasher, Hasher};
     static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let opening = OPENINGS.fetch_add(1, Ordering::Relaxed);
@@ -463,6 +508,8 @@ pub(crate) struct SourceIndex {
     package_sha256: String,
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
+    #[serde(skip)]
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -501,6 +548,7 @@ type SeededUnitDigests = BTreeMap<String, Option<(String, [u8; 32])>>;
 struct SeedStates {
     stories: HashMap<String, Arc<StoryState>>,
     patch_table_styles: crate::seed::PatchTableStyles,
+    raw_marks: Option<Vec<(usize, crate::ResolvedRawMark)>>,
 }
 
 fn empty_package_bytes() -> PackageBytes {
@@ -591,6 +639,16 @@ impl SourceIndex {
 
     pub(crate) fn bytes(&self) -> PackageBytes {
         self.bytes.clone()
+    }
+
+    pub(crate) fn story_part_paths(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(SourcePart::path)
+    }
+
+    pub(crate) fn body_part_path(&self) -> Option<&str> {
+        self.roots
+            .get("body")
+            .map(|story| story.part_uri.trim_start_matches('/'))
     }
 
     fn part_xml(&self, part: &SourcePart) -> Option<String> {
@@ -771,6 +829,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
@@ -891,7 +950,7 @@ impl SourceIndex {
 
     /// Every story as seeded; see [`StoryState`].
     fn seed_states(&self) -> &HashMap<String, Arc<StoryState>> {
-        self.seed_states_or(|| self.reseeded())
+        self.seed_states_or(|| self.reseeded(false))
     }
 
     /// [`Self::seed_states`], taken from `seeded` when not yet known: what a session's stories
@@ -916,21 +975,19 @@ impl SourceIndex {
             .get_or_init(|| crate::seed::package_digest(&self.bytes) == self.package_sha256)
     }
 
-    fn reseeded(&self) -> SeedStates {
+    fn reseeded(&self, selective: bool) -> SeedStates {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories(&scratch, &self.bytes).is_err() {
+        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
+        {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();
-        SeedStates {
-            stories: story_states_within(&scratch, &txn, None).unwrap_or_default(),
-            patch_table_styles: scratch
-                .source_metadata()
-                .map(|metadata| metadata.patch_table_styles().clone())
-                .unwrap_or_default(),
-        }
+        let stories = story_states_within(&scratch, &txn, None).unwrap_or_default();
+        let mut seeded = scratch.live_save_seed_states(stories);
+        seeded.raw_marks = selective.then(|| scratch.save_raw_marks(&txn));
+        seeded
     }
 
     pub(crate) fn patch_table_styles(&self) -> &crate::seed::PatchTableStyles {
@@ -1117,6 +1174,27 @@ impl std::ops::Deref for UnitState {
 impl UnitState {
     fn same_projection(&self, other: &Self) -> bool {
         self.projection.same_projection(&other.projection)
+    }
+
+    fn same_except_runs(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.blocks == other.blocks
+            && self
+                .retained_digest()
+                .is_some_and(|digest| Some(digest) == other.retained_digest())
+    }
+
+    fn retained_digest(&self) -> Option<[u8; 32]> {
+        let mut digest = UnitDigest::default();
+        let mut bytes = Vec::new();
+        let mut section = Vec::new();
+        for segment in self.segments.as_ref()? {
+            if !matches!(segment.content, crate::SegmentContent::Text(_)) {
+                segment_canonical(segment, &mut bytes, &mut section);
+                digest.segment(&bytes);
+            }
+        }
+        Some(digest.finish())
     }
 
     fn from_projection(
@@ -2116,7 +2194,7 @@ impl<'a> StoryFingerprint<'a> {
 pub(crate) fn assert_seed_states_match_a_reseed(doc: &EditingDoc, label: &str) {
     let source = doc.source_index().expect(label);
     let seeded = source.seed_states();
-    let reseeded = source.reseeded().stories;
+    let reseeded = source.reseeded(false).stories;
     assert_eq!(seeded.len(), reseeded.len(), "{label}");
     for (story, was) in &reseeded {
         let is = &seeded[story];
@@ -2542,6 +2620,46 @@ pub(crate) struct Seen {
 
 pub(crate) type SeenCell = Arc<Mutex<Option<Seen>>>;
 
+/// The keys and Word paragraph IDs of a [`Seen`].
+#[derive(Clone)]
+pub(crate) struct SeenIds {
+    ids: HashSet<u32>,
+    keys: HashSet<String>,
+}
+
+impl EditingDoc {
+    pub(crate) fn checkpoint_seen_ids(&self, budget: usize) -> EditResult<Option<SeenIds>> {
+        let seen = self.seen.lock().unwrap();
+        let Some(seen) = seen.as_ref() else {
+            return Ok(None);
+        };
+        let entries = seen
+            .ids
+            .len()
+            .saturating_mul(size_of::<u32>())
+            .saturating_add(seen.keys.len().saturating_mul(size_of::<String>()));
+        let bytes = seen
+            .keys
+            .iter()
+            .fold(entries, |bytes, key| bytes.saturating_add(key.len()));
+        if bytes > budget {
+            return Err(EditError::InvalidUpdate(format!(
+                "checkpoint identities exceed {budget} bytes"
+            )));
+        }
+        Ok(Some(seen.reserved()))
+    }
+
+    /// Reserves another replica's seen identities here too.
+    pub(crate) fn reserve_seen(&self, seen: &SeenIds) {
+        let txn = self.yrs_doc().transact();
+        self.with_seen(&txn, |own| {
+            own.ids.extend(&seen.ids);
+            own.keys.extend(seen.keys.iter().cloned());
+        });
+    }
+}
+
 impl Seen {
     pub(crate) fn scan<T: ReadTxn>(txn: &T) -> Self {
         let mut seen = Self::default();
@@ -2565,6 +2683,13 @@ impl Seen {
     pub(crate) fn inherit(&mut self, other: &Self) {
         self.ids.extend(&other.ids);
         self.keys.extend(other.keys.iter().cloned());
+    }
+
+    fn reserved(&self) -> SeenIds {
+        SeenIds {
+            ids: self.ids.clone(),
+            keys: self.keys.clone(),
+        }
     }
 
     fn add(&mut self, pilcrow: &Pilcrow) {
@@ -3154,20 +3279,40 @@ impl EditingDoc {
 
     /// Starts a new opening of this document: writes its generation into
     /// replicated state, identical on every replica that syncs it, so session
-    /// anchors from any other opening never resolve here, even one seeded
-    /// alike by the same client. Every path that establishes a document
+    /// anchors are scoped to that opening. Every path that establishes a document
     /// session calls it; `generation` fixes the value, as a deterministic
     /// shared seed needs, and is otherwise freshly minted. System-origin and
     /// outside undo.
+    ///
+    /// On bare Wasm, fresh instances can share session IDs and version tokens for identical packages or openings without a retained source package (unsourced documents, previews, peer bootstraps).
     pub fn begin_opening(&self, generation: Option<&str>) {
         self.clear_edit_provenance();
         self.save_story_states.lock().unwrap().clear();
         self.projection.lock().unwrap().reset_opening();
-        let generation = generation.map_or_else(fresh_generation, str::to_owned);
+        let generation = generation.map_or_else(|| fresh_generation(self), str::to_owned);
         let mut txn = self.transact_for(&EditCtx::system(""));
         txn.get_map(SESSION)
             .expect("session root is declared by EditingDoc::new")
             .insert(&mut txn, GENERATION, generation);
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
+    ))]
+    pub(crate) fn opening_package_hash(&self) -> u64 {
+        match self.source.lock().unwrap().as_ref() {
+            Some(SourcePackage::Ready(index)) => digest_prefix(index.package_digest()),
+            Some(SourcePackage::Pending(bytes, digest)) => digest.as_deref().map_or_else(
+                || digest_prefix(&crate::seed::package_digest(bytes)),
+                digest_prefix,
+            ),
+            None => 0,
+        }
     }
 
     /// Whether an opening has written this document's generation.
@@ -3985,6 +4130,37 @@ impl EditingDoc {
         }
     }
 
+    fn save_raw_marks(&self, txn: &Transaction<'_>) -> Vec<(usize, crate::ResolvedRawMark)> {
+        let mut indexes = HashMap::new();
+        let mut marks: Vec<_> = self
+            .resolve_raw_marks_in(txn)
+            .into_iter()
+            .filter_map(|mut mark| {
+                let index = indexes
+                    .entry(mark.story.clone())
+                    .or_insert_with(|| {
+                        self.build_story_indexes_in(&mark.story, txn)
+                            .ok()
+                            .map(|(_, paragraphs)| paragraphs)
+                    })
+                    .as_ref()?;
+                let (unit, start) = index.unit_at(mark.offset);
+                mark.offset -= start;
+                Some((unit, mark))
+            })
+            .collect();
+        marks.sort_unstable_by(|(left_unit, left), (right_unit, right)| {
+            (&left.story, left_unit, left.offset, left.ordinal, &left.xml).cmp(&(
+                &right.story,
+                right_unit,
+                right.offset,
+                right.ordinal,
+                &right.xml,
+            ))
+        });
+        marks
+    }
+
     fn live_save_seed_states(&self, stories: HashMap<String, Arc<StoryState>>) -> SeedStates {
         SeedStates {
             stories,
@@ -3992,6 +4168,7 @@ impl EditingDoc {
                 .source_metadata()
                 .map(|metadata| metadata.patch_table_styles().clone())
                 .unwrap_or_default(),
+            raw_marks: None,
         }
     }
 
@@ -4297,6 +4474,85 @@ impl EditingDoc {
     /// bytes are what a save would write, IDs aside.
     pub fn paragraph_save_plan(&self) -> ParagraphSavePlan {
         self.paragraph_save_plan_with_local_provenance(false, &mut 0)
+    }
+
+    pub(crate) fn capture_comparison_save_seed(&self) {
+        if let Some(source) = self.source_index() {
+            let txn = self.yrs_doc().transact();
+            source.seed_states_or(|| {
+                let stories = story_states_within(self, &txn, None).unwrap_or_default();
+                let mut seeded = self.live_save_seed_states(stories);
+                seeded.raw_marks = Some(self.save_raw_marks(&txn));
+                seeded
+            });
+        }
+    }
+
+    pub(crate) fn matches_selective_save_seed(
+        &self,
+        source: &SourceIndex,
+        selected: &BTreeSet<String>,
+    ) -> bool {
+        let seed = source.seed_states.get_or_init(|| source.reseeded(true));
+        let Some(raw_marks) = &seed.raw_marks else {
+            return false;
+        };
+        let seeded = &seed.stories;
+        let txn = self.yrs_doc().transact();
+        let Some(live) = story_states_within(self, &txn, None) else {
+            return false;
+        };
+        seeded.contains_key("body")
+            && live.len() == seeded.len()
+            && *raw_marks == self.save_raw_marks(&txn)
+            && seeded.iter().all(|(story, was)| {
+                let Some(now) = live.get(story) else {
+                    return false;
+                };
+                if story != "body" {
+                    return was.same_projection(now);
+                }
+                was.root == now.root
+                    && was.comments == now.comments
+                    && was.units.len() == now.units.len()
+                    && was.units.iter().zip(&now.units).all(|(was, now)| {
+                        was.same_projection(now)
+                            || (was.key.as_ref().is_some_and(|key| selected.contains(key))
+                                && was.same_except_runs(now))
+                    })
+            })
+    }
+
+    /// Source ordinals of the paragraphs seeded into `story`.
+    pub(crate) fn seeded_ordinals(&self, story: &str) -> BTreeSet<u32> {
+        let Some(source) = self.source_index() else {
+            return BTreeSet::new();
+        };
+        source
+            .seed_states()
+            .get(story)
+            .map_or_else(BTreeSet::new, |state| {
+                state
+                    .units
+                    .iter()
+                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+                        ((_, ordinal), 0) => Some(ordinal),
+                        _ => None,
+                    })
+                    .collect()
+            })
+    }
+
+    pub(crate) fn first_unseeded_story(&self) -> Option<String> {
+        let source = self.source_index()?;
+        let seeded = source.seed_states();
+        let txn = self.doc.transact();
+        let stories = txn.get_map(crate::STORIES)?;
+        crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id)
+            .filter(|id| !seeded.contains_key(*id))
+            .min()
+            .map(str::to_owned)
     }
 
     #[doc(hidden)]
@@ -5653,6 +5909,22 @@ mod tests {
 
     fn ctx() -> EditCtx {
         EditCtx::local("", DATE)
+    }
+
+    #[test]
+    fn r2_checkpoint_seen_ids_cap() {
+        use crate::MAX_UPDATE_BYTES;
+
+        let doc = EditingDoc::new(1);
+        let base = crate::checkpoint::base_bytes(&doc);
+        doc.with_seen(&doc.yrs_doc().transact(), |seen| {
+            seen.keys.insert("x".repeat(MAX_UPDATE_BYTES));
+        });
+        assert!(matches!(
+            doc.checkpoint(&base),
+            Err(crate::EditError::InvalidUpdate(message))
+                if message == format!("checkpoint identities exceed {MAX_UPDATE_BYTES} bytes")
+        ));
     }
 
     fn save_seed_package(body: &str) -> Vec<u8> {
@@ -8889,6 +9161,38 @@ mod tests {
         assert_eq!(identity.origin, ParagraphOrigin::Authored);
         assert_eq!(identity.id_origin, Some(ParagraphIdOrigin::Authored));
         assert!(identity.ooxml_para_id.is_some());
+    }
+
+    #[test]
+    fn bare_wasm_opening_distinguishes_seeded_packages_at_the_same_counter() {
+        let open = |text| {
+            let bytes = save_seed_package(&format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            document
+        };
+        let hello = open("Hello");
+        let sorry = open("Sorry");
+        let hello_hash = hello.opening_package_hash();
+        let sorry_hash = sorry.opening_package_hash();
+        assert_ne!(hello_hash, 0);
+        assert_ne!(sorry_hash, 0);
+        assert_ne!(hello_hash, sorry_hash);
+
+        assert_ne!(
+            bare_wasm_entropy(0, Some(&hello)),
+            bare_wasm_entropy(0, Some(&sorry))
+        );
+        let nonce = |document: &EditingDoc, entropy| {
+            crate::batch::mix_nonce(
+                document.client_id(),
+                0,
+                document.bare_wasm_version_entropy(entropy),
+                0,
+            )
+        };
+        assert_ne!(nonce(&hello, 0), nonce(&sorry, 0));
+        assert_ne!(nonce(&hello, hello_hash), nonce(&sorry, sorry_hash));
     }
 
     #[test]

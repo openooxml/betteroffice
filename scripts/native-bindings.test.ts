@@ -20,6 +20,7 @@ const publishWorkflow = fileURLToPath(
   new URL('../.github/workflows/publish-native.yml', import.meta.url)
 );
 const distWorkflow = fileURLToPath(new URL('../.github/workflows/native-dist.yml', import.meta.url));
+const isolateObjectsCache = "${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}";
 
 describe('native package registry', () => {
   const roots = NATIVE_PACKAGES.map((path) =>
@@ -480,9 +481,9 @@ describe('native package release wiring', () => {
     expect(refusal.run).toContain('exit 1');
     const validate = job.steps.find((step: any) => step.name === 'Validate packages');
     const upload = job.steps.find((step: any) => step.name === 'Publish packages');
-    expect(validate.if).toBe('inputs.dry_run');
+    expect(validate.if).toBe("inputs.canary_version == '' && inputs.dry_run");
     expect(validate.run).toContain('--dry-run --no-gh-release');
-    expect(upload.if).toBe('${{ !inputs.dry_run }}');
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
     expect(upload.run).toBe('npm publish --access public');
   });
 
@@ -832,14 +833,16 @@ describe('native package release wiring', () => {
     expect(buildJob.steps.some((step: any) => step.uses === './.github/actions/rust-toolchain')).toBe(true);
     const toolchain = parityJob.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
-    const cache = buildJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(cache.with).toEqual({
-      workspaces: 'bindings',
-      key: 'native',
-      'save-if': "${{ github.ref == 'refs/heads/main' }}"
-    });
-    const parityCache = parityJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(parityCache.with).toEqual({ key: 'native-parity', 'save-if': "${{ github.ref == 'refs/heads/main' }}" });
+    for (const [job, generation] of [[buildJob, 'native-build-v1'], [parityJob, 'native-parity-v1']]) {
+      const cache = job.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd');
+      expect(cache.with).toEqual({
+        version: '1.31.0',
+        'github-cache-mode': 'objects',
+        'cache-links': false,
+        'isolate-objects-cache': isolateObjectsCache,
+        'cache-generation': generation
+      });
+    }
     expect(parityJob.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(parityJob.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
     const wasmCache = parityJob.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
@@ -1236,11 +1239,13 @@ describe('native package public names', () => {
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBeUndefined();
-    expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
+    expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
-        workspaces: 'bindings',
-        key: 'native-hooks',
-        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+        version: '1.31.0',
+        'github-cache-mode': 'objects',
+        'cache-links': false,
+        'isolate-objects-cache': isolateObjectsCache,
+        'cache-generation': 'native-hooks-v1'
       });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');

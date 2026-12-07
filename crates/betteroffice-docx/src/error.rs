@@ -23,8 +23,12 @@ pub enum Error {
         len: usize,
     },
     UnsupportedParagraphEdit(String),
-    /// The edit context is in suggesting mode, which the paragraph text edits cannot save.
+    /// The edit context is in suggesting mode, which a text box paragraph edit cannot save.
     SuggestingEditUnsupported,
+    /// The native session save refused or failed to write the session's edits.
+    SessionSave(docx_edit::save::session::SessionSaveError),
+    /// The model holds changes the editing session cannot replay, such as a `model_mut` borrow.
+    SessionConflict,
     Font(String),
     Image(String),
     ResourceLimit(String),
@@ -69,6 +73,10 @@ impl fmt::Display for Error {
                 )
             }
             Self::SuggestingEditUnsupported => formatter.write_str(SUGGESTING_EDIT_UNSUPPORTED),
+            Self::SessionSave(error) => error.fmt(formatter),
+            Self::SessionConflict => {
+                formatter.write_str("the model holds changes the editing session cannot replay")
+            }
             Self::Font(error) => formatter.write_str(error),
             Self::Image(error) => formatter.write_str(error),
             Self::ResourceLimit(error) => formatter.write_str(error),
@@ -100,6 +108,7 @@ impl std::error::Error for Error {
             Self::Operation(error) => Some(error),
             Self::Layout(error) => Some(error),
             Self::Export(failure) => Some(failure),
+            Self::SessionSave(error) => Some(error),
             Self::NotAWordDocument(_)
             | Self::DisplayList(_)
             | Self::ParagraphNotFound(_)
@@ -107,6 +116,7 @@ impl std::error::Error for Error {
             | Self::ParagraphIndexOutOfRange { .. }
             | Self::UnsupportedParagraphEdit(_)
             | Self::SuggestingEditUnsupported
+            | Self::SessionConflict
             | Self::Font(_)
             | Self::Image(_)
             | Self::ResourceLimit(_)

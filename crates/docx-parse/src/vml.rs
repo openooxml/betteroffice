@@ -911,6 +911,7 @@ pub fn parse_vml_text_box(picture: &XmlElement) -> Option<TextBox> {
             fill_type: "solid".to_owned(),
             color: Some(color),
             gradient: None,
+            pattern: None,
         })
     };
     let outline = if off(shape.attribute(None, "stroked"))
