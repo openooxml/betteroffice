@@ -220,6 +220,21 @@ fn render_around_refuses_sheets_with_frozen_panes() {
 }
 
 #[test]
+fn a_pane_that_freezes_nothing_crops_like_an_unfrozen_sheet() {
+    let range = CellRange::parse_a1("B2").unwrap();
+    let plain = workbook_with_sheet(Sheet::new("Data"))
+        .render_around(&request(range, Margin::default()))
+        .unwrap();
+    let mut sheet = Sheet::new("Data");
+    sheet.freeze_pane = Some(FreezePane::new(0, 0, at(3, 3)));
+    let unfrozen = workbook_with_sheet(sheet)
+        .render_around(&request(range, Margin::default()))
+        .unwrap();
+    assert_eq!(unfrozen.png, plain.png);
+    assert_eq!(unfrozen.range, plain.range);
+}
+
+#[test]
 fn large_hidden_row_spans_do_not_require_per_row_crop_offsets() {
     let mut sheet = Sheet::new("Data");
     sheet.format.zero_height = true;

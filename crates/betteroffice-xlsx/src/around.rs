@@ -129,7 +129,11 @@ impl Workbook {
     /// Renders the anchor and as much of the requested margin as fits.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
         let Anchor { sheet, range } = request.anchor;
-        if self.sheet(sheet)?.freeze_pane.is_some() {
+        if self
+            .sheet(sheet)?
+            .freeze_pane
+            .is_some_and(|pane| pane.rows > 0 || pane.cols > 0)
+        {
             return Err(Error::InvalidOperation(
                 "render_around does not support sheets with frozen panes".to_owned(),
             ));
