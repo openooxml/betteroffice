@@ -366,6 +366,52 @@ fn print_preserves_calibri_stored_and_custom_row_scaling() {
 }
 
 #[test]
+fn print_keeps_the_rows_a_saved_view_puts_before_its_frozen_band() {
+    let workbook = Workbook {
+        sheets: vec![sheet(15.0)],
+        styles: styles("Calibri", &[11.0]),
+        ..Workbook::default()
+    };
+    let parsed = print_workbook_from_source(
+        &workbook,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetViews><sheetView topLeftCell="A4" workbookViewId="0"><pane ySplit="1" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+            <sheetFormatPr defaultRowHeight="15"/><sheetData>
+                <row r="1" ht="15"/>
+                <row r="2" ht="24"/>
+                <row r="3" ht="37.5"/>
+            </sheetData>
+        </worksheet>"#,
+    );
+    let metrics = metrics("Calibri", 11.0, 15.0);
+    let grid = GridGeometry::for_print(
+        &parsed.workbook.sheets[0],
+        &parsed.workbook.styles,
+        &metrics,
+    );
+    let list = xlsx_render::build_print_display_list_with_charts(
+        &parsed.workbook,
+        SheetId(0),
+        &Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 200.0,
+        },
+        &metrics,
+        false,
+        &[],
+        |_| -> Result<ooxml_drawingml::chart::ChartSpace, RenderError> { unreachable!() },
+    )
+    .unwrap();
+    assert_eq!((list.grid.start_row, list.grid.frozen_rows), (0, None));
+    for (row, expected) in [(0, 14.0), (1, 22.0), (2, 35.0)] {
+        assert_pt(row_pt(&grid, row), expected);
+        assert_pt(list.grid.row_sizes[row as usize] / PX_PER_PT, expected);
+    }
+}
+
+#[test]
 fn print_keeps_stored_heights_under_a_non_finite_declared_default() {
     let styles = styles("Calibri", &[11.0]);
     let mut sheet = sheet(f64::INFINITY);

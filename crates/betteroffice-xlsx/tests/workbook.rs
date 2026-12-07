@@ -5567,6 +5567,47 @@ fn range_png_rejects_stored_row_heights_over_the_dimension_limit() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn range_png_counts_the_rows_before_a_frozen_band_against_the_dimension_limit() {
+    use std::fmt::Write as _;
+
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    // the saved view freezes row 101, so the screen shows none of rows 1 to 100.
+    let mut xml = String::from(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetViews><sheetView topLeftCell="A101" workbookViewId="0"><pane ySplit="1" topLeftCell="A102" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>"#,
+    );
+    for row in 1..=700 {
+        write!(
+            xml,
+            r#"<row r="{row}" ht="20"><c r="A{row}"><v>1</v></c></row>"#
+        )
+        .unwrap();
+    }
+    xml.push_str("</sheetData></worksheet>");
+    set_test_part(&mut parts, "xl/worksheets/sheet1.xml", xml.into_bytes());
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let workbook = Workbook::open(&bytes).unwrap();
+
+    // 700 rows of 20 pt are 18,667 px; the 600 rows on screen would be 16,000.
+    let error = workbook
+        .render_png(
+            betteroffice_xlsx::PngTarget::Range {
+                sheet: SheetId(0),
+                range: CellRange::parse_a1("A1:A700").unwrap(),
+            },
+            &RenderOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::RenderTooLarge { height, max, .. } if height > max && max == 16_384
+    ));
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn raster_rejects_excessive_total_pixel_area() {
     let workbook = Workbook::open(&sample_xlsx()).unwrap();
     let error = workbook

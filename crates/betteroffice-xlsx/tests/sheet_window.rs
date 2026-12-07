@@ -198,6 +198,56 @@ fn hidden_rows_across_the_band_start_stay_hidden() {
     assert_eq!(grid.frozen_row_start, Some(5));
 }
 
+/// [`source`] with "Frozen" declaring 15 pt rows, row 3 stored at 30 pt and
+/// row 6, its frozen row, at 24 pt.
+fn stored_heights() -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&source()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replace(
+            "</sheetViews><sheetData>",
+            r#"</sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>"#,
+        )
+        .replace(r#"<row r="3">"#, r#"<row r="3" ht="30">"#)
+        .replace(r#"<row r="6">"#, r#"<row r="6" ht="24">"#)
+        .into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_frozen_band_past_a1_takes_only_its_own_stored_heights() {
+    let mut workbook = Workbook::open(&stored_heights()).unwrap();
+    // 24 pt is 32 px and the 15 pt body row 20 px; row 3's 30 pt takes none.
+    let grid = opening_frame(&workbook, 0).grid;
+    assert_eq!((grid.start_row, grid.divider_y), (5, Some(32.0)));
+    assert_eq!(&grid.row_offsets[..3], &[0.0, 32.0, 52.0]);
+    workbook
+        .apply_ops(
+            vec![
+                Op::SetRowHeight {
+                    sheet: SheetId(0),
+                    row: 1,
+                    height: Some(40.0),
+                },
+                Op::SetRowHeight {
+                    sheet: SheetId(0),
+                    row: 5,
+                    height: Some(30.0),
+                },
+            ],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    // 30 pt is 40 px; row 2's 40 pt lies before the band.
+    let grid = opening_frame(&workbook, 0).grid;
+    assert_eq!((grid.start_row, grid.divider_y), (5, Some(40.0)));
+    assert_eq!(&grid.row_offsets[..3], &[0.0, 40.0, 60.0]);
+}
+
 #[test]
 fn the_pane_a_header_menu_writes_for_columns_keeps_the_row_band() {
     let mut workbook = Workbook::open(&source()).unwrap();

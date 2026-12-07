@@ -810,14 +810,34 @@ describe('XlsxEditor grid pointer handling', () => {
     ]);
   });
 
-  it('keeps the frozen row band of a saved view when the header menu freezes columns', async () => {
+  // the saved view starts at A6 with one frozen row and the body from A7: Excel freezes row 6.
+  const savedAtRowSix = async () => {
     const zip = await JSZip.loadAsync(plain.bytes);
     const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
-    // the saved view starts at A6 with one frozen row and the body from A7: Excel freezes row 6.
     zip.file('xl/worksheets/sheet1.xml', sheet.replace('<dimension ref="A1:D62"/>', '<dimension ref="A1:D62"/>'
       + '<sheetViews><sheetView topLeftCell="A6" workbookViewId="0"><pane ySplit="1" topLeftCell="A7" '
       + 'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'));
-    const view = await mountWithHeaders(fixtureFrom(await zip.generateAsync({ type: 'uint8array' })));
+    return fixtureFrom(await zip.generateAsync({ type: 'uint8array' }));
+  };
+
+  it('keeps clicks and arrow keys in the frozen row band of a saved view', async () => {
+    const view = await mountEditor(await savedAtRowSix());
+    // the grid's top row is row 6; rows 1 to 5 are out of view.
+    const top = { clientX: 32, clientY: 10 };
+    fireEvent.mouseDown(view.surface, top);
+    fireEvent.mouseUp(view.surface, top);
+    fireEvent.click(view.surface, top);
+    expect(view.nameBox().value).toBe('A6');
+    fireEvent.keyDown(view.surface, { key: 'ArrowUp' });
+    expect(view.nameBox().value).toBe('A6');
+    fireEvent.keyDown(view.surface, { key: 'ArrowDown' });
+    expect(view.nameBox().value).toBe('A7');
+    fireEvent.keyDown(view.surface, { key: 'Home', ctrlKey: true });
+    expect(view.nameBox().value).toBe('A6');
+  });
+
+  it('keeps the frozen row band of a saved view when the header menu freezes columns', async () => {
+    const view = await mountWithHeaders(await savedAtRowSix());
     const band = view.surface.closest('[data-testid="xlsx-grid"]')!
       .querySelector('[data-testid="xlsx-column-headers"]')!;
     const applyOps = spyOn(view.workbook(), 'applyOps');
