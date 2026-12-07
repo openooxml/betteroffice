@@ -245,7 +245,7 @@ struct Ancestor {
 }
 
 /// The locks one lock value imposes: `(content, control, known)`.
-fn lock_state(lock: Option<&str>) -> (bool, bool, bool) {
+pub(crate) fn lock_state(lock: Option<&str>) -> (bool, bool, bool) {
     match lock {
         None | Some("unlocked") => (false, false, true),
         Some("sdtLocked") => (false, true, true),
