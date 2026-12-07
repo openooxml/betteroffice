@@ -218,16 +218,19 @@ fn a_known_author_colors_shaped_words_too() {
 }
 
 #[test]
-fn a_known_author_colors_a_changed_tab_leader_as_its_words() {
+fn a_known_author_colors_a_changed_tab_leader_and_underline_as_its_words() {
     for change in ["isInsertion", "isDeletion"] {
-        // a dot leader drawn as a rule, and one drawn as the glyphs a browser measured.
+        // an underlined tab whose dot leader is drawn as a rule, or as the glyphs a browser
+        // measured.
         for glyphs in [
             json!({}),
             json!({ "leaderGlyphs": { "glyph": ".", "count": 3, "advance": 5.0 } }),
         ] {
+            let mut tab = changed("tab", "", change, glyphs.clone());
+            tab["underline"] = json!(true);
             let runs = json!([
                 changed("text", "June", change, json!({})),
-                changed("tab", "", change, glyphs.clone()),
+                tab,
                 changed("text", "July", change, json!({}))
             ]);
             let dl = line(runs, ada_is_known(), false);
@@ -250,6 +253,14 @@ fn a_known_author_colors_a_changed_tab_leader_as_its_words() {
                 (ADA.to_owned(), Some(ADA.to_owned()))
             };
             assert_eq!(leader, [painted], "{change} {glyphs}");
+
+            // the tab follows "June", at 5; its leader's rule there has no style.
+            let solid = Some(DisplayBorderStyle::Solid);
+            let tab_underline: Vec<_> = underlines_at(&dl, 5)
+                .into_iter()
+                .filter(|(_, style)| *style == solid)
+                .collect();
+            assert_eq!(tab_underline, [(ADA.to_owned(), solid)], "{change} {glyphs}");
         }
     }
 }
