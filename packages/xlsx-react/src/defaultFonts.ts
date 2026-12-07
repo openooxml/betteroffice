@@ -266,7 +266,6 @@ export function createDefaultFontPainter(
   repaint: () => void,
   options: { defaultFonts?: boolean; remoteFonts?: RemoteFontProvider; onSettled?: () => void; loadFontFace?: FontFaceLoader } = {},
 ) {
-  const remoteFontProvider = options.remoteFonts ?? getPageRemoteFontProvider() ?? 'bunny';
   const owner = Symbol();
   const remoteHeld = new Map<string, RemoteTask>();
   const interests = new Set<Set<symbol>>();
@@ -349,6 +348,7 @@ export function createDefaultFontPainter(
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
       adoptFontSet(document.fonts);
+      const remoteFontProvider = options.remoteFonts ?? getPageRemoteFontProvider() ?? 'bunny';
       const bundled = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
         : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
       const registered = !bundled && !script && remoteFontProvider === 'off'

@@ -84,25 +84,28 @@ function ownerHook(initial: unknown) {
 const settleModule = (module: ReturnType<typeof painterModule>) =>
   act(async () => { module.release(); await Promise.resolve(); await Promise.resolve(); });
 
-test('the hook honors the page provider on each render and gives an explicit prop priority', async () => {
+test('page provider changes preserve the painter and its opening frame across rerenders', async () => {
   const cdn = getFontCdnConfiguration();
   const previous = getPageRemoteFontProvider();
   restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
   configureFontCdn({ baseUrl: false, remote: 'google' });
   const module = painterModule();
-  const providers = () => module.create.mock.calls.map(([, , options]) => options?.remoteFonts);
-  const { rerender } = renderHook(({ remote }: { remote?: RemoteFontProvider }) =>
+  const { result, rerender } = renderHook(({ remote }: { remote?: RemoteFontProvider }) =>
     useDefaultFonts('owner', decoder, undefined, () => {}, undefined, remote), { initialProps: {} });
+  const text = frame('Tahoma');
+  expect(result.current(text, () => {})).toBe(false);
   await settleModule(module);
-  expect(providers()).toEqual(['google']);
+  expect(module.painter.adopt).toHaveBeenCalledWith(text);
 
   configureFontCdn({ baseUrl: false, remote: 'off' });
-  expect(providers()).toEqual(['google']);
   await act(async () => { rerender({}); });
-  expect(providers()).toEqual(['google', 'off']);
+  expect(module.create).toHaveBeenCalledTimes(1);
+  expect(module.painter.dispose).not.toHaveBeenCalled();
+  expect(module.create.mock.calls[0]?.[2]?.remoteFonts).toBeUndefined();
+  expect(result.current(text, () => {})).toBe(true);
 
   await act(async () => { rerender({ remote: 'bunny' }); });
-  expect(providers()).toEqual(['google', 'off', 'bunny']);
+  expect(module.create.mock.calls.map(([, , options]) => options?.remoteFonts)).toEqual([undefined, 'bunny']);
 });
 
 test('a frame painted before the workbook owner commits passes to the owner\'s painter', async () => {

@@ -90,7 +90,7 @@ in workers and exports. A call that omits `remote` keeps the page's current remo
 | Editor | To keep font requests on your origin |
 | --- | --- |
 | Document | Use same-origin URLs for `fonts[].src` and any `baseUrl` passed to `configureDefaultFonts`. |
-| Spreadsheet | Set `remoteFonts="off"` on each editor or viewer. |
+| Spreadsheet | Set `remote: 'off'` with `configureFontCdn` to cover every editor and viewer on the page. A `remoteFonts` prop on an individual editor or viewer overrides the page setting. |
 | Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
 
 Serve installed font assets and any fonts your app loads from your origin, and avoid

@@ -100,10 +100,25 @@ test('configureFontCdn stores and replaces the remote provider and keeps it when
     expect(getPageRemoteFontProvider()).toBe('off');
     fonts.configureFontCdn({ baseUrl: 'https://packs.example/' });
     expect(getPageRemoteFontProvider()).toBe('off');
-    const cssUrl = new URL('http://fonts.example/css');
+    const cssUrl = new URL('http://127.0.0.1/css');
     fonts.configureFontCdn({ baseUrl: false, remote: { cssUrl } });
     expect(getPageRemoteFontProvider()).toEqual({ cssUrl: cssUrl.href });
   } finally {
+    setPageRemoteFontProvider(previous);
+  }
+});
+
+test('relative pack and remote CSS URLs resolve against the page URL', () => {
+  const previous = getPageRemoteFontProvider();
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { href: 'https://app.example/office/index.html' } });
+  try {
+    fonts.configureFontCdn({ baseUrl: 'packs', remote: { cssUrl: 'font-css?version=1' } });
+    expect(fonts.fontCdnConfiguration().baseUrl).toBe('https://app.example/office/packs/');
+    expect(getPageRemoteFontProvider()).toEqual({ cssUrl: 'https://app.example/office/font-css?version=1' });
+  } finally {
+    if (location) Object.defineProperty(globalThis, 'location', location);
+    else Reflect.deleteProperty(globalThis, 'location');
     setPageRemoteFontProvider(previous);
   }
 });
@@ -114,7 +129,7 @@ test('invalid remote providers leave both settings untouched', () => {
   try {
     setPageRemoteFontProvider('off');
     const implicit = getFontCdnConfiguration();
-    for (const remote of ['unknown' as 'bunny', { cssUrl: 'file:///fonts.css' }]) {
+    for (const remote of ['unknown' as 'bunny', { cssUrl: 'file:///fonts.css' }, { cssUrl: 'http://fonts.example/css' }]) {
       expect(() => fonts.configureFontCdn({ baseUrl: false, remote })).toThrow(TypeError);
       expect(getPageRemoteFontProvider()).toBe('off');
       expect(getFontCdnConfiguration()).toEqual(implicit);

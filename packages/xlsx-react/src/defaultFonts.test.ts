@@ -669,23 +669,34 @@ test('a family without a bundled face loads its look-alike from the remote provi
   expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
 });
 
-test('the painter uses the page opt-out unless a provider is explicit', async () => {
+test('existing painters use the latest page provider unless a provider is explicit', async () => {
   browser();
   const { remoteLoads } = provider();
+  const cdn = getFontCdnConfiguration();
   const previous = getPageRemoteFontProvider();
-  setPageRemoteFontProvider('off');
-  restorers.push(() => setPageRemoteFontProvider(previous));
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  setPageRemoteFontProvider(undefined);
   const list = display({ family: 'Tahoma' });
-  const offline = createDefaultFontPainter(decoder(), () => {});
+  const implicit = createDefaultFontPainter(decoder(), () => {});
   const online = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'bunny' });
+  const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
   try {
-    await offline.load(list);
+    configureFontCdn({ baseUrl: false, remote: 'off' });
+    await implicit.load(list);
     expect(remoteLoads).not.toHaveBeenCalled();
     await online.load(list);
     expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny']);
+
+    configureFontCdn({ baseUrl: false, remote: 'google' });
+    const bold = display({ family: 'Tahoma', bold: true });
+    await offline.load(bold);
+    expect(remoteLoads).toHaveBeenCalledTimes(1);
+    await implicit.load(bold);
+    expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
   } finally {
-    offline.dispose();
+    implicit.dispose();
     online.dispose();
+    offline.dispose();
   }
 });
 

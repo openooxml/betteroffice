@@ -654,7 +654,12 @@ export function isFontLoaded(fontFamily: string): boolean {
  * @public
  */
 export function setRemoteFontProvider(provider: RemoteFontProvider): void {
-  setPageRemoteFontProvider(provider);
+  try {
+    if (provider === undefined) throw new TypeError('Unknown remote font provider');
+    setPageRemoteFontProvider(provider);
+  } catch {
+    console.warn('Ignoring invalid remote font provider');
+  }
 }
 
 /**

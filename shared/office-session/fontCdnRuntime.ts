@@ -1,6 +1,6 @@
 import { workerFontAssets } from './optionalFontPacks';
 import type { FontCdnConfiguration as SessionFontCdnConfiguration } from './fontCdn';
-import type { RemoteFontProvider } from '../../packages/fonts/src/remote';
+import { parseRemoteFontCssUrl } from './remoteFontUrl';
 
 export interface FontCdnConfiguration extends SessionFontCdnConfiguration {
   implicit?: true;
@@ -14,6 +14,7 @@ type FontGlobals = {
 };
 
 type Failure = { error: Error; until: number };
+type RemoteFontProvider = 'bunny' | 'google' | 'off' | { cssUrl: string | URL };
 
 export interface ImplicitFontCdnBase {
   transfer: Promise<void>;
@@ -78,12 +79,10 @@ export function setPageRemoteFontProvider(provider: RemoteFontProvider | undefin
   } else if (provider === 'off' || provider === 'bunny' || provider === 'google') {
     scope[REMOTE_PROVIDER] = provider;
   } else if (provider !== null && typeof provider === 'object') {
-    const cssUrl = String(provider.cssUrl);
-    const { protocol } = new URL(cssUrl);
-    if (protocol !== 'https:' && protocol !== 'http:') {
-      throw new TypeError('Remote font cssUrl must use HTTP or HTTPS');
-    }
-    scope[REMOTE_PROVIDER] = { cssUrl };
+    const { cssUrl } = provider;
+    const href = typeof cssUrl === 'string' ? cssUrl : URL.prototype.toString.call(cssUrl);
+    const url = parseRemoteFontCssUrl(href, typeof location === 'undefined' ? undefined : location.href);
+    scope[REMOTE_PROVIDER] = { cssUrl: url.href };
   } else {
     throw new TypeError('Unknown remote font provider');
   }

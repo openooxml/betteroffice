@@ -47,6 +47,8 @@ function presentation() {
 }
 
 function workbook() {
+  const family = 'Franklin Gothic';
+  const sample = `${family} sample`;
   const main = 'xl/workbook.xml';
   const sheet = 'xl/worksheets/sheet1.xml';
   const s = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -60,8 +62,9 @@ function workbook() {
       <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
       <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>
     </styleSheet>`)
-    .file(sheet, `<worksheet xmlns="${s}"><dimension ref="A1"/><cols><col min="1" max="1" width="25" customWidth="1"/></cols>
-      <sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>${sample}</t></is></c></row></sheetData></worksheet>`);
+    .file(sheet, `<worksheet xmlns="${s}"><dimension ref="A1:A2"/><cols><col min="1" max="1" width="25" customWidth="1"/></cols>
+      <sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>${sample}</t></is></c></row>
+        <row r="2"><c r="A2" s="0" t="inlineStr"><is><t>Calibri sample</t></is></c></row></sheetData></worksheet>`);
 }
 
 configureFontCdn({ baseUrl: false, remote: 'off' });
@@ -86,7 +89,18 @@ if (format === 'docx' || format === 'pptx' || format === 'xlsx') {
       break;
     }
     case 'xlsx': {
-      const { XlsxEditor } = await import('@betteroffice/xlsx-react');
+      const [{ XlsxEditor }, { xlsxDefaultFontManager }, { createFontRuntime }] = await Promise.all([
+        import('@betteroffice/xlsx-react'),
+        import('../../../packages/xlsx-react/src/defaultFonts'),
+        import('../../../packages/fonts/src/fontRuntime'),
+      ]);
+      const fonts = await xlsxDefaultFontManager.load();
+      const { createFontProvider } = createFontRuntime(async (pack) => {
+        const assets = pack === 'latin' ? undefined : await fonts.fontAssetUrls(pack);
+        const urls = assets && Object.fromEntries(Object.entries(assets).map(([file, url]) => [file, () => new URL(url)]));
+        return { urls, cdn: fonts.fontCdnConfiguration() };
+      });
+      xlsxDefaultFontManager.load = async () => ({ ...fonts, createFontProvider });
       root.render(<XlsxEditor file={file} showToolbar={false} onReady={onReady} />);
       break;
     }

@@ -754,6 +754,21 @@ test('the DOCX setter shares the spreadsheet page provider and the getter sees c
   }
 });
 
+test('the DOCX setter warns once and keeps the stored provider for each invalid value', () => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    setRemoteFontProvider('google');
+    for (const provider of ['unknown', { cssUrl: 'http://fonts.example/css' }, { cssUrl: 'file:///fonts.css' }, {}, undefined]) {
+      warn.mockClear();
+      expect(() => setRemoteFontProvider(provider as Parameters<typeof setRemoteFontProvider>[0])).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(getPageRemoteFontProvider()).toBe('google');
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test('look-alikes come from the shared substitution table', () => {
   expect(getGoogleFontEquivalent(' Georgia ')).toBe('Gelasio');
   expect(getGoogleFontEquivalent('pmingliu')).toBe('Noto Serif TC');
