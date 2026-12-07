@@ -2,4 +2,4 @@
 '@betteroffice/docx': patch
 ---
 
-`setRemoteFontProvider` (no effect before) now sets the page-wide remote font provider of spreadsheet editors and viewers on the same page: `setRemoteFontProvider('off')` and the deprecated `setGoogleFontsEnabled(false)` now stop their remote fonts; pass `remoteFonts` to keep them. Invalid values are ignored. DOCX fetches none.
+`setRemoteFontProvider` (before: changed only `getRemoteFontProvider`) now sets the page-wide default of spreadsheet editors and viewers: `'off'` or the deprecated `setGoogleFontsEnabled(false)` stops their new remote font loads; pass `remoteFonts` to keep them. Invalid values are ignored. DOCX fetches no remote open fonts.
