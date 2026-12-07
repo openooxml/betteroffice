@@ -102,16 +102,18 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>;
   const imported = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(module);
   const remoteGate = { wait: Promise.resolve() as Promise<void> };
-  /** What the look-alike serves: the requested face, only its regular face, or nothing. */
-  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'none' };
+  /** What the look-alike serves: the requested face, only its regular face, one slice of that with another failing, or nothing. */
+  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'partial' | 'none' };
   const remoteLoads = mock(async (family: string, alias: string, face: { weight: number; style: string }, fontSet: FontFaceSet,
     options: { provider?: unknown; signal?: AbortSignal }) => {
     if (family !== 'Tahoma' || remoteServes.faces === 'none') return [];
     await remoteGate.wait;
     options.signal?.throwIfAborted();
-    const served = remoteServes.faces === 'regular' ? { weight: 400, style: 'normal' } : face;
+    const served = remoteServes.faces === 'requested' ? face : { weight: 400, style: 'normal' };
     const font = { family: alias, remote: 'Open Sans', weight: served.weight, style: served.style, provider: options.provider };
     fontSet.add(font as unknown as FontFace);
+    // as `RemoteFontLoadError` does, a load with a failed slice rejects with the faces it registered.
+    if (remoteServes.faces === 'partial') throw Object.assign(new Error('Some remote font slices failed to load'), { faces: [font] });
     return [font as unknown as FontFace];
   });
   const remote = {
@@ -1205,6 +1207,23 @@ test('a last resort face of a style the look-alike lacks, added after the remote
   const repaints = repaint.mock.calls.length;
   offline.dispose();
   expect(faces()).toEqual(['last resort 400', 'remote 400']);
+  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
+});
+
+test('a last resort face of a style a partly loaded look-alike lacks goes with its last live painter', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'partial';
+  const faces = () => added.map((face) => 'remote' in face
+    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  expect(faces()).toEqual(['remote 400', 'last resort 700']);
+  const repaints = repaint.mock.calls.length;
+  offline.dispose();
+  expect(faces()).toEqual(['remote 400']);
   expect(repaint).toHaveBeenCalledTimes(repaints + 1);
 });
 

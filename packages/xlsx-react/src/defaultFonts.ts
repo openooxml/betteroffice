@@ -111,6 +111,25 @@ function releaseRemote(key: string, task: RemoteTask, owner: symbol): void {
   if (remoteFaces.get(key) === task) remoteFaces.delete(key);
 }
 
+/** Records the faces a remote load registered, whole or in part, for a request of this weight and style. */
+function recordRemoteFaces(faces: readonly FontFace[], fontFamily: string, weight: number, style: string, fontSet: FontFaceSet): void {
+  for (const face of faces) loadedRemoteFaces.add(face);
+  // a look-alike without this style serves its regular face, which a substitute of this style would hide.
+  if (faces.length === 0 || faces.some((face) => Number(face.weight) === weight && face.style === style)) return;
+  lackingStyles.add(styleKey(fontFamily, weight, style));
+  for (const face of facesOf(fontSet, fontFamily.trim())) {
+    const substitute = substituteFaces.get(face);
+    if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
+    // an editor with remote fonts off still draws with it, and its painter counts it as loaded.
+    if (substituteHolders.get(substitute.key)?.size) {
+      heldRemovals.set(substitute.key, { face, fontSet });
+      continue;
+    }
+    fontSet.delete(face);
+    registeredFaces.delete(substitute.key);
+  }
+}
+
 async function loadRemoteFace(
   fontFamily: string, bold: boolean, italic: boolean, provider: RemoteFontProvider, owner: symbol,
   held: Map<string, RemoteTask>, isLive: () => boolean, text: string,
@@ -125,6 +144,8 @@ async function loadRemoteFace(
   let task = remoteFaces.get(key);
   if (!task) {
     const controller = new AbortController();
+    const weight = bold ? 700 : 400;
+    const style = italic ? 'italic' : 'normal';
     const done = (async () => {
       const remote = await xlsxDefaultFontManager.loadRemote();
       controller.signal.throwIfAborted();
@@ -132,31 +153,14 @@ async function loadRemoteFace(
       if (providedElsewhere(fontSet, fontFamily.trim(), (face) => remote.isRemoteFontFace?.(face) ?? false)) {
         return { success: false, partial: false };
       }
-      const weight = bold ? 700 : 400;
-      const style = italic ? 'italic' : 'normal';
       const faces = await remote.loadRemoteFontFaces(fontFamily, fontFamily, { weight, style }, fontSet,
         { provider, signal: controller.signal, text });
-      for (const face of faces) loadedRemoteFaces.add(face);
-      // a look-alike without this style serves its regular face, which a substitute of this style would hide.
-      if (faces.length > 0 && !faces.some((face) => Number(face.weight) === weight && face.style === style)) {
-        lackingStyles.add(styleKey(fontFamily, weight, style));
-        for (const face of facesOf(fontSet, fontFamily.trim())) {
-          const substitute = substituteFaces.get(face);
-          if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
-          // an editor with remote fonts off still draws with it, and its painter counts it as loaded.
-          if (substituteHolders.get(substitute.key)?.size) {
-            heldRemovals.set(substitute.key, { face, fontSet });
-            continue;
-          }
-          fontSet.delete(face);
-          registeredFaces.delete(substitute.key);
-        }
-      }
+      recordRemoteFaces(faces, fontFamily, weight, style, fontSet);
       return { success: true, partial: false };
     })().catch((error: unknown) => {
       const faces = (error as { faces?: FontFace[] } | null)?.faces;
       if (!Array.isArray(faces)) return { success: false, partial: false };
-      for (const face of faces) loadedRemoteFaces.add(face);
+      recordRemoteFaces(faces, fontFamily, weight, style, fontSet);
       return { success: false, partial: faces.length > 0 };
     });
     const created: RemoteTask = { done, owners: new Set(), controller };
