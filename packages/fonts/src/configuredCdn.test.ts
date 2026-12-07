@@ -144,7 +144,7 @@ test('the page remote provider is independent of implicit and explicit pack CDN 
   const restore = withBrowserFontGlobals();
   const previous = getPageRemoteFontProvider();
   try {
-    const implicit = { baseUrl: 'https://cdn.jsdelivr.net/npm/', timeoutMs: 10_000, implicit: true };
+    const implicit = { baseUrl: 'https://cdn.jsdelivr.net/npm/', timeoutMs: 10_000, implicit: true as const };
     const implicitKey = fontCdn.fontCdnCacheKey();
     setPageRemoteFontProvider('off');
     expect(getPageRemoteFontProvider()).toBe('off');
