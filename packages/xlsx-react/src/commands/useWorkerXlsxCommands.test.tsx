@@ -565,7 +565,7 @@ describe('worker XLSX commands', () => {
     ] as const) {
       const state = store.getState(id, args);
       expect(state).toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
-      expect(await store.execute(id, args)).toMatchObject({ ok: false, failure: { code: 'unsupported-command' } });
+      expect(await store.execute(id, args)).toEqual({ ok: false, failure: expect.objectContaining({ code: 'unsupported-command' }) });
     }
     expect(peer.readCells).not.toHaveBeenCalled();
     expect(edits.applyOps).not.toHaveBeenCalled();

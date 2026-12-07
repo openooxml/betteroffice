@@ -2727,7 +2727,8 @@ describe('async XLSX structure commands', () => {
     const file = await hostProposalWorkbook(sheets);
     const inThread = await mountStructure(file);
     const worker = await mountStructure(file, true);
-    const expected = { ...initial, ...change, cells: 'cells' in change ? [...change.cells] : initial.cells };
+    const expected = { ...initial, ...change, names: [...('names' in change ? change.names : initial.names)],
+      cells: [...('cells' in change ? change.cells : initial.cells)] };
     for (const editor of [worker, inThread]) {
       expect(await editor.snapshot()).toEqual(initial);
       expect(await editor.execute(id, args)).toEqual({ ok: true, status: 'executed' });
