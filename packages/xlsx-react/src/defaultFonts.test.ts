@@ -107,9 +107,10 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
   const remoteGate = { wait: Promise.resolve() as Promise<void> };
   /** What the look-alike serves: the requested face, only its regular face, one slice of that with another failing, or nothing. */
   const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'partial' | 'none' };
+  const lookAlike = (family: string) => family === 'Tahoma' || family === 'Arial Black';
   const remoteLoads = mock(async (family: string, alias: string, face: { weight: number; style: string }, fontSet: FontFaceSet,
     options: { provider?: unknown; signal?: AbortSignal }) => {
-    if (family !== 'Tahoma' || remoteServes.faces === 'none') return [];
+    if (!lookAlike(family) || remoteServes.faces === 'none') return [];
     await remoteGate.wait;
     options.signal?.throwIfAborted();
     const served = remoteServes.faces === 'requested' ? face : { weight: 400, style: 'normal' };
@@ -120,7 +121,7 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
     return [font as unknown as FontFace];
   });
   const remote = {
-    resolveWordFamilySubstitute: (family: string) => family === 'Tahoma' ? { remote: 'Open Sans', generic: 'sans-serif' } : undefined,
+    resolveWordFamilySubstitute: (family: string) => lookAlike(family) ? { remote: 'Open Sans', generic: 'sans-serif' } : undefined,
     loadRemoteFontFaces: remoteLoads,
     isRemoteFontFace: (face: object) => 'remote' in face,
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.loadRemote>>;
@@ -1390,19 +1391,20 @@ test('a worker editor PNG export forwards the last resort face the page draws a 
   } finally { painter.dispose(); }
 });
 
-test('an editor PNG export that cannot load a last resort face leaves its family to the page font set', async () => {
+test('an editor PNG export that cannot load one of a family\'s last resort faces leaves the family to the page font set', async () => {
   browser();
   const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
   provider(load);
   const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
   const png = new Uint8Array([1]);
   const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => png);
-  const renderPngFonts = () => ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  const renderPngFonts = () => [{ family: 'Calibri', bold: false, italic: false },
+    ...[false, true].map((bold) => ({ family: 'Verdana', bold, italic: false }))];
   const api = createInThreadAsyncEditorApi({ handle: { renderPng, renderPngFonts }, commands: createXlsxCommandController().store,
     flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
-  const unreachable = fonts.resolveLastResortFace('Verdana', false, false, 'word');
+  const unreachable = fonts.resolveLastResortFace('Verdana', true, false, 'word');
   try {
-    await painter.load(display({ family: 'Verdana' }));
+    await painter.load(display({ family: 'Verdana' }, { family: 'Verdana', bold: true }));
     load.mockImplementation(async (face) => {
       if (face.file === unreachable.file) throw new Error('offline');
       return new ArrayBuffer(face.byteLength);
@@ -1410,6 +1412,41 @@ test('an editor PNG export that cannot load a last resort face leaves its family
     await expect(api.renderPng({ sheet: 0, range: 'A1:B1' })).resolves.toBe(png);
     expect(renderPng.mock.lastCall?.[1]?.fonts?.map(({ family }) => family)).toEqual(['Calibri']);
   } finally { painter.dispose(); }
+});
+
+test('an editor PNG export leaves out a family whose look-alike face has the requested style or its last resort face\'s own', async () => {
+  provider();
+  const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => new Uint8Array([1]));
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  let cell = calibri;
+  const api = createInThreadAsyncEditorApi({ handle: { renderPng, renderPngFonts: () => [calibri, cell] },
+    commands: createXlsxCommandController().store, flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+  const painters: ReturnType<typeof createDefaultFontPainter>[] = [];
+  const draw = async (remote: boolean, face: { family: string; bold?: boolean; italic?: boolean }) => {
+    const painter = createDefaultFontPainter(decoder(), () => {}, remote ? {} : { remoteFonts: 'off' });
+    painters.push(painter);
+    await painter.load(display(face));
+  };
+  const exported = async (family: string, italic = false) => {
+    cell = { family, bold: false, italic };
+    await api.renderPng({ sheet: 0, range: 'A1:B1' });
+    for (const painter of painters.splice(0)) painter.dispose();
+    return renderPng.mock.lastCall?.[1]?.fonts?.map((face) => face.family);
+  };
+  // regular Arial Black's last resort face is bold, so a bold look-alike face added after it draws regular cells.
+  browser();
+  await draw(false, { family: 'Arial Black' });
+  await draw(true, { family: 'Arial Black', bold: true });
+  expect(await exported('Arial Black')).toEqual(['Calibri']);
+  browser();
+  await draw(false, { family: 'Arial Black' });
+  await draw(true, { family: 'Arial Black' });
+  expect(await exported('Arial Black')).toEqual(['Calibri']);
+  // a regular look-alike face leaves italic cells to their last resort face.
+  browser();
+  await draw(true, { family: 'Tahoma' });
+  await draw(false, { family: 'Tahoma', italic: true });
+  expect(await exported('Tahoma', true)).toEqual(['Calibri', 'Tahoma']);
 });
 
 test('a painter retries a missing CJK face without registering its Latin fallback', async () => {
