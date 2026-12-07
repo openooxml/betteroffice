@@ -327,6 +327,7 @@ mod tests {
             fill_type: "solid".to_owned(),
             color: Some(rgb(value)),
             gradient: None,
+            pattern: None,
         }
     }
 

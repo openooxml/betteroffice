@@ -164,9 +164,27 @@ controls with its version and fills plain- and rich-text ones through
 `setContentControlText` steps of `apply_edits`; the `Document` facade has no
 fill.
 
-Comparing two DOCX files into tracked changes is available from the
-JavaScript package's `compareDocx`. The native Rust and Python APIs do not
-offer it; it is planned for when edited sessions save natively.
+A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
+`save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
+paragraphs are spliced in, and an unedited session returns its source bytes. Tracked
+insertions and deletions in body paragraphs are written. Edits it cannot write yet, such
+as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
+return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
+
+`Document` takes the same edits. `version`, `validate_edits` and `apply_edits` run
+version-checked `EditRequest` batches, `accept_change` and `reject_change` resolve
+tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
+`replace_paragraph_text_with` records tracked changes. A batch the native save cannot
+write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
+borrowed, these edits return `Error::SessionConflict`.
+
+`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
+DOCX files into tracked changes. The native writer refuses comparisons that require writing
+unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
+these cases.
+It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
+`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
+write yet. Python does not offer it.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
@@ -280,8 +298,12 @@ cargo add betteroffice-docx --no-default-features --features raster,fonts-latin
 cargo add betteroffice-pptx --no-default-features --features raster,fonts-latin
 ```
 
-Without a font feature the PPTX crate has no faces of its own: rendering a slide
-that has text fails until you register a face with `register_font`.
+A PNG render never fails for a missing font. It draws the stand-in face and lists
+each one in `substitutions`, with the family requested, the face used, a
+`reason` and the number of text `runs`. `RenderOptions { fonts: FontPolicy::Strict, .. }`
+fails the render instead, and `fonts_used()` on `Document`, `Presentation` and
+`Workbook` lists the families and scripts a file needs so you can register them first.
+Native builds fall back to a built-in Latin face; WebAssembly builds have none.
 
 `render_slide` returns a display list and hit-test metadata. With the `raster` feature enabled, `render_png`
 produces PNG bytes and reads embedded images from the presentation. SVG pictures

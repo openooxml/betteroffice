@@ -23,21 +23,21 @@ test('default worker API stages proposals after typing and supports accepting an
   await page.getByTestId('xlsx-scroll').focus();
   await page.getByTestId('xlsx-scroll').press('F2');
   await expect(page.getByTestId('xlsx-cell-editor')).toHaveValue('initial');
-  await page.getByTestId('xlsx-cell-editor').fill('typed before proposal');
+  await page.getByTestId('xlsx-cell-editor').fill('typed first');
   const proposed = await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.editor.proposeChanges!({
     agentId: 'browser', note: 'accept this edit', edits: [{ sheet: 0, row: 0, col: 0, input: 'accepted' }],
   }));
   expect(proposed.ok).toBe(true);
   if (!proposed.ok) throw new Error(proposed.failure.message);
   expect(proposed.proposal.id).toBeTruthy();
-  expect(proposed.proposal.cells).toMatchObject([{ oldText: 'typed before proposal', newText: 'accepted' }]);
+  expect(proposed.proposal.cells).toMatchObject([{ oldText: 'typed first', newText: 'accepted' }]);
   await expect.poll(() => page.evaluate(() => window.__xlsxWorkerEditor.peerless!.editor.commands.getState('proposalsPanel').value)).toBe(1);
   const cellValues = () => pinnedEvaluate(page, async () => {
     const result = await window.__xlsxWorkerEditor.peerless!.editor.exportStructured({ scope: [{ sheet: 0, range: 'A1:B1' }] });
     if (!result.ok) throw new Error(result.failure.message);
     return result.content.sheets[0]!.cells.map((cell) => cell.displayText);
   });
-  expect(await cellValues()).toEqual(['typed before proposal', '1']);
+  expect(await cellValues()).toEqual(['typed first', '1']);
   expect(await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.editor.commands.execute('proposalsPanel', { open: true })))
     .toMatchObject({ ok: true });
   const panel = page.getByTestId('xlsx-proposals-panel');
@@ -48,10 +48,10 @@ test('default worker API stages proposals after typing and supports accepting an
   await expect(review).toHaveAttribute('data-proposal-id', proposed.proposal.id);
   await expect(review).toContainText('browser');
   await expect(review).toContainText('accept this edit');
-  await expect(review.getByTestId('xlsx-proposal-cell')).toHaveText('A1: typed before proposal → accepted');
+  await expect(review.getByTestId('xlsx-proposal-cell')).toHaveText('A1: typed first → accepted');
   await expect(review.getByTestId('xlsx-proposal-accept')).toBeVisible();
   await expect(review.getByTestId('xlsx-proposal-reject')).toBeVisible();
-  await expect.poll(paintedTexts).toContain('typed before proposal');
+  await expect.poll(paintedTexts).toContain('typed first');
   await expect.poll(paintedTexts).toContain('accepted');
   expect(await pinnedEvaluate(page, (proposalId) => window.__xlsxWorkerEditor.peerless!.editor.commands.execute('proposalAccept', { proposalId }),
     proposed.proposal.id)).toMatchObject({ ok: true });
@@ -61,7 +61,7 @@ test('default worker API stages proposals after typing and supports accepting an
   await expect(review).toHaveCount(0);
   await expect(panel).toHaveText('No pending proposals');
   await expect.poll(paintedTexts).toContain('accepted');
-  await expect.poll(paintedTexts).not.toContain('typed before proposal');
+  await expect.poll(paintedTexts).not.toContain('typed first');
   const rejected = await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.editor.proposeChanges!({
     agentId: 'browser', edits: [{ sheet: 0, row: 0, col: 1, input: '99' }],
   }));

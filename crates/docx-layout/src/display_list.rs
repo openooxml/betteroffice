@@ -3003,7 +3003,7 @@ struct ShapeFillIn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ShapeStrokeIn {
+pub(super) struct ShapeStrokeIn {
     #[serde(default)]
     color: Option<String>,
     #[serde(default)]
@@ -3026,6 +3026,16 @@ struct ShapeStrokeIn {
     head_end: Option<Value>,
     #[serde(default)]
     tail_end: Option<Value>,
+}
+
+impl ShapeStrokeIn {
+    fn painted(&self) -> Option<(&str, f64)> {
+        let width = self.width.unwrap_or(1.0);
+        if width <= 0.0 {
+            return None;
+        }
+        Some((self.color.as_deref().unwrap_or("#000000"), width))
+    }
 }
 
 #[derive(Deserialize)]
@@ -10767,6 +10777,23 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
     }
 }
 
+pub(super) fn shape_text_insets(
+    properties: Option<&Value>,
+    stroke: Option<&ShapeStrokeIn>,
+) -> [f64; 4] {
+    let margins = properties.and_then(|properties| properties.get("margins"));
+    let half_line = stroke
+        .and_then(ShapeStrokeIn::painted)
+        .map_or(0.0, |(_, width)| width / 2.0);
+    ["left", "right", "top", "bottom"].map(|side| {
+        margins
+            .and_then(|margins| margins.get(side))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            + half_line
+    })
+}
+
 fn emit_shape_fragment_with_clip(
     prims: &mut Vec<Primitive>,
     frag: &ShapeFragmentIn,
@@ -10814,7 +10841,11 @@ fn emit_shape_fragment_with_clip(
         .and_then(Value::as_str)
         .map(str::to_string);
     attrs.fill_paint = shape_fill_paint(block.fill.as_ref()).map(Box::new);
-    attrs.stroke_paint = shape_stroke_paint(block.stroke.as_ref()).map(Box::new);
+    let stroke = shape_stroke(block.stroke.as_ref());
+    attrs.stroke_paint = stroke
+        .as_ref()
+        .and_then(|_| shape_stroke_paint(block.stroke.as_ref()))
+        .map(Box::new);
     attrs.effects = block.effects.clone();
     attrs.effect_extent = block.effect_extent.clone().map(Box::new);
     attrs.drawing_scene = block.scene.clone().map(Box::new);
@@ -10836,33 +10867,15 @@ fn emit_shape_fragment_with_clip(
         h: px(frag.height),
         geometry_path: scale_shape_path(&block.geometry_path, frag),
         fill: shape_fill_color(block.fill.as_ref()),
-        stroke: shape_stroke(block.stroke.as_ref()),
+        stroke,
         transform: shape_transform(block.transform.as_ref()),
         decorative,
         attrs,
     }));
 
     if !block.inner_text.is_empty() {
-        let body_margins = block
-            .text_body_properties
-            .as_ref()
-            .and_then(|properties| properties.get("margins"));
-        let margin_left = body_margins
-            .and_then(|margins| margins.get("left"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_right = body_margins
-            .and_then(|margins| margins.get("right"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_top = body_margins
-            .and_then(|margins| margins.get("top"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_bottom = body_margins
-            .and_then(|margins| margins.get("bottom"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let [margin_left, margin_right, margin_top, margin_bottom] =
+            shape_text_insets(block.text_body_properties.as_ref(), block.stroke.as_ref());
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -11195,15 +11208,9 @@ fn shape_stroke_paint(stroke: Option<&ShapeStrokeIn>) -> Option<Value> {
 
 fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> {
     let stroke = stroke?;
-    let width = stroke.width.unwrap_or(1.0);
-    if width <= 0.0 {
-        return None;
-    }
+    let (color, width) = stroke.painted()?;
     Some(ShapeStrokePrimitive {
-        color: stroke
-            .color
-            .clone()
-            .unwrap_or_else(|| "#000000".to_string()),
+        color: color.to_owned(),
         width: px(width),
         dash: stroke
             .dash
@@ -11335,6 +11342,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
         },
         fill: None,
         plot_layout: None,
+        user_shapes: &[],
     }
 }
 
@@ -13808,25 +13816,29 @@ fn postprocess_cell_primitives(
     selectable: bool,
     cell_ref: Option<&TableCellRef>,
 ) {
-    let mut k = start;
-    while k < prims.len() {
+    let mut write = start;
+    for read in start..prims.len() {
+        let primitive = &mut prims[read];
         let (top, bottom) = if windowed_lines {
-            primitive_painted_v_extent(&prims[k])
+            primitive_painted_v_extent(primitive)
         } else {
-            primitive_v_extent(&prims[k])
+            primitive_v_extent(primitive)
         };
         if bottom < clip_top_y || top > clip_bottom_y {
-            prims.remove(k);
-        } else {
-            if !selectable {
-                strip_doc_positions(&mut prims[k]);
-            }
-            if let Some(cell_ref) = cell_ref {
-                set_cell_ref(&mut prims[k], cell_ref);
-            }
-            k += 1;
+            continue;
         }
+        if !selectable {
+            strip_doc_positions(primitive);
+        }
+        if let Some(cell_ref) = cell_ref {
+            set_cell_ref(primitive, cell_ref);
+        }
+        if read != write {
+            prims.swap(read, write);
+        }
+        write += 1;
     }
+    prims.truncate(write);
 }
 
 /// Resolves a cell-anchored floating image to a cell-content-relative origin.
@@ -19145,6 +19157,87 @@ mod tests {
     }
 
     #[test]
+    fn textbox_outline_insets_match_measurement_and_paint() {
+        use crate::measure_blocks::{MeasurementConfig, measure_block};
+        use crate::types::LayoutBlock;
+
+        let render = |stroke: Value| {
+            let mut block: LayoutBlock = serde_json::from_value(json!({
+                "kind": "shape", "id": "box", "shapeType": "textBox",
+                "width": 41, "height": 64, "geometryPath": [], "children": [],
+                "stroke": stroke,
+                "textBodyProperties": {"margins": {"left": 3, "right": 5, "top": 7, "bottom": 9}},
+                "innerText": [{"id": "box-text", "runs": [{"kind": "text", "text": "AB", "fontSize": 12}]}]
+            }))
+            .unwrap();
+            let measure = measure_block(&mut block, 300.0, &MeasurementConfig::default()).unwrap();
+            let measure = serde_json::to_value(measure).unwrap();
+            let lines = measure["innerMeasures"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .len();
+            let input = json!({
+                "measured": [{"block": block, "measure": measure}],
+                "options": {},
+                "layout": {"pages": [{
+                    "number": 1, "size": {"w": 300, "h": 400},
+                    "margins": {"left": 20, "right": 20, "top": 20, "bottom": 20},
+                    "fragments": [{"kind": "shape", "blockId": "box", "x": 20, "y": 30, "width": 41, "height": 64}]
+                }]}
+            });
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
+            let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+            let shape = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "shape")
+                .unwrap();
+            let text = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "text")
+                .unwrap();
+            (
+                lines,
+                text["x"].as_f64().unwrap(),
+                text["baselineY"].as_f64().unwrap(),
+                shape["stroke"]["width"].as_f64(),
+                shape["stroke"]["color"].as_str().map(str::to_owned),
+                !shape["strokePaint"].is_null(),
+            )
+        };
+
+        let baseline = render(Value::Null);
+        let (_, text_x, baseline_y, ..) = baseline;
+        assert_eq!(baseline, (1, 23.0, baseline_y, None, None, false));
+        assert_eq!(render(json!({"color": "#000000", "width": 0})), baseline);
+        for stroke in [json!({"width": 4}), json!({"color": "#000000", "width": 4})] {
+            assert_eq!(
+                render(stroke),
+                (
+                    2,
+                    text_x + 2.0,
+                    num_f64(&px(baseline_y + 2.0)),
+                    Some(4.0),
+                    Some("#000000".to_owned()),
+                    true,
+                )
+            );
+        }
+        assert_eq!(
+            render(json!({"color": "#000000"})),
+            (
+                1,
+                text_x + 0.5,
+                num_f64(&px(baseline_y + 0.5)),
+                Some(1.0),
+                Some("#000000".to_owned()),
+                true,
+            )
+        );
+    }
+
+    #[test]
     fn inline_shape_paints_native_geometry_children_and_paint() {
         let inline_shape = json!({
             "id": "shape:inline-test",
@@ -19934,6 +20027,132 @@ mod tests {
             (child["x"].as_i64(), child["y"].as_i64()),
             (Some(145), Some(125))
         );
+    }
+
+    fn postprocess_cell_primitives_reference(
+        prims: &mut Vec<Primitive>,
+        start: usize,
+        clip_top_y: f64,
+        clip_bottom_y: f64,
+        windowed_lines: bool,
+        selectable: bool,
+        cell_ref: Option<&TableCellRef>,
+    ) {
+        let mut k = start;
+        while k < prims.len() {
+            let (top, bottom) = if windowed_lines {
+                primitive_painted_v_extent(&prims[k])
+            } else {
+                primitive_v_extent(&prims[k])
+            };
+            if bottom < clip_top_y || top > clip_bottom_y {
+                prims.remove(k);
+            } else {
+                if !selectable {
+                    strip_doc_positions(&mut prims[k]);
+                }
+                if let Some(cell_ref) = cell_ref {
+                    set_cell_ref(&mut prims[k], cell_ref);
+                }
+                k += 1;
+            }
+        }
+    }
+
+    fn cell_test_rect(y: f64, doc_start: i64) -> Primitive {
+        Primitive::Rect(RectPrimitive {
+            x: px(0.0),
+            y: px(y),
+            w: px(10.0),
+            h: px(4.0),
+            fill: "#000000".to_owned(),
+            attrs: DocAttrs {
+                doc_start: Some(doc_start),
+                doc_end: Some(doc_start + 1),
+                para_id: Some(doc_start.to_string()),
+                ..DocAttrs::default()
+            },
+        })
+    }
+
+    fn assert_cell_postprocess_matches_reference(prims: &[Primitive], start: usize) {
+        let cell: TableCellRef = serde_json::from_value(serde_json::json!({
+            "row": 2, "col": 3, "rowSpan": 1, "colSpan": 1,
+        }))
+        .unwrap();
+        for windowed_lines in [false, true] {
+            for selectable in [false, true] {
+                for cell_ref in [None, Some(&cell)] {
+                    let mut actual = prims.to_vec();
+                    let mut expected = prims.to_vec();
+                    postprocess_cell_primitives(
+                        &mut actual,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    postprocess_cell_primitives_reference(
+                        &mut expected,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "windowed_lines={windowed_lines}, selectable={selectable}, cell_ref={cell_ref:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_primitives_clipped_on_both_sides() {
+        let line = Primitive::Line(LinePrimitive {
+            x1: px(0.0),
+            y1: px(8.0),
+            x2: px(10.0),
+            y2: px(8.0),
+            stroke_width: px(4.0),
+            ..LinePrimitive::contract_defaults()
+        });
+        let prims = [
+            cell_test_rect(0.0, 0),
+            cell_test_rect(20.0, 1),
+            cell_test_rect(2.0, 2),
+            cell_test_rect(13.0, 3),
+            cell_test_rect(35.0, 4),
+            line,
+            cell_test_rect(6.0, 5),
+            cell_test_rect(30.0, 6),
+            cell_test_rect(40.0, 7),
+        ];
+        assert_cell_postprocess_matches_reference(&prims, 2);
+    }
+
+    #[test]
+    fn cell_primitives_unclipped() {
+        let prims = [cell_test_rect(15.0, 0), cell_test_rect(20.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_all_clipped() {
+        let prims = [cell_test_rect(0.0, 0), cell_test_rect(35.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_single_kept_or_clipped() {
+        for y in [15.0, 35.0] {
+            assert_cell_postprocess_matches_reference(&[cell_test_rect(y, 0)], 0);
+        }
     }
 
     #[test]

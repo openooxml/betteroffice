@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use docx_parse::shape::Shape;
 use serde_json::Value;
 
 use super::{
     BlockContent, Document, EditCtx, Error, InlineNode, Paragraph, ParagraphContent, Receipt,
-    Result, RunContent, edit_plain_paragraph, visit_paragraphs_mut,
+    Result, RunContent, edit_plain_paragraph,
 };
 
 impl Document {
@@ -13,42 +15,29 @@ impl Document {
         text: &str,
         client_id: u64,
         context: &EditCtx,
-    ) -> Result<Receipt> {
-        let mut body = self.model.body.content.clone();
+    ) -> Result<Option<Receipt>> {
+        let canonical =
+            |error: serde_json::Error| docx_parse::ParseError::Canonical(error.to_string());
         let mut receipt = None;
-        let mut error = None;
-        visit_shapes(&mut body, &mut |shape| {
-            visit_box_paragraphs(shape, id, &mut |value, locked| {
-                if error.is_some() {
-                    return;
-                }
-                if receipt.is_some() {
-                    error = Some(Error::AmbiguousParagraph(id.to_owned()));
-                    return;
-                }
-                if locked {
-                    error = Some(Error::UnsupportedParagraphEdit(id.to_owned()));
-                    return;
-                }
-                let edited = (|| {
-                    let mut paragraph: Paragraph = serde_json::from_value(value.clone())
-                        .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
-                    let (receipt, _) =
-                        edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
-                    *value = serde_json::to_value(paragraph)
-                        .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
-                    Ok(receipt)
-                })();
-                match edited {
-                    Ok(result) => receipt = Some(result),
-                    Err(result) => error = Some(result),
-                }
-            });
-        });
-        if let Some(error) = error {
-            return Err(error);
-        }
-        let receipt = receipt.ok_or_else(|| Error::ParagraphNotFound(id.to_owned()))?;
+        let body = edit_blocks(&self.model.body.content, id, &mut |value, locked| {
+            if context.suggesting.is_some() {
+                return Err(Error::SuggestingEditUnsupported);
+            }
+            if receipt.is_some() {
+                return Err(Error::AmbiguousParagraph(id.to_owned()));
+            }
+            if locked {
+                return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
+            }
+            let mut paragraph = serde_json::from_value(value.clone()).map_err(canonical)?;
+            let (edited, _) = edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
+            let value = serde_json::to_value(paragraph).map_err(canonical)?;
+            receipt = Some(edited);
+            Ok(value)
+        })?;
+        let Some(body) = body else {
+            return Ok(None);
+        };
         let mut sections = self.model.body.sections.clone();
         if let Some(sections) = &mut sections {
             let mut start = 0;
@@ -69,35 +58,140 @@ impl Document {
     }
 }
 
-fn visit_shapes(content: &mut [BlockContent], visit: &mut impl FnMut(&mut Shape)) {
-    visit_paragraphs_mut(content, &mut |paragraph| {
-        for content in &mut std::sync::Arc::make_mut(paragraph).content {
-            if let ParagraphContent::Inline(InlineNode::Run(run)) = content {
-                for content in &mut run.content {
-                    if let RunContent::Shape { shape, .. } = content {
-                        visit(shape);
+fn edit_blocks(
+    blocks: &[BlockContent],
+    id: &str,
+    edit: &mut impl FnMut(&Value, bool) -> Result<Value>,
+) -> Result<Option<Vec<BlockContent>>> {
+    let mut updated = None;
+    for (index, block) in blocks.iter().enumerate() {
+        let replacement = match block {
+            BlockContent::Paragraph(paragraph) => edit_paragraph(paragraph, id, edit)?
+                .map(|paragraph| BlockContent::Paragraph(Arc::new(paragraph))),
+            BlockContent::Table(table) => {
+                let mut replacement = None;
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    for (cell_index, cell) in row.cells.iter().enumerate() {
+                        if let Some(content) = edit_blocks(&cell.content, id, edit)? {
+                            let table = replacement.get_or_insert_with(|| (**table).clone());
+                            table.rows[row_index].cells[cell_index].content = content;
+                        }
                     }
+                }
+                replacement.map(|table| BlockContent::Table(Arc::new(table)))
+            }
+            BlockContent::BlockSdt(sdt) => edit_blocks(&sdt.content, id, edit)?.map(|content| {
+                let mut sdt = (**sdt).clone();
+                sdt.content = content;
+                BlockContent::BlockSdt(Arc::new(sdt))
+            }),
+            BlockContent::RawXml(_) => None,
+        };
+        if let Some(replacement) = replacement {
+            updated.get_or_insert_with(|| blocks.to_vec())[index] = replacement;
+        }
+    }
+    Ok(updated)
+}
+
+fn edit_paragraph(
+    paragraph: &Paragraph,
+    id: &str,
+    edit: &mut impl FnMut(&Value, bool) -> Result<Value>,
+) -> Result<Option<Paragraph>> {
+    let mut replacement = None;
+    for (run_index, content) in paragraph.content.iter().enumerate() {
+        if let ParagraphContent::Inline(InlineNode::Run(run)) = content {
+            for (shape_index, content) in run.content.iter().enumerate() {
+                if let RunContent::Shape { shape, .. } = content {
+                    visit_box_paragraphs(
+                        shape,
+                        id,
+                        &mut Vec::new(),
+                        &mut |shapes, path, value, locked| {
+                            let value = edit(value, locked)?;
+                            let paragraph = replacement.get_or_insert_with(|| paragraph.clone());
+                            let ParagraphContent::Inline(InlineNode::Run(run)) =
+                                &mut paragraph.content[run_index]
+                            else {
+                                unreachable!();
+                            };
+                            let RunContent::Shape { shape, .. } = &mut run.content[shape_index]
+                            else {
+                                unreachable!();
+                            };
+                            *box_paragraph_at(shape, shapes, path) = value;
+                            Ok(())
+                        },
+                    )?;
                 }
             }
         }
-    });
+    }
+    Ok(replacement)
 }
 
-fn visit_box_paragraphs(shape: &mut Shape, id: &str, visit: &mut impl FnMut(&mut Value, bool)) {
-    for child in shape.children.iter_mut().flatten() {
-        visit_box_paragraphs(child, id, visit);
+fn box_paragraph_at<'a>(
+    mut shape: &'a mut Shape,
+    shapes: &[usize],
+    path: &[ValueIndex<'_>],
+) -> &'a mut Value {
+    for &index in shapes {
+        shape = &mut shape.children.as_mut().unwrap()[index];
     }
-    let Some(body) = &mut shape.text_body else {
-        return;
+    let [ValueIndex::Array(index), rest @ ..] = path else {
+        unreachable!();
     };
+    let mut target = &mut shape.text_body.as_mut().unwrap().content[*index];
+    for index in rest {
+        target = match index {
+            ValueIndex::Array(index) => &mut target[*index],
+            ValueIndex::Object(key) => &mut target[*key],
+        };
+    }
+    target
+}
+
+enum ValueIndex<'a> {
+    Array(usize),
+    Object(&'a str),
+}
+
+enum Visit<'a> {
+    Enter(ValueIndex<'a>, &'a Value, bool),
+    Leave,
+}
+
+fn visit_box_paragraphs<'a>(
+    shape: &'a Shape,
+    id: &str,
+    shapes: &mut Vec<usize>,
+    visit: &mut impl FnMut(&[usize], &[ValueIndex<'a>], &Value, bool) -> Result<()>,
+) -> Result<()> {
+    for (index, child) in shape.children.iter().flatten().enumerate() {
+        shapes.push(index);
+        visit_box_paragraphs(child, id, shapes, visit)?;
+        shapes.pop();
+    }
+    let Some(body) = &shape.text_body else {
+        return Ok(());
+    };
+    let mut path = Vec::new();
     let mut pending: Vec<_> = body
         .content
-        .iter_mut()
-        .map(|value| (value, false))
+        .iter()
+        .enumerate()
+        .map(|(index, value)| Visit::Enter(ValueIndex::Array(index), value, false))
         .collect();
-    while let Some((value, locked)) = pending.pop() {
+    while let Some(next) = pending.pop() {
+        let Visit::Enter(index, value, locked) = next else {
+            path.pop();
+            continue;
+        };
+        path.push(index);
         if value["type"] == "paragraph" && value["paraId"] == id {
-            visit(value, locked);
+            visit(shapes, &path, value, locked)?;
+            path.pop();
             continue;
         }
         let locked = locked
@@ -105,12 +199,21 @@ fn visit_box_paragraphs(shape: &mut Shape, id: &str, visit: &mut impl FnMut(&mut
                 value.pointer("/properties/lock").and_then(Value::as_str),
                 Some("contentLocked" | "sdtContentLocked")
             );
+        pending.push(Visit::Leave);
         match value {
-            Value::Array(values) => pending.extend(values.iter_mut().map(|value| (value, locked))),
-            Value::Object(values) => {
-                pending.extend(values.values_mut().map(|value| (value, locked)))
-            }
+            Value::Array(values) => pending.extend(
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| Visit::Enter(ValueIndex::Array(index), value, locked)),
+            ),
+            Value::Object(values) => pending.extend(
+                values
+                    .iter()
+                    .map(|(key, value)| Visit::Enter(ValueIndex::Object(key), value, locked)),
+            ),
             _ => {}
         }
     }
+    Ok(())
 }

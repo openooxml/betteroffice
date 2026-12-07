@@ -216,7 +216,7 @@ pub(crate) fn workbook_style_and_string_paths(
 
 /// resolve an optional part by relationship type suffix, falling back to
 /// excel's conventional path when the rels are absent or lack the type.
-fn typed_part<'a>(
+pub(crate) fn typed_part<'a>(
     parts: &'a [(String, Vec<u8>)],
     wb_rels: Option<&[u8]>,
     type_suffix: &str,
