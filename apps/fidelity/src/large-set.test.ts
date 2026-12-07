@@ -32,7 +32,7 @@ const xlsx = {
   libreoffice_version: '26.2.3',
   reference_versions: ['16.72'],
   fidelity: sides(score(0.6458, 5, 6, 5, 0), score(0.5578, 4, 6, 4, 0), score(0.48, 4, 6, 4, 0)),
-  recalc: sides(recalc(14, 27), recalc(10, 43), recalc(12, 65)),
+  recalc: { ...sides(recalc(14, 27), recalc(10, 43), recalc(12, 65)), source_commit: commit },
   timing: timing(27, 43, 65),
 };
 const pptx = {
@@ -108,11 +108,39 @@ test('renders the visible text of every README table cell from the committed agg
   expect(html).toContain(`href="${aggregate.run_url}/attempts/${aggregate.run_attempt}"`);
 });
 
-test('renders XLSX recalculation accuracy and time from the committed aggregate', async () => {
-  const stored = JSON.parse(await readFile(new URL('../../../scripts/office-quality/large-set.json', import.meta.url), 'utf8'));
-  const html = renderLargeSet(summary(stored));
-  expect(html).toMatch(/<th scope="row"[^>]*>Recalc accuracy<\/th><td[^>]*>99\.96%<\/td><td[^>]*>96\.71%<\/td>/);
-  expect(html).toMatch(/<th scope="row"[^>]*>Recalc time \(avg\)<\/th><td[^>]*>274 ms<\/td><td[^>]*>1103 ms<\/td>/);
+test('renders XLSX recalculation accuracy and time from the committed aggregate', () => {
+  const html = renderLargeSet(buildLargeSetHeadline(aggregate, readme));
+  const section = renderLargeSection(aggregate, { readme });
+  for (const [label, ours, theirs] of [
+    ['Recalc accuracy', '99.96%', '96.71%'],
+    ['Recalc time (avg)', '274 ms', '1103 ms'],
+  ]) {
+    expect(section).toContain(`<tr><td>${label}</td><td align="right">${ours}</td><td align="right">${theirs}</td></tr>`);
+    expect(html).toContain(`>${label}</th><td class="py-2">${ours}</td><td class="py-2">${theirs}</td>`);
+  }
+});
+
+test('renders only the README commit link in recalculation labels', () => {
+  const source = '1234abcd'.repeat(5);
+  const { timing, ...untimed } = xlsx;
+  const input = { ...fixture, formats: { ...formats, xlsx: { ...untimed, recalc: { ...xlsx.recalc, source_commit: source } } } };
+  const headline = buildLargeSetHeadline(input, readme);
+  const section = renderLargeSection(input, { readme });
+  const html = renderLargeSet(headline);
+  const qualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">1234abcd</a>)`;
+  for (const metric of ['Recalc accuracy', 'Recalc time (avg)']) {
+    expect(section).toContain(`<td>${metric}${qualifier}</td>`);
+    expect(html).toContain(`>${metric}${qualifier}</th>`);
+  }
+
+  const rows = headline.tables.find(({ format }) => format === 'xlsx')!.rows;
+  const accuracy = `Recalc accuracy${qualifier}`;
+  const time = `Recalc time (avg)${qualifier}`;
+  rows.find(([label]) => label === accuracy)![0] = `${accuracy}<script>alert(1)</script>`;
+  rows.find(([label]) => label === time)![0] = time.replace('github.com', 'example.test');
+  const injected = renderLargeSet(headline);
+  expect(injected).toContain(`>Recalc accuracy${qualifier}&lt;script&gt;alert(1)&lt;/script&gt;</th>`);
+  expect(injected).toContain(`>Recalc time (avg) (at &lt;a href=&quot;https://example.test/openooxml/betteroffice/commit/${source}&quot;&gt;1234abcd&lt;/a&gt;)</th>`);
 });
 
 test('renders the visible text of a carried README recalc row', () => {

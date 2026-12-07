@@ -2,6 +2,12 @@ import { parseLargeSetSummary } from '../../../shared/large-set';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const escapeCell = (value: string) => escape(value.replaceAll('&nbsp;', '\u00a0'));
+const recalcLabelWithCommit = /^Recalc (?:accuracy|time \(avg\)) \(at <a href="https:\/\/github\.com\/openooxml\/betteroffice\/commit\/([0-9a-f]{8})[0-9a-f]{32}">\1<\/a>\)/;
+
+function renderLabel(label: string): string {
+  const linkedLabel = label.match(recalcLabelWithCommit)?.[0];
+  return linkedLabel ? linkedLabel + escapeCell(label.slice(linkedLabel.length)) : escapeCell(label);
+}
 
 type HeadlineTable = { format: string; headings: [string, string]; rows: [string, string, string][] };
 
@@ -32,7 +38,7 @@ export function renderLargeSet(value: unknown, linkToDetails = true): string {
       ? `<p class="mt-1 text-sm text-ink">Microsoft Office ${escape(referenceVersions.join(', '))}</p>`
       : '';
     const metrics = table.rows.map(([label, ours, theirs]) =>
-      `<tr class="border-t border-line-soft"><th scope="row" class="py-2 text-left font-normal">${escapeCell(label)}</th><td class="py-2">${escapeCell(ours)}</td><td class="py-2">${escapeCell(theirs)}</td></tr>`).join('');
+      `<tr class="border-t border-line-soft"><th scope="row" class="py-2 text-left font-normal">${renderLabel(label)}</th><td class="py-2">${escapeCell(ours)}</td><td class="py-2">${escapeCell(theirs)}</td></tr>`).join('');
     return `<article class="min-w-0 bg-bg p-7 max-sm:p-6">
       <h3 class="text-[15px] font-[560] tracking-[-0.01em]">${escape(format.toUpperCase())} · ${samples.toLocaleString('en-US')} documents</h3>
       ${reference}
