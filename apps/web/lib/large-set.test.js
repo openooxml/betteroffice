@@ -32,11 +32,15 @@ const formats = {
 const fixture = { schema_version: 1, commit, source_sha: null, run_kind: "private", run_url: runUrl, run_attempt: "2", run_date: "2026-03-04", formats };
 const summary = (value = fixture) => JSON.stringify(parseLargeSet(value));
 
-test("redirects the old chart URL and preserves the query string", () => {
-  for (const search of ["", "?theme=dark&other=a%20b"]) {
-    const response = GET(new Request(`https://betteroffice.dev/api/charts/benchmarks-large.svg${search}`));
+test("redirects the old chart URL with a relative Location and preserves the query string", () => {
+  for (const [origin, search] of [["https://betteroffice.dev", ""], ["http://attacker.example", "?theme=dark&other=a%20b"]]) {
+    const response = GET(new Request(`${origin}/api/charts/benchmarks-large.svg${search}`, {
+      headers: { Host: "attacker.example" },
+    }));
     expect(response.status).toBe(308);
-    expect(response.headers.get("location")).toBe(`https://betteroffice.dev/api/charts/benchmarks.svg${search}`);
+    const location = response.headers.get("location");
+    expect(location).toBe(`/api/charts/benchmarks.svg${search}`);
+    expect(location).not.toContain("attacker.example");
   }
 });
 

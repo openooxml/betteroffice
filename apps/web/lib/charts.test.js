@@ -163,18 +163,33 @@ describe("chart SVGs", () => {
     }
   });
 
-  test("lower-is-better rows are marked and sized against the larger value", () => {
-    const rows = tableRows(FORMATS);
+  const publicSetQualifier = / \(public set\)$|, public set(?=\)$)/;
+  const unqualifiedReadme = README.replace(/<td>(Recalc [^<]+)<\/td>/g, (_, label) => `<td>${label.replace(publicSetQualifier, "")}</td>`);
+  test.each([
+    ["README", FORMATS],
+    ["unqualified recalc rows", parseFidelity(unqualifiedReadme)],
+  ])("lower-is-better rows are marked and sized against the larger value (%s)", (_, formats) => {
+    const rows = tableRows(formats);
     const error = rows.find((row) => row.label === "Absolute page error");
     expect(error.better).toBe("lower");
     expect(error.ours.share).toBeCloseTo(457 / 1030, 4);
     expect(error.theirs.share).toBe(1);
-    const bench = benchmarksChartSvg(FORMATS, "light");
+    const bench = benchmarksChartSvg(formats, "light");
+    const xlsxRows = formats.find(({ format }) => format === "xlsx").rows;
+    const hasPublicSet = (metric) => xlsxRows.some(({ label }) => label.startsWith(metric) && publicSetQualifier.test(label));
     for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
-    expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
-    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(FORMATS).filter((row) => row.better === "lower").length);
+    if (hasPublicSet("Recalc time")) {
+      expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
+    } else {
+      expect(bench).toContain('>Recalc time <tspan fill="#6b6b6b">↓</tspan></text>');
+    }
+    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(formats).filter((row) => row.better === "lower").length);
     expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
-    expect(bench).toMatch(/>Recalc accuracy <tspan [^>]+>· public set<\/tspan><\/text>/);
+    if (hasPublicSet("Recalc accuracy")) {
+      expect(bench).toMatch(/>Recalc accuracy <tspan [^>]+>· public set<\/tspan><\/text>/);
+    } else {
+      expect(bench).toContain(">Recalc accuracy</text>");
+    }
     expect(bench.match(/>↓ lower is better<\/text>/g)).toHaveLength(1);
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");

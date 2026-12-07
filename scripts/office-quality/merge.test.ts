@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -381,6 +382,27 @@ test('writes a public aggregate beside the section that names no sample', async 
     const section = await readFile(join(paths.output, 'section.md'), 'utf8');
     expect(section).toContain('<!-- BEGIN GENERATED VISUAL FIDELITY -->');
     expect(section).toContain('https://www.npmjs.com/package/@betteroffice/docx/');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writes the private section with a link to the run attempt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fidelity-merge-'));
+  try {
+    const paths = await writeFixture(root);
+    const result = spawnSync(process.execPath, [join(import.meta.dir, 'merge.mjs')], {
+      encoding: 'utf8',
+      env: {
+        QUALITY_PLAN: paths.plan, QUALITY_PARTS: paths.parts, QUALITY_OUTPUT: paths.output, QUALITY_PRIVATE: 'true',
+        QUALITY_RUN_DATE: '2026-11-17', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'openooxml/betteroffice',
+        GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2',
+      },
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const section = await readFile(join(paths.output, 'section.md'), 'utf8');
+    expect(section).toContain('by [run 123](https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2) on 2026-11-17; documents are not public');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

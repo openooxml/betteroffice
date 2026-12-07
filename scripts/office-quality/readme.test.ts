@@ -545,6 +545,18 @@ test('a private run replaces the visual fidelity block and removes the old large
   expect(updateReadme(shell(`${legacy}\n\n${visual}`), section)).toBe(shell(section));
 });
 
+test('removing the legacy block leaves one blank line between paragraphs', () => {
+  const visual = renderSection(report());
+  const legacy = `${LARGE_BEGIN}\nold large set\n${LARGE_END}`;
+  const section = renderLargeSection(merged(later()), { date: DATE });
+  for (const lines of [(text: string) => text, crlf]) {
+    for (const gap of ['\n', '\n\n\n', '\n \t\n']) {
+      const readme = shell(`${visual}\n\nBefore.${gap}${legacy}${gap}After.`);
+      expect(updateReadme(lines(readme), section)).toBe(lines(shell(`${section}\n\nBefore.\n\nAfter.`)));
+    }
+  }
+});
+
 test('refuses a README that has only the legacy large set markers', () => {
   const legacy = renderSection(report(), { privateCorpus: true, date: DATE });
   const section = renderLargeSection(merged(later()), { date: DATE });
@@ -713,28 +725,27 @@ test('regenerating the benchmark section repairs a one-character edit', () => {
   expect(updateReadme(readme.replace('## Benchmarks', '## Benchmark'), section)).toBe(readme);
 });
 
-test('the README carries forward the public recalculation rows and note verbatim when there is no recalculation summary', () => {
-  const accuracy = `  ${row('Recalc accuracy (public set)', '98.00%', '81.00%')}  `;
-  const timing = row('Recalc time (avg, public set)', '60 ms', '400 ms');
-  const reference = 'Recalc accuracy and time are from the public set (4 workbooks) at <a href="https://github.com/openooxml/betteroffice/commit/bbbbbbbb">bbbbbbbb</a>.';
-  const previous = renderLargeSection(merged(report()), { date: DATE });
-  const readme = shell(previous.replace(/(### XLSX[\s\S]+?)(<tr><td>Parse success)/, `$1${accuracy}\n${timing}\n$2`)
-    .replace('\n\n</details>', `\n\n${reference}\n\n</details>`));
-  const section = renderLargeSection(merged(later()), { date: DATE, readme });
-  expect(section).toContain(`${accuracy}\n${timing}\n${row('Parse success', '—', '—')}`);
-  expect(section).toContain(`</table>\n\n${reference}\n\n</details>`);
-  expect(section).toContain('XLSX Recalc accuracy (public set) 98.00% vs 81.00%');
-  expect(section).toContain('XLSX Recalc time (avg, public set) 60 ms vs 400 ms');
-  for (const source of ['', shell(previous)])
-    expect(renderLargeSection(merged(later()), { date: DATE, readme: source })).not.toContain('Recalc');
-});
+test.each(['Recalc time (avg, public set)', 'Recalc time (avg) (public set)'])(
+  'the README carries forward %s and the public recalculation accuracy and note verbatim',
+  (label) => {
+    const accuracy = `  ${row('Recalc accuracy (public set)', '98.00%', '81.00%')}  `;
+    const timing = row(label, '60 ms', '400 ms');
+    const reference = 'Recalc accuracy and time are from the public set (4 workbooks) at <a href="https://github.com/openooxml/betteroffice/commit/bbbbbbbb">bbbbbbbb</a>.';
+    const previous = renderLargeSection(merged(report()), { date: DATE });
+    const readme = shell(previous.replace(/(### XLSX[\s\S]+?)(<tr><td>Parse success)/, `$1${accuracy}\n${timing}\n$2`)
+      .replace('\n\n</details>', `\n\n${reference}\n\n</details>`));
+    const section = renderLargeSection(merged(later()), { date: DATE, readme });
+    expect(section).toContain(`${accuracy}\n${timing}\n${row('Parse success', '—', '—')}`);
+    expect(section).toContain(`</table>\n\n${reference}\n\n</details>`);
+    expect(section).toContain('XLSX Recalc accuracy (public set) 98.00% vs 81.00%');
+    expect(section).toContain(`XLSX ${label} 60 ms vs 400 ms`);
+    for (const source of ['', shell(previous)])
+      expect(renderLargeSection(merged(later()), { date: DATE, readme: source })).not.toContain('Recalc');
+  },
+);
 
 test('the README shows unqualified XLSX recalculation rows from the aggregate and omits the public note and published release', () => {
   const aggregate = merged(fullReport());
-  const recalc = aggregate.formats.xlsx.recalc;
-  recalc.published.mean_ms = 8765;
-  recalc.commit.mean_ms = 17;
-  recalc.libreoffice.mean_ms = 32;
   delete aggregate.formats.xlsx.recalc_missing_reference;
   aggregate.formats.xlsx.published_version = '9.8.7';
   aggregate.formats.xlsx.fidelity.published.ssim = 0.1234;
@@ -744,10 +755,10 @@ test('the README shows unqualified XLSX recalculation rows from the aggregate an
     .replace('\n\n</details>', '\n\nRecalc accuracy and time are from the public set (208 workbooks) at 3a49caad.\n\n</details>'));
   const section = renderLargeSection(aggregate, { date: DATE, readme });
   expect(section).toContain(row('Recalc accuracy', '100.00%', '87.50%'));
-  expect(section).toContain(row('Recalc time (avg)', '17 ms', '32 ms'));
+  expect(section).toContain(row('Recalc time (avg)', '100 ms', '410 ms'));
   expect(section).toContain('XLSX Recalc accuracy 100.00% vs 87.50%');
-  expect(section).toContain('XLSX Recalc time (avg) 17 ms vs 32 ms');
-  for (const absent of ['(public set)', ', public set)', 'Recalc accuracy and time are from', 'Recalc rows:', '3a49caad', '99.60%', '405 ms', '9.8.7', '0.1234', '8765 ms', 'npmjs.com', 'Corpus:', 'Reference:', 'Times:', ' fonts:'])
+  expect(section).toContain('XLSX Recalc time (avg) 100 ms vs 410 ms');
+  for (const absent of ['(public set)', ', public set)', 'Recalc accuracy and time are from', 'Recalc rows:', '3a49caad', '99.60%', '405 ms', '9.8.7', '0.1234', '120 ms', 'npmjs.com', 'Corpus:', 'Reference:', 'Times:', ' fonts:'])
     expect(section.includes(absent) && absent).toBe(false);
   for (const heading of section.matchAll(/<tr><th.*<\/tr>/g))
     expect(heading[0].match(/<th width="230"/g)).toHaveLength(2);
@@ -1156,6 +1167,15 @@ test('withRunBadge refuses a section that already carries a run badge', async ()
   expect(() => withRunBadge(withRunBadge(large, RUN, DATE), RUN, DATE)).toThrow('Invalid generated section');
 });
 
+test('withRunBadge defaults to the current UTC date', async () => {
+  const { withRunBadge } = (await import('./readme.mjs')) as any;
+  const visual = renderSection(report());
+  const utcDay = () => new Date().toISOString().slice(0, 10);
+  const before = utcDay();
+  const section = withRunBadge(visual, RUN);
+  expect([badged(visual, before), badged(visual, utcDay())]).toContain(section);
+});
+
 test('withRunBadge finds an existing run badge by parsing its image URL, not by its spelling', async () => {
   const { withRunBadge } = (await import('./readme.mjs')) as any;
   const visual = renderSection(report());
@@ -1414,6 +1434,24 @@ function schemaOneAggregate() {
   };
 }
 
+test('the README uses aggregate render and recalculation means when sequential timing is absent', () => {
+  const aggregate = schemaOneAggregate();
+  const formats = Object.fromEntries(Object.entries(aggregate.formats).map(([format, { timing, ...entry }]) => [format, entry]));
+  const section = renderLargeSection({ ...aggregate, formats }, { date: DATE });
+  const docx = section.slice(section.indexOf('### DOCX'), section.indexOf('### PPTX'));
+  const pptx = section.slice(section.indexOf('### PPTX'), section.indexOf('### XLSX'));
+  const xlsx = section.slice(section.indexOf('### XLSX'));
+  expect(docx).toContain(row('Render time (avg)', '380 ms', '900 ms'));
+  expect(pptx).toContain(row('Render time (avg)', '500 ms', '1300 ms'));
+  expect(xlsx).toContain(row('Recalc time (avg)', '55 ms', '400 ms'));
+});
+
+test('the methodology documents the preferred README timing source and both fallbacks', async () => {
+  const methodology = await readFile(new URL('README.md', import.meta.url), 'utf8');
+  expect(methodology).toMatch(/`Render time \(avg\)`[^.\n]*`Recalc time \(avg\)`[^.\n]*`timing\.channels\[engine\]\.mean_ms`/);
+  expect(methodology).toMatch(/render time uses `render_ms\[engine\]` and recalculation time uses `recalc\[engine\]\.mean_ms`/);
+});
+
 test('end to end: a repair from a legacy schema-1 aggregate replaces both old blocks with one benchmark section', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-e2e-schema-one-'));
   try {
@@ -1434,7 +1472,7 @@ test('end to end: a repair from a legacy schema-1 aggregate replaces both old bl
     for (const text of [row('SSIM', '0.8345', '0.7012'), row('Exact page counts', '5/5', '3/5'), row('Render time (avg)', '370 ms', '880 ms'), row('Parse success', '100.00%', '80.00%')])
       expect(docx).toContain(text);
     expect(xlsx).toContain(row('Recalc accuracy', '98.00%', '90.00%'));
-    expect(xlsx).toContain(row('Recalc time (avg)', '55 ms', '400 ms'));
+    expect(xlsx).toContain(row('Recalc time (avg)', '58 ms', '405 ms'));
     for (const absent of [LARGE_BEGIN, LARGE_END, 'Corpus:', 'Times:', 'Recalc rows:', '0.8123'])
       expect(section).not.toContain(absent);
   } finally {

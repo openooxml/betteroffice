@@ -645,11 +645,11 @@ function publicRecalc(readme) {
   const visual = blockRange(readme, BEGIN, END);
   const xlsx = visual && readme.slice(...visual).split(/^### /m).find((section) => /^XLSX\r?\n/.test(section));
   const [table = '', afterTable = ''] = xlsx?.split('</table>', 2) ?? [];
-  const lines = table.split(/\r?\n/);
+  const lines = table.split(/\r?\n/).map((line) => [line, /^\s*<tr><td>([^<]+)<\/td>/.exec(line)?.[1]]);
   const rows = [];
   const preservedRows = new Map();
-  for (const label of ['Recalc accuracy (public set)', 'Recalc time (avg, public set)']) {
-    const line = lines.find((line) => line.trimStart().startsWith(`<tr><td>${label}</td>`));
+  for (const metric of ['Recalc accuracy', 'Recalc time (avg)']) {
+    const [line, label] = lines.find(([, label]) => label && label !== metric && metricLabel(label) === metric) ?? [];
     const cells = line?.match(/<td[^>]*>(.*?)<\/td>/g);
     if (cells?.length !== 3) continue;
     rows.push([label, ...cells.slice(1).map((cell) => cell.replace(/<[^>]+>/g, '').trim())]);
@@ -711,7 +711,7 @@ export function renderLargeSection(aggregate, {
       ['Scored/total', ...sides.map((side) => (side ? `${side.scored}/${side.total}` : '—'))],
     );
     if (format === 'xlsx') {
-      rows.push(...(recalc ? recalcRows(engines, recalc, recalc) : carried.rows));
+      rows.push(...(recalc ? recalcRows(engines, recalc, entry.timing ? entry.timing.channels : recalc) : carried.rows));
     } else {
       const renderMs = (engine) => entry.timing ? entry.timing.channels[engine].mean_ms : entry.render_ms?.[engine] ?? null;
       rows.push(['Render time (avg)', ...engines.map((engine) => ms(renderMs(engine)))]);
@@ -836,7 +836,11 @@ export function updateReadme(readme, section) {
   const offset = large[0] > visual[0] ? block.length - (visual[1] - visual[0]) : 0;
   const before = updated.slice(0, large[0] + offset);
   const after = updated.slice(large[1] + offset);
-  return before ? before.replace(/\r?\n(?:\r?\n)?$/, '') + after : after.replace(/^\r?\n(?:\r?\n)?/, '');
+  const preceding = before.replace(/(?:\r?\n[ \t]*)+$/, '');
+  const following = after.replace(/^(?:[ \t]*\r?\n)+/, '');
+  if (!preceding) return following;
+  if (!following.trim()) return preceding + after;
+  return `${preceding}${eol}${eol}${following}`;
 }
 
 const RUN_PATH = /^\/(?!\.+\/)[\w.-]+\/(?!\.+\/)[\w.-]+\/actions\/runs\/\d+$/;
