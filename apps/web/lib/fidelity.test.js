@@ -106,18 +106,22 @@ describe("fidelity charts", () => {
     ]);
   });
 
-  test("puts percentages on a 0 to 1 scale and times on the slower engine", () => {
+  test.each([
+    ["unqualified", "Recalc accuracy", "Recalc time (avg)", ""],
+    ["qualified", "Recalc accuracy (public set)", "Recalc time (avg, public set)", " · public set"],
+    ["qualifier after parentheses", "Recalc accuracy (public set)", "Recalc time (avg) (public set)", " · public set"],
+  ])("puts percentages on a 0 to 1 scale and times on the slower engine (%s)", (_, accuracy, time, source) => {
     const charts = fidelityCharts(
       one("XLSX", [
         ["SSIM", "0.7661", "0.6892"],
-        ["Recalc accuracy", "99.60%", "85.87%"],
-        ["Recalc time (avg)", "64 ms", "405 ms"],
+        [accuracy, "99.60%", "85.87%"],
+        [time, "64 ms", "405 ms"],
       ])
     );
     expect(charts.map((c) => [c.label, c.hint, c.group])).toEqual([
       ["Visual similarity", "SSIM against Excel, 0 to 1", "quality"],
-      ["Formula accuracy", "results matching Excel after recalculation", "quality"],
-      ["Recalculation time", "average per workbook", "time"],
+      ["Formula accuracy", `results matching Excel after recalculation${source}`, "quality"],
+      ["Recalculation time", `average per workbook${source}`, "time"],
     ]);
     expect(bars(charts[1])).toEqual([["BetterOffice", "99.60%", 0.996], ["LibreOffice", "85.87%", 0.8587]]);
     expect(bars(charts[2])).toEqual([["BetterOffice", "64 ms", 0.158], ["LibreOffice", "405 ms", 1]]);

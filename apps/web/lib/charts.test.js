@@ -191,9 +191,11 @@ describe("chart SVGs", () => {
     expect(error.ours.share).toBeCloseTo(457 / 1030, 4);
     expect(error.theirs.share).toBe(1);
     const bench = benchmarksChartSvg(FORMATS, "light");
-    for (const label of ["Absolute page error", "Render time", "Recalc time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
+    for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
+    expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
     expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(FORMATS).filter((row) => row.better === "lower").length);
-    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan/);
+    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
+    expect(bench).toMatch(/>Recalc accuracy <tspan [^>]+>· public set<\/tspan><\/text>/);
     expect(bench.match(/>↓ lower is better<\/text>/g)).toHaveLength(1);
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");
