@@ -2229,6 +2229,7 @@ mod tests {
                 layout_tokens: true,
             },
             depth,
+            &docx_parse::ParseLimits::default(),
         )?;
         document.install_media(media);
         document.begin_opening(Some("peer-bootstrap-test"));

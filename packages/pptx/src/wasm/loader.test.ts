@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import { createFontProvider, resolveGlyphFallbackFace, resolveScriptFallbackFace } from '@betteroffice/fonts';
 import type {
   PresentationHandle,
+  PptxFontFace,
   ShapePrimitive,
   SlidePrimitive,
   StorySnapshot,
@@ -12,6 +14,13 @@ import type {
 } from '../index';
 import { initWasm, openPresentation, paintSlide, StaleProposalError } from '../index';
 import { PptxDocument, PptxRenderer } from './engine';
+import {
+  openPresentationPeerDeck,
+  openPresentationReplayBaseline,
+  PresentationPeerError,
+  presentationPeerHydration,
+  registerPresentationPeerFonts,
+} from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
 let handle: PresentationHandle;
@@ -1113,6 +1122,93 @@ test('zero registered fonts render every slide with text and shapes', () => {
   } finally { source.dispose(); }
 });
 
+const missingFontFace = { family: 'Liberation Sans' } as PptxFontFace;
+const missingFontBytes = 'font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file';
+
+test('a font face without bytes is refused by name, not inside the wasm binding', () => {
+  for (const register of [
+    () => openPresentation(fixture, { fonts: [missingFontFace] }).dispose(),
+    () => openPresentation(fixture, { fallbackFonts: [missingFontFace] }).dispose(),
+    () => handle.registerFont(missingFontFace),
+  ]) {
+    expect(register).toThrow(TypeError);
+    expect(register).toThrow(missingFontBytes);
+  }
+});
+
+test('a font face carrying a non-byte payload is named instead of reaching the wasm binding', () => {
+  const face = { family: 'Liberation Sans', bytes: { length: 4 } } as unknown as PptxFontFace;
+  const open = () => openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('registerFallbackFont names a face with missing bytes', () => {
+  const register = () => handle.registerFallbackFont(missingFontFace);
+  expect(register).toThrow(TypeError);
+  expect(register).toThrow(missingFontBytes);
+});
+
+test('save names a face with missing bytes', () => {
+  const save = () => handle.save({ fonts: [missingFontFace] });
+  expect(save).toThrow(TypeError);
+  expect(save).toThrow(missingFontBytes);
+});
+
+test('peer open reports the family of a face with missing bytes', async () => {
+  const baseline = openPresentationReplayBaseline(fixture, { clientId: 5801 });
+  try {
+    await registerPresentationPeerFonts(baseline);
+    const identity = presentationPeerHydration(baseline);
+    const open = () => openPresentationPeerDeck(fixture, identity, { fonts: [missingFontFace] }).dispose();
+    expect(open).toThrow(PresentationPeerError);
+    expect(open).toThrow('Liberation Sans');
+  } finally { baseline.dispose(); }
+});
+
+test('openPresentation accepts a font view from another realm', () => {
+  const bytes: Uint8Array = runInNewContext('new Uint8Array(buffer, offset, length)', {
+    buffer: fontBytes.buffer,
+    offset: fontBytes.byteOffset,
+    length: fontBytes.byteLength,
+  });
+  expect(bytes instanceof Uint8Array).toBe(false);
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation accepts an Int8Array font view', () => {
+  const padded = new Uint8Array(fontBytes.byteLength + 2);
+  padded.set(fontBytes, 1);
+  const bytes = new Int8Array(padded.buffer, 1, fontBytes.byteLength) as unknown as Uint8Array;
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation reads a font face bytes getter once', () => {
+  let reads = 0;
+  const face = {
+    family: 'Liberation Sans',
+    get bytes() {
+      reads += 1;
+      return fontBytes;
+    },
+  };
+  openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(reads).toBe(1);
+});
+
+test('an object posing as a buffer by its tag is named, not read as bytes', () => {
+  const bytes = { [Symbol.toStringTag]: 'ArrayBuffer', length: 4 };
+  const open = () => openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes } as unknown as PptxFontFace] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('openPresentation accepts a font buffer whose tag was changed', () => {
+  const buffer = new Uint8Array(fontBytes).buffer;
+  Object.defineProperty(buffer, Symbol.toStringTag, { value: 'TaggedBuffer' });
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes: buffer as unknown as Uint8Array }] }).dispose();
+});
+
 test('Selawik mixed scripts draw through coverage and CJK fallbacks without missing glyphs', async () => {
   const provider = createFontProvider();
   const selawik = new Uint8Array(await provider.resolve('Segoe UI', false, false)!());
@@ -1462,5 +1558,104 @@ test.each(['front', 'back', 'forward', 'backward'] as const)('reorderShape %s pr
     source.bringShapeToFront(slide.id, slide.shapes[0]!.id);
     expect(source.listProposals()[0]!.staleTargets).toEqual([shape.id]);
     expect(() => source.acceptProposal(stale.id)).toThrow(StaleProposalError);
+  } finally { source.dispose(); }
+});
+
+test('adds native lines and dashed/arrowed strokes with zero-axis resize, proposals, and round-trip parity', async () => {
+  const source = openPresentation(fixture, {
+    clientId: 9410,
+    fonts: [{ family: 'Liberation Sans', bytes: fontBytes }],
+  });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+
+    const line = source.addLine(slideId, {
+      name: 'Connector',
+      from: { x: 4_000_000, y: 1_500_000 },
+      to: { x: 1_000_000, y: 1_500_000 },
+      stroke: {
+        color: '#2563EB',
+        widthPt: 2,
+        dash: 'dashDot',
+        headEnd: { type: 'oval', width: 'sm', length: 'sm' },
+        tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
+      },
+    });
+    const lineSnap = shapeSnapshotFrom(source, line.shapeId);
+    expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
+      .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);
+    expect(lineSnap.outline?.style).toBe('dashDot');
+    expect(lineSnap.outline?.headEnd?.type).toBe('oval');
+    expect(lineSnap.outline?.tailEnd?.type).toBe('triangle');
+
+    // Zero-axis connector resize keeps zero height instead of rejecting it.
+    source.resizeShape(slideId, line.shapeId, 3_500_000, 0);
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_500_000, height: 0 });
+    source.setShapeRect(slideId, line.shapeId, { x: 1_000_000, y: 1_500_000, width: 3_000_000, height: 0 });
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_000_000, height: 0 });
+
+    const box = source.addShape(slideId, {
+      name: 'Styled Box',
+      geometry: 'roundRect',
+      rect: { x: 500_000, y: 500_000, width: 2_200_000, height: 900_000 },
+      fill: '#EEF2FF',
+    });
+    source.setShapeStroke(slideId, box.shapeId, {
+      color: '#4F46E5',
+      widthPt: 1.5,
+      dash: 'lgDash',
+      tailEnd: { type: 'diamond', width: 'med', length: 'med' },
+    });
+    const boxSnap = shapeSnapshotFrom(source, box.shapeId);
+    expect(boxSnap.outline?.style).toBe('lgDash');
+    expect(boxSnap.outline?.tailEnd?.type).toBe('diamond');
+
+    const frame = source.layoutSlide(0);
+    const renderedLine = frame.primitives.find(
+      (primitive): primitive is ShapePrimitive => primitive.kind === 'shape' && primitive.shapeId === line.shapeId
+    );
+    expect(renderedLine?.stroke?.dashed).toBe(true);
+    expect(renderedLine?.stroke?.dashStyle).toBe('dashDot');
+    expect(renderedLine?.stroke?.headEnd?.kind).toBe('oval');
+    expect(renderedLine?.stroke?.tailEnd?.kind).toBe('triangle');
+
+    const proposal = source.propose('diagram-agent', 'Add flow edge', [
+      {
+        type: 'addLine',
+        ref: 'edge',
+        slideId,
+        draft: {
+          name: 'Proposed Edge',
+          from: { x: 1_000_000, y: 2_000_000 },
+          to: { x: 3_000_000, y: 3_000_000 },
+          geometry: 'bentConnector3',
+          stroke: { color: '#059669', widthPt: 1.5, dash: 'dot', tailEnd: { type: 'stealth' } },
+        },
+      },
+    ]);
+    const accepted = source.acceptProposal(proposal.id);
+    expect(accepted.applied).toBe(true);
+
+    const saved = source.save();
+    const slideXml = await (await JSZip.loadAsync(saved)).file('ppt/slides/slide1.xml')!.async('string');
+    expect(slideXml).toContain('<p:cxnSp>');
+
+    const reopened = openPresentation(saved, { clientId: 9411 });
+    try {
+      const reopenedSlide = reopened.snapshot().slides[0]!;
+      const savedLine = reopenedSlide.shapes.find((shape) => shape.name === 'Connector')!;
+      expect([savedLine.flipH, savedLine.flipV, savedLine.width, savedLine.height]).toEqual([true, false, 3_000_000, 0]);
+      expect(savedLine.outline?.style).toBe('dashDot');
+      expect(savedLine.outline?.headEnd?.type).toBe('oval');
+      expect(savedLine.outline?.tailEnd?.type).toBe('triangle');
+      const savedBox = reopenedSlide.shapes.find((shape) => shape.name === 'Styled Box')!;
+      expect(savedBox.outline?.style).toBe('lgDash');
+      expect(savedBox.outline?.tailEnd?.type).toBe('diamond');
+      const savedEdge = reopenedSlide.shapes.find((shape) => shape.name === 'Proposed Edge')!;
+      expect(savedEdge.geometry).toBe('bentConnector3');
+      expect(savedEdge.outline?.style).toBe('dot');
+      expect(savedEdge.outline?.tailEnd?.type).toBe('stealth');
+    } finally { reopened.dispose(); }
   } finally { source.dispose(); }
 });

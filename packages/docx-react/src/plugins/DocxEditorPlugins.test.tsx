@@ -3368,6 +3368,12 @@ async function matrixEditor(engine: MatrixEngine, buffer = documentBytes(), mapp
     };
     return { ...mounted, host, plugin, events, settles, deliveries, settleNotifications, commandSelections, expectedSelection, first, context, selection, selectionLayout, quiet, reset, anchor, readAnchor, clock, input, keyboardCaretMove,
       publication: () => publication,
+      expectTargetSettle(caret: string) {
+        const settled = deliveries.filter(delivery => delivery.event.type === 'selection-settle');
+        expect(settled.filter(delivery => delivery.publication.resolvedKey !== caret)).toHaveLength(1);
+        expect(settled.filter(delivery => delivery.publication.resolvedKey === caret).length).toBeLessThanOrEqual(1);
+        expect(settled.at(-1)!.publication.resolvedKey).not.toBe(caret);
+      },
       controller: () => controller,
       session: () => mounted.ref.current!.getEditorRef()!.getYrsSession()!,
       binding: () => binding,
@@ -4355,9 +4361,10 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       try {
         h.reset();
         await h.openStory(story);
+        const caret = h.publication().resolvedKey;
         await h.selection(story, story === 'fn:1' ? '60000001' : '70000001', 1, 3);
         await h.quiet();
-        expect(h.settles).toHaveLength(1);
+        h.expectTargetSettle(caret);
         expect(h.anchor()).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
         expect(await h.readAnchor()).toMatchObject([{ ok: false, failure: { code: 'unsupported' } }]);
       } finally { h.dispose(); }
@@ -4370,10 +4377,15 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
     try {
       for (const [story, paraId] of [['body:t0:r0c0', '00000002'], ['hf:rIdH1:t0:r0c0', '10000002']]) {
         h.reset();
-        if (story!.startsWith('hf:')) await h.openStory(story!);
+        let caret: string | undefined;
+        if (story!.startsWith('hf:')) {
+          await h.openStory(story!);
+          caret = h.publication().resolvedKey;
+        }
         await h.selection(story!, paraId!, 1, 4);
         await h.quiet();
-        expect(h.settles).toHaveLength(1);
+        if (caret === undefined) expect(h.settles).toHaveLength(1);
+        else h.expectTargetSettle(caret);
         const selected = (await h.readAnchor())[0]!;
         expect(selected).toMatchObject({ ok: true });
         const [range] = await h.context().geometry!.readAnchorGeometries([{ kind: 'range', version: h.context().snapshot.version,
@@ -4409,10 +4421,11 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       const retained = h.context();
       h.reset();
       await h.openStory('hf:rIdH1');
+      const caret = h.publication().resolvedKey;
       await h.selection('hf:rIdH1', '10000001', 1, 3);
       await h.quiet();
-      expect(h.settles).toHaveLength(1);
-      expect(h.settles[0]!.context.snapshot.selection.displayRange?.story).toBe('hf:rIdH1');
+      h.expectTargetSettle(caret);
+      expect(h.settles.at(-1)!.context.snapshot.selection.displayRange?.story).toBe('hf:rIdH1');
       expect((await h.readAnchor())[0]).toMatchObject({ ok: true, anchor: { width: 0 } });
       expect(retained.geometry!.getAnchorGeometry({ kind: 'selection' }))
         .toMatchObject({ ok: false, failure: { code: 'layout-unavailable' } });

@@ -20,6 +20,7 @@ import {
   hitConfirmedGeometry,
   PEERLESS_ACTIVE_CONTEXT_BYTES,
   PEERLESS_PENDING_INTENTS,
+  PptxCommandRefusedError,
   peerlessInputReference,
   peerlessKnownState,
   type PeerlessConfirmedFrame,
@@ -311,6 +312,63 @@ test('a shift-click queued behind refused invokes with no selection is sent as a
     expect(click).toMatchObject({ kind: 'selectAtPoint', payload: { extend: false } });
     expect('at' in click.payload).toBe(false);
     expect(click.afterSeq).toBeUndefined();
+  } finally { store.dispose(); }
+});
+
+test('a click queued behind a refused invoke after selection turns off sends no reference and shows no selection', async () => {
+  const client = new FakeCommandClient();
+  client.state.selection = { ...selection(), focus: 2 };
+  let selectable = true;
+  const onError = mock((_error: Error) => {});
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} },
+    { onError }, () => selectable);
+  try {
+    expect(store.getSnapshot().selection).toEqual(client.state.selection);
+    const notes = store.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes', args: ['slide', 'n'],
+      inputTime: 1, undoGroup: 'notes' } });
+    const at = peerlessInputReference(store, true)!;
+    expect(at).toEqual({ source: 'confirmed', selection: client.state.selection });
+    const selected = store.dispatch({ kind: 'selectAtPoint', payload: { at, frame: client.state.frame,
+      x: 25, y: 45, extend: false, inputTime: 2, undoGroup: 'pointer-1' } });
+    expect(client.envelopes).toHaveLength(1);
+    selectable = false;
+    store.setSelection(null);
+    client.ack(1, { version: 'v0', selection: client.state.selection, dirtySlideIds: [],
+      outcomes: [{ seq: 1, status: 'refused', reason: 'invalid-payload', committed: false }] });
+    await notes;
+    const click = client.envelopes[1];
+    expect(click).toMatchObject({ kind: 'selectAtPoint', payload: { extend: false } });
+    expect('at' in click.payload).toBe(false);
+    expect(click.afterSeq).toBeUndefined();
+    expect(store.getSnapshot().selection).toBeNull();
+    client.ack(2, { version: 'v0', selection: selection(2), dirtySlideIds: [],
+      outcomes: [{ seq: 2, status: 'applied', committed: false }], frame: frame('abc', 0, 2, { epoch: 2 }) });
+    await selected;
+    expect(store.getSnapshot().selection).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(PptxCommandRefusedError);
+    expect(onError.mock.calls[0][0]).toMatchObject({ operation: 'invoke' });
+  } finally { store.dispose(); }
+});
+
+test('a shift-click queued behind a refused invoke is sent plain once selection is off before it clears', async () => {
+  const client = new FakeCommandClient();
+  client.state.selection = { ...selection(), focus: 2 };
+  let selectable = true;
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} }, {}, () => selectable);
+  try {
+    const notes = store.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes', args: ['slide', 'n'],
+      inputTime: 1, undoGroup: 'notes' } });
+    const at = peerlessInputReference(store, true)!;
+    void store.dispatch({ kind: 'selectAtPoint', payload: { at, frame: client.state.frame,
+      x: 25, y: 45, extend: true, inputTime: 2, undoGroup: 'pointer-1' } }).catch(() => {});
+    selectable = false;
+    client.ack(1, { version: 'v0', selection: client.state.selection, dirtySlideIds: [],
+      outcomes: [{ seq: 1, status: 'refused', reason: 'invalid-payload', committed: false }] });
+    await notes;
+    const click = client.envelopes[1];
+    expect(click).toMatchObject({ kind: 'selectAtPoint', payload: { extend: false } });
+    expect('at' in click.payload).toBe(false);
   } finally { store.dispose(); }
 });
 

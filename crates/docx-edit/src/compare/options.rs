@@ -133,15 +133,19 @@ impl CompareOptions {
     }
 }
 
-impl From<&CompareOptions> for CompareOptionsWire {
-    fn from(options: &CompareOptions) -> Self {
-        Self {
+impl TryFrom<&CompareOptions> for CompareOptionsWire {
+    type Error = String;
+
+    fn try_from(options: &CompareOptions) -> Result<Self, Self::Error> {
+        check_author_length(&options.author)?;
+        check_date_length(&options.date)?;
+        Ok(Self {
             author: options.author.clone(),
             date: options.date.clone(),
             granularity: Some(options.granularity),
             unsupported: Some(options.unsupported),
             limits: Some(LimitsWire::from(&options.limits)),
-        }
+        })
     }
 }
 
@@ -169,6 +173,23 @@ const MIN_RESULT_BYTES: usize = 1024;
 pub(crate) const MAX_GAP_PARAGRAPHS: usize = 64;
 /// UTF-16 units an author name may hold.
 const MAX_AUTHOR_UNITS: usize = 255;
+const MAX_DATE_BYTES: usize = 64;
+
+fn check_author_length(author: &str) -> Result<(), String> {
+    if author.encode_utf16().take(MAX_AUTHOR_UNITS + 1).count() > MAX_AUTHOR_UNITS {
+        return Err(format!(
+            "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
+        ));
+    }
+    Ok(())
+}
+
+fn check_date_length(date: &str) -> Result<(), String> {
+    if date.len() > MAX_DATE_BYTES {
+        return Err(format!("date may hold at most {MAX_DATE_BYTES} bytes"));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedOptions {
@@ -184,13 +205,9 @@ impl ResolvedOptions {
     /// Validates `wire`; the error explains why the options are unusable.
     pub(crate) fn resolve(wire: CompareOptionsWire) -> Result<Self, String> {
         let author = wire.author;
+        check_author_length(&author)?;
         if author.trim().is_empty() {
             return Err("author must not be blank".to_owned());
-        }
-        if author.encode_utf16().count() > MAX_AUTHOR_UNITS {
-            return Err(format!(
-                "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
-            ));
         }
         if author.chars().any(char::is_control) {
             return Err("author must not contain control characters".to_owned());
@@ -266,7 +283,7 @@ impl ResolvedOptions {
             ));
         }
         Ok(Self {
-            author,
+            author: author.trim().to_owned(),
             date,
             granularity: wire.granularity.unwrap_or_default(),
             unsupported: wire.unsupported.unwrap_or_default(),
@@ -316,9 +333,16 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
 pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+    check_date_length(value)?;
     let invalid = || {
+        let preview: String = value.chars().take(24).collect();
+        let suffix = if preview.len() < value.len() {
+            "…"
+        } else {
+            ""
+        };
         format!(
-            "date {value:?} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
+            "date {preview:?}{suffix} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
         )
     };
     let bytes = value.as_bytes();
@@ -358,7 +382,7 @@ pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
             fraction.push(char::from(*byte));
             cursor += 1;
         }
-        if fraction.is_empty() || fraction.len() > 9 {
+        if fraction.is_empty() {
             return Err(invalid());
         }
     }

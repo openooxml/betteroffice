@@ -13,6 +13,10 @@ permissions:
 # the release and deploy workflows ship.
 env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # Incremental state is never reused across CI runs and only grows target/.
+  CARGO_INCREMENTAL: "0"
+  # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
+  MBX_TARGET_VIEWS: "0"
 
 concurrency:
   group: e2e-${{ github.event.pull_request.number || github.ref }}
@@ -23,15 +27,14 @@ defaults:
     shell: bash
 
 jobs:
-  # By default, routing uses self-hosted runners to avoid waiting in the GitHub-hosted queue.
-  # Fork pull requests bypass routing. Browser and corpus jobs spill to GitHub-hosted runners
-  # only when self-hosted runners are saturated.
-  # BO_CI_RUNNER pins every job to one label, BO_CI_SPILL=off keeps them self-hosted, BO_CI_GH_LIMIT/BO_CI_GH_RESERVE
-  # size the GitHub share, and BO_CI_SH_LIMIT/BO_CI_SH_STALL_S say when self-hosted runners count as saturated.
+  # Fork pull requests follow the same route as trusted events and use kyora runners by default.
+  # Browser and corpus jobs spill to GitHub-hosted runners when kyora runners are saturated.
+  # Set BO_CI_RUNNER=ubuntu-latest to force every job onto GitHub-hosted runners.
+  # BO_CI_SPILL=off disables spill. BO_CI_GH_LIMIT/BO_CI_GH_RESERVE size the GitHub share.
+  # BO_CI_SH_LIMIT/BO_CI_SH_STALL_S govern when kyora runners count as saturated.
   route:
     name: Route runners
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
-    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted during a self-hosted outage.
+    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted runners.
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
     permissions:
@@ -71,7 +74,7 @@ jobs:
     name: Corpus scenarios
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.corpus || 'kyora-8x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.corpus || 'kyora-8x8' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -91,13 +94,25 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
-          shared-key: e2e-corpus
-          workspaces: |
-            . -> target
-            bindings -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: e2e-corpus-v1
+          save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -155,7 +170,7 @@ jobs:
     name: Browser build
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.browser || 'kyora-8x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.browser || 'kyora-8x8' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -168,13 +183,25 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
         with:
-          shared-key: e2e-browser
-          workspaces: |
-            . -> target
-            bindings -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: e2e-browser-v1
+          save-on-workflow-dispatch: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
 
       - uses: ./.github/actions/wasm-toolchain
 
@@ -212,7 +239,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: [route, browser-build]
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.browser || 'kyora-8x8' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.browser || 'kyora-8x8' }}
     timeout-minutes: 70
     strategy:
       fail-fast: false

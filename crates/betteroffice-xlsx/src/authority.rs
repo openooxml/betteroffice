@@ -715,6 +715,10 @@ pub(crate) struct WorkbookStructure {
 }
 
 impl WorkbookStructure {
+    pub(crate) fn generation(&self) -> i64 {
+        self.generation
+    }
+
     /// Whether a collaborating replica may move from this structure to `next`.
     /// Sheet-local layout is free, sheets may join or leave the appended tail,
     /// and every other structural identity stays pinned.

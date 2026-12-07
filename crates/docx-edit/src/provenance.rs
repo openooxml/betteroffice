@@ -365,7 +365,7 @@ impl Provenance {
     }
 }
 
-fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
+pub(crate) fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
     Sha256::digest(crate::deterministic::encode_state_as_update_v1(
         txn,
         &StateVector::default(),

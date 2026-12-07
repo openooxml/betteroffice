@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use ooxml_drawingml::{
-    ColorMap, ColorValue, ShapeFill, ShapeOutline, ShapeStyle, Theme,
+    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, Theme,
     preset_geometry_default_adjustments, preset_geometry_to_path, resolve_color_value_to_hex,
     resolve_color_value_to_hex_with_theme,
 };
@@ -30,11 +31,11 @@ use crate::inherit::{
 };
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
-    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, META, MIGRATE_ORIGIN, PendingMedia,
-    PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES, ShapeAdjustReceipt,
-    ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
-    ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope,
-    SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
+    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
+    PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
+    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
+    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
+    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -85,8 +86,9 @@ pub(crate) struct DeckMetadata {
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
+    let package = package_for_seed(package);
     let package_json =
-        serde_json::to_vec(package).map_err(|error| EditError::Json(error.to_string()))?;
+        serde_json::to_vec(package.as_ref()).map_err(|error| EditError::Json(error.to_string()))?;
     let mut txn = doc.transact_mut_with("pptx:bootstrap");
     let meta = txn.get_or_insert_map(META);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
@@ -114,7 +116,7 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
     let mut slide_id_by_part: HashMap<String, String> = HashMap::new();
 
     for (slide_index, slide) in package.slides.iter().enumerate() {
-        let theme = pptx_parse::slide_theme(package, Some(&slide.part_path), None);
+        let theme = pptx_parse::slide_theme(&package, Some(&slide.part_path), None);
         let slide_id = seeded_slide_id(slide_index, package.presentation.slides[slide_index].id);
         order.push_back(&mut txn, slide_id.as_str());
         let slide_map = slides.insert(&mut txn, slide_id.as_str(), MapPrelim::default());
@@ -144,10 +146,96 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
         }
         slide_id_by_part.insert(slide.part_path.clone(), slide_id);
     }
-    seed_comments(&mut txn, package, &|part| {
+    seed_comments(&mut txn, &package, &|part| {
         slide_id_by_part.get(part).cloned()
     })?;
     Ok(())
+}
+
+fn is_pattern(fill: &Option<ShapeFill>) -> bool {
+    fill.as_ref().is_some_and(|fill| fill.pattern.is_some())
+}
+
+fn source_fill(fill: &Option<ShapeFill>) -> Option<&ShapeFill> {
+    fill.as_ref().filter(|fill| fill.pattern.is_none())
+}
+
+fn has_shape_pattern(shapes: &[ShapeNode]) -> bool {
+    shapes.iter().any(|node| match node {
+        ShapeNode::Shape(shape) => is_pattern(&shape.fill),
+        ShapeNode::Group(group) => has_shape_pattern(&group.children),
+        _ => false,
+    })
+}
+
+fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
+    for node in shapes {
+        match node {
+            ShapeNode::Shape(shape) if is_pattern(&shape.fill) => {
+                shape.fill = None;
+                shape
+                    .style
+                    .get_or_insert_with(Default::default)
+                    .fill_disabled = true;
+            }
+            ShapeNode::Group(group) => omit_shape_patterns(&mut group.children),
+            _ => {}
+        }
+    }
+}
+
+fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
+    let mut parts = package
+        .slides
+        .iter()
+        .map(|part| (&part.background, &part.shapes))
+        .chain(
+            package
+                .layouts
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        );
+    if !parts.any(|(fill, shapes)| is_pattern(fill) || has_shape_pattern(shapes))
+        && !package
+            .diagram_drawings
+            .iter()
+            .any(|drawing| has_shape_pattern(&drawing.shapes))
+    {
+        return Cow::Borrowed(package);
+    }
+    let mut package = package.clone();
+    let parts = package
+        .slides
+        .iter_mut()
+        .map(|part| (&mut part.background, &mut part.shapes))
+        .chain(
+            package
+                .layouts
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        );
+    for (fill, shapes) in parts {
+        if is_pattern(fill) {
+            *fill = None;
+        }
+        omit_shape_patterns(shapes);
+    }
+    for drawing in &mut package.diagram_drawings {
+        omit_shape_patterns(&mut drawing.shapes);
+    }
+    Cow::Owned(package)
 }
 
 fn seed_shape(
@@ -941,6 +1029,93 @@ impl DeckSession {
         })
     }
 
+    /// Adds a straight, bent, or curved connector line between two slide coordinates in EMU.
+    pub fn add_line(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &LineDraft,
+    ) -> EditResult<ShapeReceipt> {
+        crate::model::validate_xml_text(&draft.name)?;
+        let geometry = draft.geometry.as_deref().unwrap_or("line");
+        if !is_connector_geometry(geometry) {
+            return Err(EditError::InvalidGeometry(format!(
+                "unsupported connector geometry {geometry}"
+            )));
+        }
+        validate_coordinate(draft.from.x)?;
+        validate_coordinate(draft.from.y)?;
+        validate_coordinate(draft.to.x)?;
+        validate_coordinate(draft.to.y)?;
+        if draft.from == draft.to {
+            return Err(EditError::InvalidGeometry(
+                "line endpoints must differ".to_owned(),
+            ));
+        }
+        let x = draft.from.x.min(draft.to.x);
+        let y = draft.from.y.min(draft.to.y);
+        let width_u = draft.from.x.abs_diff(draft.to.x);
+        let height_u = draft.from.y.abs_diff(draft.to.y);
+        if width_u > MAX_GEOMETRY as u64 || height_u > MAX_GEOMETRY as u64 {
+            return Err(EditError::InvalidGeometry(
+                "line span exceeds the safe range".to_owned(),
+            ));
+        }
+        let width = width_u as i64;
+        let height = height_u as i64;
+        let flip_h = draft.to.x < draft.from.x;
+        let flip_v = draft.to.y < draft.from.y;
+        let default_stroke = ShapeStroke {
+            color: Some("#000000".to_owned()),
+            width_pt: Some(1.0),
+            ..ShapeStroke::default()
+        };
+        let stroke = match &draft.stroke {
+            Some(stroke) if !is_empty_stroke(stroke) => stroke,
+            _ => &default_stroke,
+        };
+        let outline = stroked_outline(None, stroke)?;
+        let outline_json =
+            serde_json::to_string(&outline).map_err(|error| EditError::Json(error.to_string()))?;
+        let adjust_values = preset_geometry_default_adjustments(geometry)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let adjust_values_json = serde_json::to_string(&adjust_values)
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        let (order, index, shapes) = {
+            let txn = self.doc.transact();
+            let slide = slide_ref(&txn, slide_id)?;
+            let order = slide_shape_order(&slide, &txn)?;
+            let index = order.len(&txn);
+            (order, index, required_map(&txn, SHAPES)?)
+        };
+        let shape_id = self.next_id("shape");
+        let mut txn = self.transact_for(context);
+        let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
+        shape.insert(&mut txn, "id", shape_id.as_str());
+        shape.insert(&mut txn, "sourceId", 0_f64);
+        shape.insert(&mut txn, "kind", "shape");
+        shape.insert(&mut txn, "name", draft.name.as_str());
+        shape.insert(&mut txn, "x", x as f64);
+        shape.insert(&mut txn, "y", y as f64);
+        shape.insert(&mut txn, "width", width as f64);
+        shape.insert(&mut txn, "height", height as f64);
+        shape.insert(&mut txn, "rotationDeg", 0_f64);
+        shape.insert(&mut txn, "flipH", flip_h);
+        shape.insert(&mut txn, "flipV", flip_v);
+        shape.insert(&mut txn, "geometry", geometry);
+        shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
+        shape.insert(&mut txn, "outlineJson", outline_json);
+        shape.insert(&mut txn, "textStories", string_array(&[]));
+        shape.insert(&mut txn, "children", string_array(&[]));
+        order.push_back(&mut txn, shape_id.as_str());
+        Ok(ShapeReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id,
+            index,
+        })
+    }
+
     /// Resolves a display-list image from the source package or shared edits.
     pub fn media_bytes(&self, asset_id: &str) -> EditResult<Vec<u8>> {
         if let Some(shape_id) = asset_id.strip_prefix("pending-media:") {
@@ -1271,7 +1446,14 @@ impl DeckSession {
             height,
             ..ShapeRect::default()
         };
-        validate_rect(rect)?;
+        validate_shape_rect(rect, true)?;
+        {
+            let txn = self.doc.transact();
+            require_shape_membership(&txn, slide_id, shape_id)?;
+            let shape = shape_ref(&txn, shape_id)?;
+            let geometry = required_string(&shape, &txn, "geometry")?;
+            validate_shape_rect(rect, is_connector_geometry(&geometry))?;
+        }
         let mut txn = self.transact_for(context);
         require_shape_membership(&txn, slide_id, shape_id)?;
         let shape = shape_ref(&txn, shape_id)?;
@@ -1298,7 +1480,14 @@ impl DeckSession {
         shape_id: &str,
         rect: ShapeRect,
     ) -> EditResult<TransformReceipt> {
-        validate_rect(rect)?;
+        validate_shape_rect(rect, true)?;
+        {
+            let txn = self.doc.transact();
+            require_shape_membership(&txn, slide_id, shape_id)?;
+            let shape = shape_ref(&txn, shape_id)?;
+            let geometry = required_string(&shape, &txn, "geometry")?;
+            validate_shape_rect(rect, is_connector_geometry(&geometry))?;
+        }
         let mut txn = self.transact_for(context);
         require_shape_membership(&txn, slide_id, shape_id)?;
         let shape = shape_ref(&txn, shape_id)?;
@@ -1611,7 +1800,8 @@ impl<'a> SourceImport<'a> {
         if &self.package == baseline {
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&self.package)
+        let package = package_for_seed(&self.package);
+        let bytes = serde_json::to_vec(package.as_ref())
             .map_err(|error| EditError::Json(error.to_string()))?;
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
@@ -1743,8 +1933,9 @@ pub(crate) fn import_source_render_data(
             slide.notes.clone_from(&source.notes);
             changed = true;
         }
-        if slide.background != source.background {
-            slide.background.clone_from(&source.background);
+        let background = source_fill(&source.background);
+        if slide.background.as_ref() != background {
+            slide.background = background.cloned();
             changed = true;
         }
         if slide.declares_background != source.declares_background {
@@ -2714,7 +2905,7 @@ pub(crate) fn slide_background<T: ReadTxn>(
 ) -> (Option<ShapeFill>, bool) {
     let source_part_path = map_string(slide, txn, "sourcePartPath");
     let source = source_slide(package, source_part_path.as_deref());
-    let declared = source.and_then(|source| source.background.clone());
+    let declared = source.and_then(|source| source_fill(&source.background).cloned());
     let stored = map_string(slide, txn, "backgroundJson")
         .and_then(|json| serde_json::from_str::<ShapeFill>(&json).ok())
         .filter(|fill| validate_background(fill).is_ok())
@@ -2751,7 +2942,11 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
         .gradient
         .iter_mut()
         .flat_map(|gradient| gradient.stops.iter_mut().map(|stop| &mut stop.color));
-    for color in fill.color.iter_mut().chain(stops) {
+    let pattern_colors = fill
+        .pattern
+        .iter_mut()
+        .flat_map(|pattern| [&mut pattern.fg, &mut pattern.bg]);
+    for color in fill.color.iter_mut().chain(stops).chain(pattern_colors) {
         if let Some(rgb) = &mut color.rgb {
             rgb.make_ascii_uppercase();
         }
@@ -2770,6 +2965,21 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
 /// Rejects backgrounds the writer cannot serialize; `theme` fills only come
 /// from parsed sources and are not settable.
 pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
+    if let Some(pattern) = &fill.pattern {
+        if fill.fill_type != "pattern" || fill.color.is_some() || fill.gradient.is_some() {
+            return Err(EditError::InvalidFill(
+                "the background pattern must be the only fill".to_owned(),
+            ));
+        }
+        if !PRESET_PATTERN_VALUES.contains(&pattern.preset.as_str()) {
+            return Err(EditError::InvalidFill(format!(
+                "unsupported pattern preset {:?}",
+                pattern.preset
+            )));
+        }
+        validate_background_color(&pattern.fg)?;
+        return validate_background_color(&pattern.bg);
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(()),
         "solid" => {
@@ -2812,6 +3022,63 @@ pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
         ))),
     }
 }
+
+const PRESET_PATTERN_VALUES: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
 
 fn validate_background_color(color: &ColorValue) -> EditResult<()> {
     if let Some(rgb) = &color.rgb {
@@ -2920,8 +3187,8 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         story_ids,
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
-    let (autofit, text_insets) =
-        shape_body_properties(source_nodes.get(&snapshot.source_id).copied());
+    let source_node = source_nodes.get(&snapshot.source_id).copied();
+    let (autofit, text_insets) = shape_body_properties(source_node);
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -3002,7 +3269,8 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         .ok_or_else(|| EditError::InvalidState(format!("missing shape {shape_id}")))?;
     let story_ids = map_string_array(&shape, txn, "textStories")?;
     let child_ids = map_string_array(&shape, txn, "children")?;
-    let fill: Option<ShapeFill> = optional_json(&shape, txn, "fillJson")?;
+    let fill: Option<ShapeFill> = optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?
+        .filter(|fill| fill.pattern.is_none());
     let outline: Option<ShapeOutline> = optional_json(&shape, txn, "outlineJson")?;
     let resolved_fill_color = fill
         .as_ref()
@@ -3144,7 +3412,7 @@ fn baseline_slide(
         layout_part_path: slide.layout_part_path.clone(),
         name: slide.name.clone(),
         notes: slide.notes.clone(),
-        background: slide.background.clone(),
+        background: source_fill(&slide.background).cloned(),
         background_edited: false,
         shapes,
     })
@@ -3183,7 +3451,9 @@ fn baseline_shape(
             if let Some(body) = &shape.text {
                 text_stories.push(baseline_story(&format!("story:{shape_id}:0"), body, theme)?);
             }
-            fill = baseline_json_option(&shape.fill)?;
+            if !is_pattern(&shape.fill) {
+                fill = baseline_json_option(&shape.fill)?;
+            }
             outline = baseline_json_option(&shape.outline)?;
         }
         ShapeNode::Picture(picture) => {
@@ -3573,10 +3843,37 @@ fn required_u32<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> EditResult<u32>
     })
 }
 
+pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
+    matches!(
+        geometry,
+        "line"
+            | "straightConnector1"
+            | "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+            | "curvedConnector3"
+            | "curvedConnector4"
+            | "curvedConnector5"
+    )
+}
+
 pub(crate) fn validate_rect(rect: ShapeRect) -> EditResult<()> {
+    validate_shape_rect(rect, false)
+}
+
+pub(crate) fn validate_shape_rect(rect: ShapeRect, allow_zero_axis: bool) -> EditResult<()> {
     validate_coordinate(rect.x)?;
     validate_coordinate(rect.y)?;
-    if rect.width <= 0 || rect.height <= 0 {
+    if allow_zero_axis {
+        if rect.width < 0 || rect.height < 0 || (rect.width == 0 && rect.height == 0) {
+            return Err(EditError::InvalidGeometry(
+                "connector width and height must be non-negative with at least one positive"
+                    .to_owned(),
+            ));
+        }
+    } else if rect.width <= 0 || rect.height <= 0 {
         return Err(EditError::InvalidGeometry(
             "shape width and height must be positive".to_owned(),
         ));
@@ -3635,8 +3932,78 @@ pub(crate) fn shape_fill(color: Option<&str>) -> EditResult<ShapeFill> {
             fill_type: "solid".to_owned(),
             color: Some(color_value(color)?),
             gradient: None,
+            pattern: None,
         },
         None => ShapeFill::named("none"),
+    })
+}
+
+const PRESET_LINE_DASHES: [&str; 11] = [
+    "solid",
+    "dot",
+    "dash",
+    "lgDash",
+    "dashDot",
+    "lgDashDot",
+    "lgDashDotDot",
+    "sysDash",
+    "sysDot",
+    "sysDashDot",
+    "sysDashDotDot",
+];
+
+const LINE_END_TYPES: [&str; 6] = ["none", "triangle", "stealth", "diamond", "oval", "arrow"];
+const LINE_END_SIZES: [&str; 3] = ["sm", "med", "lg"];
+
+fn is_empty_stroke(stroke: &ShapeStroke) -> bool {
+    stroke.color.is_none()
+        && stroke.width_pt.is_none()
+        && stroke.dash.is_none()
+        && stroke.head_end.is_none()
+        && stroke.tail_end.is_none()
+}
+
+fn validate_line_dash(value: &str) -> EditResult<()> {
+    if !PRESET_LINE_DASHES.contains(&value) {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line dash style {value:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_line_end(end: &LineEnd) -> EditResult<LineEnd> {
+    if !LINE_END_TYPES.contains(&end.end_type.as_str()) {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end type {:?}",
+            end.end_type
+        )));
+    }
+    if let Some(width) = &end.width
+        && !LINE_END_SIZES.contains(&width.as_str())
+    {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end width {width:?}"
+        )));
+    }
+    if let Some(length) = &end.length
+        && !LINE_END_SIZES.contains(&length.as_str())
+    {
+        return Err(EditError::InvalidGeometry(format!(
+            "unsupported line end length {length:?}"
+        )));
+    }
+    if end.end_type == "none" {
+        return Ok(LineEnd {
+            end_type: "none".to_owned(),
+            width: None,
+            length: None,
+        });
+    }
+    Ok(LineEnd {
+        end_type: end.end_type.clone(),
+        width: end.width.clone(),
+        length: end.length.clone(),
     })
 }
 
@@ -3653,7 +4020,20 @@ pub(crate) fn stroked_outline(
             "stroke width {width}pt is outside the safe range"
         )));
     }
-    if stroke.color.is_none() && stroke.width_pt.is_none() {
+    if let Some(dash) = &stroke.dash {
+        validate_line_dash(dash)?;
+    }
+    let head_end = stroke
+        .head_end
+        .as_ref()
+        .map(validate_line_end)
+        .transpose()?;
+    let tail_end = stroke
+        .tail_end
+        .as_ref()
+        .map(validate_line_end)
+        .transpose()?;
+    if is_empty_stroke(stroke) {
         return Ok(ShapeOutline::default());
     }
     let mut outline = existing.unwrap_or_default();
@@ -3665,9 +4045,21 @@ pub(crate) fn stroked_outline(
         outline.gradient = None;
     } else if outline.color.is_none() && outline.gradient.is_none() {
         outline.color = Some(color_value("#000000")?);
+        if outline.width.is_none() {
+            outline.width = Some(EMU_PER_POINT);
+        }
     }
     if let Some(width) = stroke.width_pt {
         outline.width = Some(width * EMU_PER_POINT);
+    }
+    if let Some(dash) = &stroke.dash {
+        outline.style = Some(dash.clone());
+    }
+    if let Some(head_end) = head_end {
+        outline.head_end = Some(head_end);
+    }
+    if let Some(tail_end) = tail_end {
+        outline.tail_end = Some(tail_end);
     }
     Ok(outline)
 }
@@ -3682,6 +4074,17 @@ fn outline_stroke(outline: &ShapeOutline) -> Option<ShapeStroke> {
     Some(ShapeStroke {
         color: Some(resolve_color_value_to_hex(outline.color.as_ref())?),
         width_pt: outline.width.map(|width| width / EMU_PER_POINT),
+        dash: outline.style.clone(),
+        head_end: outline
+            .head_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
+        tail_end: outline
+            .tail_end
+            .as_ref()
+            .filter(|end| end.end_type != "none")
+            .cloned(),
     })
 }
 

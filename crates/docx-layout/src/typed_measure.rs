@@ -14,7 +14,7 @@ use ooxml_text::measure::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::measure_blocks::{FloatingZone, MeasurementConfig};
+use crate::measure_blocks::{FloatingZone, MeasurementConfig, ParagraphMeasureContext};
 use crate::types::{
     ImageRun, ParagraphAttrs, ParagraphBlock, Run, RunFormatting, TabStop, TypesetBidiSlice,
     TypesetClusterAdvance, TypesetRow, TypesetRowSegment, TypesetRunAdvance,
@@ -26,13 +26,12 @@ pub(crate) fn measure_paragraph(
     paragraph: &ParagraphBlock,
     content_width: f64,
     config: &MeasurementConfig,
-    floating_zones: Option<&[FloatingZone]>,
-    cumulative_y: f64,
+    context: ParagraphMeasureContext<'_>,
 ) -> Option<crate::types::ParagraphExtent> {
     let block = block_in(paragraph, content_width)?;
     let defaults = defaults_in(&config.defaults)?;
     let compat = compat_in(&config.compat, &block)?;
-    let zones = match floating_zones {
+    let zones = match context.floating_zones {
         None => None,
         Some(zones) => Some(
             zones
@@ -48,11 +47,13 @@ pub(crate) fn measure_paragraph(
         defaults: &defaults,
         compat,
         floating_zones: zones.as_deref(),
-        paragraph_y_offset: floating_zones
+        paragraph_y_offset: context
+            .floating_zones
             .is_some()
-            .then_some(cumulative_y)
+            .then_some(context.cumulative_y)
             .and_then(finite),
         authoritative_shaping: config.authoritative_shaping,
+        in_table_cell: context.in_table_cell,
     };
     let extent = crate::measure_paragraph_typed_resident(&request).ok()?;
     let mut extent = extent_from_out(extent);
@@ -88,6 +89,7 @@ pub(crate) fn intrinsic_widths(
         floating_zones: None,
         paragraph_y_offset: None,
         authoritative_shaping: config.authoritative_shaping,
+        in_table_cell: false,
     };
     crate::with_measure_fonts(|store| {
         ooxml_text::measure::measure_intrinsic_widths(&store.borrow(), &request)
@@ -115,6 +117,7 @@ pub(crate) fn min_content_width(
         floating_zones: None,
         paragraph_y_offset: None,
         authoritative_shaping: config.authoritative_shaping,
+        in_table_cell: false,
     };
     crate::min_content_width_typed_resident(&request)
         .ok()
@@ -163,7 +166,7 @@ fn finite(value: f64) -> Option<f32> {
     value.is_finite().then_some(value as f32)
 }
 
-fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
+pub(crate) fn defaults_in(defaults: &Value) -> Option<DefaultsIn> {
     DefaultsIn::deserialize(defaults).ok()
 }
 
@@ -271,6 +274,11 @@ fn run_in(run: &Run) -> Option<RunIn> {
         }
         Run::Unsupported => Some(bare_run("unsupported")),
     }
+}
+
+/// A text run of formatting `fmt` as measurement reads it.
+pub(crate) fn measured_text_run(fmt: &RunFormatting) -> RunIn {
+    formatted_run("text", fmt)
 }
 
 fn formatted_run(kind: &str, fmt: &RunFormatting) -> RunIn {
@@ -538,7 +546,7 @@ mod parity_tests {
                 run.fmt.ligatures = setting.map(str::to_owned);
             }
             let paragraph = paragraph(vec![run], None);
-            let typed = measure_paragraph(&paragraph, 624.0, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, 624.0, &config, Default::default()).unwrap();
             let json = legacy_measure(&paragraph, 624.0, &config, None, 0.0).unwrap();
             assert_eq!(typed, json);
             let runs = ooxml_text::unpack_glyph_runs(typed.lines[0].glyph_runs.as_deref().unwrap())
@@ -577,7 +585,7 @@ mod parity_tests {
                 ..fixture.config.clone()
             };
             let width = natural - ratio * 3.0 * (569.0 / 128.0);
-            let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
             let json = legacy_measure(&paragraph, width, &config, None, 0.0).unwrap();
             assert_eq!(typed, json);
             assert_eq!(typed.lines.len(), expected, "mode {mode:?}, ratio {ratio}");
@@ -605,7 +613,7 @@ mod parity_tests {
         };
         for (overflow, expected) in [(0.5, 1), (0.85, 1), (1.25, 2)] {
             let width = 19.0 * w0 + 6.0 * sp - overflow * sp;
-            let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
             assert_eq!(
                 typed,
                 legacy_measure(&paragraph, width, &config, None, 0.0).unwrap()
@@ -645,7 +653,7 @@ mod parity_tests {
                     .space_shrink_limit,
                 Some(limit)
             );
-            let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
             assert_eq!(typed.lines.len(), expected, "mode {mode}");
             assert_eq!(typed.lines.last().unwrap().head_run, 2);
             assert_eq!(
@@ -690,7 +698,7 @@ mod parity_tests {
                 }),
             );
             let natural =
-                measure_paragraph(&paragraph, 1000.0, &fixture.config, None, 0.0).unwrap();
+                measure_paragraph(&paragraph, 1000.0, &fixture.config, Default::default()).unwrap();
             assert_eq!(natural.lines.len(), 1);
             let width = natural.lines[0].width - 0.15 * 3.0 * (569.0 / 128.0);
             for (mode, expected, limit) in [(14, old_lines, old_limit), (15, 1, 0.25)] {
@@ -706,7 +714,8 @@ mod parity_tests {
                     Some(limit),
                     "{name}, mode {mode}"
                 );
-                let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+                let typed =
+                    measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
                 assert_eq!(typed.lines.len(), expected, "{name}, mode {mode}");
                 assert_eq!(
                     typed,
@@ -798,7 +807,7 @@ mod parity_tests {
             compat: json!({"compatibilityMode": 14}),
             authoritative_shaping: true,
         };
-        let typed = measure_paragraph(&paragraph, 624.0, &config, None, 0.0).unwrap();
+        let typed = measure_paragraph(&paragraph, 624.0, &config, Default::default()).unwrap();
         let json = legacy_measure(&paragraph, 624.0, &config, None, 0.0).unwrap();
         assert_eq!(typed, json);
         let start = typed.lines[1].head_char;
@@ -823,7 +832,7 @@ mod parity_tests {
         };
         let paragraph = paragraph(vec![text_run("abc سلام def مرحبا بالعالم")], None);
         for width in [1000.0, 60.0] {
-            let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
             let json = legacy_measure(&paragraph, width, &config, None, 0.0).unwrap();
             assert_eq!(
                 serde_json::to_string(&typed).unwrap(),
@@ -859,7 +868,7 @@ mod parity_tests {
                 ..fixture.config.clone()
             };
             let width = 12.0 * (1139.0 / 128.0) + 0.8 * 3.0 * (569.0 / 128.0);
-            let typed = measure_paragraph(&paragraph, width, &config, None, 0.0).unwrap();
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
             assert_eq!(typed.lines.len(), 1);
             assert_eq!(
                 typed,
@@ -950,7 +959,16 @@ mod parity_tests {
         ))
         .ok()
         .and_then(|out| serde_json::from_str::<ParagraphExtent>(&out).ok());
-        let typed = measure_paragraph(block, content_width, config, floating_zones, cumulative_y);
+        let typed = measure_paragraph(
+            block,
+            content_width,
+            config,
+            ParagraphMeasureContext {
+                floating_zones,
+                cumulative_y,
+                in_table_cell: false,
+            },
+        );
         match (legacy, typed) {
             (Some(legacy), Some(typed)) => assert_eq!(
                 serde_json::to_string(&legacy).unwrap(),
@@ -1065,7 +1083,8 @@ mod parity_tests {
         );
         assert_parity("plain", &block, 200.0, &fixture.config, None, 0.0);
         let via_entry = measure_paragraph_entry(&block, 200.0, &fixture.config).unwrap();
-        let via_typed = measure_paragraph(&block, 200.0, &fixture.config, None, 0.0).unwrap();
+        let via_typed =
+            measure_paragraph(&block, 200.0, &fixture.config, Default::default()).unwrap();
         assert_eq!(
             serde_json::to_value(&via_entry).unwrap(),
             serde_json::to_value(&via_typed).unwrap(),
@@ -1285,7 +1304,7 @@ mod parity_tests {
             None,
             0.0,
         );
-        assert!(measure_paragraph(&null, 200.0, &fixture.config, None, 0.0).is_some());
+        assert!(measure_paragraph(&null, 200.0, &fixture.config, Default::default()).is_some());
     }
 
     /// Values the old envelope's serde pass rejected — a non-object bounds
@@ -1315,7 +1334,7 @@ mod parity_tests {
             ))
             .ok()
             .and_then(|out| serde_json::from_str::<ParagraphExtent>(&out).ok());
-            let typed = measure_paragraph(&block, 200.0, &fixture.config, None, 0.0);
+            let typed = measure_paragraph(&block, 200.0, &fixture.config, Default::default());
             assert!(legacy.is_none(), "{bounds}: legacy must fall back");
             assert!(typed.is_none(), "{bounds}: typed must fall back");
         }
@@ -1646,7 +1665,16 @@ mod parity_tests {
             );
 
             let legacy = legacy_measure(&paragraph, width, &config, zones.as_deref(), 12.0);
-            let typed = measure_paragraph(&paragraph, width, &config, zones.as_deref(), 12.0);
+            let typed = measure_paragraph(
+                &paragraph,
+                width,
+                &config,
+                ParagraphMeasureContext {
+                    floating_zones: zones.as_deref(),
+                    cumulative_y: 12.0,
+                    in_table_cell: false,
+                },
+            );
             match (&legacy, &typed) {
                 (None, None) => fell_back += 1,
                 (Some(a), Some(b)) => {
@@ -1863,8 +1891,11 @@ mod parity_tests {
                     &block,
                     width,
                     &fixture.config,
-                    zones.as_deref(),
-                    cumulative_y,
+                    ParagraphMeasureContext {
+                        floating_zones: zones.as_deref(),
+                        cumulative_y,
+                        in_table_cell: false,
+                    },
                 );
                 match (&legacy, &typed) {
                     (None, None) => {}
@@ -1941,7 +1972,7 @@ mod parity_tests {
                 authoritative_shaping: true,
             };
             let legacy = legacy_measure(&block, 200.0, &config, None, 0.0);
-            let typed = measure_paragraph(&block, 200.0, &config, None, 0.0);
+            let typed = measure_paragraph(&block, 200.0, &config, Default::default());
             assert_eq!(
                 legacy.is_some(),
                 typed.is_some(),

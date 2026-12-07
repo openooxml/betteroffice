@@ -3287,9 +3287,21 @@ const rows: Row<Docx>[] = [
   }),
   { method: 'EditSession.decode_font', call: ({ session: s }) => s.decode_font(fontBytes) },
   defineRow({
+    method: 'EditSession.echo_faces_json',
+    setup: ({ fresh }: Docx) => ({ bare: fresh(), ...residentRegions(fresh) }),
+    // display positions across the first lines, a few of them on no text run
+    call: (_, { bare, session: s }) => ({
+      before: bare.echo_faces_json(0, 'Ab가', 0, 40),
+      faces: Array.from({ length: 24 }, (_, index) => s.echo_faces_json(index * 3, 'Ab가 ', 0, 60)),
+    }),
+  }),
+  defineRow({
     method: 'EditSession.echo_glyph_set_json',
     setup: ({ session: s }: Docx) => s.register_measure_font(fontBytes),
-    call: ({ session: s }, font) => ({ kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV') }),
+    call: ({ session: s }, font) => ({
+      kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV'),
+      language: s.echo_glyph_set_json(font, 12, true, 'Parity AV', 'ko-KR'), grown: s.echo_glyph_set_json(font, 12, true, 'Parity AV!', null, 9),
+    }),
   }),
   defineRow({
     method: 'EditSession.outline_glyph_json',
@@ -3704,12 +3716,15 @@ const notYetCovered: string[] = [
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
 const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
+const NATIVE_SAVE_DIAGNOSTIC = 'WASM diagnostic for the native session save parity test without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
   { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 
 function docxSurfaces() {

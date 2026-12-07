@@ -33,11 +33,13 @@ import { defaultFontPainterModule } from '../useDefaultFonts';
 import { XlsxWorkerEditorCollaborationError, type XlsxWorkerEditorApi } from './createWorkerEditorApi';
 import { XlsxWorkerEditor, xlsxPeerlessEditorLoader } from './XlsxWorkerEditor';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
+import { MOUNTED } from '../__fixtures__/mounted';
 import { selectionWindow } from '../../../../e2e/browser/plugin-host/selection-clock';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 const { act, cleanup, fireEvent, getConfig, render, waitFor, within } = await import('@testing-library/react');
+const paintDisplayList = xlsx.paintDisplayList;
 const restorers: (() => void)[] = [];
 const file = new Uint8Array([1, 2, 3]);
 let animationFrames: Map<number, FrameRequestCallback>;
@@ -9353,6 +9355,155 @@ it('peerless host props set initial zoom and root style and notify versions', as
   const command = await host.commandAt(0);
   await act(async () => { host.ack(command, { paint: true }); });
   expect(changes).toEqual([host.session.confirmedBasis.version]);
+});
+
+function peerlessPictureHarness() {
+  const host = peerlessHarness();
+  const assetId = 'xl/media/image1.png';
+  const frame = host.frame.getMockImplementation()!;
+  host.frame.mockImplementation(async (...args) => {
+    const result = await frame(...args);
+    return { ...result, displayList: { ...result.displayList,
+      commands: [{ op: 'image', assetId, x: 10, y: 20, w: 30, h: 40 }] } };
+  });
+  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 73, 68, 65, 84, 0, 0, 0, 0,
+  ]).buffer);
+  Object.assign(host.session.call, { mediaBytes });
+  const bitmap = { width: 2, height: 2, close: mock(() => {}) };
+  const decoded = deferred<ImageBitmap>();
+  const decodeImage = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true,
+    value: mock<() => Promise<ImageBitmap>>(async () => ({ width: 2, height: 2, close() {} }))
+      .mockReturnValueOnce(decoded.promise) });
+  restorers.push(() => {
+    if (decodeImage) Object.defineProperty(globalThis, 'createImageBitmap', decodeImage);
+    else Reflect.deleteProperty(globalThis, 'createImageBitmap');
+  });
+  const drawImage = mock((..._args: Parameters<CanvasRenderingContext2D['drawImage']>) => {});
+  const context = {
+    save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {}, clearRect() {}, drawImage,
+  } as unknown as CanvasRenderingContext2D;
+  const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation((_context, list, dpr, origin, options) =>
+    paintDisplayList(context, list, dpr, origin, options));
+  restorers.push(() => paint.mockRestore());
+  return { ...host, assetId, mediaBytes, bitmap, decoded, drawImage };
+}
+
+it('peerless paints pictures through a resolveImage that reads the image part from the session', async () => {
+  const host = peerlessPictureHarness();
+  await host.mount();
+  await waitFor(() => expect(host.mediaBytes).toHaveBeenCalledTimes(1));
+  await act(async () => { for (const command of [...host.sent]) host.ack(command); });
+  await advance();
+  expect(host.drawImage).not.toHaveBeenCalled();
+  await act(async () => { host.decoded.resolve(host.bitmap); });
+  await advance();
+  expect(host.drawImage).toHaveBeenCalledWith(host.bitmap, 0, 0, 2, 2, 10, 20, 30, 40);
+  expect(host.mediaBytes.mock.calls).toEqual([[host.assetId]]);
+});
+
+for (const event of ['session failure', 'workbook replacement', 'unmount'] as const) {
+  it(`peerless disposes worksheet pictures on ${event}`, async () => {
+    const host = peerlessPictureHarness();
+    const view = await host.mount();
+    await act(async () => { host.decoded.resolve(host.bitmap); });
+    await advance();
+    expect(host.bitmap.close).not.toHaveBeenCalled();
+
+    if (event === 'workbook replacement') {
+      host.open.mockResolvedValueOnce({ ...host.session, commandIdentity: { session: 'replacement', incarnation: 'worker' } });
+    }
+    await act(async () => {
+      if (event === 'session failure') host.fail(new SessionFailure('crash', 'Worker stopped'));
+      else if (event === 'workbook replacement') host.replace(view);
+      else view.unmount();
+    });
+    expect(host.bitmap.close).toHaveBeenCalledTimes(1);
+    if (event === 'workbook replacement') {
+      await advance();
+      expect(host.ready).toHaveBeenCalledTimes(2);
+      expect(host.mediaBytes.mock.calls).toEqual([[host.assetId], [host.assetId]]);
+    }
+  });
+}
+
+it('peerless shows no tab for a sheet the edit state marks hidden', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = [
+    { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  ];
+  const view = await host.mount();
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+  expect(view.getByRole('tab', { name: 'First' })).not.toBeNull();
+});
+
+const hiddenBetween = [
+  { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  { id: 'sheet:2', index: 2, name: 'Third' },
+];
+
+it('peerless announces the position among shown tabs', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  const scroll = view.getByTestId('xlsx-scroll');
+  const region = view.getByTestId('xlsx-live-region');
+  await act(async () => { scroll.focus(); });
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('A1');
+  }, MOUNTED);
+  await act(async () => { fireEvent.keyDown(scroll, { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.some((entry) => entry.kind === 'setActiveSheet')).toBe(true), MOUNTED);
+  const command = host.sent.find((entry) => entry.kind === 'setActiveSheet');
+  if (!command || command.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  await act(async () => host.ack(command, { selection: command.payload.selection, paint: true }));
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('Third, sheet 2 of 2');
+  }, MOUNTED);
+});
+
+it('peerless prefetches the next shown sheet across a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  await host.mount();
+  await waitFor(async () => {
+    await advance();
+    expect(host.frame.mock.calls.some(([, options]) => options?.sheet === 2)).toBe(true);
+  }, MOUNTED);
+  expect(host.sheetView).not.toHaveBeenCalledWith(1);
+});
+
+it('peerless keeps the active hidden tab until navigating to a visible sheet', async () => {
+  const host = peerlessHarness();
+  Object.assign(host.session.editState, { sheets: hiddenBetween, activeSheet: 1 });
+  const view = await host.mount();
+  expect(view.getByRole('tab', { name: 'Second' }).getAttribute('aria-selected')).toBe('true');
+  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Third' })); });
+  expect(view.getByRole('tab', { name: 'Third' }).getAttribute('aria-selected')).toBe('true');
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+});
+
+it('peerless Ctrl+PageDown steps over a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.filter((command) => command.kind === 'setActiveSheet')).toHaveLength(1));
+  const switched = host.sent.find((command) => command.kind === 'setActiveSheet')!;
+  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  expect(switched.payload.args).toEqual([2]);
+});
+
+it('peerless names the grid for the active sheet when a hidden sheet comes before it', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[]; activeSheet?: number }).sheets = hiddenBetween;
+  (host.session.editState as { activeSheet?: number }).activeSheet = 2;
+  const view = await host.mount(undefined, false, { i18n: { a11y: { gridLabel: 'Grid of {sheet}' } } });
+  await waitFor(() => expect(view.getByRole('grid', { name: 'Grid of Third' })).not.toBeNull());
 });
 
 for (const [callback, downloadOnSave, downloads] of [
