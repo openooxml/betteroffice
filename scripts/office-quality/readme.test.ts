@@ -548,10 +548,20 @@ test('the repository README shows the committed large set results and run in the
 
   const sections = visual.split('\n### ');
   for (const format of Object.keys(stored.formats)) {
-    const { fidelity } = stored.formats[format];
+    const { fidelity: { commit, libreoffice: lo }, timing } = stored.formats[format];
     const section = sections.find((part) => part.startsWith(`${format.toUpperCase()}\n`));
     const table = section?.match(/<table>[\s\S]*?<\/table>/)?.[0];
-    expect(table).toContain(row('SSIM', fidelity.commit.ssim.toFixed(4), fidelity.libreoffice.ssim.toFixed(4)));
+    expect(table).toContain(row('SSIM', commit.ssim.toFixed(4), lo.ssim.toFixed(4)));
+    expect(table).toContain(row('Scored/total', `${commit.scored}/${commit.total}`, `${lo.scored}/${lo.total}`));
+    if (format === 'docx') {
+      expect(table).toContain(row('Exact page counts', `${commit.exact_pages}/${commit.paged}`, `${lo.exact_pages}/${lo.paged}`));
+      expect(table).toContain(row('Absolute page error', String(commit.page_error), String(lo.page_error)));
+    }
+    const commitMean = timing?.channels?.commit?.mean_ms;
+    const loMean = timing?.channels?.libreoffice?.mean_ms;
+    if (typeof commitMean === 'number' && typeof loMean === 'number') {
+      expect(table).toContain(row('Render time (avg)', `${commitMean} ms`, `${loMean} ms`));
+    }
   }
 });
 
