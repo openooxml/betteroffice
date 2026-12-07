@@ -260,7 +260,11 @@ fn a_known_author_colors_a_changed_tab_leader_and_underline_as_its_words() {
                 .into_iter()
                 .filter(|(_, style)| *style == solid)
                 .collect();
-            assert_eq!(tab_underline, [(ADA.to_owned(), solid)], "{change} {glyphs}");
+            assert_eq!(
+                tab_underline,
+                [(ADA.to_owned(), solid)],
+                "{change} {glyphs}"
+            );
         }
     }
 }

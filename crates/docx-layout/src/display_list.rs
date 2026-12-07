@@ -9052,8 +9052,8 @@ fn underline_decoration(
     })
 }
 
-/// A run's tracked insertion or deletion, which its words and its tab leaders
-/// carry, so a known author colors them alike.
+/// A run's tracked insertion or deletion, which its words and its tab's leader
+/// and underline carry, so a known author colors them alike.
 fn run_change(fmt: &RunFormattingIn) -> Option<Revision> {
     if fmt.is_insertion != Some(true) && fmt.is_deletion != Some(true) {
         return None;
