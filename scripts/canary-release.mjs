@@ -9,7 +9,6 @@ import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
-const MIN_CHANGESETS = 10;
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
@@ -316,76 +315,14 @@ export function checkNativeVersion(root, version, parent, set = []) {
   }
 }
 
-function changesetsAt(sha, runGit) {
-  return runGit(['ls-tree', '-z', '--format=%(objectmode)%x09%(path)', sha, '--', '.changeset/']).split('\0')
-    .filter((entry) => entry.startsWith('100'))
-    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-    .filter((path) => path.endsWith('.md') && path !== '.changeset/README.md');
-}
-
-export function canaryChangesetCounter(sha, runGit = git) {
-  let pending;
-  return (base) => {
-    if (!pending) {
-      if (runGit(['rev-parse', '--is-shallow-repository']).trim() === 'true') {
-        runGit(['fetch', '--no-tags', '--filter=blob:none', '--deepen=1000', 'origin', sha]);
-      }
-      pending = changesetsAt(sha, runGit);
-    }
-    if (runGit(['cat-file', '-t', base]).trim() !== 'commit') throw new Error('gitHead does not identify a commit');
-    try {
-      runGit(['merge-base', '--is-ancestor', base, sha]);
-    } catch (error) {
-      if (error.status === 1) return undefined;
-      throw error;
-    }
-    const previous = new Set(changesetsAt(base, runGit));
-    return pending.filter((path) => !previous.has(path)).length;
-  };
-}
-
-export function canaryDecision({ heads, sha, event, dryRun, countAdded }) {
-  const current = heads.length > 0 && heads.every(([, head]) => head === sha);
-  const outputs = { fresh: !current, build: !current || dryRun };
-  if (current) {
-    return { ...outputs, message: `Every canary was already built from ${sha}. 0 changeset(s) added since then.` };
+export function canaryDecision({ heads, sha, dryRun }) {
+  if (heads.length === 0) {
+    return { fresh: false, build: false, message: 'The canary plan is empty.' };
   }
-  const unavailable = (reason) => ({ ...outputs, message: `::notice::The changeset threshold was not applied because ${reason}.` });
-  if (!heads.length) return unavailable('the canary plan is empty');
-  if (typeof sha !== 'string' || !COMMIT_SHA.test(sha)) return unavailable('the candidate commit SHA is missing or invalid');
-  const publishedHeads = heads.filter(([, head]) => head !== undefined);
-  if (!publishedHeads.length) return unavailable('no package has a published canary');
-  for (const [name, head] of publishedHeads) {
-    if (typeof head !== 'string' || !COMMIT_SHA.test(head)) {
-      return unavailable(`${name}@${CANARY_TAG} has an unknown gitHead`);
-    }
+  if (heads.every(([, head]) => head === sha)) {
+    return { fresh: false, build: dryRun, message: `Every canary was already built from ${sha}.` };
   }
-
-  let count = 0;
-  let base = sha;
-  const seen = new Set([sha]);
-  for (const [name, head] of publishedHeads) {
-    if (seen.has(head)) continue;
-    seen.add(head);
-    const canary = `${name}@${CANARY_TAG} gitHead (${head.slice(0, 7)})`;
-    try {
-      const added = countAdded(head);
-      if (added === undefined) return unavailable(`${canary} could not be verified as an ancestor of ${sha.slice(0, 7)}`);
-      if (added > count) {
-        count = added;
-        base = head;
-      }
-    } catch (error) {
-      const detail = String(error?.stderr || error?.message || error).trim().split(/\r?\n/)[0];
-      return unavailable(`Git could not compare ${canary} with ${sha.slice(0, 7)} (${detail})`);
-    }
-  }
-
-  const summary = `${count} changeset(s) added since the published canary (${base.slice(0, 7)})`;
-  if (event === 'schedule' && count < MIN_CHANGESETS) {
-    return { fresh: false, build: false, message: `::notice::${summary}; the scheduled canary needs ${MIN_CHANGESETS}, so none is built.` };
-  }
-  return { ...outputs, message: `${summary}.` };
+  return { fresh: true, build: true, message: `Building canaries from ${sha}.` };
 }
 
 function published(destination, sha) {
@@ -395,7 +332,7 @@ function published(destination, sha) {
   });
   for (const [name, head] of heads) console.log(`${name}@${CANARY_TAG} was built from ${head ?? 'nothing yet'}`);
   const { fresh, build, message } = canaryDecision({
-    heads, sha, event: process.env.GITHUB_EVENT_NAME, dryRun: process.env.DRY_RUN === 'true', countAdded: canaryChangesetCounter(sha)
+    heads, sha, dryRun: process.env.DRY_RUN === 'true'
   });
   console.log(message);
   writeOutput({ fresh, build });

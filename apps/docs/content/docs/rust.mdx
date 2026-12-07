@@ -178,6 +178,12 @@ tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
 write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
 borrowed, these edits return `Error::SessionConflict`.
 
+`Document::open_collaborative(bytes, client_id)` opens a Yrs replica: replicas opened from
+the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update_v1` and
+`encode_diff_v1` encode the session, and `apply_update_v1` adopts a peer's update only if
+it integrates completely and the native save can write the result. Otherwise it returns the
+error and changes nothing.
+
 `compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
 DOCX files into tracked changes. The native writer refuses comparisons that require writing
 unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
@@ -319,7 +325,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 
 | Crate | What it is |
 | --- | --- |
-| `betteroffice-docx` | Typed native API for opening, editing, laying out, and saving DOCX documents. |
+| `betteroffice-docx` | Typed native API for opening, editing, collaborating on, laying out, and saving DOCX documents. |
 | `betteroffice-xlsx` | Typed native API for opening, editing, collaborating, calculating, rendering, and saving XLSX workbooks, including version-checked atomic cell batches and anchored JSON and Markdown export. |
 | `betteroffice-pptx` | Typed native API for opening, editing, collaborating on, and rendering PPTX presentations. |
 
