@@ -3046,6 +3046,28 @@ test('worker safety never labels an old frame with a queued proposal preview ver
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test.each(['acceptRevision', 'rejectRevision'] as const)('worker %s can resolve one source revision beside another', async (kind) => {
+  const tracked = 'w:author="Writer" w:date="2026-01-01T00:00:00Z"';
+  const { client, engine } = await openWorker({ bodyXml:
+    `<w:p w14:paraId="00000001"><w:ins w:id="1" ${tracked}><w:r><w:t>First</w:t></w:r></w:ins>` +
+    '<w:r><w:t>|</w:t></w:r>' +
+    `<w:ins w:id="2" ${tracked}><w:r><w:t>Second</w:t></w:r></w:ins></w:p>`,
+  });
+  try {
+    const before = await client.documentRead({ kind: 'readRevisions' });
+    expect(before.value.map(({ preview }) => preview).sort()).toEqual(['First', 'Second']);
+    const target = before.value.find(({ preview }) => preview === 'First')!;
+    const survivor = before.value.find(({ preview }) => preview === 'Second')!;
+    const result = await client.edit(intent(1, 0, kind, { revisionId: target.revisionId, expectVersion: before.version }));
+    expect(result.outcomes[0]?.status).toBe('applied');
+    const after = await client.documentRead({ kind: 'readRevisions' });
+    expect(after.value.map(({ revisionId, preview }) => ({ revisionId, preview }))).toEqual([
+      { revisionId: survivor.revisionId, preview: 'Second' },
+    ]);
+    expect(engine.paragraphs('body')[0]?.text).toBe(kind === 'acceptRevision' ? 'First|Second' : '|Second');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker safety repairs selection after rejecting a suggested table before ordered typing', async () => {
   const { client, engine } = await openWorker();
   try {

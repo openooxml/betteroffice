@@ -268,7 +268,7 @@ function defaultShortcuts(mac: boolean): ResolvedShortcuts {
   return table;
 }
 
-export function createDocxCommandController(): DocxCommandController {
+export function createDocxCommandController(route: 'local' | 'worker' = 'local'): DocxCommandController {
   let binding: DocxCommandBinding | null = null;
   let pluginCommands = new Map<DocxPluginCommandId, DocxPluginCommandBinding>();
   let pluginToolbarIds: readonly DocxPluginCommandId[] = Object.freeze([]);
@@ -327,10 +327,10 @@ export function createDocxCommandController(): DocxCommandController {
     return gate ? { enabled: false, disabledReason: gate } : command.state();
   };
 
-  const compute = (id: AnyCommandId, args: unknown, env: DocxCommandEnvironment | null) =>
+  const compute = (id: AnyCommandId, args: unknown, env: DocxCommandEnvironment | null, deferRevisionIdCheck = false) =>
     isPluginCommandId(id)
       ? pluginState(id, env)
-      : (evaluateDocxCommand(id, args as never, env) as DocxCommandState);
+      : (evaluateDocxCommand(id, args as never, env, deferRevisionIdCheck) as DocxCommandState);
 
   let round = 0;
 
@@ -444,7 +444,7 @@ export function createDocxCommandController(): DocxCommandController {
       const denied = scope?.deny(id) ?? null;
       if (denied) return failure(denied, environment(true));
       const env = environment(true);
-      const state = compute(id, args, env);
+      const state = compute(id, args, env, route === 'worker');
       if (!state.enabled) return { ok: false, failure: state.disabledReason };
       if (scope && mutatingBuiltIn(id) && !gesture) return failure('unsupported-policy', env);
       return perform(env!, clipboardText);
