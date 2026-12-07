@@ -279,6 +279,38 @@ test('a scoped review decision without a gesture refuses an unknown revision bef
   expect(submit).not.toHaveBeenCalled();
 });
 
+test('a plugin without a grant cannot look up unprojected revisions', async () => {
+  const { controller, read, submit } = reviewFixture();
+  const scoped = controller.commands.scoped({ gesture: () => false, deny: () => 'permission-denied', subscribe: () => () => {} });
+  expect(controller.environment().revisionIds.size).toBe(0);
+  const results = await Promise.all(['missing', '7'].map(revisionId => scoped.execute('reviewReject', { revisionId })));
+  expect(read).not.toHaveBeenCalled();
+  for (const result of results) {
+    expect(result).toMatchObject({ ok: false, failure: { code: 'permission-denied' } });
+  }
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('a review decision submits the original id when its args change during the worker read', async () => {
+  const { controller, feed, read, submit } = reviewFixture();
+  await feed();
+  const args = { revisionId: '13' };
+  const workerResult = { status: 'ok', version: 'native', value: [site('13', 'p1', 0, 3)] };
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof workerResult>();
+  read.mockImplementationOnce((() => {
+    started.resolve();
+    return pending.promise;
+  }) as never);
+  const decision = controller.ref.commands.execute('reviewAccept', args);
+  await Promise.race([started.promise, decision]);
+  expect(read).toHaveBeenLastCalledWith({ kind: 'readRevisions' });
+  args.revisionId = '9';
+  pending.resolve(workerResult);
+  expect(await decision).toEqual({ ok: true, status: 'executed' });
+  expect(submit).toHaveBeenCalledWith({ kind: 'acceptRevision', payload: { revisionId: '13' } }, { fence: true });
+});
+
 test('an unknown revision is refused without admission behind a pending edit the worker refuses', async () => {
   const fixture = reviewFixture();
   await fixture.feed();
